@@ -711,10 +711,10 @@ impl Error {
         }
     }
 
-    /// Sets `details`: the server's error body, or the transport error text of a request
-    /// whose answer broke.
+    /// Sets `details`: the server's error body, the transport error text of a request whose
+    /// answer broke, or structured diagnostic details such as a failed attestation verdict.
     #[must_use]
-    pub(crate) fn with_details(mut self, details: Value) -> Self {
+    pub fn with_details(mut self, details: Value) -> Self {
         self.0.details = Some(details);
         self
     }

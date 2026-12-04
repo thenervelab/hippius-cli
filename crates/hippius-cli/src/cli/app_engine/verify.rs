@@ -1,0 +1,199 @@
+//! Flags for `hipc compute app-engine verify`, `verify-quote`, `apps verify`, `apps logs`,
+//! and `apps push-secrets`.
+
+use std::path::PathBuf;
+
+use clap::Args;
+
+use super::{ComposeFile, compose_help, compose_long_help, secrets_file};
+use crate::cli::AppTarget;
+
+/// Manifest and boot-artefact trust sources shared by `verify` and `verify-quote`.
+#[derive(Debug, Args)]
+pub(crate) struct TrustFlags {
+    /// A local app image manifest JSON file; repeat to give more than one, and without
+    /// --pin-file or --trust-index each file given is pinned by its SHA-256
+    #[arg(long = "manifest-file", value_name = "PATH")]
+    pub(crate) manifest_files: Vec<PathBuf>,
+    /// A file listing pinned manifest SHA-256 digests, one 64-hex digest per line
+    #[arg(long, value_name = "PATH", conflicts_with = "trust_index")]
+    pub(crate) pin_file: Option<PathBuf>,
+    /// A directory or base URL holding <sha256>.json manifests
+    #[arg(long, value_name = "DIR_OR_URL")]
+    pub(crate) manifests: Option<String>,
+    /// A local OVMF firmware image matched by SHA-256; repeat to give more than one
+    #[arg(long = "ovmf-file", value_name = "PATH")]
+    pub(crate) ovmf_files: Vec<PathBuf>,
+    /// A path or URL to a signed release index.json
+    #[arg(long, value_name = "URL_OR_PATH", conflicts_with = "pin_file")]
+    pub(crate) trust_index: Option<String>,
+    /// A 64-hex Ed25519 release public key, or a file holding one, trusted to sign --trust-index
+    #[arg(long = "release-key", value_name = "HEX_OR_PATH")]
+    pub(crate) release_keys: Vec<String>,
+    /// A path or URL to a signed index-head.json; defaults to sibling index-head.json beside --trust-index
+    #[arg(long, value_name = "URL_OR_PATH")]
+    pub(crate) index_head: Option<String>,
+    /// Maximum age of index-head.json in seconds
+    #[arg(long, value_name = "SECONDS")]
+    pub(crate) index_max_age: Option<u64>,
+    /// A directory to cache downloaded manifests, OVMF images, VCEK certificates, and head seq
+    #[arg(long, value_name = "PATH")]
+    pub(crate) cache_dir: Option<PathBuf>,
+    /// Downgrade a measured kernel absent from the built-in kernel table to a residual warning
+    #[arg(long)]
+    pub(crate) allow_unknown_kernel: bool,
+}
+
+/// Flags of `hipc compute app-engine verify`.
+#[derive(Debug, Args)]
+pub(crate) struct AppVerify {
+    /// Live VM endpoint to challenge: tls://<host>:<port> or http://<host>:9080
+    #[arg(long, value_name = "URL", conflicts_with_all = ["evidence_file", "nonce"])]
+    pub(crate) url: Option<String>,
+    /// Recorded hippius.app-evidence.v1 JSON file to verify offline; requires --nonce
+    #[arg(long, value_name = "PATH", conflicts_with = "url")]
+    pub(crate) evidence_file: Option<PathBuf>,
+    /// The 64-hex challenge nonce that --evidence-file was requested with
+    #[arg(long, value_name = "HEX", value_parser = nonce_hex, conflicts_with = "url")]
+    pub(crate) nonce: Option<[u8; 32]>,
+    #[arg(
+        long = "compose-file",
+        value_name = "PATH",
+        help = compose_help(),
+        long_help = compose_long_help()
+    )]
+    pub(crate) compose_file: Option<PathBuf>,
+    /// Runner RA-TLS evidence port on the VM when --url targets a separate x-hippius.tls.port
+    #[arg(
+        long,
+        value_name = "PORT",
+        default_value_t = hippius::app_verify::DEFAULT_EVIDENCE_PORT,
+        value_parser = clap::value_parser!(u16).range(1..)
+    )]
+    pub(crate) evidence_port: u16,
+    #[command(flatten)]
+    pub(crate) trust: TrustFlags,
+}
+
+/// Flags of `hipc compute app-engine verify-quote`.
+#[derive(Debug, Args)]
+pub(crate) struct AppVerifyQuote {
+    /// Path to a hippius.app-workload-quote.v1 JSON file (- reads stdin)
+    #[arg(long, value_name = "PATH")]
+    pub(crate) quote_file: PathBuf,
+    #[command(flatten)]
+    pub(crate) compose: ComposeFile,
+    /// Expected compose service name that requested the quote
+    #[arg(long, value_name = "NAME", value_parser = compose_service_name)]
+    pub(crate) service: Option<String>,
+    /// Expected user_data bound into the quote, as 0 to 128 hex characters (up to 64 bytes)
+    #[arg(long, value_name = "HEX", value_parser = user_data_hex)]
+    pub(crate) user_data: Option<Box<[u8]>>,
+    #[command(flatten)]
+    pub(crate) trust: TrustFlags,
+}
+
+/// Flags of `hipc compute app-engine apps verify`.
+#[derive(Debug, Args)]
+pub(crate) struct AppLiveVerify {
+    #[command(flatten)]
+    pub(crate) target: AppTarget,
+    #[arg(
+        long = "compose-file",
+        value_name = "PATH",
+        help = compose_help(),
+        long_help = compose_long_help()
+    )]
+    pub(crate) compose_file: Option<PathBuf>,
+}
+
+/// Flags of `hipc compute app-engine apps logs`.
+#[derive(Debug, Args)]
+pub(crate) struct AppLogs {
+    #[command(flatten)]
+    pub(crate) target: AppTarget,
+    #[command(flatten)]
+    pub(crate) compose: ComposeFile,
+    /// Mode-0600 Ed25519 private key file (PKCS#8 PEM, unencrypted OpenSSH PEM, or 64 lowercase hex seed)
+    #[arg(long, value_name = "PATH", value_parser = owner_key_file)]
+    pub(crate) owner_key_file: PathBuf,
+    /// Compose service whose container logs to fetch
+    #[arg(long, value_name = "NAME", value_parser = compose_service_name)]
+    pub(crate) service: String,
+    /// Return only log lines at or after this Unix timestamp in seconds
+    #[arg(long, value_name = "UNIX_S")]
+    pub(crate) since: Option<u64>,
+    /// Return at most the last N log lines, 1 to 10000
+    #[arg(long, value_name = "LINES", value_parser = clap::value_parser!(u32).range(1..=10_000))]
+    pub(crate) tail: Option<u32>,
+}
+
+/// Flags of `hipc compute app-engine apps push-secrets`.
+#[derive(Debug, Args)]
+pub(crate) struct AppPushSecrets {
+    #[command(flatten)]
+    pub(crate) target: AppTarget,
+    #[command(flatten)]
+    pub(crate) compose: ComposeFile,
+    /// Mode-0600 Ed25519 private key file listed in x-hippius.owner_keys
+    #[arg(long, value_name = "PATH", value_parser = owner_key_file)]
+    pub(crate) owner_key_file: PathBuf,
+    /// Mode-0600 JSON object mapping each secret declared in x-hippius.secrets to its value
+    #[arg(long, value_name = "PATH", value_parser = secrets_file)]
+    pub(crate) secrets_file: PathBuf,
+    /// Return right after POST /secrets succeeds without waiting for the compose to reach running
+    #[arg(long)]
+    pub(crate) no_wait: bool,
+}
+
+fn owner_key_file(text: &str) -> Result<PathBuf, String> {
+    if text == "-" {
+        return Err(
+            "the owner key is read only from a private file, never from stdin: name a file of \
+             mode 0600"
+                .to_owned(),
+        );
+    }
+    Ok(PathBuf::from(text))
+}
+
+fn nonce_hex(text: &str) -> Result<[u8; 32], String> {
+    hippius::app_verify::hex32(&text.to_ascii_lowercase())
+        .ok_or_else(|| "a nonce is 64 hex characters (32 bytes)".to_owned())
+}
+
+fn compose_service_name(text: &str) -> Result<String, String> {
+    if hippius::app_verify::grammar::is_object_name(text) {
+        Ok(text.to_owned())
+    } else {
+        Err(
+            "a compose service name is 1 to 63 lowercase letters, digits, `_`, and `-`, starting \
+             with a letter or digit"
+                .to_owned(),
+        )
+    }
+}
+
+fn user_data_hex(text: &str) -> Result<Box<[u8]>, String> {
+    let bad =
+        || "user data is an even number of up to 128 hex characters (0 to 64 bytes)".to_owned();
+    if text.len() > 128 || !text.len().is_multiple_of(2) {
+        return Err(bad());
+    }
+    let lower = text.to_ascii_lowercase();
+    if !lower
+        .bytes()
+        .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    {
+        return Err(bad());
+    }
+    let nibble = |c: u8| if c <= b'9' { c - b'0' } else { c - b'a' + 10 };
+    Ok(lower
+        .as_bytes()
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|pair| (nibble(pair[0]) << 4) | nibble(pair[1]))
+        .collect::<Vec<u8>>()
+        .into_boxed_slice())
+}

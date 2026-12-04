@@ -3743,6 +3743,11 @@ network vpcs resources delete: it changes who reaches what on the private networ
 network vpcs routers create: it changes who reaches what on the private network, which people and services may be using, and no tier writes to the network
 network vpcs routers delete: it changes who reaches what on the private network, which people and services may be using, and no tier writes to the network
 support tickets messages attach: a person on the support team reads every attachment, so no tier sends one; the release check runs its dry run, and the tests its refusals
+compute app-engine verify: challenges a live SEV-SNP app VM or verifies a recorded evidence bundle against a manifest; the cryptographic verifier is covered by the test suite
+compute app-engine verify-quote: verifies a recorded workload quote from /run/hippius/guest.sock against a compose and manifest; the cryptographic verifier is covered by the test suite
+compute app-engine apps verify: challenges a running SEV-SNP app VM over RA-TLS or HTTP; the script launches no App Engine VM
+compute app-engine apps logs: reads container logs over verified RA-TLS with the owner private key; the script launches no App Engine VM
+compute app-engine apps push-secrets: provisions owner-held secrets over verified RA-TLS to an awaiting app VM; the script has no App Engine write tier
 compute app-engine apps update: replaces the compose or the secrets of a running app and restarts its VM; the script has no App Engine write tier'
 
 if [[ $EXCLUDED_ONLY == 1 ]]; then

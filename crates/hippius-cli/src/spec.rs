@@ -23,7 +23,7 @@ use crate::cli::api::rules::{self, Voice};
 /// The verb shelf of tenet 2: every word a leaf may end in as a verb, in the order tenet 2
 /// lists them. A test holds every leaf to it.
 #[cfg(test)]
-const VERBS: [&str; 41] = [
+const VERBS: [&str; 43] = [
     "list",
     "get",
     "create",
@@ -65,6 +65,8 @@ const VERBS: [&str; 41] = [
     "validate",
     "fix",
     "attach",
+    "verify-quote",
+    "push-secrets",
 ];
 
 /// `schema_version` in the `hipc schema` document. Bump it when a field of a document `hipc`
@@ -838,7 +840,7 @@ mod tests {
     /// The leaves that end in a noun: each reads the thing it names and changes nothing
     /// (tenet 2), or is one of the top-level commands that are not resources. Two can write,
     /// as tenet 2 says: `api` and `kubeconfig`.
-    const NOUN_LEAVES: [&str; 46] = [
+    const NOUN_LEAVES: [&str; 47] = [
         "api",
         "schema",
         "version",
@@ -863,6 +865,7 @@ mod tests {
         "images",
         "jobs",
         "kubeconfig",
+        "logs",
         "metrics",
         "native-quote",
         "options",

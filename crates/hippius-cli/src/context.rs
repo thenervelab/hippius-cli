@@ -381,6 +381,10 @@ impl<'a> Context<'a> {
         self.global.dry_run
     }
 
+    pub(crate) fn request_timeout(&self) -> Duration {
+        Duration::from_secs(self.global.request_timeout)
+    }
+
     /// Whether [`Context::confirm`] asks a person, rather than taking `--yes` or refusing: a
     /// command that read something before the question can read it again after a wait.
     pub(crate) fn will_ask(&self) -> bool {
@@ -695,8 +699,8 @@ impl<'a> Context<'a> {
         sent
     }
 
-    /// Records a write that may have been done, as [`Context::send`] does, for a test.
-    #[cfg(test)]
+    /// Records a write that may have been done outside [`Client`], such as a direct RA-TLS
+    /// write, or for a test.
     pub(crate) fn mark_written(&self) {
         self.wrote.set(true);
     }

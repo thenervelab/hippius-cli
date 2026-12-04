@@ -614,6 +614,24 @@ impl<const N: usize> Route<N> {
             "a route's type counts the placeholders of its template"
         );
         assert!(starts_with_base(template), "a route starts with `/api/`");
+        Self::unchecked(method, template)
+    }
+
+    /// A GET route whose server URL pattern takes no trailing `/` (such as `/manifests/{name}`
+    /// and `/kds/{path..}`).
+    pub(crate) const fn get_slashless(template: &'static str) -> Self {
+        assert!(
+            placeholders_in(template, false) == N,
+            "a route's type counts the placeholders of its template"
+        );
+        assert!(
+            starts_with_base_slashless(template),
+            "a slashless route starts with `/api/` and does not end with `/`"
+        );
+        Self::unchecked(Method::Get, template)
+    }
+
+    const fn unchecked(method: Method, template: &'static str) -> Self {
         Self {
             endpoint: Endpoint {
                 method,
@@ -794,6 +812,11 @@ const SEGMENTS_KEEP: &[u8] = b"!$&'()*+,=:@/";
 /// The number of placeholders in `template`, or `usize::MAX` when one is not a whole
 /// segment, `{`, a name, and `}` between two `/`.
 const fn placeholders(template: &str) -> usize {
+    placeholders_in(template, true)
+}
+
+/// [`placeholders`], allowing the last placeholder to end the template when `!trailing_slash`.
+const fn placeholders_in(template: &str, trailing_slash: bool) -> usize {
     let bytes = template.as_bytes();
     let mut count = 0;
     let mut i = 0;
@@ -805,7 +828,11 @@ const fn placeholders(template: &str) -> usize {
             while i < bytes.len() && bytes[i] != b'}' {
                 i += 1;
             }
-            if i + 1 >= bytes.len() || bytes[i + 1] != b'/' {
+            if i >= bytes.len() {
+                return usize::MAX;
+            }
+            let at_end = !trailing_slash && i + 1 == bytes.len();
+            if !at_end && (i + 1 >= bytes.len() || bytes[i + 1] != b'/') {
                 return usize::MAX;
             }
             count += 1;
@@ -817,8 +844,19 @@ const fn placeholders(template: &str) -> usize {
 
 /// Whether `template` is under [`API_BASE`] and ends with `/`.
 const fn starts_with_base(template: &str) -> bool {
-    let (base, path) = (API_BASE.as_bytes(), template.as_bytes());
-    if path.len() <= base.len() + 1 || path[base.len()] != b'/' || path[path.len() - 1] != b'/' {
+    let path = template.as_bytes();
+    has_base_prefix(path) && path[path.len() - 1] == b'/'
+}
+
+/// Whether `template` is under [`API_BASE`] and does not end with `/`.
+const fn starts_with_base_slashless(template: &str) -> bool {
+    let path = template.as_bytes();
+    has_base_prefix(path) && path[path.len() - 1] != b'/'
+}
+
+const fn has_base_prefix(path: &[u8]) -> bool {
+    let base = API_BASE.as_bytes();
+    if path.len() <= base.len() + 1 || path[base.len()] != b'/' {
         return false;
     }
     let mut i = 0;
@@ -861,9 +899,15 @@ pub(crate) fn route_at(form: &str) -> impl Iterator<Item = &'static Endpoint> {
 }
 
 /// Every row whose template matches `form`, a path with its trailing `/`, whatever its
-/// method, in table order.
+/// method, in table order. A slashless template matches `form` without that trailing `/`.
 pub(crate) fn matching(form: &str) -> impl Iterator<Item = &'static Endpoint> {
-    all().filter(move |endpoint| endpoint.matches(form))
+    all().filter(move |endpoint| {
+        endpoint.matches(form)
+            || (!endpoint.template.ends_with('/')
+                && form
+                    .strip_suffix('/')
+                    .is_some_and(|bare| endpoint.matches(bare)))
+    })
 }
 
 /// Every endpoint of every service: what the client consults first for a request

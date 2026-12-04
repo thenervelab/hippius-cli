@@ -5720,6 +5720,309 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
       "path": [
         "compute",
         "app-engine",
+        "verify"
+      ],
+      "about": "Verify an app VM's SEV-SNP attestation live or from recorded evidence without an API token",
+      "effect": "read_only",
+      "confirmation": false,
+      "reveal": false,
+      "pagination": false,
+      "confirmation_when": null,
+      "reveal_when": null,
+      "refused_when": null,
+      "guards": [],
+      "args": [],
+      "flags": [
+        {
+          "name": "--url",
+          "value_name": "URL",
+          "required": false,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "Live VM endpoint to challenge: tls://<host>:<port> or http://<host>:9080"
+        },
+        {
+          "name": "--evidence-file",
+          "value_name": "PATH",
+          "required": false,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "Recorded hippius.app-evidence.v1 JSON file to verify offline; requires --nonce"
+        },
+        {
+          "name": "--nonce",
+          "value_name": "HEX",
+          "required": false,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "The 64-hex challenge nonce that --evidence-file was requested with"
+        },
+        {
+          "name": "--compose-file",
+          "value_name": "PATH",
+          "required": false,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "The compose file, a regular file (not a symlink) of UTF-8 text of at most 1 MiB, sent byte for byte; - reads stdin"
+        },
+        {
+          "name": "--evidence-port",
+          "value_name": "PORT",
+          "required": false,
+          "repeats": false,
+          "possible_values": [],
+          "default": "9443",
+          "help": "Runner RA-TLS evidence port on the VM when --url targets a separate x-hippius.tls.port"
+        },
+        {
+          "name": "--manifest-file",
+          "value_name": "PATH",
+          "required": false,
+          "repeats": true,
+          "possible_values": [],
+          "default": null,
+          "help": "A local app image manifest JSON file; repeat to give more than one, and without --pin-file or --trust-index each file given is pinned by its SHA-256"
+        },
+        {
+          "name": "--pin-file",
+          "value_name": "PATH",
+          "required": false,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "A file listing pinned manifest SHA-256 digests, one 64-hex digest per line"
+        },
+        {
+          "name": "--manifests",
+          "value_name": "DIR_OR_URL",
+          "required": false,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "A directory or base URL holding <sha256>.json manifests"
+        },
+        {
+          "name": "--ovmf-file",
+          "value_name": "PATH",
+          "required": false,
+          "repeats": true,
+          "possible_values": [],
+          "default": null,
+          "help": "A local OVMF firmware image matched by SHA-256; repeat to give more than one"
+        },
+        {
+          "name": "--trust-index",
+          "value_name": "URL_OR_PATH",
+          "required": false,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "A path or URL to a signed release index.json"
+        },
+        {
+          "name": "--release-key",
+          "value_name": "HEX_OR_PATH",
+          "required": false,
+          "repeats": true,
+          "possible_values": [],
+          "default": null,
+          "help": "A 64-hex Ed25519 release public key, or a file holding one, trusted to sign --trust-index"
+        },
+        {
+          "name": "--index-head",
+          "value_name": "URL_OR_PATH",
+          "required": false,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "A path or URL to a signed index-head.json; defaults to sibling index-head.json beside --trust-index"
+        },
+        {
+          "name": "--index-max-age",
+          "value_name": "SECONDS",
+          "required": false,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "Maximum age of index-head.json in seconds"
+        },
+        {
+          "name": "--cache-dir",
+          "value_name": "PATH",
+          "required": false,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "A directory to cache downloaded manifests, OVMF images, VCEK certificates, and head seq"
+        },
+        {
+          "name": "--allow-unknown-kernel",
+          "value_name": null,
+          "required": false,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "Downgrade a measured kernel absent from the built-in kernel table to a residual warning"
+        }
+      ],
+      "required_groups": [],
+      "routes": []
+    },
+    {
+      "path": [
+        "compute",
+        "app-engine",
+        "verify-quote"
+      ],
+      "about": "Verify a hippius.app-workload-quote.v1 document from /run/hippius/guest.sock offline",
+      "effect": "read_only",
+      "confirmation": false,
+      "reveal": false,
+      "pagination": false,
+      "confirmation_when": null,
+      "reveal_when": null,
+      "refused_when": null,
+      "guards": [],
+      "args": [],
+      "flags": [
+        {
+          "name": "--quote-file",
+          "value_name": "PATH",
+          "required": true,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "Path to a hippius.app-workload-quote.v1 JSON file (- reads stdin)"
+        },
+        {
+          "name": "--compose-file",
+          "value_name": "PATH",
+          "required": true,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "The compose file, a regular file (not a symlink) of UTF-8 text of at most 1 MiB, sent byte for byte; - reads stdin"
+        },
+        {
+          "name": "--service",
+          "value_name": "NAME",
+          "required": false,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "Expected compose service name that requested the quote"
+        },
+        {
+          "name": "--user-data",
+          "value_name": "HEX",
+          "required": false,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "Expected user_data bound into the quote, as 0 to 128 hex characters (up to 64 bytes)"
+        },
+        {
+          "name": "--manifest-file",
+          "value_name": "PATH",
+          "required": false,
+          "repeats": true,
+          "possible_values": [],
+          "default": null,
+          "help": "A local app image manifest JSON file; repeat to give more than one, and without --pin-file or --trust-index each file given is pinned by its SHA-256"
+        },
+        {
+          "name": "--pin-file",
+          "value_name": "PATH",
+          "required": false,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "A file listing pinned manifest SHA-256 digests, one 64-hex digest per line"
+        },
+        {
+          "name": "--manifests",
+          "value_name": "DIR_OR_URL",
+          "required": false,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "A directory or base URL holding <sha256>.json manifests"
+        },
+        {
+          "name": "--ovmf-file",
+          "value_name": "PATH",
+          "required": false,
+          "repeats": true,
+          "possible_values": [],
+          "default": null,
+          "help": "A local OVMF firmware image matched by SHA-256; repeat to give more than one"
+        },
+        {
+          "name": "--trust-index",
+          "value_name": "URL_OR_PATH",
+          "required": false,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "A path or URL to a signed release index.json"
+        },
+        {
+          "name": "--release-key",
+          "value_name": "HEX_OR_PATH",
+          "required": false,
+          "repeats": true,
+          "possible_values": [],
+          "default": null,
+          "help": "A 64-hex Ed25519 release public key, or a file holding one, trusted to sign --trust-index"
+        },
+        {
+          "name": "--index-head",
+          "value_name": "URL_OR_PATH",
+          "required": false,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "A path or URL to a signed index-head.json; defaults to sibling index-head.json beside --trust-index"
+        },
+        {
+          "name": "--index-max-age",
+          "value_name": "SECONDS",
+          "required": false,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "Maximum age of index-head.json in seconds"
+        },
+        {
+          "name": "--cache-dir",
+          "value_name": "PATH",
+          "required": false,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "A directory to cache downloaded manifests, OVMF images, VCEK certificates, and head seq"
+        },
+        {
+          "name": "--allow-unknown-kernel",
+          "value_name": null,
+          "required": false,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "Downgrade a measured kernel absent from the built-in kernel table to a residual warning"
+        }
+      ],
+      "required_groups": [],
+      "routes": []
+    },
+    {
+      "path": [
+        "compute",
+        "app-engine",
         "apps",
         "list"
       ],
@@ -6040,6 +6343,247 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
         {
           "method": "GET",
           "path": "/api/compute/app-engine/apps/{vm_id}/runtime/"
+        }
+      ]
+    },
+    {
+      "path": [
+        "compute",
+        "app-engine",
+        "apps",
+        "verify"
+      ],
+      "about": "Verify a running app VM live using the API's manifest, OVMF, and KDS relays under the pinned Hippius release key",
+      "effect": "read_only",
+      "confirmation": false,
+      "reveal": false,
+      "pagination": false,
+      "confirmation_when": null,
+      "reveal_when": null,
+      "refused_when": null,
+      "guards": [],
+      "args": [
+        {
+          "name": "vm_id",
+          "value_name": "VM_ID",
+          "required": true,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "The vm_id from hipc compute app-engine apps list"
+        }
+      ],
+      "flags": [
+        {
+          "name": "--compose-file",
+          "value_name": "PATH",
+          "required": false,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "The compose file, a regular file (not a symlink) of UTF-8 text of at most 1 MiB, sent byte for byte; - reads stdin"
+        }
+      ],
+      "required_groups": [],
+      "routes": [
+        {
+          "method": "GET",
+          "path": "/api/compute/app-engine/apps/{vm_id}/"
+        },
+        {
+          "method": "GET",
+          "path": "/api/compute/app-engine/manifests/{name}"
+        },
+        {
+          "method": "GET",
+          "path": "/api/compute/app-engine/manifests/artefacts/{sha256}"
+        },
+        {
+          "method": "GET",
+          "path": "/api/compute/app-engine/kds/{path..}"
+        }
+      ]
+    },
+    {
+      "path": [
+        "compute",
+        "app-engine",
+        "apps",
+        "logs"
+      ],
+      "about": "Fetch terminal-sanitized container logs from an app over verified RA-TLS (:9443)",
+      "effect": "read_only",
+      "confirmation": false,
+      "reveal": false,
+      "pagination": false,
+      "confirmation_when": null,
+      "reveal_when": null,
+      "refused_when": null,
+      "guards": [],
+      "args": [
+        {
+          "name": "vm_id",
+          "value_name": "VM_ID",
+          "required": true,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "The vm_id from hipc compute app-engine apps list"
+        }
+      ],
+      "flags": [
+        {
+          "name": "--compose-file",
+          "value_name": "PATH",
+          "required": true,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "The compose file, a regular file (not a symlink) of UTF-8 text of at most 1 MiB, sent byte for byte; - reads stdin"
+        },
+        {
+          "name": "--owner-key-file",
+          "value_name": "PATH",
+          "required": true,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "Mode-0600 Ed25519 private key file (PKCS#8 PEM, unencrypted OpenSSH PEM, or 64 lowercase hex seed)"
+        },
+        {
+          "name": "--service",
+          "value_name": "NAME",
+          "required": true,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "Compose service whose container logs to fetch"
+        },
+        {
+          "name": "--since",
+          "value_name": "UNIX_S",
+          "required": false,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "Return only log lines at or after this Unix timestamp in seconds"
+        },
+        {
+          "name": "--tail",
+          "value_name": "LINES",
+          "required": false,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "Return at most the last N log lines, 1 to 10000"
+        }
+      ],
+      "required_groups": [],
+      "routes": [
+        {
+          "method": "GET",
+          "path": "/api/compute/app-engine/apps/{vm_id}/"
+        },
+        {
+          "method": "GET",
+          "path": "/api/compute/app-engine/manifests/{name}"
+        },
+        {
+          "method": "GET",
+          "path": "/api/compute/app-engine/manifests/artefacts/{sha256}"
+        },
+        {
+          "method": "GET",
+          "path": "/api/compute/app-engine/kds/{path..}"
+        }
+      ]
+    },
+    {
+      "path": [
+        "compute",
+        "app-engine",
+        "apps",
+        "push-secrets"
+      ],
+      "about": "Provision owner-held secrets directly to an awaiting app VM over verified RA-TLS (:9443); needs --yes",
+      "effect": "idempotent",
+      "confirmation": true,
+      "reveal": false,
+      "pagination": false,
+      "confirmation_when": null,
+      "reveal_when": null,
+      "refused_when": null,
+      "guards": [],
+      "args": [
+        {
+          "name": "vm_id",
+          "value_name": "VM_ID",
+          "required": true,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "The vm_id from hipc compute app-engine apps list"
+        }
+      ],
+      "flags": [
+        {
+          "name": "--compose-file",
+          "value_name": "PATH",
+          "required": true,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "The compose file, a regular file (not a symlink) of UTF-8 text of at most 1 MiB, sent byte for byte; - reads stdin"
+        },
+        {
+          "name": "--owner-key-file",
+          "value_name": "PATH",
+          "required": true,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "Mode-0600 Ed25519 private key file listed in x-hippius.owner_keys"
+        },
+        {
+          "name": "--secrets-file",
+          "value_name": "PATH",
+          "required": true,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "Mode-0600 JSON object mapping each secret declared in x-hippius.secrets to its value"
+        },
+        {
+          "name": "--no-wait",
+          "value_name": null,
+          "required": false,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "Return right after POST /secrets succeeds without waiting for the compose to reach running"
+        }
+      ],
+      "required_groups": [],
+      "routes": [
+        {
+          "method": "GET",
+          "path": "/api/compute/app-engine/apps/{vm_id}/"
+        },
+        {
+          "method": "GET",
+          "path": "/api/compute/app-engine/apps/{vm_id}/runtime/"
+        },
+        {
+          "method": "GET",
+          "path": "/api/compute/app-engine/manifests/{name}"
+        },
+        {
+          "method": "GET",
+          "path": "/api/compute/app-engine/manifests/artefacts/{sha256}"
+        },
+        {
+          "method": "GET",
+          "path": "/api/compute/app-engine/kds/{path..}"
         }
       ]
     },
