@@ -1432,6 +1432,12 @@ mod tests {
         let mut buf = Vec::new();
         let mut tmp = [0_u8; 4096];
         let hdr_end = loop {
+            while let Ok(n) = conn.reader().read(&mut tmp) {
+                if n == 0 {
+                    break;
+                }
+                buf.extend_from_slice(&tmp[..n]);
+            }
             if let Some(i) = find_crlf2(&buf) {
                 break i;
             }
@@ -1440,12 +1446,6 @@ mod tests {
                 "unexpected EOF reading request"
             );
             conn.process_new_packets().unwrap();
-            while let Ok(n) = conn.reader().read(&mut tmp) {
-                if n == 0 {
-                    break;
-                }
-                buf.extend_from_slice(&tmp[..n]);
-            }
         };
         let head = std::str::from_utf8(&buf[..hdr_end]).unwrap().to_owned();
         let mut body = buf[hdr_end + 4..].to_vec();
