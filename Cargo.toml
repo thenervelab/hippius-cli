@@ -28,10 +28,18 @@ thiserror = { version = "2.0", default-features = false, features = ["std"] }
 rustix = { version = "1.1", default-features = false, features = ["std", "fs", "process"] }
 # parse, serde, display: read and write config.toml through serde.
 toml = { version = "1.1", default-features = false, features = ["parse", "serde", "display", "std"] }
-# Only to recognize a rustls error inside the io::Error that ureq returns for a failed TLS
-# handshake (an invalid certificate surfaces as io::ErrorKind::InvalidData). The same
-# version ureq uses, so no second copy is built.
-rustls = { version = "0.23", default-features = false }
+# Direct TLS 1.3 RA-TLS handshakes to App Engine evidence and app ports, and recognizing a
+# rustls error inside the io::Error that ureq returns for a failed TLS handshake (an invalid
+# certificate surfaces as io::ErrorKind::InvalidData). Same version and features ureq uses, so
+# no second copy is built.
+rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
+# App Engine attestation verification: RSA-PSS SHA-384 over AMD ARK/ASK certificates and ECDSA
+# P-384 SHA-384 over VCEK-signed SEV-SNP attestation reports. Already in the tree, through
+# rustls.
+ring = { version = "0.17.14", default-features = false, features = ["std"] }
+# Cross-checks the DER SubjectPublicKeyInfo of an RA-TLS leaf certificate against the parser
+# rustls verifies CertificateVerify with. Already in the tree, through rustls.
+rustls-webpki = { version = "0.103", default-features = false, features = ["alloc", "std"] }
 # rustls: HTTPS to api.hippius.com with bundled roots and no system OpenSSL. No gzip: the
 # console's JSON answers are small. 3.5.2 at least: the body cap in
 # crates/hippius/src/client.rs relies on its limit reading a body of exactly the limit.

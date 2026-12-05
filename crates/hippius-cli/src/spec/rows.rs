@@ -335,8 +335,8 @@ pub(super) fn of_compute(path: &[&str]) -> Option<Spec> {
 pub(super) fn of_compute_app_engine(path: &[&str]) -> Option<Spec> {
     match path {
         // `validate`, a compose check, is a POST that changes nothing.
-        ["get" | "validate"]
-        | ["apps", "list" | "get" | "runtime"]
+        ["get" | "validate" | "verify" | "verify-quote"]
+        | ["apps", "list" | "get" | "runtime" | "verify" | "logs"]
         | ["guest-components", "get" | "update-status"] => Some(READ_ONLY),
         // A compose fix saves nothing on the server, but `--output-file` writes a new local
         // file, and a repeat finds that file and stops.
@@ -345,6 +345,9 @@ pub(super) fn of_compute_app_engine(path: &[&str]) -> Option<Spec> {
         // An update is a relaunch: the VM stops and starts again, and a repeat sends the
         // compose or the secrets again.
         ["apps", "create" | "update"] => Some(SPEND),
+        // Owner-held secrets are pushed over verified RA-TLS `:9443`; once provisioned, a
+        // repeat answers 409 and leaves the VM as one call did.
+        ["apps", "push-secrets"] => Some(UNDO),
         // The VM restarts only when a newer guest release is offered. Already being on it
         // posts nothing and asks nothing.
         ["guest-components", "update"] => Some(Spec {

@@ -1,0 +1,557 @@
+//! Authenticated console-API relay loader (`APP_ENGINE_MANIFEST`, `APP_ENGINE_MANIFEST_ARTEFACT`,
+//! `APP_ENGINE_KDS`) pinned to Hippius release key `v1` and embedded AMD roots.
+
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::time::Duration;
+
+use hippius::app_verify::{
+    DEFAULT_EVIDENCE_PORT, Evidence, EvidenceBytes, HeadPolicy, MAX_OVMF_BYTES, MAX_VCEK_BYTES,
+    PINNED_RELEASE_KEY_V1_HEX, ReleaseKey, TrustRoots, TrustedManifest, TrustedManifests,
+    VerifiedHead, VerifiedIndex, is_unset_hint, kds_vcek_candidates, manifest, parse_report, ratls,
+    unix_now_secs, vcek_validates, verify_index_with_head, verity_root_from_cmdline,
+};
+use hippius::routes::compute;
+use hippius::{Client, ConfigFile, Error, Failure, Request, Result, phrase, sha256_hex};
+
+use super::APPS_LIST_COMMAND;
+use super::trust_io::validation_err;
+use super::unavailable_hint;
+use crate::context::Context;
+
+/// Pinned trust roots, release keys, and RA-TLS parameters for authenticated App Engine commands.
+#[derive(Debug)]
+pub(super) struct RelayConfig {
+    pub(super) release_keys: Vec<ReleaseKey>,
+    pub(super) roots: TrustRoots,
+    pub(super) evidence_port: u16,
+    pub(super) poll_gap: Duration,
+    pub(super) pre_keep_pause: Duration,
+    pub(super) config_path: Option<PathBuf>,
+}
+
+impl RelayConfig {
+    /// Production configuration: pinned release key `v1`, embedded AMD roots, and `:9443`.
+    pub(super) fn production() -> Result<Self> {
+        let key = ReleaseKey::from_hex(PINNED_RELEASE_KEY_V1_HEX).map_err(Error::internal)?;
+        Ok(Self {
+            release_keys: vec![key],
+            roots: TrustRoots::amd_builtin(),
+            evidence_port: DEFAULT_EVIDENCE_PORT,
+            poll_gap: ratls::DEFAULT_POLL_GAP,
+            pre_keep_pause: ratls::DEFAULT_PRE_KEEP_PAUSE,
+            config_path: None,
+        })
+    }
+
+    pub(super) fn load_client(&self, ctx: &Context<'_>) -> Result<Client> {
+        match &self.config_path {
+            Some(path) => ctx.authed_client(&ConfigFile::load(path.clone())?),
+            None => ctx.load_authed_client(),
+        }
+    }
+}
+
+pub(super) fn app_request(vm_id: &str) -> Request {
+    Request::to(&compute::APP_ENGINE_APP, [&vm_id])
+        .about(format!("get the app `{vm_id}`"))
+        .listed_by(APPS_LIST_COMMAND)
+}
+
+pub(super) fn index_request() -> Request {
+    Request::to(&compute::APP_ENGINE_MANIFEST, [&"index.json"])
+        .about("get the App Engine release index")
+}
+
+pub(super) fn head_request() -> Request {
+    Request::to(&compute::APP_ENGINE_MANIFEST, [&"index-head.json"])
+        .about("get the App Engine release index head")
+}
+
+/// Warmed signed release index and in-memory manifest / OVMF / VCEK caches.
+pub(super) struct RelayWarm {
+    pub(super) index: VerifiedIndex,
+    pub(super) head: VerifiedHead,
+    manifests: BTreeMap<String, Vec<u8>>,
+    ovmfs: BTreeMap<String, Vec<u8>>,
+    vceks: BTreeMap<String, Vec<u8>>,
+}
+
+impl RelayWarm {
+    /// Fetches and verifies `index.json` and `index-head.json` under `cfg.release_keys`.
+    pub(super) fn fetch_index(
+        ctx: &Context<'_>,
+        client: &Client,
+        cfg: &RelayConfig,
+    ) -> Result<Self> {
+        let idx_bytes = ctx
+            .send(client, &index_request())
+            .map_err(unavailable_hint)?
+            .into_bytes();
+        let head_bytes = ctx
+            .send(client, &head_request())
+            .map_err(unavailable_hint)?
+            .into_bytes();
+        let now = unix_now_secs().map_err(Error::internal)?;
+        let policy = HeadPolicy {
+            min_seq: 0,
+            now: Some(now),
+            max_age_s: Some(manifest::DEFAULT_MAX_AGE_S),
+            min_head_version: 0,
+        };
+        let (index, head) =
+            verify_index_with_head(&idx_bytes, &head_bytes, &cfg.release_keys, policy)
+                .map_err(validation_err)?;
+        Ok(Self {
+            index,
+            head,
+            manifests: BTreeMap::new(),
+            ovmfs: BTreeMap::new(),
+            vceks: BTreeMap::new(),
+        })
+    }
+
+    /// Pre-warms the newest indexed manifest and its OVMF image before opening `:9443`.
+    pub(super) fn warm_latest(&mut self, ctx: &Context<'_>, client: &Client) -> Result<()> {
+        if let Some(latest) = self.index.manifests.last().cloned()
+            && let Some(bytes) = self.ensure_manifest(ctx, client, &latest)?
+            && let Ok(tm) = TrustedManifest::parse(&bytes)
+        {
+            let _ = self.ensure_ovmf(ctx, client, &tm.manifest.ovmf.sha256)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn ensure_manifest(
+        &mut self,
+        ctx: &Context<'_>,
+        client: &Client,
+        sha: &str,
+    ) -> Result<Option<Vec<u8>>> {
+        if let Some(existing) = self.manifests.get(sha) {
+            return Ok(Some(existing.clone()));
+        }
+        let name = format!("{sha}.json");
+        let req = Request::to(&compute::APP_ENGINE_MANIFEST, [&name])
+            .about(format!("get the App Engine manifest `{name}`"));
+        let resp = match ctx.send(client, &req) {
+            Ok(r) => r,
+            Err(e) if e.http_status() == Some(404) => return Ok(None),
+            Err(e) => return Err(unavailable_hint(e)),
+        };
+        let bytes = resp.into_bytes();
+        if bytes.len() > manifest::MAX_MANIFEST_BYTES
+            || !sha256_hex(&bytes).eq_ignore_ascii_case(sha)
+        {
+            return Err(validation_err(format!(
+                "relayed manifest {name} does not hash to {sha}"
+            )));
+        }
+        self.manifests.insert(sha.to_owned(), bytes.clone());
+        Ok(Some(bytes))
+    }
+
+    pub(super) fn ensure_ovmf(
+        &mut self,
+        ctx: &Context<'_>,
+        client: &Client,
+        sha: &str,
+    ) -> Result<Option<Vec<u8>>> {
+        if let Some(existing) = self.ovmfs.get(sha) {
+            return Ok(Some(existing.clone()));
+        }
+        let req = Request::to(&compute::APP_ENGINE_MANIFEST_ARTEFACT, [&sha])
+            .accept("application/octet-stream")
+            .about(format!("get the OVMF boot artefact `{sha}`"));
+        let resp = match ctx.send(client, &req) {
+            Ok(r) => r,
+            Err(e) if e.http_status() == Some(404) => return Ok(None),
+            Err(e) => return Err(unavailable_hint(e)),
+        };
+        let bytes = resp.into_bytes();
+        if bytes.len() > MAX_OVMF_BYTES || !sha256_hex(&bytes).eq_ignore_ascii_case(sha) {
+            return Err(validation_err(format!(
+                "relayed OVMF artefact does not hash to {sha}"
+            )));
+        }
+        self.ovmfs.insert(sha.to_owned(), bytes.clone());
+        Ok(Some(bytes))
+    }
+
+    pub(super) fn warm_for_evidence(
+        &mut self,
+        ctx: &Context<'_>,
+        client: &Client,
+        cfg: &RelayConfig,
+        raw_evidence: &[u8],
+    ) -> Result<WarmedEvidence> {
+        if let Ok((ev, eb)) = Evidence::parse(raw_evidence) {
+            let vroot = verity_root_from_cmdline(&ev.measured_cmdline);
+            let mut have_match = false;
+            if !is_unset_hint(&ev.manifest_sha256)
+                && self
+                    .index
+                    .manifests
+                    .iter()
+                    .any(|m| m == &ev.manifest_sha256)
+                && let Some(b) = self.ensure_manifest(ctx, client, &ev.manifest_sha256)?
+                && let Ok(tm) = TrustedManifest::parse(&b)
+            {
+                have_match = vroot.is_some_and(|r| tm.manifest.rootfs.verity_root == r);
+                let _ = self.ensure_ovmf(ctx, client, &tm.manifest.ovmf.sha256)?;
+            }
+            if !have_match {
+                let all: Vec<String> = self.index.manifests.iter().rev().cloned().collect();
+                for sha in all {
+                    if let Some(b) = self.ensure_manifest(ctx, client, &sha)?
+                        && let Ok(tm) = TrustedManifest::parse(&b)
+                        && vroot.is_none_or(|r| tm.manifest.rootfs.verity_root == r)
+                    {
+                        let _ = self.ensure_ovmf(ctx, client, &tm.manifest.ovmf.sha256)?;
+                    }
+                }
+            }
+            let fetched_vceks = self.ensure_vcek(ctx, client, cfg, &eb);
+            let manifests = self.trusted_manifests()?;
+            let ovmf_images = self.ovmfs.values().cloned().collect();
+            return Ok(WarmedEvidence {
+                manifests,
+                ovmf_images,
+                fetched_vceks,
+            });
+        }
+        let manifests = self.trusted_manifests()?;
+        Ok(WarmedEvidence {
+            manifests,
+            ovmf_images: self.ovmfs.values().cloned().collect(),
+            fetched_vceks: Vec::new(),
+        })
+    }
+
+    fn trusted_manifests(&self) -> Result<TrustedManifests> {
+        let available: Vec<Vec<u8>> = self.manifests.values().cloned().collect();
+        let withdrawn: BTreeMap<String, Option<String>> = self
+            .head
+            .revoked
+            .iter()
+            .map(|r| (r.clone(), None))
+            .collect();
+        TrustedManifests::from_index_available(&self.index, &available)
+            .map(|tm| tm.with_withdrawn(self.head.seq, withdrawn))
+            .map_err(validation_err)
+    }
+
+    fn ensure_vcek(
+        &mut self,
+        ctx: &Context<'_>,
+        client: &Client,
+        cfg: &RelayConfig,
+        eb: &EvidenceBytes,
+    ) -> Vec<Vec<u8>> {
+        let Ok(parsed) = parse_report(&eb.report) else {
+            return Vec::new();
+        };
+        let chain = (&eb.ask_der, &eb.ark_der);
+        if let Some(der) = &eb.vcek_der
+            && cfg
+                .roots
+                .roots()
+                .iter()
+                .any(|r| vcek_validates(&parsed, r.product, der, chain, &cfg.roots))
+        {
+            return Vec::new();
+        }
+        for cand in kds_vcek_candidates("", &parsed) {
+            if let Some(cached) = self.vceks.get(&cand.url) {
+                return vec![cached.clone()];
+            }
+            let (raw_path, query) = cand.url.split_once('?').unwrap_or((&cand.url, ""));
+            let rel = raw_path.trim_start_matches('/');
+            let mut req = Request::to(&compute::APP_ENGINE_KDS, [&rel])
+                .accept("application/octet-stream")
+                .about(format!(
+                    "get AMD VCEK certificate for `{}`",
+                    cand.product.label()
+                ));
+            for pair in query.split('&').filter(|p| !p.is_empty()) {
+                if let Some((k, v)) = pair.split_once('=') {
+                    req = req.query(k, v);
+                }
+            }
+            if let Ok(resp) = ctx.send(client, &req) {
+                let der = resp.into_bytes();
+                if der.len() <= MAX_VCEK_BYTES
+                    && vcek_validates(&parsed, cand.product, &der, chain, &cfg.roots)
+                {
+                    self.vceks.insert(cand.url, der.clone());
+                    return vec![der];
+                }
+            }
+        }
+        Vec::new()
+    }
+}
+
+/// Manifests, OVMF images, and VCEK certificates warmed for a specific evidence blob.
+pub(super) struct WarmedEvidence {
+    pub(super) manifests: TrustedManifests,
+    pub(super) ovmf_images: Vec<Vec<u8>>,
+    pub(super) fetched_vceks: Vec<Vec<u8>>,
+}
+
+/// Converts a runner [`ratls::OwnerHttpError`] into a Tenet-15 [`Error`].
+pub(super) fn owner_http_error(action: &str, err: ratls::OwnerHttpError) -> Error {
+    match err {
+        ratls::OwnerHttpError::Refused { status, message } => {
+            let kind = match status {
+                401 => Failure::Auth,
+                403 => Failure::Permission,
+                404 => Failure::NotFound,
+                409 => Failure::Conflict,
+                429 => Failure::RateLimited,
+                502..=504 => Failure::Unavailable,
+                _ => Failure::Validation,
+            };
+            Error::new(
+                kind,
+                format!(
+                    "cannot {action}: the VM runner answered `{status}`: {}",
+                    phrase::quote(&message)
+                ),
+            )
+        }
+        ratls::OwnerHttpError::Failed(why) => {
+            let kind = if why.contains("deadline")
+                || why.contains("TimedOut")
+                || why.contains("timed out")
+            {
+                Failure::Timeout
+            } else {
+                Failure::Unavailable
+            };
+            Error::new(kind, format!("cannot {action}: {}", phrase::quote(&why)))
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use hippius::Code;
+
+    use super::*;
+
+    #[test]
+    fn maps_owner_http_errors_to_contract_codes() {
+        for (status, expected) in [
+            (401, Code::Auth),
+            (403, Code::Permission),
+            (404, Code::NotFound),
+            (409, Code::Conflict),
+            (429, Code::RateLimited),
+            (503, Code::Unavailable),
+            (400, Code::Validation),
+        ] {
+            let err = owner_http_error(
+                "push secrets",
+                ratls::OwnerHttpError::Refused {
+                    status,
+                    message: "bad".to_owned(),
+                },
+            );
+            assert_eq!(err.code(), expected, "status {status}");
+        }
+        let timed_out = owner_http_error(
+            "fetch logs",
+            ratls::OwnerHttpError::Failed("operation timed out".to_owned()),
+        );
+        assert_eq!(timed_out.code(), Code::Timeout);
+        let unavailable = owner_http_error(
+            "fetch logs",
+            ratls::OwnerHttpError::Failed("connection reset".to_owned()),
+        );
+        assert_eq!(unavailable.code(), Code::Unavailable);
+    }
+
+    #[test]
+    fn relay_warm_fetches_caches_and_rejects_tampered_artefacts_and_vceks() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        use super::super::test_support::{
+            ApiMock, AttestedEnv, parse_cli, sign_index_docs, with_ctx,
+        };
+        use crate::output::Mode;
+        use crate::spec::Asks;
+
+        assert!(RelayConfig::production().is_ok());
+        let fx = AttestedEnv::new("relay");
+        let cli = parse_cli(&["hipc", "version"]);
+
+        // Error and fallback branches on fetch_index, warm_latest, and warm_for_evidence.
+        let rev_other = "ee".repeat(32);
+        let (rev_idx, rev_hd, rev_rk, _) = sign_index_docs(
+            &fx.dir,
+            &[fx.manifest_sha.as_str()],
+            std::slice::from_ref(&rev_other),
+        );
+        let phase = Arc::new(AtomicUsize::new(0));
+        let phase_bg = Arc::clone(&phase);
+        let err_api = ApiMock::start(Arc::new(move |_, target| {
+            let p = phase_bg.load(Ordering::Relaxed);
+            match (p, target) {
+                (1, t) if t.ends_with("/index.json") => (200, "application/json", rev_idx.clone()),
+                (0 | 1, _) => (500, "application/json", br#"{"detail":"err"}"#.to_vec()),
+                (2, t) if t.ends_with("/index.json") => (200, "application/json", b"{}".to_vec()),
+                (2, _) => (200, "application/json", b"{}".to_vec()),
+                (_, t) if t.ends_with("/index.json") => (200, "application/json", rev_idx.clone()),
+                (_, t) if t.ends_with("/index-head.json") => {
+                    (200, "application/json", rev_hd.clone())
+                }
+                _ => (404, "application/json", br#"{"detail":"missing"}"#.to_vec()),
+            }
+        }));
+        let mut cfg = fx.relay_cfg(&err_api.url(), 9443);
+        cfg.release_keys = vec![rev_rk];
+        with_ctx(&cli.global, Mode::Json, Asks::Never, |ctx| {
+            let client = cfg.load_client(ctx).unwrap();
+            for step in 0..3 {
+                phase.store(step, Ordering::Relaxed);
+                assert!(RelayWarm::fetch_index(ctx, &client, &cfg).is_err());
+            }
+            phase.store(3, Ordering::Relaxed);
+            let mut warm = RelayWarm::fetch_index(ctx, &client, &cfg).unwrap();
+            warm.warm_latest(ctx, &client).unwrap();
+            let fb = warm
+                .warm_for_evidence(ctx, &client, &cfg, b"not-json")
+                .unwrap();
+            assert!(fb.manifests.withdrawn_reason(&rev_other, "00").is_some());
+        });
+
+        check_relay_artefact_and_vcek_flows(&fx, &cli.global);
+    }
+
+    fn check_relay_artefact_and_vcek_flows(
+        fx: &super::super::test_support::AttestedEnv,
+        global: &crate::cli::Global,
+    ) {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        use super::super::test_support::{ApiMock, with_ctx};
+        use crate::output::Mode;
+        use crate::spec::Asks;
+
+        let idx_b = fx.index_bytes.clone();
+        let hd_b = fx.head_bytes.clone();
+        let m_b = fx.manifest_bytes.clone();
+        let m_sha = fx.manifest_sha.clone();
+        let o_b = fx.ovmf.clone();
+        let o_sha = fx.ovmf_sha.clone();
+        let vcek_b = fx.vcek_der.clone();
+        let kds_mode = Arc::new(AtomicUsize::new(0));
+        let kds_bg = Arc::clone(&kds_mode);
+        let bad_sha = "aa".repeat(32);
+        let err_sha = "bb".repeat(32);
+        let api = ApiMock::start(Arc::new(move |_, target| match target {
+            t if t.ends_with("/index.json") => (200, "application/json", idx_b.clone()),
+            t if t.ends_with("/index-head.json") => (200, "application/json", hd_b.clone()),
+            t if t.ends_with(&format!("/{m_sha}.json")) => (200, "application/json", m_b.clone()),
+            t if t.ends_with(&format!("/{bad_sha}.json")) => {
+                (200, "application/json", b"{}".to_vec())
+            }
+            t if t.ends_with(&format!("/{err_sha}.json")) => {
+                (500, "application/json", b"{}".to_vec())
+            }
+            t if t.ends_with(&format!("/artefacts/{o_sha}")) => {
+                (200, "application/octet-stream", o_b.clone())
+            }
+            t if t.ends_with(&format!("/artefacts/{bad_sha}")) => {
+                (200, "application/octet-stream", b"bad".to_vec())
+            }
+            t if t.ends_with(&format!("/artefacts/{err_sha}")) => {
+                (500, "application/json", b"{}".to_vec())
+            }
+            t if t.contains("/app-engine/kds/") => match kds_bg.load(Ordering::Relaxed) {
+                0 => (404, "application/json", br#"{"detail":"missing"}"#.to_vec()),
+                1 => (200, "application/octet-stream", b"bad-vcek".to_vec()),
+                _ => (200, "application/octet-stream", vcek_b.clone()),
+            },
+            _ => (404, "application/json", br#"{"detail":"missing"}"#.to_vec()),
+        }));
+        let cfg = fx.relay_cfg(&api.url(), 9443);
+        with_ctx(global, Mode::Json, Asks::Never, |ctx| {
+            let client = cfg.load_client(ctx).unwrap();
+            let mut warm = RelayWarm::fetch_index(ctx, &client, &cfg).unwrap();
+            assert!(
+                warm.ensure_manifest(ctx, &client, &"cc".repeat(32))
+                    .unwrap()
+                    .is_none()
+            );
+            assert!(
+                warm.ensure_ovmf(ctx, &client, &"cc".repeat(32))
+                    .unwrap()
+                    .is_none()
+            );
+            for err_h in ["bb".repeat(32), "aa".repeat(32)] {
+                assert!(warm.ensure_manifest(ctx, &client, &err_h).is_err());
+                assert!(warm.ensure_ovmf(ctx, &client, &err_h).is_err());
+            }
+            exercise_vcek_and_vroot_cases(fx, ctx, &client, &cfg, (&mut warm, &kds_mode));
+        });
+    }
+
+    fn exercise_vcek_and_vroot_cases(
+        fx: &super::super::test_support::AttestedEnv,
+        ctx: &Context<'_>,
+        client: &Client,
+        cfg: &RelayConfig,
+        (warm, kds_mode): (&mut RelayWarm, &std::sync::atomic::AtomicUsize),
+    ) {
+        use std::sync::atomic::Ordering;
+
+        use hippius::app_verify::to_b64;
+        use serde_json::Value;
+
+        let mut unset_ev: Value =
+            serde_json::from_slice(&fx.http_evidence(&[2; 32], "running", false)).unwrap();
+        unset_ev["manifest_sha256"] = "00".repeat(32).into();
+        let unset_bytes = serde_json::to_vec(&unset_ev).unwrap();
+        for km in [0_usize, 1] {
+            kds_mode.store(km, Ordering::Relaxed);
+            let w = warm
+                .warm_for_evidence(ctx, client, cfg, &unset_bytes)
+                .unwrap();
+            assert_eq!(w.fetched_vceks.len(), 0);
+        }
+
+        let mut bad_rep_ev = unset_ev;
+        bad_rep_ev["measured_cmdline"] = fx
+            .cmdline()
+            .replace(&"88".repeat(32), &"77".repeat(32))
+            .into();
+        let mut bad_rep = vec![0_u8; 0x4a0];
+        bad_rep[0] = 99;
+        bad_rep_ev["report_b64"] = to_b64(&bad_rep).into();
+        let w_bad = warm
+            .warm_for_evidence(ctx, client, cfg, &serde_json::to_vec(&bad_rep_ev).unwrap())
+            .unwrap();
+        assert_eq!(w_bad.fetched_vceks.len(), 0);
+
+        warm.warm_latest(ctx, client).unwrap();
+        let inline_ev = fx.http_evidence(&[3; 32], "running", true);
+        let w_inline = warm
+            .warm_for_evidence(ctx, client, cfg, &inline_ev)
+            .unwrap();
+        assert_eq!(w_inline.fetched_vceks.len(), 0);
+
+        kds_mode.store(2, Ordering::Relaxed);
+        let w_kds1 = warm
+            .warm_for_evidence(ctx, client, cfg, &unset_bytes)
+            .unwrap();
+        assert_eq!(w_kds1.fetched_vceks.len(), 1);
+        let w_kds2 = warm
+            .warm_for_evidence(ctx, client, cfg, &unset_bytes)
+            .unwrap();
+        assert_eq!(w_kds2.fetched_vceks.len(), 1);
+    }
+}

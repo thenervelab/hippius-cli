@@ -8,6 +8,7 @@ mod api;
 mod app_engine;
 mod app_engine_create;
 mod app_engine_update;
+mod app_engine_verify;
 mod auth;
 mod backups;
 mod billing;

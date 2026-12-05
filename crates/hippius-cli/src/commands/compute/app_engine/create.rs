@@ -18,33 +18,55 @@
 //! built from those alone ([`sanitized`]). The server says it never repeats a value, so this
 //! is a second line of defence.
 
+use hippius::app_verify::grammar;
 use hippius::routes::compute::{self, Vm};
 use hippius::{AppSecrets, Error, Request, Result, SecretValue, Slot, phrase, view_of};
-use serde_json::{Map, Value};
+use serde_json::{Map, Value, json};
 
 use super::{APPS_LIST_COMMAND, Compose, Hashed, check_hash, read_compose, unavailable_hint};
 use crate::cli::{AppCreate, DiskTier, FailoverMode, GuestPoweroff};
 use crate::commands::Printed;
 use crate::commands::compute::backups;
 use crate::commands::compute::launch::{
-    Kind, STAYS_STOPPED, backups_clause, balance_hint, launch_wait, os_disk_clause, wait,
+    Kind, STAYS_STOPPED, backups_clause, balance_hint, finalize_app_doc, launch_wait,
+    os_disk_clause, wait,
 };
 use crate::context::{Context, Write, WritePlan};
 
 /// The flag that names the secrets file, in its placeholders and hints.
 pub(super) const SECRETS_FLAG: &str = "--secrets-file";
 
+/// Whether `compose_text` parses under grammar v1 with `x-hippius.secrets_source: owner`.
+pub(super) fn compose_sets_owner_secrets(compose_text: &str) -> bool {
+    grammar::parse(compose_text.as_bytes())
+        .is_ok_and(|g| g.x_hippius.effective_secrets_source() == grammar::SecretsSource::Owner)
+}
+
+/// Usage refusal when `--secrets-file` is passed for an app with `secrets_source == "owner"`.
+pub(super) fn owner_secrets_file_refusal(
+    source: &str,
+    command_words: &str,
+    vm_id: Option<&str>,
+) -> Error {
+    let target = vm_id
+        .and_then(|id| crate::cli::as_argument(id, crate::cli::VmId::parse))
+        .unwrap_or("<vm_id>");
+    Error::usage(
+        format!(
+            "{source} sets `x-hippius.secrets_source` to `owner`, so `{command_words}` takes no \
+             `{SECRETS_FLAG}`"
+        ),
+        format!(
+            "omit `{SECRETS_FLAG}` here, and push the secrets over RA-TLS with `hipc compute \
+             app-engine apps push-secrets {target} --compose-file <path> --owner-key-file <path> \
+             --secrets-file <path> --yes`"
+        ),
+    )
+}
+
 pub(super) fn create(ctx: &Context<'_>, args: &AppCreate) -> Result<Printed> {
     let timeout = launch_wait(ctx, &args.launch);
-    let compose = read_compose(&args.compose.path)?;
-    let secrets = args
-        .secrets_file
-        .as_deref()
-        .map(|path| AppSecrets::load(path, SECRETS_FLAG))
-        .transpose()?;
-    // `{}` sends no `secrets` at all, as a launch without the flag does.
-    let secrets = secrets.filter(|secrets| !secrets.is_empty());
-    compose.warn_of_invisible_bytes(ctx);
+    let (compose, local_owner, secrets) = load_create_inputs(ctx, args)?;
     let client = ctx.load_authed_client()?;
     let action = launch_action(args);
     let launch = |secrets: Option<&Value>| {
@@ -54,8 +76,14 @@ pub(super) fn create(ctx: &Context<'_>, args: &AppCreate) -> Result<Printed> {
             .listed_by(APPS_LIST_COMMAND)
     };
     let validate = compose.request(&compute::APP_ENGINE_VALIDATE, "validate");
+    let empty_secrets = json!({});
     let placeholders = secrets.as_ref().map(AppSecrets::placeholder_body);
-    let draft = launch(placeholders.as_ref());
+    let draft_secrets = if local_owner {
+        Some(&empty_secrets)
+    } else {
+        placeholders.as_ref()
+    };
+    let draft = launch(draft_secrets);
     // A backup interval the server does not offer is refused after the question and before
     // the launch, as `backups policy update` refuses it (owner decision D19).
     let interval = args
@@ -73,20 +101,23 @@ pub(super) fn create(ctx: &Context<'_>, args: &AppCreate) -> Result<Printed> {
         Write::DryRun(doc) => return Ok(doc.into()),
         Write::Checked(checked) => checked,
     };
-    let parsed = ctx
-        .send(&client, &validate)
-        .and_then(|response| {
-            let parsed = response.document()?;
-            check_hash(
-                &response,
-                &parsed,
-                &compose.sha256,
-                Hashed::Sent(&compose.name),
-            )?;
-            Ok(parsed)
-        })
-        .map_err(unavailable_hint)?;
-    check_secret_names(&parsed, secrets.as_ref(), &compose.name)?;
+    let parsed = validate_sent_compose(ctx, &client, &validate, &compose)?;
+    let owner_secrets = local_owner
+        || view_of::<compute::Validated>(&parsed)
+            .secrets_source
+            .as_deref()
+            == Some("owner");
+    if owner_secrets {
+        if args.secrets_file.is_some() {
+            return Err(owner_secrets_file_refusal(
+                &compose.name,
+                "apps create",
+                None,
+            ));
+        }
+    } else {
+        check_secret_names(&parsed, secrets.as_ref(), &compose.name)?;
+    }
     let question = format!("{action}, billed per hour from the balance");
     let confirmed = ctx.confirm_write(checked, &question, None)?;
     if let Some(intervals) = &intervals {
@@ -97,15 +128,90 @@ pub(super) fn create(ctx: &Context<'_>, args: &AppCreate) -> Result<Printed> {
     // The body's copies of the values are cleared once it is serialized, the file's with
     // `secrets`, and the request's bytes when it is dropped.
     let values = secrets.as_ref().map(AppSecrets::body);
-    let request = launch(values.as_ref().map(SecretValue::as_value));
+    let sent_secrets = if owner_secrets {
+        Some(&empty_secrets)
+    } else {
+        values.as_ref().map(SecretValue::as_value)
+    };
+    let request = launch(sent_secrets);
     drop(values);
     drop(secrets);
     let response = ctx
         .send_confirmed(&client, &request, &confirmed)
         .map_err(|error| sanitized(balance_hint(unavailable_hint(error)), &action, redactions))?;
+    let launched = verify_launched_app(&response, &compose, &action, redactions)?;
+    match timeout {
+        Some(timeout) => wait(
+            ctx,
+            &client,
+            launched,
+            Kind::App {
+                redactions,
+                owner_secrets,
+            },
+            timeout,
+        ),
+        None => Ok(Printed::Document(finalize_app_doc(
+            ctx,
+            printable(&launched, redactions),
+            owner_secrets,
+        ))),
+    }
+}
+
+fn load_create_inputs(
+    ctx: &Context<'_>,
+    args: &AppCreate,
+) -> Result<(Compose, bool, Option<AppSecrets>)> {
+    let compose = read_compose(&args.compose.path)?;
+    let local_owner = compose_sets_owner_secrets(&compose.text);
+    if local_owner && args.secrets_file.is_some() {
+        return Err(owner_secrets_file_refusal(
+            &compose.name,
+            "apps create",
+            None,
+        ));
+    }
+    let secrets = args
+        .secrets_file
+        .as_deref()
+        .map(|path| AppSecrets::load(path, SECRETS_FLAG))
+        .transpose()?
+        // `{}` sends no `secrets` at all, as a launch without the flag does.
+        .filter(|secrets| !secrets.is_empty());
+    compose.warn_of_invisible_bytes(ctx);
+    Ok((compose, local_owner, secrets))
+}
+
+fn validate_sent_compose(
+    ctx: &Context<'_>,
+    client: &hippius::Client,
+    validate: &Request,
+    compose: &Compose,
+) -> Result<Value> {
+    ctx.send(client, validate)
+        .and_then(|response| {
+            let parsed = response.document()?;
+            check_hash(
+                &response,
+                &parsed,
+                &compose.sha256,
+                Hashed::Sent(&compose.name),
+            )?;
+            Ok(parsed)
+        })
+        .map_err(unavailable_hint)
+}
+
+fn verify_launched_app(
+    response: &hippius::Response,
+    compose: &Compose,
+    action: &str,
+    redactions: &[String],
+) -> Result<Value> {
     let launched = response
         .document()
-        .map_err(|error| sanitized(error, &action, redactions))?;
+        .map_err(|error| sanitized(error, action, redactions))?;
     // The 202 is the app, with the compose facts; when it names a hash, it must be the file's,
     // or the launch measures other bytes. The app exists by then, so it is printed.
     let app: Vm = view_of(&launched);
@@ -118,7 +224,7 @@ pub(super) fn create(ctx: &Context<'_>, args: &AppCreate) -> Result<Printed> {
                  not `{}`, the SHA-256 hipc computed",
                 compose.name, compose.sha256
             );
-            return Err(sanitized(response.refused(&why), &action, redactions)
+            return Err(sanitized(response.refused(&why), action, redactions)
                 .after_write(printable(&launched, redactions)));
         }
     }
@@ -129,10 +235,7 @@ pub(super) fn create(ctx: &Context<'_>, args: &AppCreate) -> Result<Printed> {
             .with_hint(format!("run `{APPS_LIST_COMMAND}` to find the new app"))
             .after_write(printable(&launched, redactions)));
     }
-    match timeout {
-        Some(timeout) => wait(ctx, &client, launched, Kind::App { redactions }, timeout),
-        None => Ok(Printed::Document(printable(&launched, redactions))),
-    }
+    Ok(launched)
 }
 
 /// What the launch does, for the question and the refusal: the flavor, the address every app

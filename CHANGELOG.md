@@ -4,6 +4,20 @@ All notable changes to `hipc`, named `hip` up to 0.14.0, are listed here. The fo
 follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the version follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- `hipc compute app-engine verify` verifies an App Engine VM's SEV-SNP attestation live (`--url tls://<ip>:<port>` or `http://<ip>:9080` with a fresh 32-byte nonce) or from recorded evidence (`--evidence-file <path> --nonce <64 hex>`) without an API token, against pinned manifests (`--manifest-file`, `--pin-file`) or a signed release index (`--trust-index`, `--release-key`, `--index-head`, `--index-max-age`). Outputs `hippius.app-verdict.v1` JSON (or a text summary), exiting `0` when `level` is `running`, `1` `validation` when attestation fails or stops at `launched`, and `2` `usage` on invalid flags or missing trust sources.
+- `hipc compute app-engine verify-quote` verifies a `hippius.app-workload-quote.v1` document from `/run/hippius/guest.sock` offline against `--compose-file` and optional `--service` and `--user-data`.
+- `hipc compute app-engine apps verify <vm_id>` verifies a running app VM live using the API's manifest, OVMF, and KDS relays under the pinned Hippius release key `v1` and embedded AMD roots.
+- `hipc compute app-engine apps logs <vm_id>` verifies SEV-SNP RA-TLS `:9443` (`channel_bound` true, exact `vm_id`, and local `compose_sha256`) before signing `HIPPIUS_APP_OWNER_REQ_V1` with `--owner-key-file` on the same TLS 1.3 session and returning sanitized container logs.
+- `hipc compute app-engine apps push-secrets <vm_id>` validates `x-hippius.secrets_source: owner` and `--secrets-file` locally, confirms (`--yes`), warms the signed release index, manifest, OVMF, and VCEK, waits for `awaiting-secrets` with rate-limit pacing, verifies a fresh RA-TLS `:9443` session before signing `HIPPIUS_APP_OWNER_BODY_REQ_V1` and sending `POST /secrets`, and waits for `running` unless `--no-wait` is passed.
+
+### Changed
+
+- `hipc compute app-engine apps create` and `apps update` refuse `--secrets-file` as `usage` when `x-hippius.secrets_source` is `owner` (pointing to `hipc compute app-engine apps push-secrets`), send `{}` for `secrets`, and stop post-launch polling cleanly when the app reaches `awaiting-secrets` (setting `next_step` to `hipc compute app-engine apps push-secrets`) or `running`.
+
 ## [0.17.2] - 2026-11-27
 
 ### Changed

@@ -8,8 +8,8 @@ use hippius::Result;
 use serde_json::{Value, json};
 
 use crate::cli::{
-    AutoReload, Billing, Cdn, CdnHostnames, Cli, Command, Drive, DriveSubscription, S3,
-    S3Subscription,
+    AppEngine, AppEngineApps, AutoReload, Billing, Cdn, CdnHostnames, Cli, Command, Compute, Drive,
+    DriveSubscription, S3, S3Subscription,
 };
 use crate::commands::{self, Printed};
 use crate::context::Context;
@@ -256,6 +256,9 @@ fn sets_next_step(command: &Command) -> bool {
             | Command::S3(S3::Subscription(S3Subscription::Subscribe(_)))
             | Command::Billing(Billing::AutoReload(AutoReload::CardSetup))
             | Command::Cdn(Cdn::Hostnames(CdnHostnames::DomainConnect { .. }))
+            | Command::Compute(Compute::AppEngine(AppEngine::Apps(
+                AppEngineApps::Create(_) | AppEngineApps::Update(_)
+            )))
     )
 }
 

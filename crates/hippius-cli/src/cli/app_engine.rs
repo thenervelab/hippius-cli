@@ -5,10 +5,15 @@
 //! The group is `app-engine`, not `apps`: `hipc compute apps` reads the one-click app catalog.
 //! An app is a VM, so its id is the `vm_id` the VM, backup, and firewall commands take.
 
+mod verify;
+
 use std::path::PathBuf;
 
 use clap::{Args, Subcommand};
 
+pub(crate) use self::verify::{
+    AppLiveVerify, AppLogs, AppPushSecrets, AppVerify, AppVerifyQuote, TrustFlags,
+};
 use crate::cli::{AppTarget, LaunchFlags, examples, flavor, new_file, region};
 
 #[derive(Debug, Subcommand)]
@@ -56,11 +61,42 @@ pub(crate) enum AppEngine {
         #[arg(long, value_name = "PATH", value_parser = new_compose_file)]
         output_file: Option<PathBuf>,
     },
+    /// Verify an app VM's SEV-SNP attestation live or from recorded evidence without an API token
+    ///
+    /// Prints a hippius.app-verdict.v1 document in JSON mode (or a summary in text mode), exits 0
+    /// when level is running, exits 1 validation when attestation fails or stops at launched, and
+    /// exits 2 usage when flags or trust sources are missing or invalid. Pass --url to challenge a
+    /// live VM with a fresh 32-byte nonce, or --evidence-file with --nonce to verify recorded
+    /// evidence offline. Trust comes from pinned manifests (--manifest-file or --pin-file) or a
+    /// signed release index (--trust-index with --release-key).
+    #[command(after_help = examples(&[
+        "hipc compute app-engine verify --url tls://127.0.0.1:9443 \
+         --compose-file owner-compose.yaml --manifest-file manifest.json --ovmf-file ovmf.fd",
+        "hipc compute app-engine verify --evidence-file evidence.json \
+         --nonce 0101010101010101010101010101010101010101010101010101010101010101 \
+         --compose-file owner-compose.yaml --pin-file pins.txt --manifest-file manifest.json \
+         --ovmf-file ovmf.fd",
+    ]))]
+    Verify(AppVerify),
+    /// Verify a hippius.app-workload-quote.v1 document from /run/hippius/guest.sock offline
+    ///
+    /// Prints a hippius.app-verdict.v1 document in JSON mode (or a summary in text mode), exits 0
+    /// when level is running, exits 1 validation when attestation or quote binding fails, and
+    /// exits 2 usage when flags or trust sources are missing or invalid. Does not use an API token.
+    #[command(after_help = examples(&[
+        "hipc compute app-engine verify-quote --quote-file quote.json \
+         --compose-file owner-compose.yaml --manifest-file manifest.json --ovmf-file ovmf.fd",
+        "hipc compute app-engine verify-quote --quote-file quote.json \
+         --compose-file owner-compose.yaml --service web --user-data deadbeef \
+         --manifest-file manifest.json --ovmf-file ovmf.fd",
+    ]))]
+    VerifyQuote(AppVerifyQuote),
     /// The account's apps: each is a VM, so delete, power, resize, and backups go through hipc
     /// compute vms and hipc compute backups with its vm_id
     ///
-    /// App Engine proves which compose a VM runs, not that its data is hidden: in this beta,
-    /// Hippius operators can read an app's secrets and volumes.
+    /// App Engine proves which compose a VM runs; with x-hippius.secrets_source set to owner,
+    /// secrets are provisioned directly over verified RA-TLS via hipc compute app-engine apps
+    /// push-secrets rather than stored in the control-plane bundle.
     #[command(subcommand)]
     #[command(after_help = examples(&[
         "hipc compute app-engine apps list",
@@ -98,12 +134,14 @@ pub(crate) enum AppEngineApps {
     /// It is billed per hour from the balance as a VM of its flavor, at its OS disk tier's
     /// price, plus its public IPv4 and any backups; the app is a VM, deleted with hipc compute
     /// vms delete. hipc first checks the compose with POST /api/compute/app-engine/validate/,
-    /// which sends no secret, then asks; each secret the compose declares must have a value in
-    /// --secrets-file, and the file may give no other. Secret values are write-only: they are
-    /// sent once in the launch's body, stored encrypted, given to the VM as
-    /// /run/secrets/<NAME>, and never shown again. In this beta, Hippius operators can read
-    /// them. A dry run shows a placeholder for each value, --debug prints no body, and every
-    /// value is redacted from what the server answers. No public_ip is sent: every app gets one.
+    /// which sends no secret, then asks. When x-hippius.secrets_source is bundle (the default),
+    /// each secret the compose declares must have a value in --secrets-file, and the file may
+    /// give no other; secret values are sent once in the launch body and never shown again.
+    /// When x-hippius.secrets_source is owner, --secrets-file is refused as usage, secrets is
+    /// sent as {}, and post-launch polling stops cleanly at awaiting-secrets (setting next_step
+    /// to hipc compute app-engine apps push-secrets) or running. A dry run shows a placeholder
+    /// for each value, --debug prints no body, and every value is redacted from what the server
+    /// answers. No public_ip is sent: every app gets one.
     #[command(after_help = examples(&[
         "hipc compute app-engine apps create --flavor small --compose-file compose.yaml --yes",
         "hipc compute app-engine apps create --flavor small --compose-file compose.yaml \
@@ -127,9 +165,10 @@ pub(crate) enum AppEngineApps {
     /// launch measurement changes, but the compose hash in it stays the one the app runs
     /// now. The new compose must list the current compose's SHA-256 in
     /// x-hippius.upgrade_from, or the server answers 409 app-lineage-missing, and hipc does
-    /// not insert that line. Secret values are write-only: they are sent once and never
-    /// shown again. In this beta, Hippius operators can read them and the app's volumes. A
-    /// dry run shows a placeholder for each value.
+    /// not insert that line. When x-hippius.secrets_source is owner, --secrets-file is refused
+    /// as usage and secrets is sent as {}: provision secrets after reboot with hipc compute
+    /// app-engine apps push-secrets. For bundle secrets, values are write-only and a dry run
+    /// shows a placeholder for each value.
     #[command(after_help = examples(&[
         "hipc compute app-engine apps update vm-1a2b --compose-file compose.yaml --yes",
         "hipc compute app-engine apps update vm-1a2b --secrets-file secrets.json --yes",
@@ -143,10 +182,52 @@ pub(crate) enum AppEngineApps {
     /// The VM wrote every value, so verified is always false: the answer is never proof of what
     /// runs. compose_sha256_reported is the hash the runner says it runs. The answer is printed
     /// whole, raw_evidence included; an answer larger than 32 MiB is refused as internal. To
-    /// fetch evidence for a nonce you pick, use hipc api GET
-    /// /compute/app-engine/apps/<vm_id>/evidence/?nonce=<64 hex>.
+    /// verify the VM cryptographically, run hipc compute app-engine apps verify <vm_id>.
     #[command(after_help = examples(&["hipc compute app-engine apps runtime vm-1a2b"]))]
     Runtime(AppTarget),
+    /// Verify a running app VM live using the API's manifest, OVMF, and KDS relays under the
+    /// pinned Hippius release key
+    ///
+    /// Reads GET /api/compute/app-engine/apps/<vm_id>/ and the signed release index, manifest,
+    /// OVMF, and AMD VCEK certificates from the API relays (verified under the pinned release key
+    /// v1 and embedded AMD roots), then challenges tls://<public_ip>:<tls.port> (or :9443 when
+    /// secrets_source is owner, else http://<public_ip>:9080) with a fresh 32-byte nonce. Exits 0
+    /// when level is running and 1 validation otherwise.
+    #[command(after_help = examples(&[
+        "hipc compute app-engine apps verify vm-1a2b",
+        "hipc compute app-engine apps verify vm-1a2b --compose-file owner-compose.yaml",
+    ]))]
+    Verify(AppLiveVerify),
+    /// Fetch terminal-sanitized container logs from an app over verified RA-TLS (:9443)
+    ///
+    /// Verifies SEV-SNP RA-TLS attestation on tls://<public_ip>:9443 (requiring channel_bound
+    /// true, exact vm_id, and the local compose SHA-256) before signing HIPPIUS_APP_OWNER_REQ_V1
+    /// with --owner-key-file on the same TLS 1.3 session and requesting GET /logs. Control and
+    /// invisible characters in container output are escaped.
+    #[command(after_help = examples(&[
+        "hipc compute app-engine apps logs vm-1a2b --compose-file owner-compose.yaml \
+         --owner-key-file owner.key --service web",
+        "hipc compute app-engine apps logs vm-1a2b --compose-file owner-compose.yaml \
+         --owner-key-file owner.key --service web --tail 200",
+    ]))]
+    Logs(AppLogs),
+    /// Provision owner-held secrets directly to an awaiting app VM over verified RA-TLS (:9443);
+    /// needs --yes
+    ///
+    /// Validates the local compose (requiring x-hippius.secrets_source set to owner and the
+    /// owner public key in x-hippius.owner_keys) and --secrets-file locally, asks for
+    /// confirmation, warms the signed release index, manifest, OVMF, and VCEK, waits for the VM
+    /// to reach awaiting-secrets with rate-limit pacing, and verifies a fresh TLS 1.3 session on
+    /// tls://<public_ip>:9443 (requiring channel_bound true, exact vm_id, and exact
+    /// compose_sha256) before signing HIPPIUS_APP_OWNER_BODY_REQ_V1 and sending POST /secrets on
+    /// that bound session. Waits for the compose to reach running unless --no-wait is passed.
+    #[command(after_help = examples(&[
+        "hipc compute app-engine apps push-secrets vm-1a2b --compose-file owner-compose.yaml \
+         --owner-key-file owner.key --secrets-file secrets.json --yes",
+        "hipc compute app-engine apps push-secrets vm-1a2b --compose-file owner-compose.yaml \
+         --owner-key-file owner.key --secrets-file secrets.json --no-wait --yes",
+    ]))]
+    PushSecrets(AppPushSecrets),
 }
 
 /// The flags of `apps create`. Those it shares with `hipc compute vms create` take the same

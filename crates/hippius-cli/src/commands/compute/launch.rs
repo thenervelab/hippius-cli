@@ -119,11 +119,15 @@ pub(super) enum Goal {
 pub(super) enum Kind<'a> {
     /// A VM, waited on until the [`Goal`].
     Vm(Goal),
-    /// An App Engine app, waited on until its status and its boot phase are both `running`.
+    /// An App Engine app, waited on until its status and its boot phase are both `running`
+    /// (or `awaiting-secrets` when `owner_secrets` is true).
     /// Every decision reads the documents as they came; every document printed, and every
     /// error of a poll, is cleared of `redactions`, the spellings of the secret values the
     /// launch sent ([`printable`], [`sanitized`]).
-    App { redactions: &'a [String] },
+    App {
+        redactions: &'a [String],
+        owner_secrets: bool,
+    },
 }
 
 impl Kind<'_> {
@@ -162,7 +166,15 @@ impl Kind<'_> {
     fn until(self) -> &'static str {
         match self {
             Self::Vm(Goal::Reachable) => "it is running and its public IPv4 is reachable",
-            Self::Vm(Goal::Running) | Self::App { .. } => "it is running",
+            Self::App {
+                owner_secrets: true,
+                ..
+            } => "it is running or awaiting secrets",
+            Self::Vm(Goal::Running)
+            | Self::App {
+                owner_secrets: false,
+                ..
+            } => "it is running",
         }
     }
 
@@ -181,7 +193,7 @@ impl Kind<'_> {
     /// value sent.
     fn pollable(self, id: &str) -> std::result::Result<(), String> {
         match self {
-            Self::App { redactions } if hippius::holds_secret(id, redactions) => {
+            Self::App { redactions, .. } if hippius::holds_secret(id, redactions) => {
                 Err("it may be a secret value sent".to_owned())
             }
             Self::Vm(_) | Self::App { .. } => crate::cli::VmId::parse(id).map(drop),
@@ -192,7 +204,7 @@ impl Kind<'_> {
     fn state(self, doc: &Value) -> Launch {
         match self {
             Self::Vm(goal) => vm_state(doc, goal),
-            Self::App { .. } => app_state(doc),
+            Self::App { owner_secrets, .. } => app_state(doc, owner_secrets),
         }
     }
 
@@ -200,7 +212,7 @@ impl Kind<'_> {
     fn printed(self, doc: Value) -> Value {
         match self {
             Self::Vm(_) => doc,
-            Self::App { redactions } => printable(&doc, redactions),
+            Self::App { redactions, .. } => printable(&doc, redactions),
         }
     }
 
@@ -208,7 +220,7 @@ impl Kind<'_> {
     fn failed(self, error: Error, action: &str) -> Error {
         match self {
             Self::Vm(_) => error,
-            Self::App { redactions } => sanitized(error, action, redactions),
+            Self::App { redactions, .. } => sanitized(error, action, redactions),
         }
     }
 }
@@ -259,18 +271,79 @@ fn vm_state(vm: &Value, goal: Goal) -> Launch {
     }
 }
 
-/// Where an App Engine launch stands, from the app's `status`, `boot_phase`, and
-/// `boot_stalled`. Swagger documents neither field's values on an app, so these are the
-/// VM's, unverified on an app: it ends at a terminal VM status, or a `boot_phase` of `failed`.
-fn app_state(app: &Value) -> Launch {
-    let app: Vm = view_of(app);
+fn runtime_field(app: &Value) -> Option<&str> {
+    app.get("runtime").and_then(|r| {
+        r.as_str().or_else(|| {
+            r.get("state")
+                .or_else(|| r.get("status"))
+                .and_then(Value::as_str)
+        })
+    })
+}
+
+/// Whether `doc` reports that an owner-secrets app is waiting for `POST /secrets`.
+pub(in crate::commands::compute) fn is_awaiting_secrets(doc: &Value) -> bool {
+    let vm: Vm = view_of(doc);
+    let terminal = matches!(
+        vm.status,
+        Some(VmStatus::Failed | VmStatus::Decommissioning | VmStatus::Decommissioned)
+    );
+    !terminal
+        && (vm.boot_phase == Some(BootPhase::AwaitingSecrets)
+            || vm.evidence_state.as_deref() == Some("awaiting-secrets")
+            || runtime_field(doc) == Some("awaiting-secrets"))
+}
+
+/// Drops any server-supplied `next_step` and, when `owner_secrets` is true and `doc` is in
+/// `awaiting-secrets`, attaches `next_step` naming `hipc compute app-engine apps push-secrets`.
+pub(in crate::commands::compute) fn finalize_app_doc(
+    ctx: &Context<'_>,
+    mut doc: Value,
+    owner_secrets: bool,
+) -> Value {
+    crate::commands::drop_next_step(&mut doc);
+    if !owner_secrets || !is_awaiting_secrets(&doc) {
+        return doc;
+    }
+    let id = view_of::<Vm>(&doc).vm_id;
+    let next = id
+        .as_deref()
+        .and_then(|id| crate::cli::as_argument(id, crate::cli::VmId::parse))
+        .and_then(|id| {
+            ctx.next_command(&format!(
+                "compute app-engine apps push-secrets {id} --compose-file <path> --owner-key-file \
+                 <path> --secrets-file <path> --yes"
+            ))
+            .map(|cmd| (id.to_owned(), cmd))
+        });
+    if let (Some((id, command)), Value::Object(fields)) = (next, &mut doc) {
+        ctx.note(&format!(
+            "the app `{id}` is awaiting owner secrets; run `{command}` to push them over RA-TLS"
+        ));
+        fields.insert(crate::commands::NEXT_STEP.to_owned(), Value::from(command));
+    }
+    doc
+}
+
+/// Where an App Engine launch stands, from the app's `status`, `boot_phase`, `evidence_state`,
+/// `runtime`, and `boot_stalled`.
+fn app_state(raw: &Value, owner_secrets: bool) -> Launch {
+    let app: Vm = view_of(raw);
     let stalled = app.boot_stalled == Some(true);
-    match (app.status, app.boot_phase) {
+    let rt = runtime_field(raw);
+    match (&app.status, &app.boot_phase) {
         (Some(VmStatus::Running), Some(BootPhase::Running)) => Launch::Done,
+        (Some(VmStatus::Running), _)
+            if owner_secrets
+                && (app.evidence_state.as_deref() == Some("running") || rt == Some("running")) =>
+        {
+            Launch::Done
+        }
         (Some(VmStatus::Failed), _) if stalled => Launch::Waiting(Pending::Stalled),
         (Some(VmStatus::Decommissioning), _) => Launch::Ended("decommissioning"),
         (Some(VmStatus::Decommissioned), _) => Launch::Ended("decommissioned"),
         (Some(VmStatus::Failed), _) | (_, Some(BootPhase::Failed)) => Launch::Ended("failed"),
+        _ if owner_secrets && is_awaiting_secrets(raw) => Launch::Done,
         _ => Launch::Waiting(Pending::Booting),
     }
 }
@@ -348,7 +421,13 @@ pub(super) fn wait(
         action: request.action(),
         timeout,
     };
-    poll_until(ctx, client, &request, schedule, launch)
+    let out = poll_until(ctx, client, &request, schedule, launch)?;
+    match (out, kind) {
+        (Printed::Document(doc), Kind::App { owner_secrets, .. }) => {
+            Ok(Printed::Document(finalize_app_doc(ctx, doc, owner_secrets)))
+        }
+        (other, _) => Ok(other),
+    }
 }
 
 /// The wait of a launch: the last document seen, and what the wait says of it.
@@ -458,7 +537,7 @@ mod tests {
 
     #[test]
     fn an_app_launch_is_done_only_when_status_and_boot_phase_are_running() {
-        let state = |app: Value| app_state(&app);
+        let state = |app: Value| app_state(&app, false);
         assert_eq!(
             state(json!({"status": "running", "boot_phase": "running"})),
             Launch::Done
@@ -494,5 +573,57 @@ mod tests {
         ] {
             assert_eq!(state(app.clone()), Launch::Ended(ended), "{app}");
         }
+    }
+
+    #[test]
+    fn owner_secrets_app_stops_at_awaiting_secrets_or_running_and_sets_next_step() {
+        use clap::Parser as _;
+
+        for doc in [
+            json!({"status": "provisioning", "boot_phase": "awaiting-secrets"}),
+            json!({"status": "running", "evidence_state": "awaiting-secrets"}),
+            json!({"status": "running", "runtime": "awaiting-secrets"}),
+            json!({"status": "running", "runtime": {"state": "awaiting-secrets"}}),
+            json!({"status": "running", "runtime": {"status": "awaiting-secrets"}}),
+            json!({"status": "running", "evidence_state": "running"}),
+            json!({"status": "running", "runtime": "running"}),
+        ] {
+            assert_eq!(app_state(&doc, true), Launch::Done, "{doc}");
+        }
+        assert!(!is_awaiting_secrets(
+            &json!({"status": "failed", "boot_phase": "awaiting-secrets"})
+        ));
+        let cli = crate::cli::Cli::try_parse_from(["hipc", "--quiet", "version"]).unwrap();
+        let terminal = crate::output::Terminal::detect();
+        let ctx = Context::new(
+            &cli.global,
+            &terminal,
+            crate::output::Mode::Json,
+            &[],
+            crate::spec::Asks::Never,
+        );
+        let finalized = finalize_app_doc(
+            &ctx,
+            json!({
+                "vm_id": "vm-1a2b",
+                "status": "running",
+                "boot_phase": "awaiting-secrets",
+                "next_step": "evil",
+            }),
+            true,
+        );
+        let step = finalized["next_step"].as_str().unwrap();
+        assert!(
+            step.ends_with(
+                "compute app-engine apps push-secrets vm-1a2b --compose-file <path> --owner-key-file <path> --secrets-file <path> --yes"
+            ),
+            "{step}"
+        );
+        let bundle = finalize_app_doc(
+            &ctx,
+            json!({"vm_id": "vm-1a2b", "boot_phase": "awaiting-secrets", "next_step": "evil"}),
+            false,
+        );
+        assert!(bundle.get("next_step").is_none(), "{bundle}");
     }
 }
