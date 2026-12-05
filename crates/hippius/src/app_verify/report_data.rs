@@ -51,12 +51,12 @@ impl fmt::Display for VmId {
     }
 }
 
-fn sha512_cbor_map(entries: Vec<(Cbor, Cbor)>, ctx: &str) -> Result<[u8; REPORT_DATA_LEN], String> {
-    let preimage = encode_canonical(&Cbor::Map(entries))
-        .map_err(|e| format!("{ctx} preimage: {}", e.as_str()))?;
+fn sha512_cbor_map(entries: Vec<(Cbor, Cbor)>) -> [u8; REPORT_DATA_LEN] {
+    let preimage =
+        encode_canonical(&Cbor::Map(entries)).expect("distinct hardcoded CBOR preimage keys");
     let mut out = [0_u8; REPORT_DATA_LEN];
     out.copy_from_slice(&Sha512::digest(&preimage));
-    Ok(out)
+    out
 }
 
 /// Computes the expected 64-byte `REPORT_DATA` for plain-HTTP app evidence
@@ -65,34 +65,35 @@ fn sha512_cbor_map(entries: Vec<(Cbor, Cbor)>, ctx: &str) -> Result<[u8; REPORT_
 /// # Errors
 ///
 /// Returns an error if canonical CBOR encoding of the preimage fails.
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "public API returns Result for symmetry with app_workload_quote"
+)]
 pub fn app_evidence(
     nonce: &[u8; 32],
     vm_id: &VmId,
     compose_sha256: &[u8; 32],
     observation_cbor: &[u8],
 ) -> Result<[u8; REPORT_DATA_LEN], String> {
-    sha512_cbor_map(
-        vec![
-            (
-                Cbor::Text("compose_sha256".to_owned()),
-                Cbor::Bytes(compose_sha256.to_vec()),
-            ),
-            (
-                Cbor::Text("domain".to_owned()),
-                Cbor::Text(APP_EVIDENCE_REPORT_DOMAIN.to_owned()),
-            ),
-            (Cbor::Text("nonce".to_owned()), Cbor::Bytes(nonce.to_vec())),
-            (
-                Cbor::Text("observation".to_owned()),
-                Cbor::Bytes(observation_cbor.to_vec()),
-            ),
-            (
-                Cbor::Text("vm_id".to_owned()),
-                Cbor::Text(vm_id.as_str().to_owned()),
-            ),
-        ],
-        "app_evidence",
-    )
+    Ok(sha512_cbor_map(vec![
+        (
+            Cbor::Text("compose_sha256".to_owned()),
+            Cbor::Bytes(compose_sha256.to_vec()),
+        ),
+        (
+            Cbor::Text("domain".to_owned()),
+            Cbor::Text(APP_EVIDENCE_REPORT_DOMAIN.to_owned()),
+        ),
+        (Cbor::Text("nonce".to_owned()), Cbor::Bytes(nonce.to_vec())),
+        (
+            Cbor::Text("observation".to_owned()),
+            Cbor::Bytes(observation_cbor.to_vec()),
+        ),
+        (
+            Cbor::Text("vm_id".to_owned()),
+            Cbor::Text(vm_id.as_str().to_owned()),
+        ),
+    ]))
 }
 
 /// Computes the expected 64-byte `REPORT_DATA` for an RA-TLS report
@@ -101,6 +102,10 @@ pub fn app_evidence(
 /// # Errors
 ///
 /// Returns an error if canonical CBOR encoding of the preimage fails.
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "public API returns Result for symmetry with app_workload_quote"
+)]
 pub fn app_ra_tls(
     nonce: &[u8; 32],
     spki_sha256: &[u8; 32],
@@ -108,32 +113,29 @@ pub fn app_ra_tls(
     compose_sha256: &[u8; 32],
     observation_cbor: &[u8],
 ) -> Result<[u8; REPORT_DATA_LEN], String> {
-    sha512_cbor_map(
-        vec![
-            (
-                Cbor::Text("compose_sha256".to_owned()),
-                Cbor::Bytes(compose_sha256.to_vec()),
-            ),
-            (
-                Cbor::Text("domain".to_owned()),
-                Cbor::Text(APP_RA_TLS_REPORT_DOMAIN.to_owned()),
-            ),
-            (Cbor::Text("nonce".to_owned()), Cbor::Bytes(nonce.to_vec())),
-            (
-                Cbor::Text("observation".to_owned()),
-                Cbor::Bytes(observation_cbor.to_vec()),
-            ),
-            (
-                Cbor::Text("spki_sha256".to_owned()),
-                Cbor::Bytes(spki_sha256.to_vec()),
-            ),
-            (
-                Cbor::Text("vm_id".to_owned()),
-                Cbor::Text(vm_id.as_str().to_owned()),
-            ),
-        ],
-        "app_ra_tls",
-    )
+    Ok(sha512_cbor_map(vec![
+        (
+            Cbor::Text("compose_sha256".to_owned()),
+            Cbor::Bytes(compose_sha256.to_vec()),
+        ),
+        (
+            Cbor::Text("domain".to_owned()),
+            Cbor::Text(APP_RA_TLS_REPORT_DOMAIN.to_owned()),
+        ),
+        (Cbor::Text("nonce".to_owned()), Cbor::Bytes(nonce.to_vec())),
+        (
+            Cbor::Text("observation".to_owned()),
+            Cbor::Bytes(observation_cbor.to_vec()),
+        ),
+        (
+            Cbor::Text("spki_sha256".to_owned()),
+            Cbor::Bytes(spki_sha256.to_vec()),
+        ),
+        (
+            Cbor::Text("vm_id".to_owned()),
+            Cbor::Text(vm_id.as_str().to_owned()),
+        ),
+    ]))
 }
 
 /// Computes the expected 64-byte `REPORT_DATA` for a workload guest-socket quote
@@ -159,35 +161,32 @@ pub fn app_workload_quote(
             user_data.len()
         ));
     }
-    sha512_cbor_map(
-        vec![
-            (
-                Cbor::Text("compose_sha256".to_owned()),
-                Cbor::Bytes(compose_sha256.to_vec()),
-            ),
-            (
-                Cbor::Text("domain".to_owned()),
-                Cbor::Text(APP_WORKLOAD_QUOTE_REPORT_DOMAIN.to_owned()),
-            ),
-            (
-                Cbor::Text("observation".to_owned()),
-                Cbor::Bytes(observation_cbor.to_vec()),
-            ),
-            (
-                Cbor::Text("service".to_owned()),
-                Cbor::Text(service.to_owned()),
-            ),
-            (
-                Cbor::Text("user_data".to_owned()),
-                Cbor::Bytes(user_data.to_vec()),
-            ),
-            (
-                Cbor::Text("vm_id".to_owned()),
-                Cbor::Text(vm_id.as_str().to_owned()),
-            ),
-        ],
-        "app_workload_quote",
-    )
+    Ok(sha512_cbor_map(vec![
+        (
+            Cbor::Text("compose_sha256".to_owned()),
+            Cbor::Bytes(compose_sha256.to_vec()),
+        ),
+        (
+            Cbor::Text("domain".to_owned()),
+            Cbor::Text(APP_WORKLOAD_QUOTE_REPORT_DOMAIN.to_owned()),
+        ),
+        (
+            Cbor::Text("observation".to_owned()),
+            Cbor::Bytes(observation_cbor.to_vec()),
+        ),
+        (
+            Cbor::Text("service".to_owned()),
+            Cbor::Text(service.to_owned()),
+        ),
+        (
+            Cbor::Text("user_data".to_owned()),
+            Cbor::Bytes(user_data.to_vec()),
+        ),
+        (
+            Cbor::Text("vm_id".to_owned()),
+            Cbor::Text(vm_id.as_str().to_owned()),
+        ),
+    ]))
 }
 
 #[cfg(test)]

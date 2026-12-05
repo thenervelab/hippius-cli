@@ -2,6 +2,7 @@
 //! `APP_ENGINE_KDS`) pinned to Hippius release key `v1` and embedded AMD roots.
 
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 use std::time::Duration;
 
 use hippius::app_verify::{
@@ -11,7 +12,7 @@ use hippius::app_verify::{
     unix_now_secs, vcek_validates, verify_index_with_head, verity_root_from_cmdline,
 };
 use hippius::routes::compute;
-use hippius::{Client, Error, Failure, Request, Result, phrase, sha256_hex};
+use hippius::{Client, ConfigFile, Error, Failure, Request, Result, phrase, sha256_hex};
 
 use super::APPS_LIST_COMMAND;
 use super::trust_io::validation_err;
@@ -26,6 +27,7 @@ pub(super) struct RelayConfig {
     pub(super) evidence_port: u16,
     pub(super) poll_gap: Duration,
     pub(super) pre_keep_pause: Duration,
+    pub(super) config_path: Option<PathBuf>,
 }
 
 impl RelayConfig {
@@ -38,7 +40,15 @@ impl RelayConfig {
             evidence_port: DEFAULT_EVIDENCE_PORT,
             poll_gap: ratls::DEFAULT_POLL_GAP,
             pre_keep_pause: ratls::DEFAULT_PRE_KEEP_PAUSE,
+            config_path: None,
         })
+    }
+
+    pub(super) fn load_client(&self, ctx: &Context<'_>) -> Result<Client> {
+        match &self.config_path {
+            Some(path) => ctx.authed_client(&ConfigFile::load(path.clone())?),
+            None => ctx.load_authed_client(),
+        }
     }
 }
 
@@ -91,7 +101,7 @@ impl RelayWarm {
         };
         let (index, head) =
             verify_index_with_head(&idx_bytes, &head_bytes, &cfg.release_keys, policy)
-                .map_err(|e| validation_err(&e))?;
+                .map_err(validation_err)?;
         Ok(Self {
             index,
             head,
@@ -103,10 +113,8 @@ impl RelayWarm {
 
     /// Pre-warms the newest indexed manifest and its OVMF image before opening `:9443`.
     pub(super) fn warm_latest(&mut self, ctx: &Context<'_>, client: &Client) -> Result<()> {
-        let Some(latest) = self.index.manifests.last().cloned() else {
-            return Ok(());
-        };
-        if let Some(bytes) = self.ensure_manifest(ctx, client, &latest)?
+        if let Some(latest) = self.index.manifests.last().cloned()
+            && let Some(bytes) = self.ensure_manifest(ctx, client, &latest)?
             && let Ok(tm) = TrustedManifest::parse(&bytes)
         {
             let _ = self.ensure_ovmf(ctx, client, &tm.manifest.ovmf.sha256)?;
@@ -135,7 +143,7 @@ impl RelayWarm {
         if bytes.len() > manifest::MAX_MANIFEST_BYTES
             || !sha256_hex(&bytes).eq_ignore_ascii_case(sha)
         {
-            return Err(validation_err(&format!(
+            return Err(validation_err(format!(
                 "relayed manifest {name} does not hash to {sha}"
             )));
         }
@@ -162,7 +170,7 @@ impl RelayWarm {
         };
         let bytes = resp.into_bytes();
         if bytes.len() > MAX_OVMF_BYTES || !sha256_hex(&bytes).eq_ignore_ascii_case(sha) {
-            return Err(validation_err(&format!(
+            return Err(validation_err(format!(
                 "relayed OVMF artefact does not hash to {sha}"
             )));
         }
@@ -230,7 +238,7 @@ impl RelayWarm {
             .collect();
         TrustedManifests::from_index_available(&self.index, &available)
             .map(|tm| tm.with_withdrawn(self.head.seq, withdrawn))
-            .map_err(|e| validation_err(&e))
+            .map_err(validation_err)
     }
 
     fn ensure_vcek(
@@ -362,5 +370,188 @@ mod tests {
             ratls::OwnerHttpError::Failed("connection reset".to_owned()),
         );
         assert_eq!(unavailable.code(), Code::Unavailable);
+    }
+
+    #[test]
+    fn relay_warm_fetches_caches_and_rejects_tampered_artefacts_and_vceks() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        use super::super::test_support::{
+            ApiMock, AttestedEnv, parse_cli, sign_index_docs, with_ctx,
+        };
+        use crate::output::Mode;
+        use crate::spec::Asks;
+
+        assert!(RelayConfig::production().is_ok());
+        let fx = AttestedEnv::new("relay");
+        let cli = parse_cli(&["hipc", "version"]);
+
+        // Error and fallback branches on fetch_index, warm_latest, and warm_for_evidence.
+        let rev_other = "ee".repeat(32);
+        let (rev_idx, rev_hd, rev_rk, _) = sign_index_docs(
+            &fx.dir,
+            &[fx.manifest_sha.as_str()],
+            std::slice::from_ref(&rev_other),
+        );
+        let phase = Arc::new(AtomicUsize::new(0));
+        let phase_bg = Arc::clone(&phase);
+        let err_api = ApiMock::start(Arc::new(move |_, target| {
+            let p = phase_bg.load(Ordering::Relaxed);
+            match (p, target) {
+                (1, t) if t.ends_with("/index.json") => (200, "application/json", rev_idx.clone()),
+                (0 | 1, _) => (500, "application/json", br#"{"detail":"err"}"#.to_vec()),
+                (2, t) if t.ends_with("/index.json") => (200, "application/json", b"{}".to_vec()),
+                (2, _) => (200, "application/json", b"{}".to_vec()),
+                (_, t) if t.ends_with("/index.json") => (200, "application/json", rev_idx.clone()),
+                (_, t) if t.ends_with("/index-head.json") => {
+                    (200, "application/json", rev_hd.clone())
+                }
+                _ => (404, "application/json", br#"{"detail":"missing"}"#.to_vec()),
+            }
+        }));
+        let mut cfg = fx.relay_cfg(&err_api.url(), 9443);
+        cfg.release_keys = vec![rev_rk];
+        with_ctx(&cli.global, Mode::Json, Asks::Never, |ctx| {
+            let client = cfg.load_client(ctx).unwrap();
+            for step in 0..3 {
+                phase.store(step, Ordering::Relaxed);
+                assert!(RelayWarm::fetch_index(ctx, &client, &cfg).is_err());
+            }
+            phase.store(3, Ordering::Relaxed);
+            let mut warm = RelayWarm::fetch_index(ctx, &client, &cfg).unwrap();
+            warm.warm_latest(ctx, &client).unwrap();
+            let fb = warm
+                .warm_for_evidence(ctx, &client, &cfg, b"not-json")
+                .unwrap();
+            assert!(fb.manifests.withdrawn_reason(&rev_other, "00").is_some());
+        });
+
+        check_relay_artefact_and_vcek_flows(&fx, &cli.global);
+    }
+
+    fn check_relay_artefact_and_vcek_flows(
+        fx: &super::super::test_support::AttestedEnv,
+        global: &crate::cli::Global,
+    ) {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        use super::super::test_support::{ApiMock, with_ctx};
+        use crate::output::Mode;
+        use crate::spec::Asks;
+
+        let idx_b = fx.index_bytes.clone();
+        let hd_b = fx.head_bytes.clone();
+        let m_b = fx.manifest_bytes.clone();
+        let m_sha = fx.manifest_sha.clone();
+        let o_b = fx.ovmf.clone();
+        let o_sha = fx.ovmf_sha.clone();
+        let vcek_b = fx.vcek_der.clone();
+        let kds_mode = Arc::new(AtomicUsize::new(0));
+        let kds_bg = Arc::clone(&kds_mode);
+        let bad_sha = "aa".repeat(32);
+        let err_sha = "bb".repeat(32);
+        let api = ApiMock::start(Arc::new(move |_, target| match target {
+            t if t.ends_with("/index.json") => (200, "application/json", idx_b.clone()),
+            t if t.ends_with("/index-head.json") => (200, "application/json", hd_b.clone()),
+            t if t.ends_with(&format!("/{m_sha}.json")) => (200, "application/json", m_b.clone()),
+            t if t.ends_with(&format!("/{bad_sha}.json")) => {
+                (200, "application/json", b"{}".to_vec())
+            }
+            t if t.ends_with(&format!("/{err_sha}.json")) => {
+                (500, "application/json", b"{}".to_vec())
+            }
+            t if t.ends_with(&format!("/artefacts/{o_sha}")) => {
+                (200, "application/octet-stream", o_b.clone())
+            }
+            t if t.ends_with(&format!("/artefacts/{bad_sha}")) => {
+                (200, "application/octet-stream", b"bad".to_vec())
+            }
+            t if t.ends_with(&format!("/artefacts/{err_sha}")) => {
+                (500, "application/json", b"{}".to_vec())
+            }
+            t if t.contains("/app-engine/kds/") => match kds_bg.load(Ordering::Relaxed) {
+                0 => (404, "application/json", br#"{"detail":"missing"}"#.to_vec()),
+                1 => (200, "application/octet-stream", b"bad-vcek".to_vec()),
+                _ => (200, "application/octet-stream", vcek_b.clone()),
+            },
+            _ => (404, "application/json", br#"{"detail":"missing"}"#.to_vec()),
+        }));
+        let cfg = fx.relay_cfg(&api.url(), 9443);
+        with_ctx(global, Mode::Json, Asks::Never, |ctx| {
+            let client = cfg.load_client(ctx).unwrap();
+            let mut warm = RelayWarm::fetch_index(ctx, &client, &cfg).unwrap();
+            assert!(
+                warm.ensure_manifest(ctx, &client, &"cc".repeat(32))
+                    .unwrap()
+                    .is_none()
+            );
+            assert!(
+                warm.ensure_ovmf(ctx, &client, &"cc".repeat(32))
+                    .unwrap()
+                    .is_none()
+            );
+            for err_h in ["bb".repeat(32), "aa".repeat(32)] {
+                assert!(warm.ensure_manifest(ctx, &client, &err_h).is_err());
+                assert!(warm.ensure_ovmf(ctx, &client, &err_h).is_err());
+            }
+            exercise_vcek_and_vroot_cases(fx, ctx, &client, &cfg, (&mut warm, &kds_mode));
+        });
+    }
+
+    fn exercise_vcek_and_vroot_cases(
+        fx: &super::super::test_support::AttestedEnv,
+        ctx: &Context<'_>,
+        client: &Client,
+        cfg: &RelayConfig,
+        (warm, kds_mode): (&mut RelayWarm, &std::sync::atomic::AtomicUsize),
+    ) {
+        use std::sync::atomic::Ordering;
+
+        use hippius::app_verify::to_b64;
+        use serde_json::Value;
+
+        let mut unset_ev: Value =
+            serde_json::from_slice(&fx.http_evidence(&[2; 32], "running", false)).unwrap();
+        unset_ev["manifest_sha256"] = "00".repeat(32).into();
+        let unset_bytes = serde_json::to_vec(&unset_ev).unwrap();
+        for km in [0_usize, 1] {
+            kds_mode.store(km, Ordering::Relaxed);
+            let w = warm
+                .warm_for_evidence(ctx, client, cfg, &unset_bytes)
+                .unwrap();
+            assert_eq!(w.fetched_vceks.len(), 0);
+        }
+
+        let mut bad_rep_ev = unset_ev;
+        bad_rep_ev["measured_cmdline"] = fx
+            .cmdline()
+            .replace(&"88".repeat(32), &"77".repeat(32))
+            .into();
+        let mut bad_rep = vec![0_u8; 0x4a0];
+        bad_rep[0] = 99;
+        bad_rep_ev["report_b64"] = to_b64(&bad_rep).into();
+        let w_bad = warm
+            .warm_for_evidence(ctx, client, cfg, &serde_json::to_vec(&bad_rep_ev).unwrap())
+            .unwrap();
+        assert_eq!(w_bad.fetched_vceks.len(), 0);
+
+        warm.warm_latest(ctx, client).unwrap();
+        let inline_ev = fx.http_evidence(&[3; 32], "running", true);
+        let w_inline = warm
+            .warm_for_evidence(ctx, client, cfg, &inline_ev)
+            .unwrap();
+        assert_eq!(w_inline.fetched_vceks.len(), 0);
+
+        kds_mode.store(2, Ordering::Relaxed);
+        let w_kds1 = warm
+            .warm_for_evidence(ctx, client, cfg, &unset_bytes)
+            .unwrap();
+        assert_eq!(w_kds1.fetched_vceks.len(), 1);
+        let w_kds2 = warm
+            .warm_for_evidence(ctx, client, cfg, &unset_bytes)
+            .unwrap();
+        assert_eq!(w_kds2.fetched_vceks.len(), 1);
     }
 }

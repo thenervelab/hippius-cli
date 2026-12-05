@@ -23,7 +23,7 @@ use super::cmdline::{
     verity_root_of,
 };
 use super::digest::{DigestInputs, LD_LEN, launch_digest};
-use super::grammar::{self, Compose, GuestSocketCap, MAX_SERVICES, is_hex64, is_object_name};
+use super::grammar::{self, Compose, GuestSocketCap, MAX_SERVICES, is_object_name};
 use super::manifest::{
     FoundBy, KERNEL_FLOOR_RECONCILED, KERNEL_FLOOR_V, KernelTable, KernelVerdict, Ovmf, Runner,
     TrustMode, TrustedManifest, TrustedManifests, assess_kernel, hex32, is_unset_hint,
@@ -72,14 +72,18 @@ pub fn decode_b64(s: &str) -> Option<Vec<u8>> {
 /// # Errors
 ///
 /// Returns an error if canonical CBOR encoding fails.
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "public API returns Result for caller compatibility"
+)]
 pub fn derive_key_info(service: &str, path: &str, purpose: &str) -> Result<Vec<u8>, String> {
-    encode_canonical(&Cbor::Array(vec![
+    Ok(encode_canonical(&Cbor::Array(vec![
         Cbor::Text(DERIVE_KEY_DOMAIN.to_owned()),
         Cbor::Text(service.to_owned()),
         Cbor::Text(path.to_owned()),
         Cbor::Text(purpose.to_owned()),
     ]))
-    .map_err(|e| format!("derive_key_info: {}", e.as_str()))
+    .expect("flat CBOR array has no duplicate map keys"))
 }
 
 /// Optional DER certificate chain served inside [`Evidence`] or [`WorkloadQuote`].
@@ -174,7 +178,7 @@ impl Observation {
                 ])
             })
             .collect();
-        let bytes = encode_canonical(&Cbor::Map(vec![
+        Ok(encode_canonical(&Cbor::Map(vec![
             (
                 Cbor::Text("state".to_owned()),
                 Cbor::Text(self.state.clone()),
@@ -190,14 +194,7 @@ impl Observation {
             (Cbor::Text("services".to_owned()), Cbor::Array(services)),
             (Cbor::Text("foreign".to_owned()), Cbor::Uint(self.foreign)),
         ]))
-        .map_err(|e| format!("observation-cbor: {}", e.as_str()))?;
-        if bytes.len() > MAX_OBSERVATION_LEN {
-            return Err(format!(
-                "observation-schema: {} bytes > {MAX_OBSERVATION_LEN}",
-                bytes.len()
-            ));
-        }
-        Ok(bytes)
+        .expect("5 distinct CBOR map keys"))
     }
 
     /// Decodes and validates canonical CBOR observation bytes.
@@ -345,9 +342,6 @@ pub struct EvidenceBytes {
 }
 
 fn hex32_field(s: &str, rule: &str, what: &str) -> Result<[u8; 32], String> {
-    if !is_hex64(s) {
-        return Err(format!("{rule}: `{what}` is 64 lowercase hex"));
-    }
     hex32(s).ok_or_else(|| format!("{rule}: `{what}` is 64 lowercase hex"))
 }
 
@@ -563,7 +557,7 @@ impl WorkloadQuote {
     ///
     /// Returns an error if serialization or round-trip validation fails.
     pub fn to_json_vec(&self) -> Result<Vec<u8>, String> {
-        let bytes = serde_json::to_vec(self).map_err(|e| format!("quote-json: {e}"))?;
+        let bytes = serde_json::to_vec(self).expect("WorkloadQuote serializes");
         let _ = Self::parse(&bytes)?;
         Ok(bytes)
     }
@@ -1019,13 +1013,7 @@ pub struct Verdict {
 
 /// Formats `verdict` as pretty JSON without a trailing newline.
 pub fn verdict_json(verdict: &Verdict) -> String {
-    match serde_json::to_string_pretty(verdict) {
-        Ok(s) => s,
-        Err(e) => format!(
-            "{{\"format\":\"{VERDICT_FORMAT_V1}\",\"level\":\"none\",\"reason\":{:?}}}",
-            e.to_string()
-        ),
-    }
+    serde_json::to_string_pretty(verdict).expect("Verdict serializes")
 }
 
 /// Inputs to [`verify`] for HTTP (`:9080`) or RA-TLS (`:9443`) app evidence.
@@ -1278,7 +1266,7 @@ struct VerifiedLaunch<'m> {
     chosen: &'m TrustedManifest,
     floor: TcbJson,
     token: [u8; 32],
-    compose_bytes: Option<Vec<u8>>,
+    compose: Option<Compose>,
 }
 
 impl Run {
@@ -1294,8 +1282,6 @@ impl Run {
         if !ct_eq(&eb.nonce, &input.nonce) {
             return fail(Step::Binding, "the evidence answers another nonce");
         }
-        let vm_id = VmId::parse(&ev.vm_id)
-            .ok_or_else(|| (Step::Cmdline, "vm_id out of form".to_owned()))?;
         let (expected, what) = match input.channel {
             Channel::Http => {
                 if eb.spki_sha256.is_some() {
@@ -1304,8 +1290,8 @@ impl Run {
                         "RA-TLS evidence (spki_sha256) on a plain-HTTP channel: the layout follows the channel",
                     );
                 }
-                let rd = app_evidence(&input.nonce, &vm_id, &launch.token, &eb.observation_cbor)
-                    .map_err(|e| (Step::Binding, e))?;
+                let rd = app_evidence(&input.nonce, &eb.vm_id, &launch.token, &eb.observation_cbor)
+                    .expect("distinct preimage keys");
                 (rd, "nonce, vm_id, compose and observation")
             }
             Channel::RaTls(c) => (
@@ -1327,7 +1313,7 @@ impl Run {
         self.facts.observation = Some(observation_facts(&eb.observation));
         Ok(Self::running(
             &eb.observation,
-            launch.compose_bytes.as_deref(),
+            launch.compose.as_ref(),
             &launch.chosen.manifest.runner,
         ))
     }
@@ -1387,7 +1373,7 @@ impl Run {
         self.facts.observation = Some(observation_facts(&wqb.observation));
         Ok(Self::running(
             &wqb.observation,
-            launch.compose_bytes.as_deref(),
+            launch.compose.as_ref(),
             &launch.chosen.manifest.runner,
         ))
     }
@@ -1399,13 +1385,7 @@ fn check_quote_binding(
     wqb: &WorkloadQuoteBytes,
     launch: &VerifiedLaunch<'_>,
 ) -> StepResult<()> {
-    if let Some(b) = &launch.compose_bytes {
-        let c = grammar::parse(b).map_err(|r| {
-            (
-                Step::Compose,
-                format!("the measured compose fails grammar v1: {r}"),
-            )
-        })?;
+    if let Some(c) = &launch.compose {
         if !c.services.contains_key(&wq.service) {
             return fail(
                 Step::Compose,
@@ -1452,7 +1432,7 @@ fn check_quote_binding(
         &wqb.user_data,
         &wqb.observation_cbor,
     )
-    .map_err(|e| (Step::Binding, e))?;
+    .expect("validated service and user_data");
     if !ct_eq(&expected, &launch.parsed.report_data) {
         return fail(
             Step::Binding,
@@ -1520,7 +1500,7 @@ impl Run {
             chosen.manifest.cmdline_template_v,
             &chosen.manifest.rootfs.verity_root,
         )
-        .map_err(|r| (Step::Cmdline, r))?;
+        .expect("match_manifests verified check_cmdline on chosen");
         self.facts.vm_id = Some(app.vm_id.clone());
         self.facts.compose_sha256 = Some(app.compose_sha256.clone());
         if app.vm_id != ev.vm_id || app.compose_sha256 != ev.compose_sha256 {
@@ -1533,15 +1513,14 @@ impl Run {
         }
         self.kernel(input, chosen)?;
         let floor = self.check_matched_policy_and_tcb(&matched, &parsed, chain)?;
-        let token = hex32(&app.compose_sha256)
-            .ok_or_else(|| (Step::Cmdline, "compose token is not hex".to_owned()))?;
-        let compose_bytes = self.compose(input, eb, &token)?;
+        let token = hex32(&app.compose_sha256).expect("check_cmdline validated 64 lowercase hex");
+        let compose = self.compose(input, eb, &token)?;
         Ok(VerifiedLaunch {
             parsed,
             chosen,
             floor,
             token,
-            compose_bytes,
+            compose,
         })
     }
 
@@ -1791,7 +1770,7 @@ impl Run {
         input: &VerifyInput<'_>,
         eb: &EvidenceBytes,
         token: &[u8; 32],
-    ) -> StepResult<Option<Vec<u8>>> {
+    ) -> StepResult<Option<Compose>> {
         let hashes_to_token = |b: &[u8]| ct_eq(&Sha256::digest(b), token);
         if let Some(published) = &eb.compose
             && !hashes_to_token(published)
@@ -1838,21 +1817,22 @@ impl Run {
                 }
             },
         };
-        if let Some(b) = &bytes {
-            let c = grammar::parse(b).map_err(|r| {
-                (
-                    Step::Compose,
-                    format!("the measured compose fails grammar v1: {r}"),
-                )
-            })?;
-            self.facts.compose = Some(compose_facts(&c, source));
-        }
-        Ok(bytes)
+        let Some(b) = bytes else {
+            return Ok(None);
+        };
+        let c = grammar::parse(&b).map_err(|r| {
+            (
+                Step::Compose,
+                format!("the measured compose fails grammar v1: {r}"),
+            )
+        })?;
+        self.facts.compose = Some(compose_facts(&c, source));
+        Ok(Some(c))
     }
 
     fn running(
         o: &Observation,
-        compose_bytes: Option<&[u8]>,
+        compose: Option<&Compose>,
         runner: &Runner,
     ) -> Option<(Step, String)> {
         let not = |why: String| Some((Step::Running, why));
@@ -1868,13 +1848,10 @@ impl Run {
         if o.foreign != 0 {
             return not(format!("{} container(s) outside the project", o.foreign));
         }
-        let Some(bytes) = compose_bytes else {
+        let Some(c) = compose else {
             return not(
                 "the compose bytes are needed to compare services (pass --compose)".to_owned(),
             );
-        };
-        let Ok(c) = grammar::parse(bytes) else {
-            return not("compose unreadable".to_owned());
         };
         let want: Vec<(&String, Option<[u8; 32]>)> = c
             .services
@@ -1922,14 +1899,14 @@ fn bind_ra_tls(
     if !ct_eq(&spki, connection_spki_sha256) {
         return Err("ra-tls-spki: `spki_sha256` is not the connection's SPKI".to_owned());
     }
-    app_ra_tls(
+    Ok(app_ra_tls(
         &eb.nonce,
         &spki,
         &eb.vm_id,
         &eb.compose_sha256,
         &eb.observation_cbor,
     )
-    .map_err(|e| format!("ra-tls-cmw: {e}"))
+    .expect("distinct preimage keys"))
 }
 
 fn ra_tls_binding(
@@ -1965,12 +1942,6 @@ fn ra_tls_binding(
                 hex(&app),
                 hex(&c.spki_sha256)
             ),
-        );
-    }
-    if ct_eq(&input.nonce, &CERT_NONCE) {
-        return fail(
-            Step::Binding,
-            "ra-tls-nonce: a fresh request needs a random nonce, not the certificate's all-zero one",
         );
     }
     bind_ra_tls(eb, &input.nonce, &c.spki_sha256).map_err(|e| (Step::Binding, e))
@@ -2069,8 +2040,8 @@ fn digest_for(
         .find(|b| hex(&Sha256::digest(b)) == m.manifest.ovmf.sha256)
         .ok_or("its OVMF is not available")?;
     check_ovmf_sha384(ovmf, &m.manifest.ovmf)?;
-    let kernel = hex32(&m.manifest.kernel.sha256).ok_or("kernel.sha256")?;
-    let initrd = hex32(&m.manifest.initrd.sha256).ok_or("initrd.sha256")?;
+    let kernel = hex32(&m.manifest.kernel.sha256).expect("TrustedManifest validated 64 hex");
+    let initrd = hex32(&m.manifest.initrd.sha256).expect("TrustedManifest validated 64 hex");
     launch_digest(&DigestInputs {
         ovmf,
         kernel_sha256: kernel,
@@ -2426,5 +2397,1087 @@ mod tests {
         });
         assert_eq!(v_wq.level, Level::Running, "{:?}", v_wq.reason);
         assert_eq!(v_wq.facts.quote_service.as_deref(), Some("gateway"));
+        assert!(verdict_json(&v_wq).contains(VERDICT_FORMAT_V1));
+    }
+
+    #[test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "closed table of Observation, Evidence, and WorkloadQuote schema/field errors"
+    )]
+    fn observation_evidence_and_quote_parsing_error_branches() {
+        // Observation::check, decode, and decode_services errors.
+        let mut bad_state = sample_obs("");
+        assert!(bad_state.check().is_err());
+        bad_state.state = "running".to_owned();
+        bad_state.services[0].name = "_bad".to_owned();
+        assert!(bad_state.check().is_err());
+        let mut too_many = sample_obs("running");
+        too_many.services = (0..=MAX_OBSERVED_SERVICES)
+            .map(|i| ObservedService {
+                name: format!("s{i:03}"),
+                image_digest: [1; 32],
+                status: "running".to_owned(),
+            })
+            .collect();
+        assert!(too_many.check().is_err());
+
+        assert!(Observation::decode(&vec![0; MAX_OBSERVATION_LEN + 1]).is_err());
+        assert!(Observation::decode(&[0xff]).is_err());
+        assert!(Observation::decode(&[0x18, 0x01]).is_err());
+        assert!(Observation::decode(&[0x01]).is_err());
+        let cbor_enc = |c: Cbor| encode_canonical(&c).unwrap();
+        assert!(
+            Observation::decode(&cbor_enc(Cbor::Map(vec![(Cbor::Uint(1), Cbor::Uint(1))])))
+                .is_err()
+        );
+        assert!(
+            Observation::decode(&cbor_enc(Cbor::Map(vec![(
+                Cbor::Text("x".to_owned()),
+                Cbor::Uint(1)
+            )])))
+            .is_err()
+        );
+        assert!(Observation::decode(&cbor_enc(Cbor::Map(vec![]))).is_err());
+
+        let mk_obs_map = |svcs: Vec<Cbor>| {
+            cbor_enc(Cbor::Map(vec![
+                (
+                    Cbor::Text("state".to_owned()),
+                    Cbor::Text("running".to_owned()),
+                ),
+                (Cbor::Text("runner".to_owned()), Cbor::Text("r".to_owned())),
+                (Cbor::Text("transform_v".to_owned()), Cbor::Uint(1)),
+                (Cbor::Text("foreign".to_owned()), Cbor::Uint(0)),
+                (Cbor::Text("services".to_owned()), Cbor::Array(svcs)),
+            ]))
+        };
+        let tup = |n: &str, d: Vec<u8>, st: &str| {
+            Cbor::Array(vec![
+                Cbor::Text(n.to_owned()),
+                Cbor::Bytes(d),
+                Cbor::Text(st.to_owned()),
+            ])
+        };
+        assert!(
+            Observation::decode(&mk_obs_map(vec![Cbor::Uint(1); MAX_OBSERVED_SERVICES + 1]))
+                .is_err()
+        );
+        assert!(Observation::decode(&mk_obs_map(vec![Cbor::Uint(1)])).is_err());
+        assert!(Observation::decode(&mk_obs_map(vec![Cbor::Array(vec![Cbor::Uint(1)])])).is_err());
+        assert!(Observation::decode(&mk_obs_map(vec![tup("a", vec![0; 31], "ok")])).is_err());
+        assert!(Observation::decode(&mk_obs_map(vec![tup("_bad", vec![0; 32], "ok")])).is_err());
+        assert!(
+            Observation::decode(&mk_obs_map(vec![
+                tup("b", vec![0; 32], "ok"),
+                tup("a", vec![0; 32], "ok")
+            ]))
+            .is_err()
+        );
+
+        // Evidence::parse + check_fields errors.
+        assert!(Evidence::parse(&vec![b' '; MAX_EVIDENCE_BYTES + 1]).is_err());
+        for raw in [
+            &b"bad"[..],
+            br#"{"a":null}"#,
+            b"[]",
+            br#"{"format":"other"}"#,
+            br#"{"format":"hippius.app-evidence.v1"}"#,
+        ] {
+            assert!(Evidence::parse(raw).is_err());
+        }
+        let obs_b64 = to_b64(&sample_obs("running").encode().unwrap());
+        let base_ev = Evidence {
+            format: EVIDENCE_FORMAT_V1.to_owned(),
+            nonce_hex: "11".repeat(32),
+            vm_id: "vm-1".to_owned(),
+            compose_sha256: "22".repeat(32),
+            measured_cmdline: "console=ttyS0".to_owned(),
+            vcpus: 1,
+            manifest_sha256: "33".repeat(32),
+            report_b64: to_b64(&[0; 16]),
+            certs: None,
+            spki_sha256: None,
+            compose_b64: Some(to_b64(b"a: 1\n")),
+            observation_cbor_b64: obs_b64.clone(),
+        };
+        assert!(Evidence::parse(&serde_json::to_vec(&base_ev).unwrap()).is_ok());
+        let mk_ev_err = |f: fn(&mut Evidence)| {
+            let mut e = Evidence {
+                format: EVIDENCE_FORMAT_V1.to_owned(),
+                nonce_hex: "11".repeat(32),
+                vm_id: "vm-1".to_owned(),
+                compose_sha256: "22".repeat(32),
+                measured_cmdline: "console=ttyS0".to_owned(),
+                vcpus: 1,
+                manifest_sha256: "33".repeat(32),
+                report_b64: to_b64(&[0; 16]),
+                certs: None,
+                spki_sha256: None,
+                compose_b64: None,
+                observation_cbor_b64: obs_b64.clone(),
+            };
+            f(&mut e);
+            assert!(Evidence::parse(&serde_json::to_vec(&e).unwrap()).is_err());
+        };
+        mk_ev_err(|e| e.nonce_hex = "bad".to_owned());
+        mk_ev_err(|e| e.vm_id = "BAD".to_owned());
+        mk_ev_err(|e| e.vcpus = 0);
+        mk_ev_err(|e| e.measured_cmdline = String::new());
+        mk_ev_err(|e| e.report_b64 = "%%%".to_owned());
+        mk_ev_err(|e| e.compose_b64 = Some("%%%".to_owned()));
+        mk_ev_err(|e| e.observation_cbor_b64 = "%%%".to_owned());
+        mk_ev_err(|e| e.observation_cbor_b64 = to_b64(&[0xff]));
+
+        // WorkloadQuote::parse + check_fields errors.
+        assert!(WorkloadQuote::parse(&vec![b' '; MAX_WORKLOAD_QUOTE_BYTES + 1]).is_err());
+        for raw in [
+            &b"[]"[..],
+            br#"{"format":"other"}"#,
+            br#"{"format":"hippius.app-workload-quote.v1"}"#,
+        ] {
+            assert!(WorkloadQuote::parse(raw).is_err());
+        }
+        let mk_wq_err = |f: fn(&mut WorkloadQuote)| {
+            let mut q = WorkloadQuote {
+                format: WORKLOAD_QUOTE_FORMAT_V1.to_owned(),
+                vm_id: "vm-1".to_owned(),
+                compose_sha256: "22".repeat(32),
+                service: "gw".to_owned(),
+                user_data_b64: String::new(),
+                measured_cmdline: "console=ttyS0".to_owned(),
+                vcpus: 1,
+                manifest_sha256: "33".repeat(32),
+                report_b64: to_b64(&[0; 16]),
+                certs: None,
+                compose_b64: None,
+                observation_cbor_b64: obs_b64.clone(),
+            };
+            f(&mut q);
+            assert!(WorkloadQuote::parse(&serde_json::to_vec(&q).unwrap()).is_err());
+        };
+        mk_wq_err(|q| q.vm_id = "BAD".to_owned());
+        mk_wq_err(|q| q.service = "_bad".to_owned());
+        mk_wq_err(|q| q.vcpus = 0);
+        mk_wq_err(|q| q.compose_b64 = Some("%%%".to_owned()));
+        mk_wq_err(|q| q.observation_cbor_b64 = "%%%".to_owned());
+        mk_wq_err(|q| q.observation_cbor_b64 = to_b64(&[0xff]));
+    }
+
+    #[test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "shares pipeline fixture across HTTP channel, compose, running, and quote binding checks"
+    )]
+    fn http_channel_compose_running_and_quote_binding_branches() {
+        let fx = build_pipeline_fixture();
+        // Rich compose with ports, $$ command/entrypoint/env, secrets, upgrade_from, and a non-quote service.
+        let rich_compose = format!(
+            "x-hippius:\n\
+             \x20 version: 1\n\
+             \x20 secrets:\n\
+             \x20   - \"S\"\n\
+             \x20 upgrade_from:\n\
+             \x20   - \"{}\"\n\
+             \x20 guest_socket:\n\
+             \x20   gateway:\n\
+             \x20     quote: true\n\
+             services:\n\
+             \x20 gateway:\n\
+             \x20   image: \"ghcr.io/org/gw@sha256:{}\"\n\
+             \x20   ports:\n\
+             \x20     - \"8080:80/tcp\"\n\
+             \x20   command:\n\
+             \x20     - \"$$CMD\"\n\
+             \x20   entrypoint:\n\
+             \x20     - \"$$EP\"\n\
+             \x20   environment:\n\
+             \x20     K: \"$$V\"\n\
+             \x20   secrets:\n\
+             \x20     - \"S\"\n\
+             \x20 worker:\n\
+             \x20   image: \"ghcr.io/org/gw@sha256:{}\"\n",
+            "bb".repeat(32),
+            "aa".repeat(32),
+            "aa".repeat(32)
+        );
+        let rc_sha: [u8; 32] = Sha256::digest(rich_compose.as_bytes()).into();
+        let rc_cmdline = fx.cmdline.replace(&fx.compose_hex, &hex(&rc_sha));
+        let rc_meas = launch_digest(&DigestInputs {
+            ovmf: &fx.ovmf,
+            kernel_sha256: hex32(&fx.kt.kernels[0].kernel_sha256).unwrap(),
+            initrd_sha256: hex32(&"dd".repeat(32)).unwrap(),
+            cmdline: &rc_cmdline,
+            vcpus: 2,
+            vcpu_model: Product::Genoa.vcpu_model(),
+            guest_features: 1,
+        })
+        .unwrap();
+        let nonce = [0x09_u8; 32];
+        let mk_http_ev = |obs: &Observation,
+                          spki: Option<String>,
+                          comp_b64: Option<String>,
+                          rd_override: Option<[u8; 64]>| {
+            let obs_cbor = obs.encode().unwrap();
+            let rd = rd_override
+                .unwrap_or_else(|| app_evidence(&nonce, &fx.vm, &rc_sha, &obs_cbor).unwrap());
+            serde_json::to_vec(&Evidence {
+                format: EVIDENCE_FORMAT_V1.to_owned(),
+                nonce_hex: hex(&nonce),
+                vm_id: "hipc-app-1".to_owned(),
+                compose_sha256: hex(&rc_sha),
+                measured_cmdline: rc_cmdline.clone(),
+                vcpus: 2,
+                manifest_sha256: fx.m_sha.clone(),
+                report_b64: to_b64(&fx.amd.sign_report(rc_meas, rd, 0x30000, 0)),
+                certs: fx.certs.clone(),
+                spki_sha256: spki,
+                compose_b64: comp_b64,
+                observation_cbor_b64: to_b64(&obs_cbor),
+            })
+            .unwrap()
+        };
+        let run_http = |ev_bytes: &[u8], n: [u8; 32], exp: ExpectedCompose<'_>| {
+            verify(&VerifyInput {
+                evidence_json: ev_bytes,
+                nonce: n,
+                nonce_source: NonceSource::Caller,
+                channel: Channel::Http,
+                expected_compose: exp,
+                manifests: &fx.manifests,
+                ovmf_images: std::slice::from_ref(&fx.ovmf),
+                fetched_vceks: &[],
+                roots: &fx.amd.roots,
+                kernel_table: &fx.kt,
+                kernel_table_sha256: &fx.kt_sha,
+                allow_unknown_kernel: false,
+            })
+        };
+
+        // Zero nonce, bad JSON, wrong nonce, HTTP with spki_sha256, HTTP bad REPORT_DATA.
+        let good_obs = Observation {
+            state: "running".to_owned(),
+            runner: "hippius-app-runner/0.1.0".to_owned(),
+            transform_v: 1,
+            services: vec![
+                ObservedService {
+                    name: "gateway".to_owned(),
+                    image_digest: [0xaa; 32],
+                    status: "running".to_owned(),
+                },
+                ObservedService {
+                    name: "worker".to_owned(),
+                    image_digest: [0xaa; 32],
+                    status: "running".to_owned(),
+                },
+            ],
+            foreign: 0,
+        };
+        let ev_ok = mk_http_ev(&good_obs, None, Some(to_b64(rich_compose.as_bytes())), None);
+        assert_eq!(
+            run_http(&ev_ok, [0; 32], ExpectedCompose::FromEvidence).failed_step,
+            Some(Step::Binding)
+        );
+        assert_eq!(
+            run_http(b"bad", nonce, ExpectedCompose::FromEvidence).failed_step,
+            Some(Step::Evidence)
+        );
+        assert_eq!(
+            run_http(&ev_ok, [0x77; 32], ExpectedCompose::FromEvidence).failed_step,
+            Some(Step::Binding)
+        );
+        let ev_spki = mk_http_ev(&good_obs, Some("11".repeat(32)), None, None);
+        assert_eq!(
+            run_http(&ev_spki, nonce, ExpectedCompose::Sha256(rc_sha)).failed_step,
+            Some(Step::Binding)
+        );
+        let ev_bad_rd = mk_http_ev(&good_obs, None, None, Some([0xff; 64]));
+        assert_eq!(
+            run_http(&ev_bad_rd, nonce, ExpectedCompose::Sha256(rc_sha)).failed_step,
+            Some(Step::Binding)
+        );
+
+        // HTTP Running with FromEvidence + ComposeFacts $$ unescaping.
+        let v_ok = run_http(&ev_ok, nonce, ExpectedCompose::FromEvidence);
+        assert_eq!(v_ok.level, Level::Running);
+        assert_eq!(
+            v_ok.facts.compose.as_ref().unwrap().services[0]
+                .command
+                .as_ref()
+                .unwrap()[0],
+            "$CMD"
+        );
+
+        // Compose mismatch & missing branches + Sha256 without compose_b64 -> Launched.
+        let ev_no_comp = mk_http_ev(&good_obs, None, None, None);
+        assert_eq!(
+            run_http(&ev_no_comp, nonce, ExpectedCompose::FromEvidence).failed_step,
+            Some(Step::Compose)
+        );
+        assert_eq!(
+            run_http(&ev_no_comp, nonce, ExpectedCompose::Bytes(b"other")).failed_step,
+            Some(Step::Compose)
+        );
+        assert_eq!(
+            run_http(&ev_no_comp, nonce, ExpectedCompose::Sha256([0x99; 32])).failed_step,
+            Some(Step::Compose)
+        );
+        let v_launched = run_http(&ev_no_comp, nonce, ExpectedCompose::Sha256(rc_sha));
+        assert_eq!(
+            (v_launched.level, v_launched.failed_step),
+            (Level::Launched, Some(Step::Running))
+        );
+        let ev_bad_pub = mk_http_ev(&good_obs, None, Some(to_b64(b"tampered")), None);
+        assert_eq!(
+            run_http(&ev_bad_pub, nonce, ExpectedCompose::FromEvidence).failed_step,
+            Some(Step::Compose)
+        );
+
+        // Running step refusal branches: state, runner, foreign, count, name, digest, status.
+        let mut o1 = good_obs.clone();
+        o1.state = "starting".to_owned();
+        let mut o2 = good_obs.clone();
+        o2.runner = "other/0.1".to_owned();
+        let mut o3 = good_obs.clone();
+        o3.foreign = 1;
+        let mut o4 = good_obs.clone();
+        o4.services.pop();
+        let mut o5 = good_obs.clone();
+        o5.services[1].name = "zzz".to_owned();
+        let mut o6 = good_obs.clone();
+        o6.services[0].image_digest = [0xbb; 32];
+        let mut o7 = good_obs;
+        o7.services[0].status = "exited".to_owned();
+        for obs in [o1, o2, o3, o4, o5, o6, o7] {
+            let ev_b = mk_http_ev(&obs, None, None, None);
+            let v = run_http(
+                &ev_b,
+                nonce,
+                ExpectedCompose::Bytes(rich_compose.as_bytes()),
+            );
+            assert_eq!(
+                (v.level, v.failed_step),
+                (Level::Launched, Some(Step::Running))
+            );
+        }
+
+        // WorkloadQuote failure branches: bad JSON, unknown service, ungranted service, service/ud/rd mismatch.
+        let mk_wq = |svc: &str, rd_override: Option<[u8; 64]>| {
+            let rd = rd_override.unwrap_or_else(|| {
+                app_workload_quote(&fx.vm, &rc_sha, svc, b"ud", &fx.obs_run).unwrap()
+            });
+            WorkloadQuote {
+                format: WORKLOAD_QUOTE_FORMAT_V1.to_owned(),
+                vm_id: "hipc-app-1".to_owned(),
+                compose_sha256: hex(&rc_sha),
+                service: svc.to_owned(),
+                user_data_b64: to_b64(b"ud"),
+                measured_cmdline: rc_cmdline.clone(),
+                vcpus: 2,
+                manifest_sha256: fx.m_sha.clone(),
+                report_b64: to_b64(&fx.amd.sign_report(rc_meas, rd, 0x30000, 0)),
+                certs: fx.certs.clone(),
+                compose_b64: None,
+                observation_cbor_b64: to_b64(&fx.obs_run),
+            }
+            .to_json_vec()
+            .unwrap()
+        };
+        let run_wq = |qj: &[u8], es: Option<&str>, eud: Option<&[u8]>| {
+            verify_workload_quote(&WorkloadQuoteVerifyInput {
+                quote_json: qj,
+                expected_service: es,
+                expected_user_data: eud,
+                expected_compose: ExpectedCompose::Bytes(rich_compose.as_bytes()),
+                manifests: &fx.manifests,
+                ovmf_images: std::slice::from_ref(&fx.ovmf),
+                fetched_vceks: &[],
+                roots: &fx.amd.roots,
+                kernel_table: &fx.kt,
+                kernel_table_sha256: &fx.kt_sha,
+                allow_unknown_kernel: false,
+            })
+        };
+        assert_eq!(run_wq(b"bad", None, None).failed_step, Some(Step::Evidence));
+        assert_eq!(
+            run_wq(&mk_wq("ghost", None), None, None).failed_step,
+            Some(Step::Compose)
+        );
+        assert_eq!(
+            run_wq(&mk_wq("worker", None), None, None).failed_step,
+            Some(Step::Compose)
+        );
+        let ok_wq = mk_wq("gateway", None);
+        assert_eq!(
+            run_wq(&ok_wq, Some("other"), None).failed_step,
+            Some(Step::Binding)
+        );
+        assert_eq!(
+            run_wq(&ok_wq, None, Some(b"wrong")).failed_step,
+            Some(Step::Binding)
+        );
+        assert_eq!(
+            run_wq(&mk_wq("gateway", Some([0xff; 64])), None, None).failed_step,
+            Some(Step::Binding)
+        );
+        let v_wq_sha = verify_workload_quote(&WorkloadQuoteVerifyInput {
+            quote_json: &ok_wq,
+            expected_service: None,
+            expected_user_data: None,
+            expected_compose: ExpectedCompose::Sha256(rc_sha),
+            manifests: &fx.manifests,
+            ovmf_images: std::slice::from_ref(&fx.ovmf),
+            fetched_vceks: &[],
+            roots: &fx.amd.roots,
+            kernel_table: &fx.kt,
+            kernel_table_sha256: &fx.kt_sha,
+            allow_unknown_kernel: false,
+        });
+        assert_eq!(v_wq_sha.level, Level::Launched);
+    }
+
+    #[test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "shares pipeline fixture across launch, multi-manifest, policy, kernel, and RA-TLS cert checks"
+    )]
+    fn launch_multi_manifest_policy_kernel_and_ratls_cert_branches() {
+        let fx = build_pipeline_fixture();
+        let nonce = [0x33_u8; 32];
+        let spki = [0x77_u8; 32];
+        let base_rd = app_evidence(&nonce, &fx.vm, &fx.compose_sha, &fx.obs_run).unwrap();
+        let mk_ev = |cmdline: String, hint: String, rep: Vec<u8>, spki_opt: Option<String>| {
+            serde_json::to_vec(&Evidence {
+                format: EVIDENCE_FORMAT_V1.to_owned(),
+                nonce_hex: hex(&nonce),
+                vm_id: "hipc-app-1".to_owned(),
+                compose_sha256: fx.compose_hex.clone(),
+                measured_cmdline: cmdline,
+                vcpus: 2,
+                manifest_sha256: hint,
+                report_b64: to_b64(&rep),
+                certs: fx.certs.clone(),
+                spki_sha256: spki_opt,
+                compose_b64: None,
+                observation_cbor_b64: to_b64(&fx.obs_run),
+            })
+            .unwrap()
+        };
+        let good_rep = fx.amd.sign_report(fx.measurement, base_rd, 0x30000, 0);
+        let run_with = |ev_j: &[u8],
+                        ms: &TrustedManifests,
+                        ovmfs: &[Vec<u8>],
+                        roots: &TrustRoots,
+                        kt: &KernelTable,
+                        unk_k: bool,
+                        exp_c: ExpectedCompose<'_>| {
+            verify(&VerifyInput {
+                evidence_json: ev_j,
+                nonce,
+                nonce_source: NonceSource::Caller,
+                channel: Channel::Http,
+                expected_compose: exp_c,
+                manifests: ms,
+                ovmf_images: ovmfs,
+                fetched_vceks: &[],
+                roots,
+                kernel_table: kt,
+                kernel_table_sha256: &fx.kt_sha,
+                allow_unknown_kernel: unk_k,
+            })
+        };
+
+        // Report, Chain, Cmdline (no verity_root, check_cmdline refusal, vm_id mismatch), Digest, Withdrawn.
+        let short_rep_ev = mk_ev(fx.cmdline.clone(), fx.m_sha.clone(), vec![0; 16], None);
+        assert_eq!(
+            run_with(
+                &short_rep_ev,
+                &fx.manifests,
+                std::slice::from_ref(&fx.ovmf),
+                &fx.amd.roots,
+                &fx.kt,
+                false,
+                ExpectedCompose::Sha256(fx.compose_sha)
+            )
+            .failed_step,
+            Some(Step::Report)
+        );
+        let good_ev = mk_ev(fx.cmdline.clone(), fx.m_sha.clone(), good_rep.clone(), None);
+        assert_eq!(
+            run_with(
+                &good_ev,
+                &fx.manifests,
+                std::slice::from_ref(&fx.ovmf),
+                &TrustRoots::custom(vec![]),
+                &fx.kt,
+                false,
+                ExpectedCompose::Sha256(fx.compose_sha)
+            )
+            .failed_step,
+            Some(Step::Chain)
+        );
+
+        let no_root_ev = mk_ev(
+            "console=ttyS0".to_owned(),
+            fx.m_sha.clone(),
+            good_rep.clone(),
+            None,
+        );
+        assert_eq!(
+            run_with(
+                &no_root_ev,
+                &fx.manifests,
+                std::slice::from_ref(&fx.ovmf),
+                &fx.amd.roots,
+                &fx.kt,
+                false,
+                ExpectedCompose::Sha256(fx.compose_sha)
+            )
+            .failed_step,
+            Some(Step::Cmdline)
+        );
+
+        // Unmatched verity_root: pinned, index inconclusive, and withdrawn.
+        let other_root_cmd = fx.cmdline.replace(&"cc".repeat(32), &"ee".repeat(32));
+        let other_root_ev = mk_ev(other_root_cmd, "00".repeat(32), good_rep.clone(), None);
+        assert_eq!(
+            run_with(
+                &other_root_ev,
+                &fx.manifests,
+                std::slice::from_ref(&fx.ovmf),
+                &fx.amd.roots,
+                &fx.kt,
+                false,
+                ExpectedCompose::Sha256(fx.compose_sha)
+            )
+            .failed_step,
+            Some(Step::Manifest)
+        );
+        let idx_vi = super::super::manifest::VerifiedIndex {
+            manifests: vec![fx.m_sha.clone()],
+            skipped_unpinned: 0,
+        };
+        let m1_doc = sample_manifest_doc(
+            &fx.ovmf,
+            &fx.kt.kernels[0].kernel_sha256,
+            &"dd".repeat(32),
+            "cc".repeat(32),
+        );
+        let idx_ms = TrustedManifests::from_index(&idx_vi, std::slice::from_ref(&m1_doc))
+            .unwrap()
+            .with_not_searched(2);
+        let v_inc = run_with(
+            &other_root_ev,
+            &idx_ms,
+            std::slice::from_ref(&fx.ovmf),
+            &fx.amd.roots,
+            &fx.kt,
+            false,
+            ExpectedCompose::Sha256(fx.compose_sha),
+        );
+        assert!(v_inc.reason.as_deref().unwrap().contains("INCONCLUSIVE"));
+        let w_ms = fx.manifests.clone().with_withdrawn(
+            1,
+            BTreeMap::from([("11".repeat(32), Some("ee".repeat(32)))]),
+        );
+        assert_eq!(
+            run_with(
+                &other_root_ev,
+                &w_ms,
+                std::slice::from_ref(&fx.ovmf),
+                &fx.amd.roots,
+                &fx.kt,
+                false,
+                ExpectedCompose::Sha256(fx.compose_sha)
+            )
+            .failed_step,
+            Some(Step::Manifest)
+        );
+
+        // Candidate exists: check_cmdline fails, OVMF missing, OVMF bad sha384, digest mismatch, withdrawn after digest miss, vm_id mismatch, invalid compose YAML.
+        let bad_cmd_ev = mk_ev(
+            format!("{} quiet", fx.cmdline),
+            fx.m_sha.clone(),
+            good_rep.clone(),
+            None,
+        );
+        assert_eq!(
+            run_with(
+                &bad_cmd_ev,
+                &fx.manifests,
+                std::slice::from_ref(&fx.ovmf),
+                &fx.amd.roots,
+                &fx.kt,
+                false,
+                ExpectedCompose::Sha256(fx.compose_sha)
+            )
+            .failed_step,
+            Some(Step::Cmdline)
+        );
+        assert_eq!(
+            run_with(
+                &good_ev,
+                &fx.manifests,
+                &[],
+                &fx.amd.roots,
+                &fx.kt,
+                false,
+                ExpectedCompose::Sha256(fx.compose_sha)
+            )
+            .failed_step,
+            Some(Step::Digest)
+        );
+        let wrong_meas_ev = mk_ev(
+            fx.cmdline.clone(),
+            fx.m_sha.clone(),
+            fx.amd.sign_report([0x55; 48], base_rd, 0x30000, 0),
+            None,
+        );
+        assert_eq!(
+            run_with(
+                &wrong_meas_ev,
+                &fx.manifests,
+                std::slice::from_ref(&fx.ovmf),
+                &fx.amd.roots,
+                &fx.kt,
+                false,
+                ExpectedCompose::Sha256(fx.compose_sha)
+            )
+            .failed_step,
+            Some(Step::Digest)
+        );
+        let w_cand = fx
+            .manifests
+            .clone()
+            .with_withdrawn(1, BTreeMap::from([(fx.m_sha.clone(), None)]));
+        assert_eq!(
+            run_with(
+                &wrong_meas_ev,
+                &w_cand,
+                std::slice::from_ref(&fx.ovmf),
+                &fx.amd.roots,
+                &fx.kt,
+                false,
+                ExpectedCompose::Sha256(fx.compose_sha)
+            )
+            .failed_step,
+            Some(Step::Manifest)
+        );
+
+        let mut bad_ovmf_m: Manifest = serde_json::from_slice(&m1_doc).unwrap();
+        bad_ovmf_m.ovmf.sha384 = "00".repeat(48);
+        let bad_ovmf_doc = serde_json::to_vec(&bad_ovmf_m).unwrap();
+        let bad_ovmf_sha = hex(&Sha256::digest(&bad_ovmf_doc));
+        let bad_ovmf_ms = TrustedManifests::pinned(&[bad_ovmf_sha], &[bad_ovmf_doc]).unwrap();
+        assert_eq!(
+            run_with(
+                &good_ev,
+                &bad_ovmf_ms,
+                std::slice::from_ref(&fx.ovmf),
+                &fx.amd.roots,
+                &fx.kt,
+                false,
+                ExpectedCompose::Sha256(fx.compose_sha)
+            )
+            .failed_step,
+            Some(Step::Digest)
+        );
+
+        // Envelope vm_id differs from cmdline vm_id.
+        let mut diff_vm_ev: Evidence = serde_json::from_slice(&good_ev).unwrap();
+        diff_vm_ev.vm_id = "other-vm".to_owned();
+        assert_eq!(
+            run_with(
+                &serde_json::to_vec(&diff_vm_ev).unwrap(),
+                &fx.manifests,
+                std::slice::from_ref(&fx.ovmf),
+                &fx.amd.roots,
+                &fx.kt,
+                false,
+                ExpectedCompose::Sha256(fx.compose_sha)
+            )
+            .failed_step,
+            Some(Step::Cmdline)
+        );
+
+        // Measured compose fails grammar v1.
+        let bad_yaml = b"not: [valid\n";
+        let by_sha: [u8; 32] = Sha256::digest(bad_yaml).into();
+        let by_cmd = fx.cmdline.replace(&fx.compose_hex, &hex(&by_sha));
+        let by_meas = launch_digest(&DigestInputs {
+            ovmf: &fx.ovmf,
+            kernel_sha256: hex32(&fx.kt.kernels[0].kernel_sha256).unwrap(),
+            initrd_sha256: hex32(&"dd".repeat(32)).unwrap(),
+            cmdline: &by_cmd,
+            vcpus: 2,
+            vcpu_model: Product::Genoa.vcpu_model(),
+            guest_features: 1,
+        })
+        .unwrap();
+        let mut by_ev: Evidence = serde_json::from_slice(&good_ev).unwrap();
+        by_ev.compose_sha256 = hex(&by_sha);
+        by_ev.measured_cmdline = by_cmd;
+        by_ev.report_b64 = to_b64(&fx.amd.sign_report(by_meas, base_rd, 0x30000, 0));
+        assert_eq!(
+            run_with(
+                &serde_json::to_vec(&by_ev).unwrap(),
+                &fx.manifests,
+                std::slice::from_ref(&fx.ovmf),
+                &fx.amd.roots,
+                &fx.kt,
+                false,
+                ExpectedCompose::Bytes(bad_yaml)
+            )
+            .failed_step,
+            Some(Step::Compose)
+        );
+
+        // Multi-manifest, Kernel (unknown + below floor), Policy, TCB, and RA-TLS cert_evidence branches.
+        let m1: Manifest = serde_json::from_slice(&m1_doc).unwrap();
+        let mk_ms = |m2: Manifest, mode_idx: bool| {
+            let d2 = serde_json::to_vec(&m2).unwrap();
+            let s2 = hex(&Sha256::digest(&d2));
+            let docs = vec![m1_doc.clone(), d2];
+            if mode_idx {
+                let vi = super::super::manifest::VerifiedIndex {
+                    manifests: vec![fx.m_sha.clone(), s2],
+                    skipped_unpinned: 0,
+                };
+                TrustedManifests::from_index(&vi, &docs).unwrap()
+            } else {
+                TrustedManifests::pinned(&[fx.m_sha.clone(), s2], &docs).unwrap()
+            }
+        };
+        let unset_ev = mk_ev(fx.cmdline.clone(), "00".repeat(32), good_rep, None);
+        let mut same_id = m1.clone();
+        same_id.published_at = "2026-11-02T00:00:00Z".to_owned();
+        let v_multi_ok = run_with(
+            &unset_ev,
+            &mk_ms(same_id.clone(), true),
+            std::slice::from_ref(&fx.ovmf),
+            &fx.amd.roots,
+            &fx.kt,
+            false,
+            ExpectedCompose::Bytes(fx.compose_yaml.as_bytes()),
+        );
+        assert!(
+            v_multi_ok
+                .notes
+                .contains(&NOTE_SEVERAL_MANIFESTS_BY_MEASUREMENT)
+        );
+        assert_eq!(
+            run_with(
+                &good_ev,
+                &mk_ms(same_id.clone(), true),
+                std::slice::from_ref(&fx.ovmf),
+                &fx.amd.roots,
+                &fx.kt,
+                false,
+                ExpectedCompose::Sha256(fx.compose_sha)
+            )
+            .failed_step,
+            Some(Step::Manifest)
+        );
+
+        let mut diff_bake = m1.clone();
+        diff_bake.bake_id = "bake-2".to_owned();
+        assert_eq!(
+            run_with(
+                &unset_ev,
+                &mk_ms(diff_bake.clone(), true),
+                std::slice::from_ref(&fx.ovmf),
+                &fx.amd.roots,
+                &fx.kt,
+                false,
+                ExpectedCompose::Sha256(fx.compose_sha)
+            )
+            .failed_step,
+            Some(Step::Manifest)
+        );
+        assert_eq!(
+            run_with(
+                &good_ev,
+                &mk_ms(diff_bake, false),
+                std::slice::from_ref(&fx.ovmf),
+                &fx.amd.roots,
+                &fx.kt,
+                false,
+                ExpectedCompose::Sha256(fx.compose_sha)
+            )
+            .failed_step,
+            Some(Step::Manifest)
+        );
+
+        let mut diff_runner = same_id.clone();
+        diff_runner.runner.version = "other/1".to_owned();
+        assert_eq!(
+            run_with(
+                &good_ev,
+                &mk_ms(diff_runner, false),
+                std::slice::from_ref(&fx.ovmf),
+                &fx.amd.roots,
+                &fx.kt,
+                false,
+                ExpectedCompose::Sha256(fx.compose_sha)
+            )
+            .failed_step,
+            Some(Step::Manifest)
+        );
+
+        let mut diff_pol = same_id;
+        diff_pol.policy = "0x30001".to_owned();
+        assert_eq!(
+            run_with(
+                &good_ev,
+                &mk_ms(diff_pol, false),
+                std::slice::from_ref(&fx.ovmf),
+                &fx.amd.roots,
+                &fx.kt,
+                false,
+                ExpectedCompose::Sha256(fx.compose_sha)
+            )
+            .failed_step,
+            Some(Step::Policy)
+        );
+
+        // Policy debug/mismatch/vmpl + TCB floor failure.
+        for (pol, vmpl) in [(0x30000 | POLICY_DEBUG, 0), (0x30001, 0), (0x30000, 1)] {
+            let r = fx.amd.sign_report(fx.measurement, base_rd, pol, vmpl);
+            let e = mk_ev(fx.cmdline.clone(), fx.m_sha.clone(), r, None);
+            assert_eq!(
+                run_with(
+                    &e,
+                    &fx.manifests,
+                    std::slice::from_ref(&fx.ovmf),
+                    &fx.amd.roots,
+                    &fx.kt,
+                    false,
+                    ExpectedCompose::Sha256(fx.compose_sha)
+                )
+                .failed_step,
+                Some(Step::Policy)
+            );
+        }
+        let mut high_tcb_m = m1;
+        high_tcb_m.min_tcb.genoa = Some(TcbJson {
+            fmc: None,
+            bootloader: 250,
+            tee: 0,
+            snp: 250,
+            microcode: 250,
+        });
+        let ht_doc = serde_json::to_vec(&high_tcb_m).unwrap();
+        let ht_ms = TrustedManifests::pinned(&[hex(&Sha256::digest(&ht_doc))], &[ht_doc]).unwrap();
+        assert_eq!(
+            run_with(
+                &good_ev,
+                &ht_ms,
+                std::slice::from_ref(&fx.ovmf),
+                &fx.amd.roots,
+                &fx.kt,
+                false,
+                ExpectedCompose::Sha256(fx.compose_sha)
+            )
+            .failed_step,
+            Some(Step::Tcb)
+        );
+
+        // Kernel Unknown (refused vs allowed) and BelowFloor.
+        let mut empty_kt = fx.kt.clone();
+        empty_kt.kernels.clear();
+        assert_eq!(
+            run_with(
+                &good_ev,
+                &fx.manifests,
+                std::slice::from_ref(&fx.ovmf),
+                &fx.amd.roots,
+                &empty_kt,
+                false,
+                ExpectedCompose::Sha256(fx.compose_sha)
+            )
+            .failed_step,
+            Some(Step::Kernel)
+        );
+        let v_unk = run_with(
+            &good_ev,
+            &fx.manifests,
+            std::slice::from_ref(&fx.ovmf),
+            &fx.amd.roots,
+            &empty_kt,
+            true,
+            ExpectedCompose::Bytes(fx.compose_yaml.as_bytes()),
+        );
+        assert!(v_unk.residuals.contains(&Residual::KernelUnverified));
+        let mut low_kt = fx.kt.clone();
+        low_kt.kernels[0].release = "6.8.0-10-generic".to_owned();
+        assert_eq!(
+            run_with(
+                &good_ev,
+                &fx.manifests,
+                std::slice::from_ref(&fx.ovmf),
+                &fx.amd.roots,
+                &low_kt,
+                false,
+                ExpectedCompose::Sha256(fx.compose_sha)
+            )
+            .failed_step,
+            Some(Step::Kernel)
+        );
+
+        // RA-TLS binding & cert_evidence branches.
+        let fresh_rd = app_ra_tls(&nonce, &spki, &fx.vm, &fx.compose_sha, &fx.obs_run).unwrap();
+        let fresh_tls_ev = mk_ev(
+            fx.cmdline.clone(),
+            fx.m_sha.clone(),
+            fx.amd.sign_report(fx.measurement, fresh_rd, 0x30000, 0),
+            Some(hex(&spki)),
+        );
+        let run_tls = |ev_j: &[u8], ch: RaTlsChannel<'_>| {
+            verify(&VerifyInput {
+                evidence_json: ev_j,
+                nonce,
+                nonce_source: NonceSource::Fresh,
+                channel: Channel::RaTls(ch),
+                expected_compose: ExpectedCompose::Bytes(fx.compose_yaml.as_bytes()),
+                manifests: &fx.manifests,
+                ovmf_images: std::slice::from_ref(&fx.ovmf),
+                fetched_vceks: &[],
+                roots: &fx.amd.roots,
+                kernel_table: &fx.kt,
+                kernel_table_sha256: &fx.kt_sha,
+                allow_unknown_kernel: false,
+            })
+        };
+        let base_ch = RaTlsChannel {
+            spki_sha256: spki,
+            spki_source: SpkiSource::Handshake,
+            cert_extension: CertExtension::NotProvided,
+            app_port_spki_sha256: None,
+            evidence_alpn: Some(true),
+        };
+        assert_eq!(run_tls(&fresh_tls_ev, base_ch).level, Level::Running);
+        assert_eq!(
+            run_tls(
+                &fresh_tls_ev,
+                RaTlsChannel {
+                    evidence_alpn: Some(false),
+                    ..base_ch
+                }
+            )
+            .failed_step,
+            Some(Step::Binding)
+        );
+        assert_eq!(
+            run_tls(
+                &fresh_tls_ev,
+                RaTlsChannel {
+                    cert_extension: CertExtension::Absent,
+                    ..base_ch
+                }
+            )
+            .failed_step,
+            Some(Step::Binding)
+        );
+        assert_eq!(
+            run_tls(
+                &fresh_tls_ev,
+                RaTlsChannel {
+                    app_port_spki_sha256: Some([0x99; 32]),
+                    ..base_ch
+                }
+            )
+            .failed_step,
+            Some(Step::Binding)
+        );
+        let no_spki_ev = mk_ev(
+            fx.cmdline.clone(),
+            fx.m_sha.clone(),
+            fx.amd.sign_report(fx.measurement, fresh_rd, 0x30000, 0),
+            None,
+        );
+        assert_eq!(
+            run_tls(&no_spki_ev, base_ch).failed_step,
+            Some(Step::Binding)
+        );
+        let wrong_spki_ev = mk_ev(
+            fx.cmdline.clone(),
+            fx.m_sha.clone(),
+            fx.amd.sign_report(fx.measurement, fresh_rd, 0x30000, 0),
+            Some("99".repeat(32)),
+        );
+        assert_eq!(
+            run_tls(&wrong_spki_ev, base_ch).failed_step,
+            Some(Step::Binding)
+        );
+        assert_eq!(
+            run_tls(
+                &fresh_tls_ev,
+                RaTlsChannel {
+                    cert_extension: CertExtension::Value(b"bad"),
+                    ..base_ch
+                }
+            )
+            .failed_step,
+            Some(Step::Binding)
+        );
+
+        let obs_start = Observation {
+            state: "starting".to_owned(),
+            runner: "hippius-app-runner/0.1.0".to_owned(),
+            transform_v: 1,
+            services: vec![],
+            foreign: 0,
+        }
+        .encode()
+        .unwrap();
+        let boot_rd = app_ra_tls(&CERT_NONCE, &spki, &fx.vm, &fx.compose_sha, &obs_start).unwrap();
+        let mk_boot = |f: &dyn Fn(&mut Evidence)| {
+            let mut e = Evidence {
+                format: EVIDENCE_FORMAT_V1.to_owned(),
+                nonce_hex: "00".repeat(32),
+                vm_id: "hipc-app-1".to_owned(),
+                compose_sha256: fx.compose_hex.clone(),
+                measured_cmdline: fx.cmdline.clone(),
+                vcpus: 2,
+                manifest_sha256: fx.m_sha.clone(),
+                report_b64: to_b64(&fx.amd.sign_report(fx.measurement, boot_rd, 0x30000, 0)),
+                certs: fx.certs.clone(),
+                spki_sha256: Some(hex(&spki)),
+                compose_b64: None,
+                observation_cbor_b64: to_b64(&obs_start),
+            };
+            f(&mut e);
+            encode_cmw_extension(&serde_json::to_vec(&e).unwrap()).unwrap()
+        };
+        let mut launch_diff_rep = fx.amd.sign_report(fx.measurement, boot_rd, 0x30000, 0);
+        launch_diff_rep[0x1f0] = 99; // launch_tcb.bootloader
+        fx.amd.resign(&mut launch_diff_rep);
+        let mut tcb_bad_rep = fx.amd.sign_report(fx.measurement, boot_rd, 0x30000, 0);
+        tcb_bad_rep[0x1e6] = 250; // committed_tcb.snp > signing_key_tcb.snp
+        fx.amd.resign(&mut tcb_bad_rep);
+
+        for bad_cmw in [
+            mk_boot(&|e| e.nonce_hex = "11".repeat(32)),
+            mk_boot(&|e| e.compose_b64 = Some(to_b64(b"a: 1\n"))),
+            mk_boot(&|e| e.observation_cbor_b64 = to_b64(&fx.obs_run)),
+            mk_boot(&|e| e.vcpus = 4),
+            mk_boot(&|e| {
+                e.report_b64 = to_b64(&fx.amd.sign_report(fx.measurement, boot_rd, 0x30000, 1));
+            }),
+            mk_boot(&|e| e.report_b64 = to_b64(&launch_diff_rep)),
+            mk_boot(&|e| e.report_b64 = to_b64(&tcb_bad_rep)),
+            mk_boot(&|e| {
+                e.report_b64 = to_b64(&fx.amd.sign_report(fx.measurement, [0xaa; 64], 0x30000, 0));
+            }),
+        ] {
+            let v = run_tls(
+                &fresh_tls_ev,
+                RaTlsChannel {
+                    cert_extension: CertExtension::Value(&bad_cmw),
+                    ..base_ch
+                },
+            );
+            assert_eq!(v.failed_step, Some(Step::Binding), "{:?}", v.reason);
+        }
     }
 }

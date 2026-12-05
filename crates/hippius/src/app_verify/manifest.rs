@@ -830,7 +830,7 @@ pub fn index_leaves(bytes: &[u8]) -> Result<Vec<Vec<u8>>, String> {
     }
     let mut leaves = Vec::with_capacity(index.entries.len());
     for e in &index.entries {
-        leaves.push(serde_json::to_vec(e).map_err(|e| format!("index entry: {e}"))?);
+        leaves.push(serde_json::to_vec(e).expect("Entry serializes"));
     }
     let mut rebuilt = Vec::with_capacity(bytes.len());
     rebuilt.extend_from_slice(b"{\"schema\":\"");
@@ -1036,8 +1036,7 @@ fn parse_signed_head(head: &[u8], keys: &[ReleaseKey]) -> Result<ParsedHead, Str
         )?;
         let entries_root = hex32(&h.entries_root)
             .ok_or_else(|| "index head: entries_root is not 64 lowercase hex".to_owned())?;
-        let kid = hex32(&h.key_id)
-            .ok_or_else(|| "index head: key_id is not 64 lowercase hex".to_owned())?;
+        let kid = hex32(&h.key_id).expect("matched ReleaseKey.id is 64 lowercase hex");
         if h.entries_len == 0 && entries_root != empty_root() {
             return Err("index head: empty index root is not SHA-256(\"\")".to_owned());
         }
@@ -1538,5 +1537,437 @@ mod tests {
         .unwrap();
         assert_eq!(vi.manifests.len(), 1);
         assert_eq!((vh.seq, vh.skipped_revoked), (4, 1));
+    }
+
+    #[test]
+    fn manifest_and_trusted_set_validation_and_accessors() {
+        let k_sha = &"ab".repeat(32);
+        let m1_bytes = sample_manifest_bytes(&"aa".repeat(32), k_sha);
+        let tm1 = TrustedManifest::parse(&m1_bytes).unwrap();
+        assert!(tm1.manifest.min_tcb.for_product(Product::Milan).is_some());
+        assert!(tm1.manifest.min_tcb.for_product(Product::Genoa).is_none());
+        assert!(tm1.manifest.min_tcb.for_product(Product::Turin).is_some());
+
+        assert!(is_unset_hint(""));
+        assert!(is_unset_hint("0000"));
+        assert!(!is_unset_hint("0001"));
+
+        assert!(TrustedManifest::parse(&vec![b' '; MAX_MANIFEST_BYTES + 1]).is_err());
+        assert!(TrustedManifest::parse(b"not-json").is_err());
+
+        let base = tm1.manifest.clone();
+        let mut bad_schema = base.clone();
+        bad_schema.schema = "other".to_owned();
+        let mut bad_grammar = base.clone();
+        bad_grammar.runner.compose_grammar = 99;
+        let mut bad_hex = base.clone();
+        bad_hex.ovmf.sha256 = "zz".to_owned();
+        let mut bad_pol = base.clone();
+        bad_pol.policy = "30000".to_owned();
+        let mut bad_fmc = base;
+        bad_fmc.min_tcb.milan = bad_fmc.min_tcb.turin;
+        for m in [bad_schema, bad_grammar, bad_hex, bad_pol, bad_fmc] {
+            assert!(TrustedManifest::parse(&serde_json::to_vec(&m).unwrap()).is_err());
+        }
+
+        // TrustedManifests methods, lazy subset, ovmf dedup, and withdrawals.
+        assert!(TrustedManifests::pinned(&[], &[]).is_err());
+        assert!(TrustedManifests::pinned(&["cc".repeat(32)], &[]).is_err());
+
+        let mut m2_struct = tm1.manifest.clone();
+        m2_struct.bake_id = "bake-2".to_owned();
+        let m2_bytes = serde_json::to_vec(&m2_struct).unwrap();
+        let tm2 = TrustedManifest::parse(&m2_bytes).unwrap();
+        assert_eq!(
+            TrustedManifests::pinned(
+                std::slice::from_ref(&tm1.sha256),
+                &[m1_bytes.clone(), m2_bytes.clone()]
+            )
+            .unwrap()
+            .len(),
+            1
+        );
+        let vi = VerifiedIndex {
+            manifests: vec![tm1.sha256.clone(), tm2.sha256],
+            skipped_unpinned: 0,
+        };
+        let full = TrustedManifests::from_index(&vi, &[m1_bytes.clone(), m2_bytes]).unwrap();
+        assert_eq!(full.len(), 2);
+        assert!(!full.is_empty());
+        assert_eq!(full.shas().len(), 2);
+        assert!(full.get(&tm1.sha256).is_some());
+        assert_eq!(full.ovmf_for(&"aa".repeat(32), &tm1.sha256).len(), 1);
+
+        let partial = TrustedManifests::from_index_available(&vi, &[m1_bytes])
+            .unwrap()
+            .with_not_searched(5)
+            .with_withdrawn(
+                9,
+                BTreeMap::from([
+                    ("11".repeat(32), None),
+                    ("22".repeat(32), Some("dd".repeat(32))),
+                ]),
+            );
+        assert_eq!(partial.not_searched(), 5);
+        assert!(
+            partial
+                .withdrawn_reason(&"11".repeat(32), &"ee".repeat(32))
+                .is_some()
+        );
+        assert!(
+            partial
+                .withdrawn_reason("unset", &"dd".repeat(32))
+                .is_some()
+        );
+        assert!(
+            partial
+                .withdrawn_reason("unset", &"ee".repeat(32))
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn release_key_merkle_consistency_index_head_and_kernel_edge_cases() {
+        // ReleaseKey errors: invalid hex, non-curve point, small-order identity point.
+        assert!(ReleaseKey::from_hex("not-64-hex").is_err());
+        let mut identity = [0_u8; 32];
+        identity[0] = 1;
+        assert!(ReleaseKey::from_bytes(&identity).is_err());
+        // y = 2 is not on Edwards25519 (x^2 = 3/(-1 + 4d) has no square root mod p).
+        let mut non_curve = [0_u8; 32];
+        non_curve[0] = 2;
+        assert!(ReleaseKey::from_bytes(&non_curve).is_err());
+
+        // Merkle empty root and RFC 9162 consistency proof branches.
+        let empty = empty_root();
+        assert_eq!(merkle_root::<&[u8]>(&[]), empty);
+        let leaves: Vec<&[u8]> = vec![b"l0", b"l1", b"l2", b"l3", b"l4", b"l5"];
+        let h: Vec<[u8; 32]> = leaves.iter().map(|l| leaf_hash(l)).collect();
+        let n01 = node_hash(&h[0], &h[1]);
+        let n23 = node_hash(&h[2], &h[3]);
+        let n0123 = node_hash(&n01, &n23);
+        let r2 = merkle_root(&leaves[..2]);
+        let r4 = merkle_root(&leaves[..4]);
+        let r5 = merkle_root(&leaves[..5]);
+        let r6 = merkle_root(&leaves[..6]);
+        assert!(!verify_consistency(3, &r4, 2, &r2, &[]));
+        assert!(verify_consistency(0, &empty, 0, &empty, &[]));
+        assert!(verify_consistency(0, &empty, 2, &r2, &[]));
+        assert!(!verify_consistency(1, &h[0], 2, &r2, &[]));
+        // Power-of-two first = 2 -> second = 4: proof is [n23].
+        assert!(verify_consistency(2, &r2, 4, &r4, &[n23]));
+        // Extra proof node triggers sn == 0 false return.
+        assert!(!verify_consistency(2, &r2, 4, &r4, &[n23, n01]));
+        // Non-power-of-two first = 5 -> second = 6: proof is [h[4], h[5], n0123], exercises fn_==sn even shift.
+        assert!(verify_consistency(5, &r5, 6, &r6, &[h[4], h[5], n0123]));
+
+        // verify_index and index_leaves error branches.
+        let sk = SigningKey::from_bytes(&[0x33; 32]);
+        let rk = ReleaseKey::from_bytes(&sk.verifying_key().to_bytes()).unwrap();
+        let other_sk = SigningKey::from_bytes(&[0x44; 32]);
+        let other_rk = ReleaseKey::from_bytes(&other_sk.verifying_key().to_bytes()).unwrap();
+        assert!(verify_index(b"{}", &[]).is_err());
+        assert!(verify_index(&vec![b' '; MAX_INDEX_BYTES + 1], std::slice::from_ref(&rk)).is_err());
+        assert!(verify_index(b"bad", std::slice::from_ref(&rk)).is_err());
+        assert!(
+            verify_index(
+                br#"{"schema":"wrong","entries":[]}"#,
+                std::slice::from_ref(&rk)
+            )
+            .is_err()
+        );
+
+        assert!(index_leaves(&vec![b' '; MAX_INDEX_BYTES + 1]).is_err());
+        assert!(index_leaves(b"bad").is_err());
+        assert!(index_leaves(br#"{"schema":"wrong","entries":[]}"#).is_err());
+        assert!(index_leaves(br#"{ "schema":"hippius.app-image-index.v1","entries":[]}"#).is_err());
+
+        let m_sha = [0x11_u8; 32];
+        let valid_sig = Base64::encode_string(&sk.sign(&signed_message(&m_sha)).to_bytes());
+        let bad_sig = Base64::encode_string(&[0_u8; 64]);
+        for entries in [
+            vec![Entry {
+                manifest_sha256: "bad".to_owned(),
+                key_id: rk.id().to_owned(),
+                signature_b64: valid_sig.clone(),
+            }],
+            vec![Entry {
+                manifest_sha256: hex(&m_sha),
+                key_id: "bad".to_owned(),
+                signature_b64: valid_sig.clone(),
+            }],
+            vec![
+                Entry {
+                    manifest_sha256: hex(&m_sha),
+                    key_id: rk.id().to_owned(),
+                    signature_b64: valid_sig.clone(),
+                },
+                Entry {
+                    manifest_sha256: hex(&m_sha),
+                    key_id: rk.id().to_owned(),
+                    signature_b64: valid_sig.clone(),
+                },
+            ],
+            vec![Entry {
+                manifest_sha256: hex(&m_sha),
+                key_id: rk.id().to_owned(),
+                signature_b64: "short".to_owned(),
+            }],
+            vec![Entry {
+                manifest_sha256: hex(&m_sha),
+                key_id: other_rk.id().to_owned(),
+                signature_b64: valid_sig,
+            }],
+            vec![Entry {
+                manifest_sha256: hex(&m_sha),
+                key_id: rk.id().to_owned(),
+                signature_b64: bad_sig,
+            }],
+        ] {
+            let doc = serde_json::to_vec(&Index {
+                schema: INDEX_SCHEMA_V1.to_owned(),
+                entries,
+            })
+            .unwrap();
+            assert!(verify_index(&doc, std::slice::from_ref(&rk)).is_err());
+        }
+    }
+
+    #[test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "shares signed index fixture across v1/v1.1 head, policy, revocation, and kernel checks"
+    )]
+    fn signed_heads_v1_and_v1_1_chain_revocations_and_kernel_verdicts() {
+        let sk = SigningKey::from_bytes(&[0x33; 32]);
+        let rk = ReleaseKey::from_bytes(&sk.verifying_key().to_bytes()).unwrap();
+        let keys = std::slice::from_ref(&rk);
+        let m1 = [0x11_u8; 32];
+        let m2 = [0x22_u8; 32];
+        let mk_e = |s: &[u8; 32]| Entry {
+            manifest_sha256: hex(s),
+            key_id: rk.id().to_owned(),
+            signature_b64: Base64::encode_string(&sk.sign(&signed_message(s)).to_bytes()),
+        };
+        let idx = serde_json::to_vec(&Index {
+            schema: INDEX_SCHEMA_V1.to_owned(),
+            entries: vec![mk_e(&m1), mk_e(&m2)],
+        })
+        .unwrap();
+        let idx_sha: [u8; 32] = Sha256::digest(&idx).into();
+        let idx_root = merkle_root(&index_leaves(&idx).unwrap());
+
+        // v1 head happy path + bad sig + chain revocations.
+        let v1_msg = head_signed_message(2, &idx_sha, 500, &[m1]);
+        let mut h_v1 = IndexHead {
+            schema: HEAD_SCHEMA_V1.to_owned(),
+            seq: 2,
+            entries_sha256: hex(&idx_sha),
+            revoked: vec![hex(&m1)],
+            issued_at: 500,
+            key_id: rk.id().to_owned(),
+            signature_b64: Base64::encode_string(&sk.sign(&v1_msg).to_bytes()),
+        };
+        let (mut vi, mut vh) = verify_index_with_head(
+            &idx,
+            &serde_json::to_vec(&h_v1).unwrap(),
+            keys,
+            HeadPolicy::default(),
+        )
+        .unwrap();
+        assert_eq!(vh.head_version, HEAD_VERSION_V1);
+        assert_eq!(apply_chain_revocations(&mut vi, &mut vh, &[]).unwrap(), 0);
+        assert!(apply_chain_revocations(&mut vi, &mut vh, &[hex(&m1), hex(&m2)]).is_err());
+
+        h_v1.signature_b64 = Base64::encode_string(&[0_u8; 64]);
+        assert!(
+            verify_index_with_head(
+                &idx,
+                &serde_json::to_vec(&h_v1).unwrap(),
+                keys,
+                HeadPolicy::default()
+            )
+            .is_err()
+        );
+        h_v1.seq = 0;
+        assert!(
+            verify_index_with_head(
+                &idx,
+                &serde_json::to_vec(&h_v1).unwrap(),
+                keys,
+                HeadPolicy::default()
+            )
+            .is_err()
+        );
+
+        // Head parsing / common_head / policy / v1.1 failure branches.
+        assert!(
+            verify_index_with_head(
+                &idx,
+                &vec![b' '; MAX_HEAD_BYTES + 1],
+                keys,
+                HeadPolicy::default()
+            )
+            .is_err()
+        );
+        for bad_head in [
+            b"bad".to_vec(),
+            br#"{"schema":"unknown"}"#.to_vec(),
+            format!(r#"{{"schema":"{HEAD_SCHEMA_V1}"}}"#).into_bytes(),
+            format!(r#"{{"schema":"{HEAD_SCHEMA_V1_1}"}}"#).into_bytes(),
+        ] {
+            assert!(verify_index_with_head(&idx, &bad_head, keys, HeadPolicy::default()).is_err());
+        }
+
+        let sign_v11 = |h: &mut IndexHeadV1_1| {
+            let e = hex32(&h.entries_sha256).unwrap_or([0; 32]);
+            let r = hex32(&h.entries_root).unwrap_or([0; 32]);
+            let revs: Vec<[u8; 32]> = h.revoked.iter().filter_map(|x| hex32(x)).collect();
+            let msg = head_signed_message_v1_1(h.seq, &e, h.entries_len, &r, h.issued_at, &revs);
+            h.signature_b64 = Base64::encode_string(&sk.sign(&msg).to_bytes());
+        };
+        let base_v11 = || {
+            let mut h = IndexHeadV1_1 {
+                schema: HEAD_SCHEMA_V1_1.to_owned(),
+                seq: 5,
+                entries_sha256: hex(&idx_sha),
+                entries_len: 2,
+                entries_root: hex(&idx_root),
+                revoked: vec![],
+                issued_at: 1000,
+                key_id: rk.id().to_owned(),
+                signature_b64: String::new(),
+            };
+            sign_v11(&mut h);
+            h
+        };
+        let mut unpinned = base_v11();
+        unpinned.key_id = "00".repeat(32);
+        let mut bad_esha = base_v11();
+        bad_esha.entries_sha256 = "bad".to_owned();
+        let mut too_many_rev = base_v11();
+        too_many_rev.revoked = vec!["00".repeat(32); MAX_REVOKED + 1];
+        let mut bad_rev = base_v11();
+        bad_rev.revoked = vec!["bad".to_owned()];
+        let mut unsorted_rev = base_v11();
+        unsorted_rev.revoked = vec![hex(&m2), hex(&m1)];
+        let mut bad_sig_fmt = base_v11();
+        bad_sig_fmt.signature_b64 = "bad".to_owned();
+        let mut bad_eroot = base_v11();
+        bad_eroot.entries_root = "bad".to_owned();
+        let mut empty_wrong_root = base_v11();
+        empty_wrong_root.entries_len = 0;
+        let mut bad_v11_sig = base_v11();
+        bad_v11_sig.signature_b64 = Base64::encode_string(&[0_u8; 64]);
+        let mut wrong_idx_sha = base_v11();
+        wrong_idx_sha.entries_sha256 = "ff".repeat(32);
+        sign_v11(&mut wrong_idx_sha);
+        let mut wrong_len = base_v11();
+        wrong_len.entries_len = 3;
+        sign_v11(&mut wrong_len);
+        let mut wrong_root = base_v11();
+        wrong_root.entries_root = "ff".repeat(32);
+        sign_v11(&mut wrong_root);
+        let mut all_rev = base_v11();
+        all_rev.revoked = vec![hex(&m1), hex(&m2)];
+        sign_v11(&mut all_rev);
+
+        for h in [
+            unpinned,
+            bad_esha,
+            too_many_rev,
+            bad_rev,
+            unsorted_rev,
+            bad_sig_fmt,
+            bad_eroot,
+            empty_wrong_root,
+            bad_v11_sig,
+            wrong_idx_sha,
+            wrong_len,
+            wrong_root,
+            all_rev,
+        ] {
+            assert!(
+                verify_index_with_head(
+                    &idx,
+                    &serde_json::to_vec(&h).unwrap(),
+                    keys,
+                    HeadPolicy::default()
+                )
+                .is_err()
+            );
+        }
+
+        let ok_head = serde_json::to_vec(&base_v11()).unwrap();
+        for pol in [
+            HeadPolicy {
+                min_head_version: 3,
+                ..HeadPolicy::default()
+            },
+            HeadPolicy {
+                min_seq: 10,
+                ..HeadPolicy::default()
+            },
+            HeadPolicy {
+                max_age_s: Some(60),
+                now: None,
+                ..HeadPolicy::default()
+            },
+            HeadPolicy {
+                max_age_s: Some(60),
+                now: Some(100),
+                ..HeadPolicy::default()
+            },
+            HeadPolicy {
+                max_age_s: Some(60),
+                now: Some(2000),
+                ..HeadPolicy::default()
+            },
+        ] {
+            assert!(verify_index_with_head(&idx, &ok_head, keys, pol).is_err());
+        }
+
+        // KernelTable::parse, parse_release, KernelVerdict::Display, and assess_kernel branches.
+        let (mut kt, _) = builtin_kernel_table().unwrap();
+        assert!(KernelTable::parse(b"bad").is_err());
+        let mut bad_fmt = kt.clone();
+        bad_fmt.format = "wrong".to_owned();
+        assert!(KernelTable::parse(&serde_json::to_vec(&bad_fmt).unwrap()).is_err());
+        let mut bad_khash = kt.clone();
+        bad_khash.kernels[0].kernel_sha256 = "bad".to_owned();
+        assert!(KernelTable::parse(&serde_json::to_vec(&bad_khash).unwrap()).is_err());
+        let mut bad_rel = kt.clone();
+        bad_rel.kernels[0].release = "6.8-1-generic".to_owned();
+        assert!(KernelTable::parse(&serde_json::to_vec(&bad_rel).unwrap()).is_err());
+        let mut dup_k = kt.clone();
+        dup_k.kernels.push(dup_k.kernels[0].clone());
+        assert!(KernelTable::parse(&serde_json::to_vec(&dup_k).unwrap()).is_err());
+
+        assert_ne!(
+            KernelVerdict::Verified(kt.kernels[0].clone()).to_string(),
+            ""
+        );
+        assert_ne!(KernelVerdict::Unknown.to_string(), "");
+        assert_eq!(
+            KernelVerdict::BelowFloor("low".to_owned()).to_string(),
+            "low"
+        );
+
+        kt.kernels[0].distro = "debian-12".to_owned();
+        assert!(matches!(
+            assess_kernel(&kt, &kt.kernels[0].kernel_sha256),
+            KernelVerdict::BelowFloor(_)
+        ));
+        kt.kernels[0].distro = "ubuntu-24.04".to_owned();
+        kt.kernels[0].release = "6.8.0-10-generic".to_owned();
+        assert!(matches!(
+            assess_kernel(&kt, &kt.kernels[0].kernel_sha256),
+            KernelVerdict::BelowFloor(_)
+        ));
+        kt.kernels[0].release = "unreadable".to_owned();
+        assert!(matches!(
+            assess_kernel(&kt, &kt.kernels[0].kernel_sha256),
+            KernelVerdict::BelowFloor(_)
+        ));
     }
 }

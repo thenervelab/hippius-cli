@@ -25,6 +25,8 @@ pub(super) mod guest;
 pub(super) mod logs;
 pub(super) mod push_secrets;
 pub(super) mod relay;
+#[cfg(test)]
+pub(super) mod test_support;
 pub(super) mod trust;
 pub(super) mod trust_io;
 pub(super) mod update;

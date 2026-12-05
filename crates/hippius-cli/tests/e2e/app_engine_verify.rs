@@ -555,3 +555,251 @@ fn apps_verify_logs_and_push_secrets_enforce_preconditions_and_dry_runs() {
         "{err}"
     );
 }
+
+#[test]
+fn server_side_owner_refusals_wait_until_awaiting_secrets_and_dry_runs() {
+    let home = Home::new();
+    let fx = setup_fixture(&home);
+    let bundle_compose = format!(
+        "x-hippius:\n  version: 1\n  secrets:\n    - \"DB_PASSWORD\"\nservices:\n  web:\n    \
+         image: \"nginx@sha256:{}\"\n    secrets:\n      - \"DB_PASSWORD\"\n",
+        "11".repeat(32)
+    );
+    let bundle_sha = hippius::sha256_hex(bundle_compose.as_bytes());
+    home.file("bundle-compose.yaml", bundle_compose.as_bytes());
+
+    let val_owner_for_bundle = json!({
+        "grammar_version": 1,
+        "compose_sha256": bundle_sha,
+        "secrets_source": "owner",
+        "services": [{"name": "web", "image": "nginx"}],
+        "secret_names": ["DB_PASSWORD"],
+        "issues": [],
+    })
+    .to_string();
+    let app_owner = json!({
+        "vm_id": "vm-1a2b",
+        "status": "running",
+        "boot_phase": "awaiting-secrets",
+        "compose_sha256": fx.compose_sha,
+        "secrets_source": "owner",
+        "secret_names": ["DB_PASSWORD"],
+    })
+    .to_string();
+    let srv_refusal = Server::start(vec![
+        route(
+            "POST",
+            "/api/compute/app-engine/validate/",
+            Reply::json(200, &val_owner_for_bundle),
+        ),
+        route(
+            "GET",
+            "/api/compute/app-engine/apps/vm-1a2b/",
+            Reply::json(200, &app_owner),
+        ),
+    ]);
+
+    // Server validate says `secrets_source: "owner"` when local compose did not (`create.rs` 112-116).
+    Hipc::against(&home, &srv_refusal)
+        .current_dir(home.path())
+        .run(&[
+            "compute",
+            "app-engine",
+            "apps",
+            "create",
+            "--flavor",
+            "small",
+            "--compose-file",
+            "bundle-compose.yaml",
+            "--secrets-file",
+            "secrets.json",
+            "--yes",
+        ])
+        .fails(2, "usage");
+
+    // Secrets-only update against an existing `secrets_source: "owner"` app (`update.rs` 209-213).
+    Hipc::against(&home, &srv_refusal)
+        .current_dir(home.path())
+        .run(&[
+            "compute",
+            "app-engine",
+            "apps",
+            "update",
+            "vm-1a2b",
+            "--secrets-file",
+            "secrets.json",
+            "--yes",
+        ])
+        .fails(2, "usage");
+}
+
+#[test]
+fn create_handles_unreadable_202_body_under_secret_redaction() {
+    let home = Home::new();
+    let _fx = setup_fixture(&home);
+    let bundle_compose = format!(
+        "x-hippius:\n  version: 1\n  secrets:\n    - \"DB_PASSWORD\"\nservices:\n  web:\n    \
+         image: \"nginx@sha256:{}\"\n    secrets:\n      - \"DB_PASSWORD\"\n",
+        "11".repeat(32)
+    );
+    let bundle_sha = hippius::sha256_hex(bundle_compose.as_bytes());
+    home.file("bundle-compose.yaml", bundle_compose.as_bytes());
+
+    let val_bundle = json!({
+        "grammar_version": 1,
+        "compose_sha256": bundle_sha,
+        "services": [{"name": "web", "image": "nginx"}],
+        "secret_names": ["DB_PASSWORD"],
+        "issues": [],
+    })
+    .to_string();
+    let srv_bad_202 = Server::start(vec![
+        route(
+            "POST",
+            "/api/compute/app-engine/validate/",
+            Reply::json(200, &val_bundle),
+        ),
+        route(
+            "POST",
+            "/api/compute/app-engine/apps/",
+            Reply::json(202, "not-json"),
+        ),
+    ]);
+    Hipc::against(&home, &srv_bad_202)
+        .current_dir(home.path())
+        .run(&[
+            "compute",
+            "app-engine",
+            "apps",
+            "create",
+            "--flavor",
+            "small",
+            "--compose-file",
+            "bundle-compose.yaml",
+            "--secrets-file",
+            "secrets.json",
+            "--yes",
+        ])
+        .fails(1, "internal");
+}
+
+#[test]
+fn apps_verify_logs_and_push_secrets_support_dry_run() {
+    let home = Home::new();
+    let _fx = setup_fixture(&home);
+    let srv = Server::start(vec![]);
+    for dry_args in [
+        vec![
+            "--dry-run",
+            "compute",
+            "app-engine",
+            "apps",
+            "verify",
+            "vm-1a2b",
+        ],
+        vec![
+            "--dry-run",
+            "compute",
+            "app-engine",
+            "apps",
+            "logs",
+            "vm-1a2b",
+            "--compose-file",
+            "owner-compose.yaml",
+            "--owner-key-file",
+            "owner.key",
+            "--service",
+            "web",
+        ],
+        vec![
+            "--dry-run",
+            "compute",
+            "app-engine",
+            "apps",
+            "push-secrets",
+            "vm-1a2b",
+            "--compose-file",
+            "owner-compose.yaml",
+            "--owner-key-file",
+            "owner.key",
+            "--secrets-file",
+            "secrets.json",
+        ],
+    ] {
+        let doc = Hipc::against(&home, &srv)
+            .current_dir(home.path())
+            .run(&dry_args)
+            .ok();
+        assert_eq!(doc["dry_run"], true);
+    }
+}
+
+#[test]
+fn owner_secrets_create_wait_polls_provisioning_to_awaiting_secrets() {
+    let home = Home::new();
+    let fx = setup_fixture(&home);
+    let app_owner = json!({
+        "vm_id": "vm-1a2b",
+        "status": "running",
+        "boot_phase": "awaiting-secrets",
+        "compose_sha256": fx.compose_sha,
+        "secrets_source": "owner",
+        "secret_names": ["DB_PASSWORD"],
+    })
+    .to_string();
+    let val_owner = json!({
+        "grammar_version": 1,
+        "compose_sha256": fx.compose_sha,
+        "secrets_source": "owner",
+        "services": [{"name": "web", "image": "nginx"}],
+        "secret_names": ["DB_PASSWORD"],
+        "issues": [],
+    })
+    .to_string();
+    let app_prov = json!({
+        "vm_id": "vm-1a2b",
+        "status": "provisioning",
+        "compose_sha256": fx.compose_sha,
+        "secrets_source": "owner",
+    })
+    .to_string();
+    let srv_wait = Server::start(vec![
+        route(
+            "POST",
+            "/api/compute/app-engine/validate/",
+            Reply::json(200, &val_owner),
+        ),
+        route(
+            "POST",
+            "/api/compute/app-engine/apps/",
+            Reply::json(202, &app_prov),
+        ),
+        route(
+            "GET",
+            "/api/compute/app-engine/apps/vm-1a2b/",
+            Reply::json(200, &app_owner),
+        ),
+    ]);
+    let waited = Hipc::against(&home, &srv_wait)
+        .current_dir(home.path())
+        .run(&[
+            "--output",
+            "text",
+            "compute",
+            "app-engine",
+            "apps",
+            "create",
+            "--flavor",
+            "small",
+            "--compose-file",
+            "owner-compose.yaml",
+            "--wait",
+            "--yes",
+        ]);
+    assert_eq!(waited.code(), Some(0), "{}", waited.stderr());
+    assert!(
+        waited
+            .stderr()
+            .contains("waiting until it is running or awaiting secrets")
+    );
+}

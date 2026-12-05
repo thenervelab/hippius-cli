@@ -168,9 +168,6 @@ impl OwnerKey {
         };
         let signing = SigningKey::from_bytes(&seed);
         let vk = signing.verifying_key();
-        if vk.is_weak() {
-            return Err("derived Ed25519 public key has small order".to_owned());
-        }
         if let Some(pk) = expected_pk
             && !ct_eq(vk.as_bytes(), &pk)
         {
@@ -314,7 +311,7 @@ fn take_ssh_u32(input: &[u8]) -> std::result::Result<(u32, &[u8]), String> {
 
 fn take_ssh_str(input: &[u8]) -> std::result::Result<(&[u8], &[u8]), String> {
     let (len, rest) = take_ssh_u32(input)?;
-    let n = usize::try_from(len).map_err(|_| "oversized OpenSSH field".to_owned())?;
+    let n = usize::try_from(len).unwrap_or(usize::MAX);
     let val = rest
         .get(..n)
         .ok_or_else(|| "truncated OpenSSH string".to_owned())?;
@@ -402,7 +399,7 @@ pub fn owner_request_message(
     if !valid_vm_id(vm_id) {
         return Err("invalid vm_id for owner request".to_owned());
     }
-    encode_canonical(&Cbor::Array(vec![
+    Ok(encode_canonical(&Cbor::Array(vec![
         Cbor::Text(OWNER_REQ_DOMAIN.to_owned()),
         Cbor::Text(EVIDENCE_ALPN_STR.to_owned()),
         Cbor::Text(vm_id.to_owned()),
@@ -411,7 +408,7 @@ pub fn owner_request_message(
         Cbor::Text(target.to_owned()),
         Cbor::Bytes(server_nonce.to_vec()),
     ]))
-    .map_err(|e| format!("owner request CBOR: {}", e.as_str()))
+    .expect("flat CBOR array has no duplicate map keys"))
 }
 
 /// Encodes the canonical CBOR preimage for a body-carrying owner request
@@ -435,7 +432,7 @@ pub fn owner_body_request_message(
     if !valid_vm_id(vm_id) {
         return Err("invalid vm_id for owner body request".to_owned());
     }
-    encode_canonical(&Cbor::Array(vec![
+    Ok(encode_canonical(&Cbor::Array(vec![
         Cbor::Text(OWNER_BODY_REQ_DOMAIN.to_owned()),
         Cbor::Text(EVIDENCE_ALPN_STR.to_owned()),
         Cbor::Text(vm_id.to_owned()),
@@ -445,7 +442,7 @@ pub fn owner_body_request_message(
         Cbor::Bytes(server_nonce.to_vec()),
         Cbor::Bytes(body_sha256.to_vec()),
     ]))
-    .map_err(|e| format!("owner body request CBOR: {}", e.as_str()))
+    .expect("flat CBOR array has no duplicate map keys"))
 }
 
 /// Query parameters for `GET /logs`.
@@ -973,6 +970,275 @@ mod tests {
         assert!(OwnerKey::load(&kf, "--owner-key").is_err());
         std::fs::set_permissions(&kf, std::fs::Permissions::from_mode(0o600)).unwrap();
         assert!(OwnerKey::load(&kf, "--owner-key").is_ok());
+        assert!(OwnerKey::load(&dir.join("missing.key"), "--owner-key").is_err());
+        let bad_kf = dir.join("bad.key");
+        std::fs::write(&bad_kf, b"not-a-key").unwrap();
+        std::fs::set_permissions(&bad_kf, std::fs::Permissions::from_mode(0o600)).unwrap();
+        assert!(OwnerKey::load(&bad_kf, "--owner-key").is_err());
+
+        // load_secrets_payload missing, invalid, and valid 0600 file.
+        let sec_decl = BTreeSet::from(["API_KEY".to_owned()]);
+        assert!(
+            load_secrets_payload(&dir.join("missing.json"), "--file", &sec_decl, false).is_err()
+        );
+        assert!(load_secrets_payload(&bad_kf, "--file", &sec_decl, false).is_err());
+        let sf = dir.join("secrets.json");
+        std::fs::write(&sf, br#"{"API_KEY":"val"}"#).unwrap();
+        std::fs::set_permissions(&sf, std::fs::Permissions::from_mode(0o600)).unwrap();
+        assert!(load_secrets_payload(&sf, "--file", &sec_decl, false).is_ok());
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "closed table of PKCS#8, OpenSSH, and secrets payload error branches"
+    )]
+    fn pkcs8_openssh_and_secrets_error_branches() {
+        let seed = [0x4a_u8; 32];
+        let pk = OwnerKey::parse(hex(&seed).as_bytes())
+            .unwrap()
+            .public_key_bytes();
+        assert!(OwnerKey::parse(&vec![b'a'; MAX_OWNER_KEY_BYTES + 1]).is_err());
+        assert!(OwnerKey::parse(&[0xff]).is_err());
+        assert!(OwnerKey::parse(b"unrecognized-key-text").is_err());
+
+        let pkcs8_wrap = |b64_body: &str| format!("{PKCS8_BEGIN}\n{b64_body}\n{PKCS8_END}");
+        assert!(OwnerKey::parse(pkcs8_wrap("é").as_bytes()).is_err());
+        assert!(OwnerKey::parse(pkcs8_wrap("   ").as_bytes()).is_err());
+        assert!(OwnerKey::parse(pkcs8_wrap("%%%").as_bytes()).is_err());
+
+        let alg = encode_tlv(0x30, &encode_tlv(0x06, OID_ED25519));
+        let priv_oct = encode_tlv(0x04, &encode_tlv(0x04, &seed));
+        let v0 = encode_tlv(0x02, &[0x00]);
+        let v1 = encode_tlv(0x02, &[0x01]);
+        let mut pk_bits = vec![0x00];
+        pk_bits.extend_from_slice(&pk);
+
+        // Valid v1 PKCS#8 with [0] attributes.
+        let with_attr = encode_tlv(
+            0x30,
+            &[
+                v0.clone(),
+                alg.clone(),
+                priv_oct.clone(),
+                encode_tlv(0xa0, &[]),
+            ]
+            .concat(),
+        );
+        assert!(OwnerKey::parse(pkcs8_wrap(&Base64::encode_string(&with_attr)).as_bytes()).is_ok());
+
+        for bad_der in [
+            encode_tlv(0x04, &[1]),
+            encode_tlv(0x30, &[]),
+            encode_tlv(0x30, &encode_tlv(0x02, &[0x02])),
+            encode_tlv(0x30, &v0),
+            encode_tlv(
+                0x30,
+                &[v0.clone(), encode_tlv(0x30, &encode_tlv(0x06, &[1, 2]))].concat(),
+            ),
+            encode_tlv(0x30, &[v0.clone(), alg.clone()].concat()),
+            encode_tlv(
+                0x30,
+                &[v0.clone(), alg.clone(), encode_tlv(0x02, &[1])].concat(),
+            ),
+            encode_tlv(
+                0x30,
+                &[
+                    v0.clone(),
+                    alg.clone(),
+                    encode_tlv(0x04, &[0x02, 0x01, 0x00]),
+                ]
+                .concat(),
+            ),
+            encode_tlv(
+                0x30,
+                &[
+                    v0.clone(),
+                    alg.clone(),
+                    encode_tlv(0x04, &encode_tlv(0x04, &[1; 31])),
+                ]
+                .concat(),
+            ),
+            encode_tlv(
+                0x30,
+                &[v0.clone(), alg.clone(), priv_oct.clone(), vec![0xa0, 0x05]].concat(),
+            ),
+            encode_tlv(
+                0x30,
+                &[
+                    v0.clone(),
+                    alg.clone(),
+                    priv_oct.clone(),
+                    encode_tlv(0x81, &pk_bits),
+                ]
+                .concat(),
+            ),
+            encode_tlv(
+                0x30,
+                &[v1.clone(), alg.clone(), priv_oct.clone(), vec![0x81, 0x05]].concat(),
+            ),
+            encode_tlv(
+                0x30,
+                &[
+                    v1.clone(),
+                    alg.clone(),
+                    priv_oct.clone(),
+                    encode_tlv(0x81, &[0x01, 0x00]),
+                ]
+                .concat(),
+            ),
+            encode_tlv(
+                0x30,
+                &[
+                    v1,
+                    alg.clone(),
+                    priv_oct.clone(),
+                    encode_tlv(0x81, &[0x00, 0x01]),
+                ]
+                .concat(),
+            ),
+            encode_tlv(0x30, &[v0, alg, priv_oct, encode_tlv(0x02, &[0])].concat()),
+        ] {
+            let pem = pkcs8_wrap(&Base64::encode_string(&bad_der));
+            assert!(OwnerKey::parse(pem.as_bytes()).is_err());
+        }
+
+        // OpenSSH PEM error branches.
+        let ssh_wrap = |b64_body: &str| format!("{OPENSSH_BEGIN}\n{b64_body}\n{OPENSSH_END}");
+        assert!(OwnerKey::parse(ssh_wrap("%%%").as_bytes()).is_err());
+        assert!(
+            OwnerKey::parse(ssh_wrap(&Base64::encode_string(b"wrong-magic")).as_bytes()).is_err()
+        );
+        assert!(take_ssh_u32(&[1, 2]).is_err());
+        assert!(take_ssh_str(&[0, 0, 0, 5, 1]).is_err());
+
+        let pub_ok = [ssh_str(b"ssh-ed25519"), ssh_str(&pk)].concat();
+        let mut sk64 = [0_u8; 64];
+        sk64[..32].copy_from_slice(&seed);
+        sk64[32..].copy_from_slice(&pk);
+        let mk_ssh = |nkeys: u32, pub_b: Vec<u8>, priv_b: Vec<u8>, extra: &[u8]| {
+            let mut r = OPENSSH_MAGIC.to_vec();
+            r.extend_from_slice(&ssh_str(b"none"));
+            r.extend_from_slice(&ssh_str(b"none"));
+            r.extend_from_slice(&ssh_str(b""));
+            r.extend_from_slice(&nkeys.to_be_bytes());
+            r.extend_from_slice(&ssh_str(&pub_b));
+            r.extend_from_slice(&ssh_str(&priv_b));
+            r.extend_from_slice(extra);
+            ssh_wrap(&Base64::encode_string(&r))
+        };
+        let mk_priv = |kt: &[u8], in_pk: &[u8], pad_override: Option<Vec<u8>>| {
+            let mut p = Vec::new();
+            p.extend_from_slice(&0x11_u32.to_be_bytes());
+            p.extend_from_slice(&0x11_u32.to_be_bytes());
+            p.extend_from_slice(&ssh_str(kt));
+            p.extend_from_slice(&ssh_str(in_pk));
+            p.extend_from_slice(&ssh_str(&sk64));
+            p.extend_from_slice(&ssh_str(b"c"));
+            if let Some(pad) = pad_override {
+                p.extend_from_slice(&pad);
+            } else {
+                let n = (8 - (p.len() % 8)) % 8;
+                for i in 1..=n {
+                    p.push(u8::try_from(i).unwrap());
+                }
+            }
+            p
+        };
+        for bad_ssh in [
+            mk_ssh(2, pub_ok.clone(), mk_priv(b"ssh-ed25519", &pk, None), &[]),
+            mk_ssh(
+                1,
+                [ssh_str(b"ssh-rsa"), ssh_str(&pk)].concat(),
+                mk_priv(b"ssh-ed25519", &pk, None),
+                &[],
+            ),
+            mk_ssh(1, pub_ok.clone(), vec![1, 2, 3], &[]),
+            mk_ssh(1, pub_ok.clone(), mk_priv(b"ssh-rsa", &pk, None), &[]),
+            mk_ssh(
+                1,
+                pub_ok,
+                mk_priv(b"ssh-ed25519", &pk, Some(vec![9; 4])),
+                &[],
+            ),
+            mk_ssh(
+                1,
+                [ssh_str(b"ssh-ed25519"), ssh_str(&[0xaa; 32])].concat(),
+                mk_priv(b"ssh-ed25519", &pk, None),
+                &[],
+            ),
+        ] {
+            assert!(OwnerKey::parse(bad_ssh.as_bytes()).is_err());
+        }
+
+        // Request signing invalid vm_id, LogsQuery tail=0/None, sanitize_logs tag & variation selectors,
+        // and build_secrets_payload validation branches.
+        let key = OwnerKey::parse(hex(&seed).as_bytes()).unwrap();
+        assert!(owner_request_message("BAD", &[0; 32], "GET", "/logs", &[0; 32]).is_err());
+        assert!(
+            owner_body_request_message("BAD", &[0; 32], "POST", "/secrets", &[0; 32], &[0; 32])
+                .is_err()
+        );
+        assert!(
+            key.sign_secrets_request("BAD", &[0; 32], &[0; 32], b"{}")
+                .is_err()
+        );
+        assert!(
+            LogsQuery {
+                service: "web".to_owned(),
+                since: None,
+                tail: Some(0)
+            }
+            .target()
+            .is_err()
+        );
+        assert_eq!(
+            LogsQuery {
+                service: "web".to_owned(),
+                since: None,
+                tail: None
+            }
+            .target()
+            .unwrap(),
+            "/logs?service=web"
+        );
+        let tags_scrubbed =
+            String::from_utf8(sanitize_logs("a\u{E0001}\u{E0100}b".as_bytes())).unwrap();
+        assert!(tags_scrubbed.contains("\\u{e0001}") && tags_scrubbed.contains("\\u{e0100}"));
+
+        let decl = BTreeSet::from(["A".to_owned()]);
+        assert!(
+            build_secrets_payload(&vec![b' '; MAX_SECRETS_BODY_BYTES + 1], &decl, false).is_err()
+        );
+        for bad_json in [
+            &b"not-json"[..],
+            b"[]",
+            br#"{"secrets":{},"x":1}"#,
+            br#"{"v":2,"secrets":{}}"#,
+            br#"{"secrets":[]}"#,
+            br#"{"secrets":{"bad-name":"YQ=="}}"#,
+            br#"{"secrets":{"A":123}}"#,
+            br#"{"secrets":{"A":"not!b64"}}"#,
+            br#"{"bad-name":"x"}"#,
+            br#"{"A":123}"#,
+            br#"{"UNDECLARED":"x"}"#,
+            br#"{"A":"x"}"#,
+        ] {
+            let need_key = bad_json == br#"{"A":"x"}"#;
+            assert!(build_secrets_payload(bad_json, &decl, need_key).is_err());
+        }
+        // ~300 KiB raw value < 384 KiB input cap, but base64-encoded wire payload > 384 KiB cap.
+        let huge = format!(r#"{{"A":"{}"}}"#, "x".repeat(310 * 1024));
+        assert!(build_secrets_payload(huge.as_bytes(), &decl, false).is_err());
+        let seed_decl = BTreeSet::from([APP_MASTER_SEED.to_owned()]);
+        assert!(
+            build_secrets_payload(
+                br#"{"v":1,"secrets":{"APP_MASTER_SEED":"AAAA"}}"#,
+                &seed_decl,
+                true,
+            )
+            .is_err()
+        );
     }
 }

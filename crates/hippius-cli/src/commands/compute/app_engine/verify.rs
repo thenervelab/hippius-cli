@@ -10,7 +10,6 @@ use hippius::app_verify::{
 };
 use hippius::routes::compute;
 use hippius::{Error, Failure, Result, phrase, view_of};
-use serde_json::json;
 
 use super::relay::{RelayConfig, RelayWarm, app_request, head_request, index_request};
 use super::trust::{PreparedTrust, TrustHint};
@@ -319,7 +318,7 @@ pub(super) fn apps_verify_with(
     if let Some(c) = &local_compose {
         c.warn_of_invisible_bytes(ctx);
     }
-    let client = ctx.load_authed_client()?;
+    let client = cfg.load_client(ctx)?;
     let vm_id = args.target.vm_id.as_str();
     let (app_req, idx_req, hd_req) = (app_request(vm_id), index_request(), head_request());
     if ctx.dry_run() {
@@ -370,7 +369,7 @@ pub(super) fn apps_verify_with(
     let verdict =
         fetch_and_verify_relayed(ctx, &client, cfg, &mut warm, (vm_id, endpoint, expected))?;
     if verdict.level != Level::None && verdict.facts.vm_id.as_deref() != Some(vm_id) {
-        let doc = serde_json::to_value(&verdict).unwrap_or_else(|_| json!({}));
+        let doc = serde_json::to_value(&verdict).expect("Verdict serializes to a JSON Value");
         let seen = verdict.facts.vm_id.as_deref().unwrap_or("unknown");
         return Err(Error::new(
             Failure::Validation,
@@ -452,4 +451,283 @@ fn fetch_and_verify_relayed(
             })
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use hippius::Code;
+    use serde_json::json;
+
+    use super::super::test_support::{
+        ApiMock, AttestedEnv, TlsMock, extract_nonce, parse_cli, with_ctx,
+    };
+    use super::*;
+    use crate::cli::{AppTarget, ComposeFile, TrustFlags, VmId};
+    use crate::output::Mode;
+    use crate::spec::Asks;
+
+    fn trust_flags(fx: &AttestedEnv) -> TrustFlags {
+        TrustFlags {
+            manifest_files: vec![fx.manifest_path.clone()],
+            pin_file: None,
+            manifests: None,
+            ovmf_files: vec![fx.ovmf_path.clone()],
+            trust_index: None,
+            release_keys: Vec::new(),
+            index_head: None,
+            index_max_age: None,
+            cache_dir: None,
+            allow_unknown_kernel: false,
+        }
+    }
+
+    #[test]
+    fn verify_cmd_and_verify_quote_cover_transport_offline_live_tls_and_dry_run() {
+        assert_eq!(transport_err("x", "RA-TLS: bad").code(), Code::Validation);
+        assert_eq!(transport_err("x", "deadline hit").code(), Code::Timeout);
+        assert_eq!(transport_err("x", "reset").code(), Code::Unavailable);
+        assert!(parse_verify_url("tls://bad").is_err());
+        assert!(parse_verify_url("http://:0").is_err());
+
+        let fx = AttestedEnv::new("verify-cmd");
+        let cli = parse_cli(&["hipc", "version"]);
+        let dry_cli = parse_cli(&["hipc", "--dry-run", "version"]);
+
+        let base_args = AppVerify {
+            url: None,
+            evidence_file: None,
+            nonce: None,
+            compose_file: None,
+            evidence_port: 9443,
+            trust: trust_flags(&fx),
+        };
+        with_ctx(&cli.global, Mode::Json, Asks::Never, |ctx| {
+            assert_eq!(verify_cmd(ctx, &base_args).unwrap_err().code(), Code::Usage);
+        });
+
+        let ev_path = fx.dir.write(
+            "ratls-ev.json",
+            &fx.ratls_evidence(&[5; 32], "running", true),
+        );
+        let quote_path = fx.dir.write("wq.json", &fx.workload_quote(b"hi"));
+        with_ctx(&dry_cli.global, Mode::Json, Asks::Never, |ctx| {
+            let mut live_dry = AppVerify {
+                url: Some("tls://127.0.0.1:9443".to_owned()),
+                ..AppVerify {
+                    url: None,
+                    evidence_file: None,
+                    nonce: None,
+                    compose_file: None,
+                    evidence_port: 9443,
+                    trust: trust_flags(&fx),
+                }
+            };
+            assert!(verify_cmd(ctx, &live_dry).is_ok());
+            live_dry.url = None;
+            live_dry.evidence_file = Some(ev_path.clone());
+            live_dry.nonce = Some([5; 32]);
+            assert!(verify_cmd(ctx, &live_dry).is_ok());
+            let q_args = AppVerifyQuote {
+                quote_file: quote_path.clone(),
+                compose: ComposeFile {
+                    path: fx.compose_path.clone(),
+                },
+                service: Some("web".to_owned()),
+                user_data: None,
+                trust: trust_flags(&fx),
+            };
+            assert!(verify_quote_cmd(ctx, &q_args).is_ok());
+        });
+
+        check_offline_and_live_tls(&fx, &cli.global, &ev_path);
+    }
+
+    fn check_offline_and_live_tls(
+        fx: &AttestedEnv,
+        global: &crate::cli::Global,
+        ev_path: &std::path::Path,
+    ) {
+        let wrong_pin = "aa".repeat(32);
+        let pins = fx
+            .dir
+            .write("bad-pin.txt", format!("{wrong_pin}\n").as_bytes());
+        fx.dir.write(&format!("bad-dir/{wrong_pin}.json"), b"{}");
+        let bad_offline = AppVerify {
+            url: None,
+            evidence_file: Some(ev_path.to_path_buf()),
+            nonce: Some([5; 32]),
+            compose_file: None,
+            evidence_port: 9443,
+            trust: TrustFlags {
+                manifest_files: Vec::new(),
+                pin_file: Some(pins),
+                manifests: Some(fx.dir.path().join("bad-dir").to_string_lossy().into_owned()),
+                ovmf_files: Vec::new(),
+                trust_index: None,
+                release_keys: Vec::new(),
+                index_head: None,
+                index_max_age: None,
+                cache_dir: None,
+                allow_unknown_kernel: false,
+            },
+        };
+        with_ctx(global, Mode::Json, Asks::Never, |ctx| {
+            assert!(verify_cmd(ctx, &bad_offline).is_err());
+            let ok_offline = AppVerify {
+                url: None,
+                evidence_file: Some(ev_path.to_path_buf()),
+                nonce: Some([5; 32]),
+                compose_file: None,
+                evidence_port: 9443,
+                trust: trust_flags(fx),
+            };
+            assert_eq!(
+                verify_cmd(ctx, &ok_offline).unwrap_err().code(),
+                Code::Validation
+            );
+        });
+
+        let ev_template = fx.ratls_evidence(&[6; 32], "running", true);
+        let tls1 = TlsMock::start(
+            &fx.ratls_cert_pem,
+            &fx.ratls_key_pem,
+            Arc::new(move |_, _, _, _| Some((200, ev_template.clone()))),
+        );
+        let ev_template2 = fx.ratls_evidence(&[7; 32], "running", true);
+        let tls2 = TlsMock::start(
+            &fx.bare_cert_pem,
+            &fx.ratls_key_pem,
+            Arc::new(move |_, _, _, _| Some((200, ev_template2.clone()))),
+        );
+        with_ctx(global, Mode::Json, Asks::Never, |ctx| {
+            for dead_url in ["tls://127.0.0.1:9", "http://127.0.0.1:9"] {
+                let dead = AppVerify {
+                    url: Some(dead_url.to_owned()),
+                    evidence_file: None,
+                    nonce: None,
+                    compose_file: None,
+                    evidence_port: 9,
+                    trust: trust_flags(fx),
+                };
+                assert!(verify_cmd(ctx, &dead).is_err());
+            }
+            for port in [tls1.port(), tls2.port()] {
+                let live = AppVerify {
+                    url: Some(format!("tls://127.0.0.1:{port}")),
+                    evidence_file: None,
+                    nonce: None,
+                    compose_file: None,
+                    evidence_port: port,
+                    trust: trust_flags(fx),
+                };
+                assert_eq!(verify_cmd(ctx, &live).unwrap_err().code(), Code::Validation);
+            }
+        });
+    }
+
+    #[test]
+    fn apps_verify_with_verifies_relayed_http_and_ratls_and_detects_vm_mismatch() {
+        let fx = Arc::new(AttestedEnv::new("apps-verify"));
+        let cli = parse_cli(&["hipc", "version"]);
+        let dry_cli = parse_cli(&["hipc", "--dry-run", "version"]);
+
+        let fx_http = Arc::clone(&fx);
+        let ev_http = ApiMock::start(Arc::new(move |_, target| {
+            let nonce = extract_nonce(target);
+            (
+                200,
+                "application/json",
+                fx_http.http_evidence(&nonce, "running", true),
+            )
+        }));
+        let http_port = ev_http.port();
+
+        let fx_tls1 = Arc::clone(&fx);
+        let tls1 = TlsMock::start(
+            &fx.ratls_cert_pem,
+            &fx.ratls_key_pem,
+            Arc::new(move |_, _, target, _| {
+                let nonce = extract_nonce(target);
+                Some((200, fx_tls1.ratls_evidence(&nonce, "running", true)))
+            }),
+        );
+        let fx_tls2 = Arc::clone(&fx);
+        let tls2 = TlsMock::start(
+            &fx.bare_cert_pem,
+            &fx.ratls_key_pem,
+            Arc::new(move |_, _, target, _| {
+                let nonce = extract_nonce(target);
+                Some((200, fx_tls2.ratls_evidence(&nonce, "running", true)))
+            }),
+        );
+
+        let mode_slot = Arc::new(AtomicUsize::new(0));
+        let mode_bg = Arc::clone(&mode_slot);
+        let compose_yaml = fx.compose_yaml.clone();
+        let tls1_port = tls1.port();
+        let api = super::super::test_support::start_relay_api(
+            &fx,
+            Arc::new(move || {
+                let doc = match mode_bg.load(Ordering::Relaxed) {
+                    0 => {
+                        json!({"vm_id": "vm-1a2b", "public_ip": "127.0.0.1", "compose": compose_yaml})
+                    }
+                    1 => json!({"vm_id": "vm-1a2b", "public_ip": "127.0.0.1"}),
+                    _ => {
+                        json!({"vm_id": "vm-1a2b", "public_ip": "127.0.0.1", "compose": compose_yaml, "tls": {"port": tls1_port}})
+                    }
+                };
+                serde_json::to_vec(&doc).unwrap()
+            }),
+        );
+
+        let cfg_http = fx.relay_cfg(&api.url(), tls1_port);
+        let args_bare = AppLiveVerify {
+            target: AppTarget {
+                vm_id: VmId::parse("vm-1a2b").unwrap(),
+            },
+            compose_file: None,
+        };
+        with_ctx(&dry_cli.global, Mode::Json, Asks::Never, |ctx| {
+            assert!(apps_verify_with(ctx, &args_bare, &cfg_http, None).is_ok());
+        });
+        with_ctx(&cli.global, Mode::Json, Asks::Never, |ctx| {
+            assert!(apps_verify_with(ctx, &args_bare, &cfg_http, Some(9)).is_err());
+            assert!(apps_verify_with(ctx, &args_bare, &cfg_http, Some(http_port)).is_ok());
+            mode_slot.store(1, Ordering::Relaxed);
+            assert!(apps_verify_with(ctx, &args_bare, &cfg_http, Some(http_port)).is_ok());
+
+            let wrong_vm = AppLiveVerify {
+                target: AppTarget {
+                    vm_id: VmId::parse("vm-9999").unwrap(),
+                },
+                compose_file: None,
+            };
+            let mm = apps_verify_with(ctx, &wrong_vm, &cfg_http, Some(http_port)).unwrap_err();
+            assert_eq!(mm.code(), Code::Validation);
+
+            let args_owner = AppLiveVerify {
+                target: AppTarget {
+                    vm_id: VmId::parse("vm-1a2b").unwrap(),
+                },
+                compose_file: Some(fx.compose_path.clone()),
+            };
+            let cfg_dead = fx.relay_cfg(&api.url(), 9);
+            assert!(apps_verify_with(ctx, &args_owner, &cfg_dead, None).is_err());
+            assert!(apps_verify_with(ctx, &args_owner, &cfg_http, None).is_ok());
+            let cfg_bare = fx.relay_cfg(&api.url(), tls2.port());
+            assert_eq!(
+                apps_verify_with(ctx, &args_owner, &cfg_bare, None)
+                    .unwrap_err()
+                    .code(),
+                Code::Validation
+            );
+
+            mode_slot.store(2, Ordering::Relaxed);
+            assert!(apps_verify_with(ctx, &args_bare, &cfg_http, None).is_ok());
+        });
+    }
 }

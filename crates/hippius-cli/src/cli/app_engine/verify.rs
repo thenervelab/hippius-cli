@@ -197,3 +197,51 @@ fn user_data_hex(text: &str) -> Result<Box<[u8]>, String> {
         .collect::<Vec<u8>>()
         .into_boxed_slice())
 }
+
+#[cfg(test)]
+mod tests {
+    use clap::Parser as _;
+
+    use super::*;
+    use crate::cli::Cli;
+
+    #[test]
+    fn value_parsers_reject_stdin_owner_keys_invalid_services_nonces_and_user_data() {
+        assert!(owner_key_file("-").is_err());
+        assert_eq!(
+            owner_key_file("owner.key").unwrap(),
+            PathBuf::from("owner.key")
+        );
+
+        assert!(nonce_hex("abcd").is_err());
+        assert_eq!(nonce_hex(&"AB".repeat(32)).unwrap(), [0xab; 32]);
+
+        assert!(compose_service_name("-bad").is_err());
+        assert!(compose_service_name("Bad").is_err());
+        assert_eq!(compose_service_name("web_1-a").unwrap(), "web_1-a");
+
+        assert!(user_data_hex("abc").is_err());
+        assert!(user_data_hex(&"aa".repeat(65)).is_err());
+        assert!(user_data_hex("zzzz").is_err());
+        assert_eq!(&*user_data_hex("").unwrap(), b"");
+        assert_eq!(&*user_data_hex("09aF").unwrap(), &[0x09, 0xaf]);
+
+        assert!(
+            Cli::try_parse_from([
+                "hipc",
+                "compute",
+                "app-engine",
+                "apps",
+                "logs",
+                "vm-1",
+                "--compose-file",
+                "c.yaml",
+                "--owner-key-file",
+                "-",
+                "--service",
+                "web",
+            ])
+            .is_err()
+        );
+    }
+}

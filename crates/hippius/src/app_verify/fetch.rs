@@ -7,7 +7,6 @@ use std::io::Read as _;
 use std::path::Path;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 
 use crate::encode::hex;
@@ -25,9 +24,15 @@ pub const DEFAULT_KDS_BASE_URL: &str = "https://kdsintf.amd.com";
 ///
 /// Returns an error if the operating system CSPRNG fails.
 pub fn draw_nonce() -> Result<[u8; 32], String> {
+    draw_nonce_with(&mut getrandom::getrandom)
+}
+
+fn draw_nonce_with(
+    fill: &mut dyn FnMut(&mut [u8]) -> Result<(), getrandom::Error>,
+) -> Result<[u8; 32], String> {
     for _ in 0..4 {
         let mut nonce = [0_u8; 32];
-        getrandom::getrandom(&mut nonce).map_err(|e| format!("CSPRNG failed: {e}"))?;
+        fill(&mut nonce).map_err(|e| format!("CSPRNG failed: {e}"))?;
         if nonce != [0_u8; 32] {
             return Ok(nonce);
         }
@@ -41,8 +46,11 @@ pub fn draw_nonce() -> Result<[u8; 32], String> {
 ///
 /// Returns an error if the system clock is set before 1970-01-01 UTC.
 pub fn unix_now_secs() -> Result<u64, String> {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
+    unix_secs_at(SystemTime::now())
+}
+
+fn unix_secs_at(now: SystemTime) -> Result<u64, String> {
+    now.duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
         .map_err(|_| "system clock is set before 1970-01-01 UTC".to_owned())
 }
@@ -121,33 +129,31 @@ pub fn fetch_public_url(url: &str, limit: usize, timeout: Duration) -> Result<Ve
     Ok(bytes)
 }
 
-#[derive(Default, Serialize, Deserialize)]
-struct HeadState {
-    seq: u64,
-    head_version: u8,
-}
-
 /// Reads the persisted `(min_seq, min_head_version)` anti-rollback floor for `scope` in `cache_dir`.
 pub fn load_cached_head_state(cache_dir: &Path, scope: &str) -> (u64, u8) {
     let key = hex(&Sha256::digest(scope.as_bytes()));
     let path = cache_dir.join("heads").join(format!("{key}.json"));
     std::fs::read(&path)
         .ok()
-        .and_then(|b| serde_json::from_slice::<HeadState>(&b).ok())
-        .map_or((0, 0), |s| (s.seq, s.head_version))
+        .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
+        .and_then(|v| {
+            let seq = v.get("seq")?.as_u64()?;
+            let ver = u8::try_from(v.get("head_version")?.as_u64()?).ok()?;
+            Some((seq, ver))
+        })
+        .unwrap_or((0, 0))
 }
 
 /// Updates the persisted `(min_seq, min_head_version)` floor for `scope` in `cache_dir`.
 pub fn store_cached_head_state(cache_dir: &Path, scope: &str, seq: u64, head_version: u8) {
     let (prev_seq, prev_ver) = load_cached_head_state(cache_dir, scope);
-    let state = HeadState {
-        seq: seq.max(prev_seq),
-        head_version: head_version.max(prev_ver),
-    };
+    let json = format!(
+        "{{\"seq\":{},\"head_version\":{}}}",
+        seq.max(prev_seq),
+        head_version.max(prev_ver)
+    );
     let key = hex(&Sha256::digest(scope.as_bytes()));
-    if let Ok(bytes) = serde_json::to_vec(&state) {
-        write_cached_blob(cache_dir, "heads", &format!("{key}.json"), &bytes);
-    }
+    write_cached_blob(cache_dir, "heads", &format!("{key}.json"), json.as_bytes());
 }
 
 /// Reads a cached blob `<cache_dir>/<subdir>/<name>`, verifying `expected_sha256` when given.
@@ -168,28 +174,19 @@ pub fn read_cached_blob(
 
 /// Best-effort write of `<cache_dir>/<subdir>/<name>` with private permissions on Unix.
 pub fn write_cached_blob(cache_dir: &Path, subdir: &str, name: &str, bytes: &[u8]) {
+    use std::os::unix::fs::{DirBuilderExt as _, PermissionsExt as _};
     let dir = cache_dir.join(subdir);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::{DirBuilderExt as _, PermissionsExt as _};
-        let mut b = std::fs::DirBuilder::new();
-        b.recursive(true).mode(0o700);
-        if b.create(&dir).is_err() {
-            return;
-        }
-        let path = dir.join(name);
-        if std::fs::write(&path, bytes).is_ok() {
-            drop(std::fs::set_permissions(
-                &path,
-                std::fs::Permissions::from_mode(0o600),
-            ));
-        }
+    let mut b = std::fs::DirBuilder::new();
+    b.recursive(true).mode(0o700);
+    if b.create(&dir).is_err() {
+        return;
     }
-    #[cfg(not(unix))]
-    {
-        if std::fs::create_dir_all(&dir).is_ok() {
-            drop(std::fs::write(dir.join(name), bytes));
-        }
+    let path = dir.join(name);
+    if std::fs::write(&path, bytes).is_ok() {
+        drop(std::fs::set_permissions(
+            &path,
+            std::fs::Permissions::from_mode(0o600),
+        ));
     }
 }
 
@@ -208,7 +205,23 @@ mod tests {
         let n2 = draw_nonce().unwrap();
         assert_ne!(n1, [0_u8; 32]);
         assert_ne!(n1, n2);
+        let mut calls = 0_u8;
+        let retried = draw_nonce_with(&mut |buf| {
+            calls += 1;
+            if calls == 2 {
+                buf[0] = 7;
+            }
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(retried[0], 7);
+        assert!(draw_nonce_with(&mut |_| Ok(())).is_err());
+        let custom_err = getrandom::Error::from(
+            std::num::NonZeroU32::new(getrandom::Error::CUSTOM_START).unwrap(),
+        );
+        assert!(draw_nonce_with(&mut |_| Err(custom_err)).is_err());
         assert!(unix_now_secs().unwrap() > 1_700_000_000);
+        assert!(unix_secs_at(UNIX_EPOCH - Duration::from_secs(1)).is_err());
         let root = "ab".repeat(32);
         let cmdline = format!("console=ttyS0 dm-verity.root={root}");
         assert_eq!(verity_root_from_cmdline(&cmdline), Some(root.as_str()));
@@ -237,7 +250,13 @@ mod tests {
             read_cached_blob(&dir, "ovmf", "x.fd", Some(&sha)).as_deref(),
             Some(&payload[..])
         );
+        assert!(read_cached_blob(&dir, "ovmf", "missing.fd", None).is_none());
         assert!(read_cached_blob(&dir, "ovmf", "x.fd", Some(&"00".repeat(32))).is_none());
+        std::fs::create_dir_all(dir.join("ovmf/sub")).unwrap();
+        write_cached_blob(&dir, "ovmf", "sub", payload);
+        let blocker = dir.join("not-a-dir");
+        std::fs::write(&blocker, b"file").unwrap();
+        write_cached_blob(&blocker, "ovmf", "x.fd", payload);
         drop(std::fs::remove_dir_all(&dir));
 
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -247,6 +266,7 @@ mod tests {
                 "HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhello",
                 "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n",
                 "HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\n0123456789",
+                "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nZZ\r\n",
             ] {
                 let (mut s, _) = listener.accept().unwrap();
                 let mut buf = [0_u8; 512];
@@ -261,6 +281,9 @@ mod tests {
         );
         assert!(fetch_public_url(&url, 16, Duration::from_secs(2)).is_err());
         assert!(fetch_public_url(&url, 5, Duration::from_secs(2)).is_err());
+        assert!(fetch_public_url(&url, 16, Duration::from_secs(2)).is_err());
         handle.join().unwrap();
+        // Listener is dropped now: connection refused exercises `.call().map_err(...)`.
+        assert!(fetch_public_url(&url, 16, Duration::from_millis(200)).is_err());
     }
 }

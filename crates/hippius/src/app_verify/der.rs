@@ -304,7 +304,7 @@ fn parse_asn1_time(tlv: Tlv<'_>) -> Result<i64, String> {
 }
 
 fn civil_unix_day(year: i32, month: u8, day: u8) -> Option<i64> {
-    if !(1..=12).contains(&month) || day < 1 {
+    if day < 1 {
         return None;
     }
     let is_leap = (year % 4 == 0 && year % 100 != 0) || (year % 400 == 0);
@@ -728,6 +728,353 @@ mod tests {
                 value: b"250230000000Z",
                 raw: b""
             })
+            .is_err()
+        );
+        assert!(
+            parse_asn1_time(Tlv {
+                tag: 0x17,
+                value: b"250001000000Z",
+                raw: b""
+            })
+            .is_err()
+        );
+        assert!(
+            parse_asn1_time(Tlv {
+                tag: 0x17,
+                value: b"250100000000Z",
+                raw: b""
+            })
+            .is_err()
+        );
+        assert!(
+            parse_asn1_time(Tlv {
+                tag: 0x17,
+                value: b"240229000000Z",
+                raw: b""
+            })
+            .is_ok()
+        );
+        assert!(
+            parse_asn1_time(Tlv {
+                tag: 0x17,
+                value: b"250430000000Z",
+                raw: b""
+            })
+            .is_ok()
+        );
+    }
+
+    #[test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "table of malformed DER X.509 tbsCertificate and validity cases"
+    )]
+    fn x509_extensions_validity_and_alg_edge_cases() {
+        let sig_alg = encode_tlv(0x30, &encode_tlv(0x06, OID_RSA_ENCRYPTION));
+        let other_alg = encode_tlv(0x30, &encode_tlv(0x06, OID_SECP384R1));
+        let name = encode_tlv(0x30, &encode_tlv(0x31, &[]));
+        let t_early = encode_tlv(0x17, b"240229000000Z");
+        let t_late = encode_tlv(0x17, b"250430000000Z");
+        let validity = encode_tlv(0x30, &[t_early.clone(), t_late.clone()].concat());
+        let spki_ok = encode_tlv(
+            0x30,
+            &[
+                encode_tlv(0x30, &encode_tlv(0x06, OID_RSA_ENCRYPTION)),
+                encode_tlv(0x03, &[0x00, 0x01]),
+            ]
+            .concat(),
+        );
+        let wrap_cert = |tbs_fields: Vec<u8>, outer_alg: &[u8], sig_val: Vec<u8>, extra: &[u8]| {
+            let mut body = [encode_tlv(0x30, &tbs_fields), outer_alg.to_vec(), sig_val].concat();
+            body.extend_from_slice(extra);
+            encode_tlv(0x30, &body)
+        };
+        let base_tbs = |ver: Option<Vec<u8>>,
+                        ser: Vec<u8>,
+                        in_alg: &[u8],
+                        val: Vec<u8>,
+                        spki: Vec<u8>,
+                        tail: Vec<u8>| {
+            let mut out = Vec::new();
+            if let Some(v) = ver {
+                out.extend_from_slice(&v);
+            }
+            out.extend_from_slice(&ser);
+            out.extend_from_slice(in_alg);
+            out.extend_from_slice(&name);
+            out.extend_from_slice(&val);
+            out.extend_from_slice(&name);
+            out.extend_from_slice(&spki);
+            out.extend_from_slice(&tail);
+            out
+        };
+        let v3 = || Some(encode_tlv(0xa0, &encode_tlv(0x02, &[0x02])));
+        let ser1 = || encode_tlv(0x02, &[0x01]);
+        let sig_ok = || encode_tlv(0x03, &[0x00, 0xaa]);
+
+        // Empty outer SEQUENCE, wrong tbs tag, trailing cert bytes, non-zero sig unused bits.
+        assert!(parse_x509(&encode_tlv(0x30, &[])).is_err());
+        assert!(parse_x509(&encode_tlv(0x30, &encode_tlv(0x02, &[1]))).is_err());
+        let ok_tbs = base_tbs(
+            v3(),
+            ser1(),
+            &sig_alg,
+            validity.clone(),
+            spki_ok.clone(),
+            vec![],
+        );
+        assert!(parse_x509(&wrap_cert(ok_tbs.clone(), &sig_alg, sig_ok(), &[0x00])).is_err());
+        assert!(
+            parse_x509(&wrap_cert(
+                ok_tbs,
+                &sig_alg,
+                encode_tlv(0x03, &[0x01, 0xaa]),
+                &[]
+            ))
+            .is_err()
+        );
+
+        // Version errors, empty serial, mismatched inner/outer sig_alg, trailing SPKI bytes.
+        for bad_tbs in [
+            base_tbs(
+                Some(encode_tlv(0xa0, &encode_tlv(0x04, &[1]))),
+                ser1(),
+                &sig_alg,
+                validity.clone(),
+                spki_ok.clone(),
+                vec![],
+            ),
+            base_tbs(
+                Some(encode_tlv(0xa0, &encode_tlv(0x02, &[1, 2]))),
+                ser1(),
+                &sig_alg,
+                validity.clone(),
+                spki_ok.clone(),
+                vec![],
+            ),
+            base_tbs(
+                Some(encode_tlv(0xa0, &encode_tlv(0x02, &[3]))),
+                ser1(),
+                &sig_alg,
+                validity.clone(),
+                spki_ok.clone(),
+                vec![],
+            ),
+            base_tbs(
+                v3(),
+                encode_tlv(0x02, &[]),
+                &sig_alg,
+                validity.clone(),
+                spki_ok.clone(),
+                vec![],
+            ),
+            base_tbs(
+                v3(),
+                ser1(),
+                &other_alg,
+                validity.clone(),
+                spki_ok.clone(),
+                vec![],
+            ),
+            base_tbs(
+                v3(),
+                ser1(),
+                &sig_alg,
+                validity.clone(),
+                encode_tlv(
+                    0x30,
+                    &[
+                        encode_tlv(0x30, &encode_tlv(0x06, OID_RSA_ENCRYPTION)),
+                        encode_tlv(0x03, &[0x00, 0x01]),
+                        vec![0x00],
+                    ]
+                    .concat(),
+                ),
+                vec![],
+            ),
+            base_tbs(
+                None,
+                ser1(),
+                &sig_alg,
+                validity.clone(),
+                spki_ok.clone(),
+                encode_tlv(0x81, &[0]),
+            ),
+            base_tbs(
+                Some(encode_tlv(0xa0, &encode_tlv(0x02, &[1]))),
+                ser1(),
+                &sig_alg,
+                validity.clone(),
+                spki_ok.clone(),
+                encode_tlv(0xa3, &encode_tlv(0x30, &[])),
+            ),
+            base_tbs(
+                v3(),
+                ser1(),
+                &sig_alg,
+                validity,
+                spki_ok.clone(),
+                encode_tlv(0xa4, &[]),
+            ),
+            base_tbs(
+                v3(),
+                ser1(),
+                &sig_alg,
+                encode_tlv(0x30, &[]),
+                spki_ok.clone(),
+                vec![],
+            ),
+            base_tbs(
+                v3(),
+                ser1(),
+                &sig_alg,
+                encode_tlv(0x30, &t_early),
+                spki_ok.clone(),
+                vec![],
+            ),
+            base_tbs(
+                v3(),
+                ser1(),
+                &sig_alg,
+                encode_tlv(0x30, &[t_early.clone(), t_late.clone(), vec![0]].concat()),
+                spki_ok.clone(),
+                vec![],
+            ),
+            base_tbs(
+                v3(),
+                ser1(),
+                &sig_alg,
+                encode_tlv(0x30, &[t_late, t_early].concat()),
+                spki_ok,
+                vec![],
+            ),
+        ] {
+            assert!(parse_x509(&wrap_cert(bad_tbs, &sig_alg, sig_ok(), &[])).is_err());
+        }
+    }
+
+    #[test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "covers every X.509 extension and AlgorithmIdentifier rejection arm"
+    )]
+    fn extension_and_alg_identifier_error_branches() {
+        // parse_extensions + parse_basic_constraints branches.
+        assert!(parse_extensions(&encode_tlv(0x04, &[])).is_err());
+        assert!(parse_extensions(&encode_tlv(0x30, &[])).is_err());
+        let mk_ext = |oid: &[u8], crit: Option<&[u8]>, val_tlv: Vec<u8>| {
+            let mut b = encode_tlv(0x06, oid);
+            if let Some(c) = crit {
+                b.extend_from_slice(&encode_tlv(0x01, c));
+            }
+            b.extend_from_slice(&val_tlv);
+            encode_tlv(0x30, &b)
+        };
+        assert!(
+            parse_extensions(&encode_tlv(0x30, &mk_ext(&[], None, encode_tlv(0x04, &[])))).is_err()
+        );
+        let dup = [
+            mk_ext(OID_KEY_USAGE, None, encode_tlv(0x04, &[])),
+            mk_ext(OID_KEY_USAGE, None, encode_tlv(0x04, &[])),
+        ]
+        .concat();
+        assert!(parse_extensions(&encode_tlv(0x30, &dup)).is_err());
+        assert!(
+            parse_extensions(&encode_tlv(
+                0x30,
+                &mk_ext(OID_KEY_USAGE, Some(&[0x00]), encode_tlv(0x04, &[]))
+            ))
+            .is_err()
+        );
+        assert!(
+            parse_extensions(&encode_tlv(
+                0x30,
+                &mk_ext(OID_KEY_USAGE, Some(&[0x02]), encode_tlv(0x04, &[]))
+            ))
+            .is_err()
+        );
+        assert!(
+            parse_extensions(&encode_tlv(
+                0x30,
+                &mk_ext(OID_KEY_USAGE, None, encode_tlv(0x02, &[1]))
+            ))
+            .is_err()
+        );
+        // Empty BasicConstraints SEQUENCE (cA omitted -> false).
+        let (_, is_ca, _) = parse_extensions(&encode_tlv(
+            0x30,
+            &mk_ext(
+                OID_BASIC_CONSTRAINTS,
+                None,
+                encode_tlv(0x04, &encode_tlv(0x30, &[])),
+            ),
+        ))
+        .unwrap();
+        assert!(!is_ca);
+        assert!(parse_basic_constraints(&encode_tlv(0x04, &[])).is_err());
+        assert!(parse_basic_constraints(&encode_tlv(0x30, &encode_tlv(0x01, &[0x00]))).is_err());
+        assert!(parse_basic_constraints(&encode_tlv(0x30, &encode_tlv(0x01, &[0x02]))).is_err());
+        assert!(parse_basic_constraints(&encode_tlv(0x30, &encode_tlv(0x04, &[]))).is_err());
+        assert!(parse_basic_constraints(&encode_tlv(0x30, &encode_tlv(0x02, &[0x80]))).is_err());
+
+        // RSASSA-PSS / SHA-384 / RSA / P-384 AlgorithmIdentifier branches.
+        let sha384_seq = encode_tlv(0x30, &encode_tlv(0x06, OID_SHA384));
+        let mgf_ok = encode_tlv(
+            0xa1,
+            &encode_tlv(
+                0x30,
+                &[encode_tlv(0x06, OID_MGF1), sha384_seq.clone()].concat(),
+            ),
+        );
+        let h_ok = encode_tlv(0xa0, &sha384_seq);
+        let salt_ok = encode_tlv(0xa2, &encode_tlv(0x02, &[0x30]));
+        let pss_wrap = |params: Vec<u8>| {
+            [encode_tlv(0x06, OID_RSASSA_PSS), encode_tlv(0x30, &params)].concat()
+        };
+
+        // Valid PSS without optional [3] trailerField, and invalid [3] != 1.
+        check_rsa_pss_sha384_alg(&pss_wrap(
+            [h_ok.clone(), mgf_ok.clone(), salt_ok.clone()].concat(),
+        ))
+        .unwrap();
+        let bad_tr = encode_tlv(0xa3, &encode_tlv(0x02, &[0x02]));
+        assert!(
+            check_rsa_pss_sha384_alg(&pss_wrap(
+                [h_ok.clone(), mgf_ok.clone(), salt_ok.clone(), bad_tr].concat()
+            ))
+            .is_err()
+        );
+        assert!(check_rsa_pss_sha384_alg(&pss_wrap(encode_tlv(0xa1, &[]))).is_err());
+        let bad_h_oid = encode_tlv(
+            0xa0,
+            &encode_tlv(0x30, &encode_tlv(0x06, OID_RSA_ENCRYPTION)),
+        );
+        assert!(check_rsa_pss_sha384_alg(&pss_wrap(bad_h_oid)).is_err());
+        let bad_h_param = encode_tlv(
+            0xa0,
+            &encode_tlv(
+                0x30,
+                &[encode_tlv(0x06, OID_SHA384), vec![0x05, 0x01]].concat(),
+            ),
+        );
+        assert!(check_rsa_pss_sha384_alg(&pss_wrap(bad_h_param)).is_err());
+        assert!(check_rsa_pss_sha384_alg(&pss_wrap([h_ok.clone(), salt_ok].concat())).is_err());
+        let bad_mgf = encode_tlv(0xa1, &encode_tlv(0x30, &encode_tlv(0x06, OID_SHA384)));
+        assert!(check_rsa_pss_sha384_alg(&pss_wrap([h_ok.clone(), bad_mgf].concat())).is_err());
+        let bad_salt = encode_tlv(0xa2, &encode_tlv(0x02, &[0x20]));
+        assert!(check_rsa_pss_sha384_alg(&pss_wrap([h_ok, mgf_ok, bad_salt].concat())).is_err());
+        assert!(
+            check_rsa_spki_alg(&[encode_tlv(0x06, OID_RSA_ENCRYPTION), vec![0x05, 0x01]].concat())
+                .is_err()
+        );
+        assert!(
+            check_p384_spki_alg(
+                &[
+                    encode_tlv(0x06, OID_EC_PUBLIC_KEY),
+                    encode_tlv(0x06, OID_SHA384)
+                ]
+                .concat()
+            )
             .is_err()
         );
     }

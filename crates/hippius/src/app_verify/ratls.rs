@@ -74,7 +74,7 @@ pub fn encode_cmw_extension(evidence_json: &[u8]) -> Result<Vec<u8>, String> {
         Cbor::Text(CMW_TYPE.to_owned()),
         Cbor::Bytes(evidence_json.to_vec()),
     ]))
-    .map_err(|e| format!("RA-TLS CMW CBOR: {}", e.as_str()))?;
+    .expect("2-item CBOR array has no duplicate map keys");
     let out = encode_tlv(0x30, &encode_tlv(0x04, &cmw));
     if out.len() > MAX_EXTENSION_LEN {
         return Err(format!(
@@ -158,12 +158,7 @@ pub fn inspect_leaf(der: &[u8], algs: &WebPkiSupportedAlgorithms) -> Result<Veri
     let cert_der = CertificateDer::from(der);
     let ee = webpki::EndEntityCert::try_from(&cert_der)
         .map_err(|e| format!("server certificate rejected by webpki: {e:?}"))?;
-    if ee.subject_public_key_info().as_ref() != parsed.spki_raw {
-        return Err("certificate parsers disagree on SubjectPublicKeyInfo".to_owned());
-    }
-    let spki_ref = SubjectPublicKeyInfoDer::from(parsed.spki_raw);
-    webpki::RawPublicKeyEntity::try_from(&spki_ref)
-        .map_err(|e| format!("server SubjectPublicKeyInfo rejected by webpki: {e:?}"))?;
+    check_webpki_spki(parsed.spki_raw, ee.subject_public_key_info().as_ref())?;
 
     let ra_tls_extension = parsed
         .extension(&RA_TLS_EVIDENCE_OID_BYTES)
@@ -173,6 +168,16 @@ pub fn inspect_leaf(der: &[u8], algs: &WebPkiSupportedAlgorithms) -> Result<Veri
         spki_sha256: spki_sha256(parsed.spki_raw),
         ra_tls_extension,
     })
+}
+
+fn check_webpki_spki(spki_raw: &[u8], webpki_spki: &[u8]) -> Result<(), String> {
+    if webpki_spki != spki_raw {
+        return Err("certificate parsers disagree on SubjectPublicKeyInfo".to_owned());
+    }
+    let spki_ref = SubjectPublicKeyInfoDer::from(spki_raw);
+    webpki::RawPublicKeyEntity::try_from(&spki_ref)
+        .map(|_| ())
+        .map_err(|e| format!("server SubjectPublicKeyInfo rejected by webpki: {e:?}"))
 }
 
 /// Custom TLS 1.3 `ServerCertVerifier` for RA-TLS: enforces a single self-signed end-entity leaf,
@@ -227,9 +232,7 @@ impl ServerCertVerifier for RaTlsVerifier {
         cert: &CertificateDer<'_>,
         dss: &DigitallySignedStruct,
     ) -> Result<HandshakeSignatureValid, rustls::Error> {
-        let parsed = parse_x509(cert.as_ref())
-            .map_err(|e| rustls::Error::General(format!("RA-TLS leaf SPKI: {e}")))?;
-        let spki = SubjectPublicKeyInfoDer::from(parsed.spki_raw);
+        let spki = leaf_spki_for_tls13(cert.as_ref())?;
         verify_tls13_signature_with_raw_key(message, &spki, dss, &self.algs)
     }
 
@@ -238,18 +241,28 @@ impl ServerCertVerifier for RaTlsVerifier {
     }
 }
 
+fn leaf_spki_for_tls13(der: &[u8]) -> Result<SubjectPublicKeyInfoDer<'_>, rustls::Error> {
+    let parsed =
+        parse_x509(der).map_err(|e| rustls::Error::General(format!("RA-TLS leaf SPKI: {e}")))?;
+    Ok(SubjectPublicKeyInfoDer::from(parsed.spki_raw))
+}
+
 /// Builds the TLS 1.3 client configuration for the app's `tls.port`: `ring` provider, TLS 1.3
 /// only, [`RaTlsVerifier`], no client auth, no resumption, no 0-RTT, and no ALPN.
 ///
 /// # Errors
 ///
 /// Returns an error if `rustls` rejects the TLS 1.3 protocol configuration.
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "public API returns Result for caller compatibility"
+)]
 pub fn app_client_config() -> Result<Arc<ClientConfig>, String> {
     let provider = Arc::new(rustls::crypto::ring::default_provider());
     let algs = provider.signature_verification_algorithms;
     let mut cfg = ClientConfig::builder_with_provider(provider)
         .with_protocol_versions(&[&rustls::version::TLS13])
-        .map_err(|e| format!("TLS 1.3 configuration: {e}"))?
+        .expect("ring provider supports TLS 1.3")
         .dangerous()
         .with_custom_certificate_verifier(Arc::new(RaTlsVerifier::new(algs)))
         .with_no_client_auth();
@@ -427,10 +440,19 @@ fn arm(sock: &TcpStream, deadline: Instant) -> io::Result<()> {
     sock.set_write_timeout(Some(left))
 }
 
+fn recv_resolved(
+    rx: &std::sync::mpsc::Receiver<io::Result<Vec<SocketAddr>>>,
+    timeout: Duration,
+) -> io::Result<Vec<SocketAddr>> {
+    rx.recv_timeout(timeout)
+        .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "DNS resolution timed out"))?
+}
+
 fn resolve(host: &str, port: u16, deadline: Instant) -> io::Result<Vec<SocketAddr>> {
     if let Ok(ip) = host.parse::<IpAddr>() {
         return Ok(vec![SocketAddr::new(ip, port)]);
     }
+    let wait = remaining(deadline)?;
     let (tx, rx) = std::sync::mpsc::channel();
     let name = host.to_owned();
     std::thread::spawn(move || {
@@ -439,8 +461,7 @@ fn resolve(host: &str, port: u16, deadline: Instant) -> io::Result<Vec<SocketAdd
             .map(Iterator::collect);
         drop(tx.send(res));
     });
-    rx.recv_timeout(remaining(deadline)?)
-        .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "DNS resolution timed out"))?
+    recv_resolved(&rx, wait)
 }
 
 fn connect_tcp(host: &str, port: u16, label: &str, deadline: Instant) -> Result<TcpStream, String> {
@@ -631,6 +652,50 @@ fn dechunk(mut input: &[u8]) -> Result<Vec<u8>, String> {
     }
 }
 
+fn retry_eintr(op: &mut dyn FnMut() -> io::Result<usize>) -> io::Result<usize> {
+    loop {
+        match op() {
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+            other => return other,
+        }
+    }
+}
+
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "signature matches Result::map_err(io_str)"
+)]
+fn io_str(e: io::Error) -> String {
+    e.to_string()
+}
+
+fn http_get_inner(
+    sock: &mut TcpStream,
+    host: &str,
+    path: &str,
+    limit: usize,
+    deadline: Instant,
+) -> Result<Vec<u8>, String> {
+    let req = format_http_request(
+        host,
+        &HttpReq {
+            method: "GET",
+            path,
+            headers: &[],
+            body: None,
+            keep_alive: false,
+        },
+    )?;
+    arm(sock, deadline).map_err(io_str)?;
+    sock.write_all(req.as_bytes()).map_err(io_str)?;
+    let mut read_some = |buf: &mut [u8]| -> io::Result<usize> {
+        arm(sock, deadline)?;
+        retry_eintr(&mut || sock.read(buf))
+    };
+    let (_, body) = read_http_response(&mut read_some, false, limit)?;
+    Ok(body)
+}
+
 /// Performs an armed plain-HTTP/1.1 `GET <path>` (`Connection: close`) against `host:port` (e.g.
 /// `:9080`), returning the `200` body capped at `limit` bytes.
 ///
@@ -646,39 +711,8 @@ pub fn http_get(
     deadline: Instant,
 ) -> Result<Vec<u8>, String> {
     let mut sock = connect_tcp(host, port, "HTTP", deadline)?;
-    let wrap = |why: String| format!("GET http://{host}:{port}{path}: {why}");
-    let req = format_http_request(
-        host,
-        &HttpReq {
-            method: "GET",
-            path,
-            headers: &[],
-            body: None,
-            keep_alive: false,
-        },
-    )
-    .map_err(wrap)?;
-    let mut pending = req.as_bytes();
-    while !pending.is_empty() {
-        arm(&sock, deadline).map_err(|e| wrap(e.to_string()))?;
-        match sock.write(pending) {
-            Ok(0) => return Err(wrap("socket closed during write".to_owned())),
-            Ok(n) => pending = &pending[n..],
-            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
-            Err(e) => return Err(wrap(e.to_string())),
-        }
-    }
-    let mut read_some = |buf: &mut [u8]| -> io::Result<usize> {
-        loop {
-            arm(&sock, deadline)?;
-            match sock.read(buf) {
-                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
-                other => return other,
-            }
-        }
-    };
-    let (_, body) = read_http_response(&mut read_some, false, limit).map_err(wrap)?;
-    Ok(body)
+    http_get_inner(&mut sock, host, path, limit, deadline)
+        .map_err(|why| format!("GET http://{host}:{port}{path}: {why}"))
 }
 
 /// Fetches attestation evidence over plain HTTP (`:9080` `GET /.well-known/hippius/app-evidence?nonce=<hex>`).
@@ -704,12 +738,7 @@ fn flush_tls(
 ) -> io::Result<()> {
     while conn.wants_write() {
         arm(sock, deadline)?;
-        match conn.write_tls(sock) {
-            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
-            res => {
-                res?;
-            }
-        }
+        retry_eintr(&mut || conn.write_tls(sock))?;
     }
     Ok(())
 }
@@ -719,13 +748,8 @@ fn read_tls_once(
     sock: &mut TcpStream,
     deadline: Instant,
 ) -> io::Result<usize> {
-    let n = loop {
-        arm(sock, deadline)?;
-        match conn.read_tls(sock) {
-            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
-            res => break res?,
-        }
-    };
+    arm(sock, deadline)?;
+    let n = retry_eintr(&mut || conn.read_tls(sock))?;
     conn.process_new_packets()
         .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
     Ok(n)
@@ -752,6 +776,64 @@ impl fmt::Debug for KeptSession {
     }
 }
 
+fn check_handshake_state<'a>(
+    proto: Option<ProtocolVersion>,
+    kind: Option<HandshakeKind>,
+    certs: Option<&'a [CertificateDer<'a>]>,
+) -> Result<&'a CertificateDer<'a>, &'static str> {
+    if proto != Some(ProtocolVersion::TLSv1_3) {
+        return Err("not TLS 1.3");
+    }
+    if !matches!(
+        kind,
+        Some(HandshakeKind::Full | HandshakeKind::FullWithHelloRetryRequest)
+    ) {
+        return Err("not a full TLS 1.3 handshake");
+    }
+    let Some(certs) = certs else {
+        return Err("missing peer certificate");
+    };
+    let [leaf_der] = certs else {
+        return Err("expected exactly one leaf certificate");
+    };
+    Ok(leaf_der)
+}
+
+fn connect_ra_tls_on_sock(
+    host: &str,
+    mut sock: TcpStream,
+    name: ServerName<'static>,
+    cfg: Arc<ClientConfig>,
+    deadline: Instant,
+) -> Result<KeptSession, String> {
+    let mut conn = ClientConnection::new(cfg, name).expect("valid TLS 1.3 ClientConfig");
+    while conn.is_handshaking() {
+        flush_tls(&mut conn, &mut sock, deadline).map_err(io_str)?;
+        let n = read_tls_once(&mut conn, &mut sock, deadline).map_err(io_str)?;
+        if n == 0 {
+            return Err("connection closed during handshake".to_owned());
+        }
+    }
+    flush_tls(&mut conn, &mut sock, deadline).map_err(io_str)?;
+    let (proto, kind, certs) = (
+        conn.protocol_version(),
+        conn.handshake_kind(),
+        conn.peer_certificates(),
+    );
+    let leaf_der = check_handshake_state(proto, kind, certs)?;
+    let algs = rustls::crypto::ring::default_provider().signature_verification_algorithms;
+    let leaf = inspect_leaf(leaf_der.as_ref(), &algs)?;
+    let evidence_alpn = conn.alpn_protocol() == Some(EVIDENCE_ALPN);
+    Ok(KeptSession {
+        conn,
+        sock,
+        host: host.to_owned(),
+        deadline,
+        leaf,
+        evidence_alpn,
+    })
+}
+
 /// Connects and completes a full TLS 1.3 RA-TLS handshake to `host:port` before `deadline`.
 ///
 /// # Errors
@@ -765,45 +847,9 @@ pub fn connect_ra_tls(
     deadline: Instant,
 ) -> Result<KeptSession, String> {
     let tls_err = |e: &dyn fmt::Display| format!("TLS to {host}:{port}: {e}");
-    let mut sock = connect_tcp(host, port, "TLS to", deadline)?;
     let name = ServerName::try_from(host.to_owned()).map_err(|e| tls_err(&e))?;
-    let mut conn = ClientConnection::new(cfg, name).map_err(|e| tls_err(&e))?;
-    while conn.is_handshaking() {
-        flush_tls(&mut conn, &mut sock, deadline).map_err(|e| tls_err(&e))?;
-        if conn.is_handshaking() {
-            let n = read_tls_once(&mut conn, &mut sock, deadline).map_err(|e| tls_err(&e))?;
-            if n == 0 {
-                return Err(tls_err(&"connection closed during handshake"));
-            }
-        }
-    }
-    flush_tls(&mut conn, &mut sock, deadline).map_err(|e| tls_err(&e))?;
-    if conn.protocol_version() != Some(ProtocolVersion::TLSv1_3) {
-        return Err(tls_err(&"not TLS 1.3"));
-    }
-    if !matches!(
-        conn.handshake_kind(),
-        Some(HandshakeKind::Full | HandshakeKind::FullWithHelloRetryRequest)
-    ) {
-        return Err(tls_err(&"not a full TLS 1.3 handshake"));
-    }
-    let certs = conn
-        .peer_certificates()
-        .ok_or_else(|| tls_err(&"missing peer certificate"))?;
-    let [leaf_der] = certs else {
-        return Err(tls_err(&"expected exactly one leaf certificate"));
-    };
-    let algs = rustls::crypto::ring::default_provider().signature_verification_algorithms;
-    let leaf = inspect_leaf(leaf_der.as_ref(), &algs).map_err(|e| tls_err(&e))?;
-    let evidence_alpn = conn.alpn_protocol() == Some(EVIDENCE_ALPN);
-    Ok(KeptSession {
-        conn,
-        sock,
-        host: host.to_owned(),
-        deadline,
-        leaf,
-        evidence_alpn,
-    })
+    let sock = connect_tcp(host, port, "TLS to", deadline)?;
+    connect_ra_tls_on_sock(host, sock, name, cfg, deadline).map_err(|e| tls_err(&e))
 }
 
 /// Outcome of an owner `/logs` or `/secrets` exchange on a [`KeptSession`].
@@ -922,13 +968,11 @@ impl KeptSession {
         flush_tls(&mut self.conn, &mut self.sock, self.deadline)
     }
 
-    fn request(&mut self, req: &HttpReq<'_>, limit: usize) -> Result<(u16, Vec<u8>), String> {
-        let wrap = |why: String| format!("{} {} over RA-TLS: {why}", req.method, req.path);
-        let head = format_http_request(&self.host, req).map_err(wrap)?;
-        self.send_tls(head.as_bytes())
-            .map_err(|e| wrap(e.to_string()))?;
+    fn request_inner(&mut self, req: &HttpReq<'_>, limit: usize) -> Result<(u16, Vec<u8>), String> {
+        let head = format_http_request(&self.host, req)?;
+        self.send_tls(head.as_bytes()).map_err(io_str)?;
         if let Some(body) = req.body {
-            self.send_tls(body).map_err(|e| wrap(e.to_string()))?;
+            self.send_tls(body).map_err(io_str)?;
         }
         let deadline = self.deadline;
         let conn = &mut self.conn;
@@ -942,7 +986,12 @@ impl KeptSession {
                 read_tls_once(conn, sock, deadline)?;
             }
         };
-        read_http_response(&mut read_some, req.keep_alive, limit).map_err(wrap)
+        read_http_response(&mut read_some, req.keep_alive, limit)
+    }
+
+    fn request(&mut self, req: &HttpReq<'_>, limit: usize) -> Result<(u16, Vec<u8>), String> {
+        self.request_inner(req, limit)
+            .map_err(|why| format!("{} {} over RA-TLS: {why}", req.method, req.path))
     }
 
     /// Sends `GET <path>` (`Connection: close`) and returns the `200` body capped at `limit`.
@@ -1432,10 +1481,7 @@ mod tests {
         let mut buf = Vec::new();
         let mut tmp = [0_u8; 4096];
         let hdr_end = loop {
-            while let Ok(n) = conn.reader().read(&mut tmp) {
-                if n == 0 {
-                    break;
-                }
+            while let Ok(n @ 1..) = conn.reader().read(&mut tmp) {
                 buf.extend_from_slice(&tmp[..n]);
             }
             if let Some(i) = find_crlf2(&buf) {
@@ -1514,11 +1560,7 @@ mod tests {
             let (mut s, _) = bad_ln.accept().unwrap();
             let mut c = ServerConnection::new(bad_cfg).unwrap();
             while c.is_handshaking() {
-                while c.wants_write() {
-                    if c.write_tls(&mut s).is_err() {
-                        return;
-                    }
-                }
+                while c.wants_write() && c.write_tls(&mut s).is_ok() {}
                 if c.is_handshaking()
                     && (c.read_tls(&mut s).unwrap_or(0) == 0 || c.process_new_packets().is_err())
                 {
@@ -1668,5 +1710,699 @@ mod tests {
         kept.push_secrets("hipc-vm-1", &owner, br#"{"v":1,"secrets":{"K":"dg=="}}"#)
             .unwrap();
         srv_thr.join().unwrap();
+    }
+
+    #[test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "covers CMW, leaf verifier, in-memory TLS 1.2 refusal, IpGate, and owner refusals"
+    )]
+    fn cmw_verifier_http_framing_and_refusal_branches() {
+        // CMW decode errors.
+        assert!(decode_cmw_extension(&vec![0; MAX_EXTENSION_LEN + 1]).is_err());
+        assert!(decode_cmw_extension(&encode_tlv(0x04, &[])).is_err());
+        assert!(decode_cmw_extension(&encode_tlv(0x30, &encode_tlv(0x02, &[1]))).is_err());
+        assert!(decode_cmw_extension(&encode_tlv(0x30, &encode_tlv(0x04, &[0xff]))).is_err());
+        let wrap_cbor =
+            |c: Cbor| encode_tlv(0x30, &encode_tlv(0x04, &encode_canonical(&c).unwrap()));
+        assert!(decode_cmw_extension(&wrap_cbor(Cbor::Uint(1))).is_err());
+        assert!(decode_cmw_extension(&wrap_cbor(Cbor::Array(vec![Cbor::Uint(1)]))).is_err());
+        assert!(
+            decode_cmw_extension(&wrap_cbor(Cbor::Array(vec![
+                Cbor::Text("wrong".to_owned()),
+                Cbor::Bytes(vec![]),
+            ])))
+            .is_err()
+        );
+
+        // inspect_leaf + check_webpki_spki + RaTlsVerifier branches.
+        let algs = rustls::crypto::ring::default_provider().signature_verification_algorithms;
+        let (no_ext_cert, _, _) = build_p256_cert(CertOpts {
+            extn_value: None,
+            fault: CertFault::None,
+        });
+        assert!(
+            inspect_leaf(&no_ext_cert, &algs)
+                .unwrap()
+                .ra_tls_extension
+                .is_none()
+        );
+        let empty_algs = WebPkiSupportedAlgorithms {
+            all: &[],
+            mapping: &[],
+        };
+        assert!(inspect_leaf(&no_ext_cert, &empty_algs).is_err());
+        assert!(check_webpki_spki(b"a", b"b").is_err());
+        assert!(check_webpki_spki(b"bad", b"bad").is_err());
+
+        // X.509 v1 cert (no [0] version) passes parse_x509 + self-sig, rejected by webpki (requires v3).
+        let rng = SystemRandom::new();
+        let pkcs8 = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, &rng).unwrap();
+        let kp = EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, pkcs8.as_ref(), &rng)
+            .unwrap();
+        let spki_alg = encode_tlv(
+            0x30,
+            &[
+                encode_tlv(0x06, OID_EC_PUBLIC_KEY),
+                encode_tlv(0x06, OID_SECP256R1),
+            ]
+            .concat(),
+        );
+        let spki = encode_tlv(
+            0x30,
+            &[
+                spki_alg,
+                encode_tlv(
+                    0x03,
+                    &[vec![0x00], kp.public_key().as_ref().to_vec()].concat(),
+                ),
+            ]
+            .concat(),
+        );
+        let sig_alg = encode_tlv(0x30, &encode_tlv(0x06, OID_ECDSA_SHA256));
+        let val = encode_tlv(
+            0x30,
+            &[
+                encode_tlv(0x17, b"260101000000Z"),
+                encode_tlv(0x17, b"360101000000Z"),
+            ]
+            .concat(),
+        );
+        let tbs = encode_tlv(
+            0x30,
+            &[
+                encode_tlv(0x02, &[0x01]),
+                sig_alg.clone(),
+                rdn_cn(b"x"),
+                val,
+                rdn_cn(b"x"),
+                spki,
+            ]
+            .concat(),
+        );
+        let sig = kp.sign(&rng, &tbs).unwrap();
+        let v1_cert = encode_tlv(
+            0x30,
+            &[
+                tbs,
+                sig_alg,
+                encode_tlv(0x03, &[vec![0x00], sig.as_ref().to_vec()].concat()),
+            ]
+            .concat(),
+        );
+        assert!(inspect_leaf(&v1_cert, &algs).is_err());
+
+        // In-memory TLS 1.2 handshake invokes RaTlsVerifier::verify_tls12_signature and fails.
+        let (tls12_cert, tls12_key, _) = build_p256_cert(CertOpts {
+            extn_value: None,
+            fault: CertFault::None,
+        });
+        let prov12 = Arc::new(rustls::crypto::ring::default_provider());
+        let sk12 = prov12
+            .key_provider
+            .load_private_key(PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(tls12_key)))
+            .unwrap();
+        let ck12 = Arc::new(rustls::sign::CertifiedKey::new(
+            vec![CertificateDer::from(tls12_cert)],
+            sk12,
+        ));
+        let scfg12 = Arc::new(
+            ServerConfig::builder_with_provider(Arc::clone(&prov12))
+                .with_protocol_versions(&[&rustls::version::TLS12])
+                .unwrap()
+                .with_no_client_auth()
+                .with_cert_resolver(Arc::new(FixedResolver(ck12))),
+        );
+        let ccfg12 = Arc::new(
+            ClientConfig::builder_with_provider(prov12)
+                .with_protocol_versions(&[&rustls::version::TLS12])
+                .unwrap()
+                .dangerous()
+                .with_custom_certificate_verifier(Arc::new(RaTlsVerifier::new(algs)))
+                .with_no_client_auth(),
+        );
+        let sname = ServerName::try_from("localhost").unwrap();
+        let mut cli12 = ClientConnection::new(ccfg12, sname.clone()).unwrap();
+        let mut srv12 = ServerConnection::new(scfg12).unwrap();
+        let mut wire = Vec::new();
+        cli12.write_tls(&mut wire).unwrap();
+        srv12.read_tls(&mut wire.as_slice()).unwrap();
+        srv12.process_new_packets().unwrap();
+        wire.clear();
+        while srv12.wants_write() {
+            srv12.write_tls(&mut wire).unwrap();
+        }
+        cli12.read_tls(&mut wire.as_slice()).unwrap();
+        assert!(cli12.process_new_packets().is_err());
+
+        let verifier = RaTlsVerifier::new(algs);
+        let dummy_cert = CertificateDer::from(b"bad".to_vec());
+        assert!(
+            verifier
+                .verify_server_cert(
+                    &dummy_cert,
+                    std::slice::from_ref(&dummy_cert),
+                    &sname,
+                    &[],
+                    UnixTime::now()
+                )
+                .is_err()
+        );
+        assert!(
+            verifier
+                .verify_server_cert(&dummy_cert, &[], &sname, &[], UnixTime::now())
+                .is_err()
+        );
+        assert!(leaf_spki_for_tls13(b"bad").is_err());
+
+        // URL parsing, IpGate, retry_eintr, recv_resolved, and check_handshake_state.
+        assert!(parse_tls_url("http://x:1").is_err());
+        assert_eq!(
+            parse_http_url("http://[::1]").unwrap(),
+            ("::1".to_owned(), 9080)
+        );
+        assert!(parse_http_url("http://[::1").is_err());
+        assert!(parse_http_url("http://:80").is_err());
+        let mut g = IpGate::default();
+        g.mark_touched();
+        let mut g_zero = IpGate::with_timings(Duration::ZERO, Duration::ZERO);
+        g_zero.mark_touched();
+        g_zero
+            .wait_poll(Instant::now() + Duration::from_secs(1))
+            .unwrap();
+        let past = Instant::now()
+            .checked_sub(Duration::from_millis(1))
+            .unwrap();
+        assert!(IpGate::new().wait_poll(past).is_err());
+
+        let mut eintr_tries = 0_u8;
+        let got_n = retry_eintr(&mut || {
+            eintr_tries += 1;
+            if eintr_tries == 1 {
+                Err(io::Error::from(io::ErrorKind::Interrupted))
+            } else {
+                Ok(7)
+            }
+        })
+        .unwrap();
+        assert_eq!(got_n, 7);
+
+        let (_tx, rx) = std::sync::mpsc::channel::<io::Result<Vec<SocketAddr>>>();
+        assert!(recv_resolved(&rx, Duration::ZERO).is_err());
+        assert!(connect_tcp("localhost", 9, "HTTP", past).is_err());
+
+        let one_cert = [CertificateDer::from(no_ext_cert)];
+        assert!(
+            check_handshake_state(
+                Some(ProtocolVersion::TLSv1_2),
+                Some(HandshakeKind::Full),
+                Some(&one_cert)
+            )
+            .is_err()
+        );
+        assert!(
+            check_handshake_state(
+                Some(ProtocolVersion::TLSv1_3),
+                Some(HandshakeKind::Resumed),
+                Some(&one_cert)
+            )
+            .is_err()
+        );
+        assert!(
+            check_handshake_state(
+                Some(ProtocolVersion::TLSv1_3),
+                Some(HandshakeKind::Full),
+                None
+            )
+            .is_err()
+        );
+        assert!(
+            check_handshake_state(
+                Some(ProtocolVersion::TLSv1_3),
+                Some(HandshakeKind::Full),
+                Some(&[])
+            )
+            .is_err()
+        );
+        assert!(
+            check_handshake_state(
+                Some(ProtocolVersion::TLSv1_3),
+                Some(HandshakeKind::Full),
+                Some(&one_cert)
+            )
+            .is_ok()
+        );
+
+        for code in [400, 401, 403, 404, 409, 413, 429, 503, 500] {
+            assert!(
+                matches!(owner_refusal("op", code, br#"{"error":"e"}"#), OwnerHttpError::Refused { status, .. } if status == code)
+            );
+        }
+        assert!(parse_nonce_response("op", b"bad").is_err());
+        assert!(parse_nonce_response("op", b"{}").is_err());
+        assert!(parse_nonce_response("op", br#"{"nonce":"zz"}"#).is_err());
+    }
+
+    #[test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "covers HTTP/1.1 framing matrix and multi-connection RA-TLS KeptSession server"
+    )]
+    fn http_response_parser_and_kept_session_edge_cases() {
+        // format_http_request + read_http_response + dechunk error/framing paths.
+        assert!(
+            format_http_request(
+                "h",
+                &HttpReq {
+                    method: "GET",
+                    path: "bad",
+                    headers: &[],
+                    body: None,
+                    keep_alive: false
+                }
+            )
+            .is_err()
+        );
+        assert!(
+            format_http_request(
+                "::1",
+                &HttpReq {
+                    method: "GET",
+                    path: "/x",
+                    headers: &[("K\r\n", "v")],
+                    body: None,
+                    keep_alive: false
+                }
+            )
+            .is_err()
+        );
+        assert!(
+            format_http_request(
+                "::1",
+                &HttpReq {
+                    method: "GET",
+                    path: "/x",
+                    headers: &[],
+                    body: None,
+                    keep_alive: false
+                }
+            )
+            .unwrap()
+            .contains("Host: [::1]")
+        );
+
+        let run_resp = |chunks: Vec<io::Result<&[u8]>>, keep: bool, limit: usize| {
+            let mut it = chunks.into_iter();
+            read_http_response(
+                &mut |dst| match it.next() {
+                    Some(Ok(src)) => {
+                        dst[..src.len()].copy_from_slice(src);
+                        Ok(src.len())
+                    }
+                    Some(Err(e)) => Err(e),
+                    None => Ok(0),
+                },
+                keep,
+                limit,
+            )
+        };
+        let big_hdr = vec![b'a'; 6000];
+        assert!(
+            run_resp(
+                vec![Ok(&big_hdr), Ok(&big_hdr), Ok(&big_hdr), Ok(b"x")],
+                false,
+                64
+            )
+            .is_err()
+        );
+        assert!(run_resp(vec![Err(io::Error::other("io"))], false, 64).is_err());
+        assert!(run_resp(vec![Ok(b"HTTP/1.1 200 OK\r\n")], false, 64).is_err());
+        assert!(run_resp(vec![Ok(b"\xff\r\n\r\n")], false, 64).is_err());
+        assert!(run_resp(vec![Ok(b"BAD\r\n\r\n")], false, 64).is_err());
+        assert!(run_resp(vec![Ok(b"HTTP/1.1 404 Not Found\r\n\r\n")], false, 64).is_err());
+        assert!(run_resp(vec![Ok(b"HTTP/1.1 200 OK\r\nno-colon\r\n\r\n")], false, 64).is_err());
+        assert!(
+            run_resp(
+                vec![Ok(b"HTTP/1.1 200 OK\r\nContent-Length: x\r\n\r\n")],
+                false,
+                64
+            )
+            .is_err()
+        );
+        assert!(
+            run_resp(
+                vec![Ok(
+                    b"HTTP/1.1 200 OK\r\nContent-Length: 1\r\nContent-Length: 1\r\n\r\nx"
+                )],
+                false,
+                64
+            )
+            .is_err()
+        );
+        assert!(
+            run_resp(
+                vec![Ok(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: gzip\r\n\r\n")],
+                false,
+                64
+            )
+            .is_err()
+        );
+        assert!(
+            run_resp(
+                vec![Ok(
+                    b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nContent-Length: 0\r\n\r\n"
+                )],
+                false,
+                64
+            )
+            .is_err()
+        );
+
+        // keep_alive branches.
+        assert!(run_resp(vec![Ok(b"HTTP/1.1 200 OK\r\n\r\n")], true, 64).is_err());
+        assert!(
+            run_resp(
+                vec![Ok(b"HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\n")],
+                true,
+                5
+            )
+            .is_err()
+        );
+        assert!(
+            run_resp(
+                vec![
+                    Ok(b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\nab"),
+                    Err(io::Error::other("io"))
+                ],
+                true,
+                64
+            )
+            .is_err()
+        );
+        assert!(
+            run_resp(
+                vec![Ok(b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\nab")],
+                true,
+                64
+            )
+            .is_err()
+        );
+        assert_eq!(
+            run_resp(
+                vec![
+                    Ok(b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\nab"),
+                    Ok(b"cd")
+                ],
+                true,
+                64
+            )
+            .unwrap()
+            .1,
+            b"abcd"
+        );
+        assert!(
+            run_resp(
+                vec![Ok(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nabc")],
+                true,
+                64
+            )
+            .is_err()
+        );
+
+        // close branches (Content-Length + EOF/chunked).
+        assert!(
+            run_resp(
+                vec![Ok(b"HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\n")],
+                false,
+                5
+            )
+            .is_err()
+        );
+        assert!(
+            run_resp(
+                vec![
+                    Ok(b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\nab"),
+                    Err(io::Error::other("io"))
+                ],
+                false,
+                64
+            )
+            .is_err()
+        );
+        assert!(
+            run_resp(
+                vec![Ok(b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\nab")],
+                false,
+                64
+            )
+            .is_err()
+        );
+        assert_eq!(
+            run_resp(
+                vec![
+                    Ok(b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\nab"),
+                    Ok(b"cd")
+                ],
+                false,
+                64
+            )
+            .unwrap()
+            .1,
+            b"abcd"
+        );
+        let big_eof = vec![b'x'; 4200];
+        assert!(run_resp(vec![Ok(b"HTTP/1.1 200 OK\r\n\r\n"), Ok(&big_eof)], false, 4).is_err());
+        assert!(
+            run_resp(
+                vec![Ok(b"HTTP/1.1 200 OK\r\n\r\n"), Err(io::Error::other("io"))],
+                false,
+                64
+            )
+            .is_err()
+        );
+        assert_eq!(
+            run_resp(vec![Ok(b"HTTP/1.1 200 OK\r\n\r\n"), Ok(b"eof")], false, 64)
+                .unwrap()
+                .1,
+            b"eof"
+        );
+        assert_eq!(
+            run_resp(
+                vec![Ok(
+                    b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nhi\r\n0\r\n\r\n"
+                )],
+                false,
+                64
+            )
+            .unwrap()
+            .1,
+            b"hi"
+        );
+        assert!(
+            run_resp(
+                vec![Ok(
+                    b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n4\r\nhi!!\r\n0\r\n\r\n"
+                )],
+                false,
+                2
+            )
+            .is_err()
+        );
+
+        assert!(dechunk(b"no-crlf").is_err());
+        assert!(dechunk(b"\xff\r\n").is_err());
+        assert!(dechunk(b"zz\r\n").is_err());
+        assert!(dechunk(b"5\r\nab").is_err());
+        assert!(dechunk(b"2\r\nabXX").is_err());
+
+        // Plain HTTP bad path / localhost resolution, TLS EOF during handshake, invalid ServerName,
+        // KeptSession accessors, non-ALPN refusals, non-200 owner responses, and gated fetch.
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let h_ln = TcpListener::bind("127.0.0.1:0").unwrap();
+        let h_port = h_ln.local_addr().unwrap().port();
+        let h_thr = std::thread::spawn(move || {
+            drop(h_ln.accept().unwrap());
+            drop(h_ln.accept().unwrap());
+        });
+        assert!(http_get("localhost", h_port, "bad-path", 64, deadline).is_err());
+        assert!(http_get("127.0.0.1", h_port, "/x", 64, deadline).is_err());
+        h_thr.join().unwrap();
+        // Listener is dropped now: connection refused exercises connect_tcp error path.
+        assert!(http_get("127.0.0.1", h_port, "/x", 64, deadline).is_err());
+
+        assert!(connect_ra_tls("bad host", 443, app_client_config().unwrap(), deadline).is_err());
+        let eof_ln = TcpListener::bind("127.0.0.1:0").unwrap();
+        let eof_port = eof_ln.local_addr().unwrap().port();
+        let eof_thr = std::thread::spawn(move || {
+            let (mut s, _) = eof_ln.accept().unwrap();
+            let mut client_hello = [0_u8; 1024];
+            drop(s.read(&mut client_hello));
+        });
+        assert!(
+            connect_ra_tls(
+                "127.0.0.1",
+                eof_port,
+                app_client_config().unwrap(),
+                deadline
+            )
+            .is_err()
+        );
+        eof_thr.join().unwrap();
+
+        let ext = encode_cmw_extension(br#"{"b":1}"#).unwrap();
+        let (cert, pkcs8, _) = build_p256_cert(CertOpts {
+            extn_value: Some(&ext),
+            fault: CertFault::None,
+        });
+        let no_alpn_cfg = server_cfg(cert.clone(), pkcs8.clone(), false);
+        let alpn_cfg = server_cfg(cert, pkcs8, true);
+        let ln = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = ln.local_addr().unwrap().port();
+        let owner = OwnerKey::parse(hex(&[0x55; 32]).as_bytes()).unwrap();
+
+        let srv = std::thread::spawn(move || {
+            // Conn 1: non-ALPN session exercises accessors + ALPN refusal.
+            let (mut s1, _) = ln.accept().unwrap();
+            let mut c1 = ServerConnection::new(no_alpn_cfg).unwrap();
+            complete_srv_handshake(&mut c1, &mut s1);
+
+            // Conn 2: gated keep=false (get_close).
+            let (mut s2, _) = ln.accept().unwrap();
+            let mut c2 = ServerConnection::new(Arc::clone(&alpn_cfg)).unwrap();
+            complete_srv_handshake(&mut c2, &mut s2);
+            let _ = read_srv_req(&mut c2, &mut s2);
+            write_srv_resp(&mut c2, &mut s2, 200, br#"{"ev":2}"#);
+            c2.send_close_notify();
+            while c2.wants_write() {
+                c2.write_tls(&mut s2).unwrap();
+            }
+
+            // Conn 3: gated keep=true returning 503 on evidence.
+            let (mut s3, _) = ln.accept().unwrap();
+            let mut c3 = ServerConnection::new(Arc::clone(&alpn_cfg)).unwrap();
+            complete_srv_handshake(&mut c3, &mut s3);
+            let _ = read_srv_req(&mut c3, &mut s3);
+            write_srv_resp(&mut c3, &mut s3, 503, br#"{"error":"busy"}"#);
+
+            // Conn 4: kept session exercising non-200 nonce + non-200 logs/secrets + bad vm_id.
+            let (mut s4, _) = ln.accept().unwrap();
+            let mut c4 = ServerConnection::new(alpn_cfg).unwrap();
+            complete_srv_handshake(&mut c4, &mut s4);
+            let n_body = format!(r#"{{"nonce":"{}"}}"#, hex(&[0x12; 32]));
+            // 1) /logs/nonce -> 429
+            let _ = read_srv_req(&mut c4, &mut s4);
+            write_srv_resp(&mut c4, &mut s4, 429, br#"{"error":"slow"}"#);
+            // 2) /logs/nonce -> 200 (then client fails on bad vm_id before sending /logs)
+            let _ = read_srv_req(&mut c4, &mut s4);
+            write_srv_resp(&mut c4, &mut s4, 200, n_body.as_bytes());
+            // 3) /logs/nonce -> 200, /logs -> 404
+            let _ = read_srv_req(&mut c4, &mut s4);
+            write_srv_resp(&mut c4, &mut s4, 200, n_body.as_bytes());
+            let _ = read_srv_req(&mut c4, &mut s4);
+            write_srv_resp(&mut c4, &mut s4, 404, br#"{"error":"gone"}"#);
+            // 4) /secrets/nonce -> 409
+            let _ = read_srv_req(&mut c4, &mut s4);
+            write_srv_resp(&mut c4, &mut s4, 409, br#"{"error":"done"}"#);
+            // 5) /secrets/nonce -> 200 (then client fails on bad vm_id)
+            let _ = read_srv_req(&mut c4, &mut s4);
+            write_srv_resp(&mut c4, &mut s4, 200, n_body.as_bytes());
+            // 6) /secrets/nonce -> 200, POST /secrets -> 403
+            let _ = read_srv_req(&mut c4, &mut s4);
+            write_srv_resp(&mut c4, &mut s4, 200, n_body.as_bytes());
+            let _ = read_srv_req(&mut c4, &mut s4);
+            write_srv_resp(&mut c4, &mut s4, 403, br#"{"error":"forbidden"}"#);
+        });
+
+        let mut sess1 =
+            connect_ra_tls("127.0.0.1", port, app_client_config().unwrap(), deadline).unwrap();
+        assert_eq!(sess1.host(), "127.0.0.1");
+        assert_ne!(sess1.leaf().spki_der, [] as [u8; 0]);
+        assert_eq!(sess1.ra_tls_extension(), Some(ext.as_slice()));
+        sess1.set_deadline(deadline);
+        assert_eq!(sess1.deadline(), deadline);
+        assert!(format!("{sess1:?}").contains("KeptSession"));
+        assert!(sess1.get_close("bad-path", 64).is_err());
+        assert!(sess1.require_evidence_alpn().is_err());
+        let ok_q = LogsQuery {
+            service: "web".to_owned(),
+            since: None,
+            tail: None,
+        };
+        let bad_q = LogsQuery {
+            service: String::new(),
+            since: None,
+            tail: None,
+        };
+        assert!(sess1.fetch_logs("vm-1", &owner, &bad_q).is_err());
+        assert!(sess1.fetch_logs("vm-1", &owner, &ok_q).is_err());
+        assert!(
+            sess1
+                .push_secrets("vm-1", &owner, &vec![0; MAX_SECRETS_BODY_BYTES + 1])
+                .is_err()
+        );
+        assert!(sess1.push_secrets("vm-1", &owner, b"{}").is_err());
+        drop(sess1);
+
+        let mut gate = IpGate::with_timings(Duration::ZERO, Duration::ZERO);
+        let (f2, k2) = fetch_ratls_evidence_gated(
+            &mut gate,
+            "127.0.0.1",
+            port,
+            port,
+            &[1; 32],
+            1024,
+            false,
+            deadline,
+        )
+        .unwrap();
+        assert_eq!(f2.evidence, br#"{"ev":2}"#);
+        assert!(k2.is_none());
+        assert!(
+            fetch_ratls_evidence_gated(
+                &mut gate,
+                "127.0.0.1",
+                port,
+                port,
+                &[1; 32],
+                1024,
+                true,
+                deadline
+            )
+            .is_err()
+        );
+
+        let mut sess4 = connect_ra_tls(
+            "127.0.0.1",
+            port,
+            evidence_client_config().unwrap(),
+            deadline,
+        )
+        .unwrap();
+        assert!(matches!(
+            sess4.fetch_logs("vm-1", &owner, &ok_q),
+            Err(OwnerHttpError::Refused { status: 429, .. })
+        ));
+        assert!(matches!(
+            sess4.fetch_logs("BAD", &owner, &ok_q),
+            Err(OwnerHttpError::Failed(_))
+        ));
+        assert!(matches!(
+            sess4.fetch_logs("vm-1", &owner, &ok_q),
+            Err(OwnerHttpError::Refused { status: 404, .. })
+        ));
+        assert!(matches!(
+            sess4.push_secrets("vm-1", &owner, b"{}"),
+            Err(OwnerHttpError::Refused { status: 409, .. })
+        ));
+        assert!(matches!(
+            sess4.push_secrets("BAD", &owner, b"{}"),
+            Err(OwnerHttpError::Failed(_))
+        ));
+        assert!(matches!(
+            sess4.push_secrets("vm-1", &owner, b"{}"),
+            Err(OwnerHttpError::Refused { status: 403, .. })
+        ));
+        drop(sess4);
+        srv.join().unwrap();
     }
 }

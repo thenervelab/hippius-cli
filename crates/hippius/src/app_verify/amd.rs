@@ -1183,11 +1183,291 @@ pub(crate) mod tests {
         low_curr.current.snp -= 1;
         low_curr.launch.snp -= 1;
         low_curr.reported.snp -= 1;
+        low_curr.committed.snp -= 1;
         low_curr.signing_key.snp -= 1;
         assert!(check_tcb(&low_curr, floor).is_err());
 
-        let m = component_max(builtin_floor(Product::Genoa), builtin_floor(Product::Turin));
+        let turin_floor = builtin_floor(Product::Turin);
+        let mut low_turin = ReportTcbs {
+            reported: turin_floor,
+            launch: turin_floor,
+            current: turin_floor,
+            committed: turin_floor,
+            signing_key: turin_floor,
+        };
+        low_turin.current.fmc = Some(0);
+        low_turin.launch.fmc = Some(0);
+        low_turin.reported.fmc = Some(0);
+        low_turin.committed.fmc = Some(0);
+        low_turin.signing_key.fmc = Some(0);
+        assert!(check_tcb(&low_turin, turin_floor).is_err());
+
+        assert_eq!(Product::Milan.vcpu_model(), VcpuModel::Milan);
+        assert_eq!(Product::Turin.vcpu_model(), VcpuModel::Turin);
+        let m = component_max(floor, turin_floor);
         assert_eq!(m.fmc, Some(1));
+        assert_eq!(component_max(turin_floor, floor).fmc, Some(1));
+        assert_eq!(component_max(turin_floor, turin_floor).fmc, Some(1));
+        assert_eq!(component_below(floor, turin_floor), Some(("fmc", 0, 1)));
         assert!(!ct_eq(b"a", b"ab"));
+    }
+
+    #[test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "shares one RSA-2048/P-384 synthetic chain across all VCEK and chain failure cases"
+    )]
+    fn cert_links_vcek_exts_and_chain_edge_cases() {
+        let genoa = SyntheticAmd::new(Product::Genoa);
+        let turin = SyntheticAmd::new(Product::Turin);
+        let ark = parse_x509(&genoa.ark_der).unwrap();
+        let ask = parse_x509(&genoa.ask_der).unwrap();
+        let vcek = parse_x509(&genoa.vcek_der).unwrap();
+
+        // verify_rsa_cert_link + verify_vcek_report_sig error branches.
+        assert!(verify_rsa_cert_link(&vcek, &ask, "dn").is_err());
+        let mut non_rsa_issuer = ark.clone();
+        non_rsa_issuer.key_alg_body = vcek.key_alg_body;
+        assert!(verify_rsa_cert_link(&non_rsa_issuer, &ask, "spki").is_err());
+        let mut non_pss_subj = ask.clone();
+        non_pss_subj.sig_alg_body = ark.key_alg_body;
+        assert!(verify_rsa_cert_link(&ark, &non_pss_subj, "alg").is_err());
+        let mut bad_sig_ask_der = genoa.ask_der.clone();
+        let last = bad_sig_ask_der.len() - 1;
+        bad_sig_ask_der[last] ^= 0xff;
+        assert!(verify_rsa_cert_link(&ark, &parse_x509(&bad_sig_ask_der).unwrap(), "sig").is_err());
+
+        let rep = genoa.sign_report([0x33; 48], [0x44; 64], 0x3_0000, 0);
+        assert!(verify_vcek_report_sig(&ark, &rep).is_err());
+        let mut zero_sig_rep = rep.clone();
+        zero_sig_rep[SIGNED_REPORT_LEN..].fill(0);
+        assert!(verify_vcek_report_sig(&vcek, &zero_sig_rep).is_err());
+
+        // spl_u8 + parse_vcek_exts + hwid_bytes branches.
+        assert!(spl_u8(&[0x02]).is_err());
+        assert!(spl_u8(&encode_tlv(0x04, &[1])).is_err());
+        assert!(spl_u8(&encode_tlv(0x02, &[1, 2])).is_err());
+        assert_eq!(spl_u8(&spl_der_int(200)).unwrap(), 200);
+        assert_eq!(hwid_bytes(&[0xaa; 8], 8), Some(&[0xaa; 8][..]));
+        assert!(hwid_bytes(&[0xaa; 3], 8).is_none());
+
+        let ask_key = RsaKeyPair::from_der(TEST_ASK_DER).unwrap();
+        let vcek_spki = encode_tlv(
+            0x30,
+            &[
+                encode_tlv(0x30, vcek.key_alg_body),
+                encode_tlv(0x03, &[vec![0x00], vcek.public_key_bits.to_vec()].concat()),
+            ]
+            .concat(),
+        );
+        let mk_vcek = |exts: Vec<Vec<u8>>| {
+            sign_x509_rsa(
+                &ask_key,
+                b"TEST-ASK",
+                b"TEST-VCEK",
+                &vcek_spki,
+                &exts.concat(),
+            )
+        };
+        let non_amd_ext = encode_tlv(
+            0x30,
+            &[encode_tlv(0x06, &[0x55, 0x1d, 0x0f]), encode_tlv(0x04, &[])].concat(),
+        );
+        // Missing SPL (.3.1).
+        let no_spl = mk_vcek(vec![
+            non_amd_ext.clone(),
+            vcek_ext(&[0x03, 99], &spl_der_int(1)),
+            vcek_ext(&[0x99], b""),
+        ]);
+        assert!(parse_vcek_exts(&parse_x509(&no_spl).unwrap()).is_err());
+        // Missing hwID.
+        let no_hwid = mk_vcek(vec![
+            vcek_ext(&[0x03, 1], &spl_der_int(1)),
+            vcek_ext(&[0x03, 2], &spl_der_int(1)),
+            vcek_ext(&[0x03, 3], &spl_der_int(1)),
+            vcek_ext(&[0x03, 8], &spl_der_int(1)),
+        ]);
+        assert!(parse_vcek_exts(&parse_x509(&no_hwid).unwrap()).is_err());
+
+        // finish_vcek_match branches.
+        let p_genoa = parse_report(&rep).unwrap();
+        let short_hwid_vcek = mk_vcek(vec![
+            non_amd_ext,
+            vcek_ext(&[0x03, 99], &spl_der_int(1)),
+            vcek_ext(&[0x99], b""),
+            vcek_ext(&[0x03, 1], &spl_der_int(1)),
+            vcek_ext(&[0x03, 2], &spl_der_int(1)),
+            vcek_ext(&[0x03, 3], &spl_der_int(1)),
+            vcek_ext(&[0x03, 8], &spl_der_int(1)),
+            vcek_ext(&[0x04], &[0xaa; 3]),
+        ]);
+        let wrong_hwid_only = mk_vcek(vec![
+            vcek_ext(&[0x03, 1], &spl_der_int(1)),
+            vcek_ext(&[0x03, 2], &spl_der_int(1)),
+            vcek_ext(&[0x03, 3], &spl_der_int(1)),
+            vcek_ext(&[0x03, 8], &spl_der_int(1)),
+            vcek_ext(&[0x04], &[0xee; 64]),
+        ]);
+        assert!(
+            finish_vcek_match(
+                &p_genoa,
+                Product::Genoa,
+                &parse_x509(&short_hwid_vcek).unwrap()
+            )
+            .is_err()
+        );
+        assert!(
+            finish_vcek_match(
+                &p_genoa,
+                Product::Genoa,
+                &parse_x509(&wrong_hwid_only).unwrap()
+            )
+            .is_err()
+        );
+        assert!(finish_vcek_match(&p_genoa, Product::Milan, &vcek).is_err());
+        let mut bad_cpuid = p_genoa.clone();
+        bad_cpuid.cpuid_fam_id = Some(0xff);
+        assert!(finish_vcek_match(&bad_cpuid, Product::Genoa, &vcek).is_err());
+        assert_eq!(kds_vcek_candidates("https://kds.test", &bad_cpuid), []);
+
+        // Genoa VCEK carrying fmc SPL fails product fmc check.
+        let genoa_with_fmc = mk_vcek(vec![
+            vcek_ext(&[0x03, 1], &spl_der_int(1)),
+            vcek_ext(&[0x03, 2], &spl_der_int(1)),
+            vcek_ext(&[0x03, 3], &spl_der_int(1)),
+            vcek_ext(&[0x03, 8], &spl_der_int(1)),
+            vcek_ext(&[0x03, 9], &spl_der_int(1)),
+            vcek_ext(&[0x04], &genoa.chip_id),
+        ]);
+        assert!(
+            finish_vcek_match(
+                &p_genoa,
+                Product::Genoa,
+                &parse_x509(&genoa_with_fmc).unwrap()
+            )
+            .is_err()
+        );
+
+        // Turin chip_id[8..] non-zero, v2 Turin KDS, and Turin with fmc=None in KDS.
+        let mut p_turin = parse_report(&turin.sign_report([1; 48], [2; 64], 0x3_0000, 0)).unwrap();
+        let turin_vcek = parse_x509(&turin.vcek_der).unwrap();
+        p_turin.chip_id[8] = 1;
+        assert!(finish_vcek_match(&p_turin, Product::Turin, &turin_vcek).is_err());
+        p_turin.chip_id[8] = 0;
+        p_turin.version = 2;
+        assert_eq!(
+            kds_vcek_candidates("https://kds.test", &p_turin)[0].product,
+            Product::Turin
+        );
+        assert!(finish_vcek_match(&p_turin, Product::Turin, &turin_vcek).is_ok());
+        let genoa_turin_shape_vcek = mk_vcek(vec![
+            vcek_ext(&[0x03, 1], &spl_der_int(1)),
+            vcek_ext(&[0x03, 2], &spl_der_int(1)),
+            vcek_ext(&[0x03, 3], &spl_der_int(1)),
+            vcek_ext(&[0x03, 8], &spl_der_int(1)),
+            vcek_ext(&[0x04], &p_turin.chip_id),
+        ]);
+        assert!(
+            finish_vcek_match(
+                &p_turin,
+                Product::Genoa,
+                &parse_x509(&genoa_turin_shape_vcek).unwrap()
+            )
+            .is_err()
+        );
+        p_turin.version = 3;
+        p_turin.reported_tcb.fmc = None;
+        assert_eq!(kds_vcek_candidates("https://kds.test", &p_turin).len(), 1);
+
+        // verify_chain loop failure branches.
+        let inputs_vcek = CertInputs {
+            vcek_der: Some(genoa.vcek_der.clone()),
+            ..CertInputs::default()
+        };
+        assert_eq!(
+            verify_chain(&p_genoa, &inputs_vcek, &TrustRoots::custom(vec![])).unwrap_err(),
+            "no chain verified"
+        );
+        let bad_ark_root = TrustRoots::custom(vec![AmdRoot {
+            product: Product::Genoa,
+            ark_der: b"bad".to_vec(),
+            ask_der: genoa.ask_der.clone(),
+        }]);
+        assert!(verify_chain(&p_genoa, &inputs_vcek, &bad_ark_root).is_err());
+
+        let mut bad_self_ark = genoa.ark_der.clone();
+        let ark_last = bad_self_ark.len() - 1;
+        bad_self_ark[ark_last] ^= 0xff;
+        let bad_self_roots = TrustRoots::custom(vec![AmdRoot {
+            product: Product::Genoa,
+            ark_der: bad_self_ark,
+            ask_der: genoa.ask_der.clone(),
+        }]);
+        assert!(verify_chain(&p_genoa, &inputs_vcek, &bad_self_roots).is_err());
+
+        let ark_key = RsaKeyPair::from_der(TEST_ARK_DER).unwrap();
+        let crit_ext = encode_tlv(
+            0x30,
+            &[
+                encode_tlv(0x06, &[0x2a, 0x03]),
+                encode_tlv(0x01, &[0xff]),
+                encode_tlv(0x04, &[]),
+            ]
+            .concat(),
+        );
+        let crit_ask = sign_x509_rsa(
+            &ark_key,
+            b"TEST-ARK",
+            b"TEST-ASK",
+            &rsa_spki(&ask_key),
+            &crit_ext,
+        );
+        let wrong_hwid_vcek = mk_vcek(vec![
+            vcek_ext(&[0x03, 1], &spl_der_int(1)),
+            vcek_ext(&[0x03, 2], &spl_der_int(1)),
+            vcek_ext(&[0x03, 3], &spl_der_int(1)),
+            vcek_ext(&[0x03, 8], &spl_der_int(1)),
+            vcek_ext(&[0x04], &[0xff; 64]),
+        ]);
+        let bad_ask_roots = TrustRoots::custom(vec![AmdRoot {
+            product: Product::Genoa,
+            ark_der: genoa.ark_der.clone(),
+            ask_der: bad_sig_ask_der,
+        }]);
+        assert!(
+            verify_chain(
+                &p_genoa,
+                &CertInputs {
+                    vcek_der: Some(b"bad".to_vec()),
+                    ask_der: Some(b"bad".to_vec()),
+                    ark_der: None,
+                    fetched_vceks: vec![genoa.ark_der.clone(), wrong_hwid_vcek.clone()],
+                },
+                &bad_ask_roots,
+            )
+            .is_err()
+        );
+        let crit_ask_roots = TrustRoots::custom(vec![AmdRoot {
+            product: Product::Genoa,
+            ark_der: genoa.ark_der.clone(),
+            ask_der: crit_ask,
+        }]);
+        assert!(verify_chain(&p_genoa, &inputs_vcek, &crit_ask_roots).is_err());
+        assert!(
+            verify_chain(
+                &p_genoa,
+                &CertInputs {
+                    vcek_der: Some(b"bad".to_vec()),
+                    ask_der: None,
+                    ark_der: None,
+                    fetched_vceks: vec![
+                        include_bytes!("certs/milan_ark.der").to_vec(),
+                        wrong_hwid_vcek,
+                    ],
+                },
+                &genoa.roots,
+            )
+            .is_err()
+        );
     }
 }

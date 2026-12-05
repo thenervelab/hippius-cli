@@ -421,7 +421,11 @@ pub struct Service {
 }
 
 fn refuse<T>(rule: &str, detail: impl fmt::Display) -> Result<T, String> {
-    Err(format!("{rule}: {detail}"))
+    Err(refuse_msg(rule, &detail))
+}
+
+fn refuse_msg(rule: &str, detail: &dyn fmt::Display) -> String {
+    format!("{rule}: {detail}")
 }
 
 /// Runs the restricted-YAML gate and compose grammar v1 on `bytes`.
@@ -1025,11 +1029,12 @@ impl Compose {
             pending.remove(done);
             order.push(done);
             for d in dependents.get(done).map_or(&[][..], Vec::as_slice) {
-                if let Some(n) = pending.get_mut(d) {
-                    *n -= 1;
-                    if *n == 0 {
-                        ready.push(d);
-                    }
+                let n = pending
+                    .get_mut(d)
+                    .expect("in-degree matches remaining predecessors");
+                *n -= 1;
+                if *n == 0 {
+                    ready.push(d);
                 }
             }
         }
@@ -2010,5 +2015,451 @@ mod tests {
                 .unwrap_err()
                 .starts_with("port-reserved:")
         );
+    }
+
+    #[test]
+    fn lexical_scalar_and_node_helpers_cover_all_forms() {
+        assert_eq!(SecretsSource::Bundle.as_str(), "bundle");
+        assert_eq!(SecretsSource::Owner.as_str(), "owner");
+        assert_eq!(SecretsPersistence::Sealed.as_str(), "sealed");
+        assert_eq!(SecretsPersistence::Memory.as_str(), "memory");
+
+        assert!(parse_owner_key("ed25519:bad").is_none());
+        assert!(parse_owner_key("rsa:00").is_none());
+        assert!(
+            is_env_name("_FOO_1") && !is_env_name("") && !is_env_name("1A") && !is_env_name("A-B")
+        );
+        assert!(
+            is_label_key("a.b_c/d-1")
+                && !is_label_key("")
+                && !is_label_key("_bad")
+                && !is_label_key("a$b")
+        );
+        assert!(is_hostname("a-1.example.com") && !is_hostname("") && !is_hostname("-bad.com"));
+        assert_eq!(canonical_decimal("01"), None);
+        assert!(!is_abs_path("relative"));
+
+        assert_eq!(
+            check_image(&format!("{}@sha256:{D}", "a".repeat(500))),
+            Err("image-digest")
+        );
+        assert_eq!(check_image("nginx@md5:1234"), Err("image-digest"));
+        assert_eq!(check_image("nginx@sha256:bad"), Err("image-digest"));
+        assert_eq!(
+            check_image(&format!("BAD..HOST/a@sha256:{D}")),
+            Err("image-digest")
+        );
+        assert_eq!(
+            check_image(&format!("a//b@sha256:{D}")),
+            Err("image-digest")
+        );
+        assert_eq!(
+            check_image(&format!("a/b___c@sha256:{D}")),
+            Err("image-digest")
+        );
+
+        assert_eq!(parse_duration("2m"), Some(120_000_000_000));
+        assert_eq!(parse_duration("1h"), Some(3_600_000_000_000));
+        assert_eq!(parse_duration("5d"), None);
+        assert_eq!(parse_size(&Node::Str("10b".to_owned())), Some(10));
+        assert_eq!(parse_size(&Node::Str("2k".to_owned())), Some(2048));
+        assert_eq!(parse_size(&Node::Str("1g".to_owned())), Some(1 << 30));
+        assert_eq!(parse_size(&Node::Str("42".to_owned())), Some(42));
+        assert_eq!(parse_size(&Node::Bool(true)), None);
+        assert_eq!(parse_cpus(&Node::Int(4)), Some(Cpus::Int(4)));
+        assert_eq!(parse_cpus(&Node::Str("4".to_owned())), Some(Cpus::Int(4)));
+        assert_eq!(
+            parse_cpus(&Node::Str("0.25".to_owned())),
+            Some(Cpus::Decimal("0.25".to_owned()))
+        );
+        assert_eq!(parse_cpus(&Node::Str("1.50".to_owned())), None);
+        assert_eq!(parse_cpus(&Node::Bool(false)), None);
+        assert!(
+            is_canonical_ip("192.0.2.1")
+                && is_canonical_ip("2001:db8::1")
+                && !is_canonical_ip("nope")
+        );
+
+        assert!(as_map(&Node::Int(1), "r", "w").is_err());
+        assert!(as_list(&Node::Int(1), "r", "w").is_err());
+        assert!(as_str(&Node::Int(1), "r", "w").is_err());
+        assert!(as_bool(&Node::Int(1), "r", "w").is_err());
+        assert!(nonempty_str_list(&Node::List(vec![]), "r", "w").is_err());
+        assert!(duration(&Node::Str("0s".to_owned()), "w").is_err());
+        assert!(size(&Node::Str("0".to_owned()), "w").is_err());
+    }
+
+    #[test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "single compose fixture exercising all 28 service keys together"
+    )]
+    fn full_service_options_and_top_level_x_hippius_rejections() {
+        let pk = hex(SigningKey::from_bytes(&[9_u8; 32])
+            .verifying_key()
+            .as_bytes());
+        // Rich valid compose exercising every service option, mount kind, healthcheck, ulimit, etc.
+        let rich = format!(
+            "x-hippius:\n\
+             \x20 version: 1\n\
+             \x20 logs: \"public\"\n\
+             \x20 secrets_source: \"bundle\"\n\
+             \x20 secrets:\n\
+             \x20   - \"DB_PASS\"\n\
+             \x20 upgrade_from:\n\
+             \x20   - \"{D}\"\n\
+             volumes:\n\
+             \x20 data:\n\
+             networks:\n\
+             \x20 backend:\n\
+             services:\n\
+             \x20 db:\n\
+             \x20   image: \"postgres@sha256:{D}\"\n\
+             \x20 cache:\n\
+             \x20   image: \"redis@sha256:{D}\"\n\
+             \x20 app:\n\
+             \x20   image: \"nginx@sha256:{D}\"\n\
+             \x20   command:\n\
+             \x20     - \"/bin/app\"\n\
+             \x20   entrypoint:\n\
+             \x20     - \"/init\"\n\
+             \x20   environment:\n\
+             \x20     APP_ENV: \"prod\"\n\
+             \x20   expose:\n\
+             \x20     - \"8080\"\n\
+             \x20   volumes:\n\
+             \x20     - type: \"volume\"\n\
+             \x20       source: \"data\"\n\
+             \x20       target: \"/data\"\n\
+             \x20       read_only: true\n\
+             \x20     - type: \"tmpfs\"\n\
+             \x20       target: \"/scratch\"\n\
+             \x20       tmpfs:\n\
+             \x20         size: \"16m\"\n\
+             \x20   tmpfs:\n\
+             \x20     - \"/tmp\"\n\
+             \x20   depends_on:\n\
+             \x20     db:\n\
+             \x20       condition: \"service_healthy\"\n\
+             \x20       required: false\n\
+             \x20     cache:\n\
+             \x20       condition: \"service_started\"\n\
+             \x20   restart: \"always\"\n\
+             \x20   healthcheck:\n\
+             \x20     test:\n\
+             \x20       - \"CMD\"\n\
+             \x20       - \"/ok\"\n\
+             \x20     interval: \"5s\"\n\
+             \x20     timeout: \"2s\"\n\
+             \x20     start_period: \"1s\"\n\
+             \x20     start_interval: \"500ms\"\n\
+             \x20     retries: 3\n\
+             \x20     disable: false\n\
+             \x20   working_dir: \"/app\"\n\
+             \x20   user: \"1000:1000\"\n\
+             \x20   read_only: true\n\
+             \x20   init: true\n\
+             \x20   mem_limit: \"128m\"\n\
+             \x20   shm_size: \"64m\"\n\
+             \x20   cpus: \"0.5\"\n\
+             \x20   pids_limit: 64\n\
+             \x20   stop_grace_period: \"10s\"\n\
+             \x20   cap_drop:\n\
+             \x20     - \"ALL\"\n\
+             \x20   ulimits:\n\
+             \x20     nofile: 1024\n\
+             \x20     nproc:\n\
+             \x20       soft: 10\n\
+             \x20       hard: 20\n\
+             \x20   stop_signal: \"SIGTERM\"\n\
+             \x20   labels:\n\
+             \x20     app.tier: \"web\"\n\
+             \x20   hostname: \"app\"\n\
+             \x20   networks:\n\
+             \x20     - \"default\"\n\
+             \x20     - \"backend\"\n\
+             \x20   extra_hosts:\n\
+             \x20     - \"api.example=192.0.2.5\"\n\
+             \x20   secrets:\n\
+             \x20     - \"DB_PASS\"\n"
+        );
+        let parsed = parse(rich.as_bytes()).unwrap();
+        assert_eq!(parsed.x_hippius.logs_mode(), "public");
+        assert_eq!(
+            parsed.x_hippius.effective_secrets_persistence(),
+            SecretsPersistence::Sealed
+        );
+        assert!(parsed.x_hippius.guest_socket_for("app").is_none());
+
+        // Sealed persistence when explicitly specified.
+        let sealed = format!(
+            "x-hippius:\n  version: 1\n  secrets_source: \"owner\"\n  secrets_persistence: \"sealed\"\n  secrets:\n    - \"K\"\n  owner_keys:\n    - \"ed25519:{pk}\"\nservices:\n  a:\n    image: \"x@sha256:{D}\"\n    user: \"app\"\n"
+        );
+        assert_eq!(
+            parse(sealed.as_bytes())
+                .unwrap()
+                .x_hippius
+                .effective_secrets_persistence(),
+            SecretsPersistence::Sealed
+        );
+    }
+
+    #[test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "closed table of top-level and x-hippius grammar rejection rules"
+    )]
+    fn compose_and_x_hippius_rejection_rules() {
+        let pk = hex(SigningKey::from_bytes(&[9_u8; 32])
+            .verifying_key()
+            .as_bytes());
+        assert!(Compose::from_node(&Node::Int(1)).is_err());
+        // Empty guest_socket / tmpfs / depends_on via Node AST (since restricted YAML empty block is Null).
+        let xh_empty_gs = Node::Map(vec![
+            ("version".to_owned(), Node::Int(1)),
+            ("guest_socket".to_owned(), Node::Map(vec![])),
+        ]);
+        assert!(parse_x_hippius(&xh_empty_gs).is_err());
+        assert!(parse_tmpfs_opts(&Node::Map(vec![]), "w").is_err());
+        let empty_ctx = Ctx {
+            volumes: &BTreeSet::new(),
+            networks: &BTreeSet::new(),
+            services: &BTreeSet::from(["a".to_owned()]),
+            secrets: &BTreeSet::new(),
+        };
+        assert!(parse_depends_on(&Node::List(vec![]), "w", &empty_ctx).is_err());
+        assert!(parse_depends_on(&Node::Int(1), "w", &empty_ctx).is_err());
+
+        // > 64 services and > 10_000 depends_on paths (15 layers of 2 services = 2^14 = 16_384 paths).
+        let mut many_svcs = String::from("x-hippius:\n  version: 1\nservices:\n");
+        for i in 0..=MAX_SERVICES {
+            many_svcs.push_str(&format!("  s{i}:\n    image: \"x@sha256:{D}\"\n"));
+        }
+        assert!(
+            parse(many_svcs.as_bytes())
+                .unwrap_err()
+                .starts_with("service-count:")
+        );
+
+        let mut ladder = String::from("x-hippius:\n  version: 1\nservices:\n");
+        for layer in 0..15 {
+            for side in ['a', 'b'] {
+                ladder.push_str(&format!("  l{layer}{side}:\n    image: \"x@sha256:{D}\"\n"));
+                if layer > 0 {
+                    let prev = layer - 1;
+                    ladder.push_str(&format!(
+                        "    depends_on:\n      - \"l{prev}a\"\n      - \"l{prev}b\"\n"
+                    ));
+                }
+            }
+        }
+        assert!(
+            parse(ladder.as_bytes())
+                .unwrap_err()
+                .starts_with("depends-on-complexity:")
+        );
+
+        // > 16 owner_keys.
+        let mut many_ok = String::from(
+            "x-hippius:\n  version: 1\n  logs: \"owner\"\n  tls:\n    port: 443\n    upstream: \"a:80\"\n  owner_keys:\n",
+        );
+        for k_idx in 1..=18_u8 {
+            let k = hex(SigningKey::from_bytes(&[k_idx; 32])
+                .verifying_key()
+                .as_bytes());
+            many_ok.push_str(&format!("    - \"ed25519:{k}\"\n"));
+        }
+        many_ok.push_str(&format!("services:\n  a:\n    image: \"x@sha256:{D}\"\n"));
+        assert!(parse(many_ok.as_bytes()).is_err());
+
+        let svc = format!("services:\n  a:\n    image: \"x@sha256:{D}\"\n");
+        for bad_doc in [
+            format!("foo: 1\nx-hippius:\n  version: 1\n{svc}"),
+            format!("x-other: 1\nx-hippius:\n  version: 1\n{svc}"),
+            format!(
+                "x-hippius:\n  version: 1\nservices:\n  a:\n    image: \"x@sha256:{D}\"\n    volumes:\n      - x-bad: 1\n"
+            ),
+            svc.clone(),
+            format!("x-hippius:\n  version: 1\nnetworks:\n  default:\n{svc}"),
+            "x-hippius:\n  version: 1\n".to_owned(),
+            "x-hippius:\n  version: 1\nservices: \"bad\"\n".to_owned(),
+            format!("x-hippius:\n  version: 1\nservices:\n  _bad:\n    image: \"x@sha256:{D}\"\n"),
+            format!("x-hippius:\n  version: 1\nvolumes:\n  _bad:\n{svc}"),
+            format!("x-hippius:\n  version: 1\nvolumes:\n  v: \"opt\"\n{svc}"),
+            format!("x-hippius:\n  foo: 1\n{svc}"),
+            format!("x-hippius:\n  version: 2\n{svc}"),
+            format!("x-hippius:\n  logs: \"none\"\n{svc}"),
+            format!("x-hippius:\n  version: 1\n  secrets_source: \"bad\"\n{svc}"),
+            format!("x-hippius:\n  version: 1\n  secrets_persistence: \"bad\"\n{svc}"),
+            format!("x-hippius:\n  version: 1\n  logs: \"bad\"\n{svc}"),
+            format!("x-hippius:\n  version: 1\n  upgrade_from:\n    - \"bad\"\n{svc}"),
+            format!("x-hippius:\n  version: 1\n  secrets:\n    - \"bad\"\n{svc}"),
+            format!("x-hippius:\n  version: 1\n  secrets:\n    - \"A\"\n    - \"A\"\n{svc}"),
+            format!("x-hippius:\n  version: 1\n  owner_keys: \"bad\"\n{svc}"),
+            format!("x-hippius:\n  version: 1\n  owner_keys:\n    - \"bad\"\n{svc}"),
+            format!(
+                "x-hippius:\n  version: 1\n  owner_keys:\n    - \"ed25519:{pk}\"\n    - \"ed25519:{pk}\"\n{svc}"
+            ),
+            format!(
+                "x-hippius:\n  version: 1\n  owner_keys:\n    - \"ed25519:01{}\"\n{svc}",
+                "00".repeat(31)
+            ),
+            format!("x-hippius:\n  version: 1\n  secrets_persistence: \"sealed\"\n{svc}"),
+            format!(
+                "x-hippius:\n  version: 1\n  secrets_source: \"owner\"\n  owner_keys:\n    - \"ed25519:{pk}\"\n{svc}"
+            ),
+            format!("x-hippius:\n  version: 1\n  owner_keys:\n    - \"ed25519:{pk}\"\n{svc}"),
+            format!(
+                "x-hippius:\n  version: 1\n  logs: \"owner\"\n  owner_keys:\n    - \"ed25519:{pk}\"\n{svc}"
+            ),
+            format!("x-hippius:\n  version: 1\n  guest_socket:\n    a:\n      foo: true\n{svc}"),
+            format!(
+                "x-hippius:\n  version: 1\n  guest_socket:\n    a:\n      derive_key: \"bad\"\n{svc}"
+            ),
+            format!("x-hippius:\n  version: 1\n  guest_socket:\n    a:\n      quote: false\n{svc}"),
+            format!("x-hippius:\n  version: 1\n  tls:\n    foo: 1\n{svc}"),
+            format!("x-hippius:\n  version: 1\n  tls:\n    port: 0\n{svc}"),
+            format!("x-hippius:\n  version: 1\n  tls:\n    port: 9443\n{svc}"),
+            format!("x-hippius:\n  version: 1\n  tls:\n    port: 443\n{svc}"),
+        ] {
+            assert!(parse(bad_doc.as_bytes()).is_err(), "{bad_doc}");
+        }
+        // Empty owner_keys list via Node AST.
+        let xh_empty_ok = Node::Map(vec![
+            ("version".to_owned(), Node::Int(1)),
+            ("owner_keys".to_owned(), Node::List(vec![])),
+        ]);
+        assert!(parse_x_hippius(&xh_empty_ok).is_err());
+    }
+
+    #[test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "closed table of cross-service and per-field service rejection rules"
+    )]
+    fn cross_checks_and_service_field_rejections() {
+        let pk = hex(SigningKey::from_bytes(&[9_u8; 32])
+            .verifying_key()
+            .as_bytes());
+        // Cross-check rejections: dup port across services, tls port/upstream, guest_socket, master seed.
+        for bad_cross in [
+            format!(
+                "x-hippius:\n  version: 1\nservices:\n  a:\n    image: \"x@sha256:{D}\"\n    ports:\n      - \"8080:80\"\n  b:\n    image: \"x@sha256:{D}\"\n    ports:\n      - \"8080:81\"\n"
+            ),
+            format!(
+                "x-hippius:\n  version: 1\n  tls:\n    port: 8080\n    upstream: \"a:80\"\nservices:\n  a:\n    image: \"x@sha256:{D}\"\n    ports:\n      - \"8080:80\"\n"
+            ),
+            format!(
+                "x-hippius:\n  version: 1\n  tls:\n    port: 443\n    upstream: \"nocolon\"\nservices:\n  a:\n    image: \"x@sha256:{D}\"\n"
+            ),
+            format!(
+                "x-hippius:\n  version: 1\n  tls:\n    port: 443\n    upstream: \"ghost:80\"\nservices:\n  a:\n    image: \"x@sha256:{D}\"\n"
+            ),
+            format!(
+                "x-hippius:\n  version: 1\n  guest_socket:\n    ghost:\n      quote: true\nservices:\n  a:\n    image: \"x@sha256:{D}\"\n"
+            ),
+            format!(
+                "x-hippius:\n  version: 1\n  guest_socket:\n    a:\n      quote: true\nservices:\n  a:\n    image: \"x@sha256:{D}\"\n    tmpfs:\n      - \"/run/hippius\"\n"
+            ),
+            format!(
+                "x-hippius:\n  version: 1\n  secrets:\n    - \"APP_MASTER_SEED\"\nservices:\n  a:\n    image: \"x@sha256:{D}\"\n    secrets:\n      - \"APP_MASTER_SEED\"\n"
+            ),
+            format!(
+                "x-hippius:\n  version: 1\n  guest_socket:\n    a:\n      derive_key: true\nservices:\n  a:\n    image: \"x@sha256:{D}\"\n"
+            ),
+            format!(
+                "x-hippius:\n  version: 1\n  secrets_source: \"owner\"\n  secrets:\n    - \"K\"\n  owner_keys:\n    - \"ed25519:{pk}\"\n  guest_socket:\n    a:\n      derive_key: true\nservices:\n  a:\n    image: \"x@sha256:{D}\"\n"
+            ),
+            format!(
+                "x-hippius:\n  version: 1\n  secrets:\n    - \"APP_MASTER_SEED\"\nservices:\n  a:\n    image: \"x@sha256:{D}\"\n"
+            ),
+        ] {
+            assert!(parse(bad_cross.as_bytes()).is_err(), "{bad_cross}");
+        }
+
+        // Service-level field rejections.
+        let hdr = "x-hippius:\n  version: 1\n  secrets:\n    - \"S\"\nservices:\n  b:\n    image: \"x@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"\n  a:\n";
+        for snippet in [
+            format!("    image: \"localhost:5000/a@sha256:{D}\"\n"),
+            "    image: \"nginx:latest\"\n".to_owned(),
+            "    restart: \"no\"\n".to_owned(),
+            format!("    image: \"x@sha256:{D}\"\n    tmpfs:\n      - \"/t\"\n      - \"/t\"\n"),
+            format!("    image: \"x@sha256:{D}\"\n    environment:\n      \"1BAD\": \"x\"\n"),
+            format!(
+                "    image: \"x@sha256:{D}\"\n    ports:\n      - \"8080:80\"\n      - \"8080:81\"\n"
+            ),
+            format!("    image: \"x@sha256:{D}\"\n    ports:\n      - \"8080:80/udp\"\n"),
+            format!("    image: \"x@sha256:{D}\"\n    ports:\n      - \"8080:80/sctp\"\n"),
+            format!("    image: \"x@sha256:{D}\"\n    ports:\n      - \"127.0.0.1:8080:80\"\n"),
+            format!("    image: \"x@sha256:{D}\"\n    ports:\n      - \"0:80\"\n"),
+            format!("    image: \"x@sha256:{D}\"\n    expose:\n      - \"0\"\n"),
+            format!("    image: \"x@sha256:{D}\"\n    expose:\n      - \"80\"\n      - \"80\"\n"),
+            format!("    image: \"x@sha256:{D}\"\n    tmpfs:\n      - \"rel\"\n"),
+            format!("    image: \"x@sha256:{D}\"\n    restart: \"never\"\n"),
+            format!("    image: \"x@sha256:{D}\"\n    working_dir: \"rel\"\n"),
+            format!("    image: \"x@sha256:{D}\"\n    user: \"\"\n"),
+            format!("    image: \"x@sha256:{D}\"\n    cpus: \"0\"\n"),
+            format!("    image: \"x@sha256:{D}\"\n    pids_limit: 0\n"),
+            format!("    image: \"x@sha256:{D}\"\n    cap_drop:\n      - \"bad\"\n"),
+            format!("    image: \"x@sha256:{D}\"\n    ulimits:\n      \"BAD\": 1\n"),
+            format!("    image: \"x@sha256:{D}\"\n    ulimits:\n      nofile: \"x\"\n"),
+            format!(
+                "    image: \"x@sha256:{D}\"\n    ulimits:\n      nofile:\n        soft: \"x\"\n"
+            ),
+            format!("    image: \"x@sha256:{D}\"\n    ulimits:\n      nofile:\n        other: 1\n"),
+            format!(
+                "    image: \"x@sha256:{D}\"\n    ulimits:\n      nofile:\n        soft: 5\n        hard: 2\n"
+            ),
+            format!("    image: \"x@sha256:{D}\"\n    stop_signal: \"TERM\"\n"),
+            format!("    image: \"x@sha256:{D}\"\n    labels:\n      \"_bad\": \"v\"\n"),
+            format!("    image: \"x@sha256:{D}\"\n    labels:\n      com.docker.x: \"v\"\n"),
+            format!("    image: \"x@sha256:{D}\"\n    hostname: \"Bad\"\n"),
+            format!("    image: \"x@sha256:{D}\"\n    networks:\n      - \"ghost\"\n"),
+            format!(
+                "    image: \"x@sha256:{D}\"\n    networks:\n      - \"default\"\n      - \"default\"\n"
+            ),
+            format!("    image: \"x@sha256:{D}\"\n    extra_hosts:\n      - \"bad\"\n"),
+            format!("    image: \"x@sha256:{D}\"\n    secrets:\n      - \"NOPE\"\n"),
+            format!("    image: \"x@sha256:{D}\"\n    secrets:\n      - \"S\"\n      - \"S\"\n"),
+            format!("    image: \"x@sha256:{D}\"\n    privileged: true\n"),
+            format!("    image: \"x@sha256:{D}\"\n    volumes:\n      - \"/a:/b\"\n"),
+            format!("    image: \"x@sha256:{D}\"\n    volumes:\n      - 1\n"),
+            format!("    image: \"x@sha256:{D}\"\n    volumes:\n      - target: \"/a\"\n"),
+            format!(
+                "    image: \"x@sha256:{D}\"\n    volumes:\n      - type: \"bind\"\n        target: \"/a\"\n"
+            ),
+            format!(
+                "    image: \"x@sha256:{D}\"\n    volumes:\n      - type: \"tmpfs\"\n        source: \"v\"\n        target: \"/a\"\n"
+            ),
+            format!(
+                "    image: \"x@sha256:{D}\"\n    volumes:\n      - type: \"tmpfs\"\n        target: \"rel\"\n"
+            ),
+            format!(
+                "    image: \"x@sha256:{D}\"\n    volumes:\n      - type: \"volume\"\n        source: \"ghost\"\n        target: \"/a\"\n"
+            ),
+            format!(
+                "    image: \"x@sha256:{D}\"\n    volumes:\n      - type: \"tmpfs\"\n        target: \"/a\"\n        tmpfs:\n          mode: 1\n"
+            ),
+            format!("    image: \"x@sha256:{D}\"\n    depends_on:\n      - \"ghost\"\n"),
+            format!("    image: \"x@sha256:{D}\"\n    depends_on:\n      - \"b\"\n      - \"b\"\n"),
+            format!(
+                "    image: \"x@sha256:{D}\"\n    depends_on:\n      b:\n        condition: \"bad\"\n"
+            ),
+            format!(
+                "    image: \"x@sha256:{D}\"\n    depends_on:\n      b:\n        other: true\n"
+            ),
+            format!(
+                "    image: \"x@sha256:{D}\"\n    depends_on:\n      b:\n        required: true\n"
+            ),
+            format!(
+                "    image: \"x@sha256:{D}\"\n    healthcheck:\n      test:\n        - \"BAD\"\n"
+            ),
+            format!("    image: \"x@sha256:{D}\"\n    healthcheck:\n      retries: 0\n"),
+            format!("    image: \"x@sha256:{D}\"\n    healthcheck:\n      other: 1\n"),
+            format!("    image: \"x@sha256:{D}\"\n    healthcheck:\n      retries: 1\n"),
+        ] {
+            let full = format!("{hdr}{snippet}");
+            assert!(parse(full.as_bytes()).is_err(), "{full}");
+        }
     }
 }

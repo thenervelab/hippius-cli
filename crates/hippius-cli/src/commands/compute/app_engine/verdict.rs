@@ -3,7 +3,7 @@
 
 use hippius::app_verify::{Level, Verdict};
 use hippius::{Error, Failure, Result, phrase};
-use serde_json::{Value, json};
+use serde_json::Value;
 
 use crate::commands::Printed;
 use crate::context::Context;
@@ -12,7 +12,7 @@ use crate::output::Mode;
 /// Renders `verdict` as JSON (`Mode::Json`) or a human summary (`Mode::Text`), exiting `0` when
 /// `verdict.level == Level::Running` and `1` (`validation`) with `verdict` in `details` otherwise.
 pub(super) fn render_verdict(ctx: &Context<'_>, verdict: &Verdict) -> Result<Printed> {
-    let doc: Value = serde_json::to_value(verdict).map_err(|e| Error::internal(e.to_string()))?;
+    let doc: Value = serde_json::to_value(verdict).expect("Verdict serializes to a JSON Value");
     if verdict.level == Level::Running {
         return match ctx.mode() {
             Mode::Json => Ok(Printed::Document(doc)),
@@ -95,7 +95,7 @@ pub(super) fn require_channel_bound_app(
     expected_vm_id: &str,
     expected_compose_sha256: &str,
 ) -> Result<()> {
-    let details = || serde_json::to_value(verdict).unwrap_or_else(|_| json!({}));
+    let details = || serde_json::to_value(verdict).expect("Verdict serializes to a JSON Value");
     if !matches!(verdict.level, Level::Launched | Level::Running) {
         let step = verdict
             .failed_step
@@ -211,20 +211,39 @@ mod tests {
         );
 
         let running = sample_running_verdict();
-        match render_verdict(&json_ctx, &running).unwrap() {
-            Printed::Document(doc) => assert_eq!(doc["level"], "running"),
-            other => panic!("expected document, got {other:?}"),
-        }
-        match render_verdict(&text_ctx, &running).unwrap() {
-            Printed::Raw(bytes) => {
-                let text = String::from_utf8(bytes).unwrap();
-                assert!(text.contains("level               running\n"), "{text}");
-                assert!(text.contains("product             Genoa\n"), "{text}");
-                assert!(text.contains("services            web:running\n"), "{text}");
-                assert!(text.contains("residuals           host-acpi"), "{text}");
+        assert!(matches!(
+            render_verdict(&json_ctx, &running).unwrap(),
+            Printed::Document(doc) if doc["level"] == "running"
+        ));
+        assert!(matches!(
+            render_verdict(&text_ctx, &running).unwrap(),
+            Printed::Raw(bytes) if {
+                let text = std::str::from_utf8(&bytes).unwrap();
+                text.contains("level               running\n")
+                    && text.contains("product             Genoa\n")
+                    && text.contains("channel_bound       true\n")
+                    && text.contains("services            web:running\n")
+                    && text.contains("residuals           host-acpi")
             }
-            other => panic!("expected raw text, got {other:?}"),
-        }
+        ));
+
+        let minimal = Verdict {
+            format: "hippius.app-verdict.v1",
+            level: Level::Running,
+            failed_step: None,
+            reason: None,
+            residuals: Vec::new(),
+            notes: Vec::new(),
+            facts: Facts::default(),
+        };
+        let min_text = format_verdict_text(&minimal);
+        assert!(min_text.contains("level               running\n"));
+        assert!(!min_text.contains("channel_bound"));
+        assert!(!min_text.contains("services"));
+
+        let mut cb_false = minimal;
+        cb_false.facts.channel_bound = Some(false);
+        assert!(format_verdict_text(&cb_false).contains("channel_bound       false\n"));
 
         let sha = "AA".repeat(32);
         require_channel_bound_app(&running, "vm-1a2b", &sha).unwrap();
@@ -245,6 +264,10 @@ mod tests {
 
         let mut failed = running;
         failed.level = Level::None;
+        failed.failed_step = None;
+        failed.reason = None;
+        assert!(render_verdict(&json_ctx, &failed).is_err());
+        assert!(require_channel_bound_app(&failed, "vm-1a2b", &sha).is_err());
         failed.failed_step = Some(Step::Chain);
         failed.reason = Some("invalid VCEK signature".to_owned());
         assert!(render_verdict(&json_ctx, &failed).is_err());

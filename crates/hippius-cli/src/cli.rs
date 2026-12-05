@@ -40,6 +40,8 @@ mod support;
 pub(crate) mod values;
 mod waf;
 
+#[cfg(test)]
+pub(crate) use crate::cli::app_engine::ComposeFile;
 pub(crate) use crate::cli::app_engine::{
     AppCreate, AppEngine, AppEngineApps, AppLiveVerify, AppLogs, AppPushSecrets, AppUpdate,
     AppVerify, AppVerifyQuote, GuestComponents, GuestUpdate, MAX_COMPOSE_BYTES, NotBefore,

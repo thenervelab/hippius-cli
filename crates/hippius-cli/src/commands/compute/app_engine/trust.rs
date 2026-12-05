@@ -152,7 +152,7 @@ impl<'a> PreparedTrust<'a> {
                         available.push(bytes);
                     }
                 }
-                TrustedManifests::pinned(pins, &available).map_err(|e| validation_err(&e))?
+                TrustedManifests::pinned(pins, &available).map_err(validation_err)?
             }
             PreparedMode::Index {
                 index_loc,
@@ -186,5 +186,108 @@ impl<'a> PreparedTrust<'a> {
             ovmf_images,
             fetched_vceks,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::test_support::AttestedEnv;
+    use super::*;
+
+    fn empty_flags() -> TrustFlags {
+        TrustFlags {
+            manifest_files: Vec::new(),
+            pin_file: None,
+            manifests: None,
+            ovmf_files: Vec::new(),
+            trust_index: None,
+            release_keys: Vec::new(),
+            index_head: None,
+            index_max_age: None,
+            cache_dir: None,
+            allow_unknown_kernel: false,
+        }
+    }
+
+    #[test]
+    fn prepare_and_load_validate_all_trust_modes_and_error_paths() {
+        let fx = AttestedEnv::new("trust");
+        let timeout = Duration::from_secs(2);
+        let hint = TrustHint {
+            manifest_sha: None,
+            verity_root: None,
+            certs: None,
+        };
+
+        assert!(PreparedTrust::prepare(&empty_flags(), false).is_err());
+
+        let bad_manifest = fx.dir.write("bad-manifest.json", b"{}");
+        let mut f_bad_m = empty_flags();
+        f_bad_m.manifest_files = vec![bad_manifest];
+        assert!(PreparedTrust::prepare(&f_bad_m, false).is_err());
+
+        let mut f_no_rk = empty_flags();
+        f_no_rk.trust_index = Some(fx.index_path.to_string_lossy().into_owned());
+        assert!(PreparedTrust::prepare(&f_no_rk, false).is_err());
+
+        let bad_pins = fx.dir.write("bad-pins.txt", b"not-a-sha\n");
+        let mut f_bad_p = empty_flags();
+        f_bad_p.pin_file = Some(bad_pins);
+        assert!(PreparedTrust::prepare(&f_bad_p, false).is_err());
+
+        let wrong_pin = "cc".repeat(32);
+        let pins_file = fx
+            .dir
+            .write("wrong-pins.txt", format!("{wrong_pin}\n").as_bytes());
+        fx.dir.write(&format!("tampered/{wrong_pin}.json"), b"{}");
+        let mut f_tampered = empty_flags();
+        f_tampered.pin_file = Some(pins_file.clone());
+        f_tampered.manifests = Some(
+            fx.dir
+                .path()
+                .join("tampered")
+                .to_string_lossy()
+                .into_owned(),
+        );
+        assert!(
+            PreparedTrust::prepare(&f_tampered, false)
+                .unwrap()
+                .load(timeout, &hint, &fx.roots)
+                .is_err()
+        );
+
+        let mut f_missing_pin = empty_flags();
+        f_missing_pin.pin_file = Some(pins_file);
+        assert!(
+            PreparedTrust::prepare(&f_missing_pin, false)
+                .unwrap()
+                .load(timeout, &hint, &fx.roots)
+                .is_err()
+        );
+
+        let mut f_missing_idx = empty_flags();
+        f_missing_idx.trust_index = Some(
+            fx.dir
+                .path()
+                .join("nope.json")
+                .to_string_lossy()
+                .into_owned(),
+        );
+        f_missing_idx.release_keys = vec![fx.release_pub_hex.clone()];
+        assert!(
+            PreparedTrust::prepare(&f_missing_idx, false)
+                .unwrap()
+                .load(timeout, &hint, &fx.roots)
+                .is_err()
+        );
+
+        let mut f_ok = empty_flags();
+        f_ok.manifest_files = vec![fx.manifest_path.clone()];
+        f_ok.ovmf_files = vec![fx.ovmf_path.clone()];
+        let loaded = PreparedTrust::prepare(&f_ok, false)
+            .unwrap()
+            .load(timeout, &hint, &fx.roots)
+            .unwrap();
+        assert_eq!(loaded.ovmf_images.len(), 1);
     }
 }

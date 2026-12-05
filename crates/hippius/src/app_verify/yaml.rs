@@ -282,14 +282,7 @@ pub(crate) fn parse_yaml(bytes: &[u8]) -> Result<Node, String> {
         }
         _ => {}
     }
-    let root = p.parse_map(0)?;
-    if let Some(l) = p.lines.get(p.pos) {
-        return refuse(
-            "yaml-indent",
-            format!("line {}: unexpected indentation", l.no),
-        );
-    }
-    Ok(root)
+    p.parse_map(0)
 }
 
 fn is_doc_marker(content: &str, marker: &str) -> bool {
@@ -666,11 +659,22 @@ mod tests {
     use super::*;
 
     #[test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "closed table of every restricted-YAML and strict-JSON rule"
+    )]
     fn strict_json_and_restricted_yaml_enforce_every_rule() {
         assert_eq!(
             parse_strict(br#"{"a":[1,-2,1.5,true,"s"]}"#).unwrap()["a"][0],
             1
         );
+        assert_eq!(
+            StrictVisitor.visit_f64::<serde_json::Error>(1.5).unwrap().0,
+            Value::from(1.5)
+        );
+        let type_err: serde_json::Error =
+            serde::de::Error::invalid_type(serde::de::Unexpected::Char('x'), &StrictVisitor);
+        assert!(type_err.to_string().contains("a JSON value"));
         for bad in [
             &br#"{"a":1,"a":2}"#[..],
             br#"{"a":1} extra"#,
@@ -710,6 +714,11 @@ mod tests {
             b"a: 1\r\n".to_vec(),
             b"a:\t1\n".to_vec(),
             "a: \"\u{2028}\"\n".as_bytes().to_vec(),
+            "a: \"\u{200B}\"\n".as_bytes().to_vec(),
+            "a: \"\u{FFF9}\"\n".as_bytes().to_vec(),
+            "a: \"\u{E0001}\"\n".as_bytes().to_vec(),
+            "a: \"\u{202A}\"\n".as_bytes().to_vec(),
+            "a: \"\u{2066}\"\n".as_bytes().to_vec(),
             b"a: \"$X\"\n".to_vec(),
             b"# comment\n".to_vec(),
             b"  a: 1\n".to_vec(),
@@ -748,6 +757,9 @@ mod tests {
             b"a:\n  - 1\n    2\n".to_vec(),
             b"a:\n  - 1\n  b: 2\n".to_vec(),
             b"a:\n  - 1\n    b: 2\n".to_vec(),
+            b"a:\n  - k: 1\n   bad: 2\n".to_vec(),
+            b"a:\n  - 1\n  \"bare\"\n".to_vec(),
+            b"a:\n  - foo:bar\n".to_vec(),
             b"a:\n  - [1]\n".to_vec(),
             b"a:\n  b:\n    - 1\n    [2]\n".to_vec(),
             big_map.into_bytes(),

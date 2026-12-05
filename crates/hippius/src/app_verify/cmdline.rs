@@ -568,8 +568,8 @@ mod tests {
             assert!(!is_dedicated(bad_ded), "{bad_ded}");
         }
         for bad_ck in [
-            format!("{base} hippius.lease_id=x hippius.key_mode=hippius")
-                .replace("lease-1", "acc:1"),
+            format!("{base} hippius.key_mode=cc:"),
+            format!("{base} hippius.key_mode=end_cc"),
             format!("{base} hippius.guardian_pk={SHA}"),
             format!("{base} hippius.key_mode=other"),
             format!("{base} hippius.key_mode=split"),
@@ -593,6 +593,7 @@ mod tests {
             "[2001:db8::1]",
             "host",
             "",
+            ":443",
             "1.2.3:443",
             "-bad.com:443",
             "host.123:443",

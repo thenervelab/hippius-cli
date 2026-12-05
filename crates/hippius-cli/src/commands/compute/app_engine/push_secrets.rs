@@ -138,7 +138,7 @@ pub(super) fn push_secrets_with(
         phrase::count(count_u64, "secret")
     );
 
-    let client = ctx.load_authed_client()?;
+    let client = cfg.load_client(ctx)?;
     let (app_req, idx_req) = (app_request(vm_id), index_request());
     let hd_write_draft = head_request().provisions();
     let checked = match ctx.check_write(
@@ -313,7 +313,7 @@ impl RelayRun<'_> {
         )
         .map_err(|e| transport_err(&format!("open RA-TLS `:9443` session to `{vm_id}`"), &e))?;
         let mut session =
-            kept.ok_or_else(|| Error::internal("RA-TLS session was not kept open"))?;
+            kept.expect("fetch_ratls_evidence_gated keeps the session when keep is true");
         let warmed =
             self.warm
                 .warm_for_evidence(self.ctx, self.client, self.cfg, &fetch.evidence)?;
@@ -482,5 +482,432 @@ impl RelayRun<'_> {
                 .after_write(pushed_doc));
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use hippius::Code;
+
+    use super::super::test_support::{
+        AttestedEnv, TlsMock, extract_nonce, hex_of, parse_cli, with_ctx,
+    };
+    use super::*;
+    use crate::cli::{AppTarget, ComposeFile, VmId};
+    use crate::output::Mode;
+    use crate::spec::Asks;
+
+    fn make_args(
+        fx: &AttestedEnv,
+        vm: &str,
+        compose: &std::path::Path,
+        no_wait: bool,
+    ) -> AppPushSecrets {
+        AppPushSecrets {
+            target: AppTarget {
+                vm_id: VmId::parse(vm).unwrap(),
+            },
+            compose: ComposeFile {
+                path: compose.to_path_buf(),
+            },
+            owner_key_file: fx.owner_key_path.clone(),
+            secrets_file: fx.secrets_path.clone(),
+            no_wait,
+        }
+    }
+
+    #[test]
+    fn push_secrets_validates_inputs_dry_run_and_public_ip_polling() {
+        let fx = Arc::new(AttestedEnv::new("push-1"));
+        let yes_cli = parse_cli(&["hipc", "--yes", "version"]);
+        let dry_cli = parse_cli(&["hipc", "--dry-run", "version"]);
+
+        let bad_yaml = fx.dir.write("bad.yaml", b"not: [valid\n");
+        let other_key = fx
+            .dir
+            .write_private("other.key", format!("{}\n", hex_of(&[0x33; 32])).as_bytes());
+        let mem_compose = fx.compose_yaml.replace(
+            "secrets_source: \"owner\"\n",
+            "secrets_source: \"owner\"\n  secrets_persistence: \"memory\"\n",
+        );
+        let mem_path = fx.dir.write("mem.yaml", mem_compose.as_bytes());
+
+        let app_step = Arc::new(AtomicUsize::new(0));
+        let step_bg = Arc::clone(&app_step);
+        let api = super::super::test_support::start_relay_api(
+            &fx,
+            Arc::new(move || {
+                let s = step_bg.fetch_add(1, Ordering::Relaxed);
+                let doc = match s {
+                    0 => json!({"vm_id": "vm-1a2b", "status": "failed", "boot_stalled": false}),
+                    1 | 2 => {
+                        json!({"vm_id": "vm-1a2b", "status": "provisioning", "public_ip": null})
+                    }
+                    _ => json!({"vm_id": "vm-1a2b", "status": "running", "public_ip": "127.0.0.1"}),
+                };
+                serde_json::to_vec(&doc).unwrap()
+            }),
+        );
+        let cfg_dead = fx.relay_cfg(&api.url(), 9);
+        let base_args = make_args(&fx, "vm-1a2b", &fx.compose_path, true);
+        with_ctx(&dry_cli.global, Mode::Json, Asks::Always, |ctx| {
+            assert!(push_secrets_with(ctx, &base_args, &cfg_dead, Duration::from_secs(1)).is_ok());
+            let mem_args = make_args(&fx, "vm-1a2b", &mem_path, true);
+            assert!(push_secrets_with(ctx, &mem_args, &cfg_dead, Duration::from_secs(1)).is_ok());
+        });
+        with_ctx(&yes_cli.global, Mode::Json, Asks::Always, |ctx| {
+            let bad1 = make_args(&fx, "vm-1a2b", &bad_yaml, true);
+            assert_eq!(
+                push_secrets_with(ctx, &bad1, &cfg_dead, Duration::from_secs(1))
+                    .unwrap_err()
+                    .code(),
+                Code::Usage
+            );
+            let mut bad2 = make_args(&fx, "vm-1a2b", &fx.compose_path, true);
+            bad2.owner_key_file = other_key;
+            assert_eq!(
+                push_secrets_with(ctx, &bad2, &cfg_dead, Duration::from_secs(1))
+                    .unwrap_err()
+                    .code(),
+                Code::Usage
+            );
+            let mut bad3 = make_args(&fx, "vm-1a2b", &fx.compose_path, true);
+            bad3.secrets_file = fx.dir.write_private("empty-sec.json", b"{}");
+            assert_eq!(
+                push_secrets_with(ctx, &bad3, &cfg_dead, Duration::from_secs(1))
+                    .unwrap_err()
+                    .code(),
+                Code::Usage
+            );
+
+            // s=0: failed VM -> Conflict.
+            assert_eq!(
+                push_secrets_with(ctx, &base_args, &cfg_dead, Duration::from_secs(1))
+                    .unwrap_err()
+                    .code(),
+                Code::Conflict
+            );
+            // s=1: public_ip null with short timeout -> Timeout.
+            assert_eq!(
+                push_secrets_with(ctx, &base_args, &cfg_dead, Duration::from_millis(50))
+                    .unwrap_err()
+                    .code(),
+                Code::Timeout
+            );
+            // s=2 -> sleeps POLL_INTERVAL -> s=3 gets public_ip, then times out connecting port 9.
+            assert_eq!(
+                push_secrets_with(ctx, &base_args, &cfg_dead, Duration::from_millis(2150))
+                    .unwrap_err()
+                    .code(),
+                Code::Timeout
+            );
+        });
+        let bill_cli = parse_cli(&[
+            "hipc",
+            "--billing",
+            "bill_0123456789abcdef0123",
+            "--yes",
+            "version",
+        ]);
+        with_ctx(&bill_cli.global, Mode::Json, Asks::Always, |ctx| {
+            assert_eq!(
+                push_secrets_with(ctx, &base_args, &cfg_dead, Duration::from_secs(1))
+                    .unwrap_err()
+                    .code(),
+                Code::BillingScopeUnsupported
+            );
+        });
+    }
+
+    #[test]
+    fn push_secrets_covers_awaiting_secrets_and_post_refusal_branches() {
+        let fx = Arc::new(AttestedEnv::new("push-2"));
+        let yes_cli = parse_cli(&["hipc", "--yes", "version"]);
+        let api = super::super::test_support::start_relay_api(
+            &fx,
+            Arc::new(|| {
+                br#"{"vm_id":"vm-1a2b","status":"running","public_ip":"127.0.0.1"}"#.to_vec()
+            }),
+        );
+
+        let scenario = Arc::new(AtomicUsize::new(0));
+        let step = Arc::new(AtomicUsize::new(0));
+        let sc_bg = Arc::clone(&scenario);
+        let st_bg = Arc::clone(&step);
+        let fx_tls = Arc::clone(&fx);
+        let tls_ext = TlsMock::start(
+            &fx.ratls_cert_pem,
+            &fx.ratls_key_pem,
+            Arc::new(move |_, method, target, _| {
+                if target.ends_with("/nonce") {
+                    return Some((
+                        200,
+                        serde_json::to_vec(&json!({"nonce": "33".repeat(32)})).unwrap(),
+                    ));
+                }
+                if method == "POST" {
+                    return match sc_bg.load(Ordering::Relaxed) {
+                        5 => Some((409, br#"{"error":"already"}"#.to_vec())),
+                        6 => Some((503, br#"{"error":"busy"}"#.to_vec())),
+                        _ => Some((200, br#"{"ok":true}"#.to_vec())),
+                    };
+                }
+                let nonce = extract_nonce(target);
+                let s = st_bg.fetch_add(1, Ordering::Relaxed);
+                match (sc_bg.load(Ordering::Relaxed), s) {
+                    (0, _) => Some((200, fx_tls.ratls_evidence(&nonce, "running", true))),
+                    (2, 1) | (3, 0) => Some((200, b"not-json".to_vec())),
+                    (2, _) => None,
+                    (3, _) => Some((200, fx_tls.ratls_evidence(&nonce, "starting", true))),
+                    _ => Some((200, fx_tls.ratls_evidence(&nonce, "awaiting-secrets", true))),
+                }
+            }),
+        );
+        let cfg = fx.relay_cfg(&api.url(), tls_ext.port());
+        let args = make_args(&fx, "vm-1a2b", &fx.compose_path, true);
+        let dur = Duration::from_secs(3);
+
+        with_ctx(&yes_cli.global, Mode::Json, Asks::Always, |ctx| {
+            assert_eq!(
+                push_secrets_with(ctx, &args, &cfg, dur).unwrap_err().code(),
+                Code::Conflict
+            );
+
+            scenario.store(1, Ordering::Relaxed);
+            step.store(0, Ordering::Relaxed);
+            assert_eq!(
+                push_secrets_with(ctx, &args, &cfg, Duration::from_millis(70))
+                    .unwrap_err()
+                    .code(),
+                Code::Timeout
+            );
+
+            scenario.store(2, Ordering::Relaxed);
+            step.store(0, Ordering::Relaxed);
+            assert!(push_secrets_with(ctx, &args, &cfg, dur).is_err());
+
+            scenario.store(3, Ordering::Relaxed);
+            step.store(0, Ordering::Relaxed);
+            assert_eq!(
+                push_secrets_with(ctx, &args, &cfg, dur).unwrap_err().code(),
+                Code::Conflict
+            );
+
+            scenario.store(4, Ordering::Relaxed);
+            step.store(0, Ordering::Relaxed);
+            let wrong_vm = make_args(&fx, "vm-9999", &fx.compose_path, true);
+            assert_eq!(
+                push_secrets_with(ctx, &wrong_vm, &cfg, dur)
+                    .unwrap_err()
+                    .code(),
+                Code::Validation
+            );
+
+            scenario.store(5, Ordering::Relaxed);
+            let e409 = push_secrets_with(ctx, &args, &cfg, dur).unwrap_err();
+            assert_eq!(e409.code(), Code::Conflict);
+            assert!(matches!(e409.side_effects(), SideEffects::None));
+
+            scenario.store(6, Ordering::Relaxed);
+            let e503 = push_secrets_with(ctx, &args, &cfg, dur).unwrap_err();
+            assert_eq!(e503.code(), Code::Unavailable);
+            assert!(matches!(e503.side_effects(), SideEffects::Partial));
+
+            scenario.store(7, Ordering::Relaxed);
+            assert!(matches!(
+                push_secrets_with(ctx, &args, &cfg, dur).unwrap(),
+                Printed::Document(doc) if doc["status"] == "secrets-pushed"
+            ));
+        });
+    }
+
+    #[test]
+    fn push_secrets_covers_wait_for_running_success_and_timeout_branches() {
+        let fx = Arc::new(AttestedEnv::new("push-3"));
+        let yes_cli = parse_cli(&["hipc", "--yes", "version"]);
+        let api = super::super::test_support::start_relay_api(
+            &fx,
+            Arc::new(|| {
+                br#"{"vm_id":"vm-1a2b","status":"running","public_ip":"127.0.0.1"}"#.to_vec()
+            }),
+        );
+
+        let dyn_cert = fx.dir.path().join("dyn.crt");
+        std::fs::copy(&fx.ratls_cert_pem, &dyn_cert).unwrap();
+        let dyn_bg = dyn_cert.clone();
+        let bare_bg = fx.bare_cert_pem.clone();
+        let scenario = Arc::new(AtomicUsize::new(0));
+        let step = Arc::new(AtomicUsize::new(0));
+        let sc_bg = Arc::clone(&scenario);
+        let st_bg = Arc::clone(&step);
+        let fx_h = Arc::clone(&fx);
+        let tls = TlsMock::start(
+            &dyn_cert,
+            &fx.ratls_key_pem,
+            Arc::new(move |_, method: &str, target: &str, _: &[u8]| {
+                if target.ends_with("/nonce") {
+                    return Some((
+                        200,
+                        serde_json::to_vec(&json!({"nonce": "44".repeat(32)})).unwrap(),
+                    ));
+                }
+                if method == "POST" {
+                    if sc_bg.load(Ordering::Relaxed) == 1 {
+                        std::fs::copy(&bare_bg, &dyn_bg).unwrap();
+                    }
+                    return Some((200, br#"{"ok":true}"#.to_vec()));
+                }
+                let nonce = extract_nonce(target);
+                let s = st_bg.fetch_add(1, Ordering::Relaxed);
+                match (sc_bg.load(Ordering::Relaxed), s) {
+                    (0, 0) => Some((200, fx_h.ratls_evidence(&nonce, "starting", true))),
+                    (0, 1 | 2 | 4) | (_, 0 | 1) => {
+                        Some((200, fx_h.ratls_evidence(&nonce, "awaiting-secrets", true)))
+                    }
+                    (0, 3) => None,
+                    (0 | 1, _) => Some((200, fx_h.ratls_evidence(&nonce, "running", true))),
+                    (2, _) => {
+                        std::thread::sleep(Duration::from_millis(750));
+                        None
+                    }
+                    _ => {
+                        std::thread::sleep(Duration::from_millis(750));
+                        Some((200, fx_h.ratls_evidence(&nonce, "awaiting-secrets", true)))
+                    }
+                }
+            }),
+        );
+        let cfg = fx.relay_cfg(&api.url(), tls.port());
+        let args = make_args(&fx, "vm-1a2b", &fx.compose_path, false);
+
+        with_ctx(&yes_cli.global, Mode::Json, Asks::Always, |ctx| {
+            assert!(matches!(
+                push_secrets_with(ctx, &args, &cfg, Duration::from_secs(4)).unwrap(),
+                Printed::Document(doc) if doc["status"] == "running" && doc["verdict"]["level"] == "running"
+            ));
+            // Scenario 1 swaps to bare cert on POST, covering CertExtension::Absent in wait_for_running.
+            scenario.store(1, Ordering::Relaxed);
+            step.store(0, Ordering::Relaxed);
+            let e_bad = push_secrets_with(ctx, &args, &cfg, Duration::from_secs(3)).unwrap_err();
+            assert_eq!(e_bad.code(), Code::Validation);
+            assert!(matches!(e_bad.side_effects(), SideEffects::Partial));
+            // With bare cert still active, verify_and_post_secrets covers CertExtension::Absent too.
+            step.store(0, Ordering::Relaxed);
+            assert_eq!(
+                push_secrets_with(ctx, &args, &cfg, Duration::from_secs(3))
+                    .unwrap_err()
+                    .code(),
+                Code::Validation
+            );
+
+            std::fs::copy(&fx.ratls_cert_pem, &dyn_cert).unwrap();
+            for sc in [2_usize, 3] {
+                scenario.store(sc, Ordering::Relaxed);
+                step.store(0, Ordering::Relaxed);
+                let e_to =
+                    push_secrets_with(ctx, &args, &cfg, Duration::from_millis(700)).unwrap_err();
+                assert_eq!(e_to.code(), Code::Timeout);
+            }
+        });
+    }
+
+    #[test]
+    fn push_secrets_covers_warm_failures_and_post_fetch_deadlines() {
+        use super::super::test_support::{ApiMock, sign_index_docs};
+
+        let fx = Arc::new(AttestedEnv::new("push-4"));
+        let yes_cli = parse_cli(&["hipc", "--yes", "version"]);
+        let mut extra_val: Value = serde_json::from_slice(&fx.manifest_bytes).unwrap();
+        extra_val["guest_release"] = 2.into();
+        let extra_bytes = serde_json::to_vec(&extra_val).unwrap();
+        let extra_sha = sha256_hex(&extra_bytes);
+        let (idx_b, hd_b, rel_key, _) = sign_index_docs(
+            &fx.dir,
+            &[extra_sha.as_str(), fx.manifest_sha.as_str()],
+            &[],
+        );
+
+        let fx_api = Arc::clone(&fx);
+        let extra_sha_api = extra_sha.clone();
+        let api = ApiMock::start(Arc::new(move |_, target| match target {
+            t if t.ends_with("/index.json") => (200, "application/json", idx_b.clone()),
+            t if t.ends_with("/index-head.json") => (200, "application/json", hd_b.clone()),
+            t if t.ends_with(&format!("/{}.json", fx_api.manifest_sha)) => {
+                (200, "application/json", fx_api.manifest_bytes.clone())
+            }
+            t if t.ends_with(&format!("/{extra_sha_api}.json")) => {
+                (200, "application/json", b"{}".to_vec())
+            }
+            t if t.ends_with(&format!("/artefacts/{}", fx_api.ovmf_sha)) => {
+                (200, "application/octet-stream", fx_api.ovmf.clone())
+            }
+            t if t.contains("/app-engine/kds/") => {
+                std::thread::sleep(Duration::from_millis(1300));
+                (200, "application/octet-stream", fx_api.vcek_der.clone())
+            }
+            _ => (
+                200,
+                "application/json",
+                br#"{"vm_id":"vm-1a2b","status":"running","public_ip":"127.0.0.1"}"#.to_vec(),
+            ),
+        }));
+
+        let scenario = Arc::new(AtomicUsize::new(0));
+        let step = Arc::new(AtomicUsize::new(0));
+        let sc_bg = Arc::clone(&scenario);
+        let st_bg = Arc::clone(&step);
+        let fx_t = Arc::clone(&fx);
+        let tls = TlsMock::start(
+            &fx.ratls_cert_pem,
+            &fx.ratls_key_pem,
+            Arc::new(move |_, method, target, _| {
+                if target.ends_with("/nonce") {
+                    return Some((
+                        200,
+                        serde_json::to_vec(&json!({"nonce": "55".repeat(32)})).unwrap(),
+                    ));
+                }
+                if method == "POST" {
+                    return Some((200, br#"{"ok":true}"#.to_vec()));
+                }
+                let nonce = extract_nonce(target);
+                let s = st_bg.fetch_add(1, Ordering::Relaxed);
+                let sc = sc_bg.load(Ordering::Relaxed);
+                let state = if sc == 2 && s == 0 {
+                    "starting"
+                } else {
+                    "awaiting-secrets"
+                };
+                let inline_vcek = !matches!((sc, s), (2, 0) | (3, 2));
+                let mut ev: Value =
+                    serde_json::from_slice(&fx_t.ratls_evidence(&nonce, state, inline_vcek))
+                        .unwrap();
+                if matches!((sc, s), (0, 0) | (1, 2)) {
+                    ev["manifest_sha256"] = extra_sha.clone().into();
+                }
+                Some((200, serde_json::to_vec(&ev).unwrap()))
+            }),
+        );
+        let mut cfg = fx.relay_cfg(&api.url(), tls.port());
+        cfg.release_keys = vec![rel_key];
+        let args = make_args(&fx, "vm-1a2b", &fx.compose_path, false);
+
+        with_ctx(&yes_cli.global, Mode::Json, Asks::Always, |ctx| {
+            for (sc, ms, code) in [
+                (0_usize, 3000_u64, Code::Validation),
+                (1, 3000, Code::Validation),
+                (2, 1100, Code::Timeout),
+                (3, 1200, Code::Timeout),
+            ] {
+                scenario.store(sc, Ordering::Relaxed);
+                step.store(0, Ordering::Relaxed);
+                let err =
+                    push_secrets_with(ctx, &args, &cfg, Duration::from_millis(ms)).unwrap_err();
+                assert_eq!(err.code(), code);
+            }
+        });
     }
 }

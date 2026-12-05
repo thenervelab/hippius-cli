@@ -24,10 +24,13 @@ pub(super) struct ReportCerts<'a> {
     pub(super) ark: &'a Option<Vec<u8>>,
 }
 
-pub(super) fn validation_err(why: &str) -> Error {
+pub(super) fn validation_err(why: impl AsRef<str>) -> Error {
     Error::new(
         Failure::Validation,
-        format!("cannot verify trust material: {}", phrase::quote(why)),
+        format!(
+            "cannot verify trust material: {}",
+            phrase::quote(why.as_ref())
+        ),
     )
 }
 
@@ -154,7 +157,7 @@ pub(super) fn fetch_manifest_by_sha(
         .read_file(manifest::MAX_MANIFEST_BYTES as u64)?
     };
     if !sha256_hex(&bytes).eq_ignore_ascii_case(sha) {
-        return Err(validation_err(&format!(
+        return Err(validation_err(format!(
             "manifest {fname} does not hash to {sha}"
         )));
     }
@@ -217,7 +220,8 @@ pub(super) fn load_indexed_manifests(
     let manifest_base = flags.manifests.clone().unwrap_or_else(|| {
         index_loc
             .rsplit_once('/')
-            .map_or_else(|| ".".to_owned(), |(b, _)| b.to_owned())
+            .map_or(".", |(b, _)| b)
+            .to_owned()
     });
     if let Some(h) =
         hint_sha.filter(|h| !is_unset_hint(h) && verified_idx.manifests.iter().any(|m| m == *h))
@@ -246,7 +250,7 @@ pub(super) fn load_indexed_manifests(
     }
     TrustedManifests::from_index_available(&verified_idx, available)
         .map(|tm| tm.with_withdrawn(verified_head.seq, withdrawn))
-        .map_err(|e| validation_err(&e))
+        .map_err(validation_err)
 }
 
 pub(super) fn load_missing_ovmfs(
@@ -293,6 +297,16 @@ pub(super) fn resolve_public_vceks(
     cache_dir: Option<&Path>,
     timeout: Duration,
 ) -> Vec<Vec<u8>> {
+    resolve_vceks_from(DEFAULT_KDS_BASE_URL, certs, roots, cache_dir, timeout)
+}
+
+pub(super) fn resolve_vceks_from(
+    kds_base_url: &str,
+    certs: &ReportCerts<'_>,
+    roots: &TrustRoots,
+    cache_dir: Option<&Path>,
+    timeout: Duration,
+) -> Vec<Vec<u8>> {
     let Ok(parsed) = parse_report(certs.report) else {
         return Vec::new();
     };
@@ -306,7 +320,7 @@ pub(super) fn resolve_public_vceks(
         return Vec::new();
     }
     let mut out = Vec::new();
-    for cand in kds_vcek_candidates(DEFAULT_KDS_BASE_URL, &parsed) {
+    for cand in kds_vcek_candidates(kds_base_url, &parsed) {
         let key = format!("{}.der", sha256_hex(cand.url.as_bytes()));
         if let Some(cache) = cache_dir
             && let Some(cached) = read_cached_blob(cache, "vcek", &key, None)
@@ -326,4 +340,352 @@ pub(super) fn resolve_public_vceks(
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use super::super::test_support::{ApiMock, AttestedEnv, sign_index_docs, tlv};
+    use super::*;
+
+    #[test]
+    fn release_keys_index_derivation_and_manifest_fetching_cover_all_sources() {
+        assert_eq!(tlv(0x04, &[0_u8; 130]).len(), 133);
+        let fx = AttestedEnv::new("trust-io-1");
+        assert!(load_release_key(&fx.release_pub_hex).is_ok());
+        assert!(load_release_key(&format!("01{}", "00".repeat(31))).is_err());
+        let pub_file = fx.dir.path().join("release.pub");
+        assert!(load_release_key(pub_file.to_str().unwrap()).is_ok());
+        let bad_pub = fx.dir.write("bad.pub", b"not-hex\n");
+        assert!(load_release_key(bad_pub.to_str().unwrap()).is_err());
+        assert!(load_release_key(fx.dir.path().join("missing.pub").to_str().unwrap()).is_err());
+
+        assert_eq!(
+            derive_index_and_head("https://example.com/a/index.json"),
+            (
+                "https://example.com/a/index.json".to_owned(),
+                "https://example.com/a/index-head.json".to_owned(),
+            )
+        );
+        assert_eq!(
+            derive_index_and_head("http://example.com/a/custom.JSON"),
+            (
+                "http://example.com/a/custom.JSON".to_owned(),
+                "http://example.com/a/index-head.json".to_owned(),
+            )
+        );
+        assert_eq!(
+            derive_index_and_head("https://example.com/a/"),
+            (
+                "https://example.com/a/index.json".to_owned(),
+                "https://example.com/a/index-head.json".to_owned(),
+            )
+        );
+        let (d_idx, d_hd) = derive_index_and_head(fx.dir.path().to_str().unwrap());
+        assert!(d_idx.ends_with("/index.json") && d_hd.ends_with("/index-head.json"));
+        let (f_idx, f_hd) = derive_index_and_head(fx.index_path.to_str().unwrap());
+        assert_eq!(f_idx, fx.index_path.to_string_lossy());
+        assert!(f_hd.ends_with("/index-head.json"));
+        assert_eq!(
+            derive_index_and_head(""),
+            (String::new(), "./index-head.json".to_owned())
+        );
+
+        let timeout = Duration::from_secs(3);
+        assert!(
+            fetch_manifest_by_sha("http://127.0.0.1:9", "bad", None, timeout)
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            fetch_manifest_by_sha(
+                fx.dir.path().to_str().unwrap(),
+                &"ff".repeat(32),
+                None,
+                timeout
+            )
+            .unwrap()
+            .is_none()
+        );
+        let wrong_sha = "ee".repeat(32);
+        fx.dir.write(&format!("badm/{wrong_sha}.json"), b"{}");
+        assert!(
+            fetch_manifest_by_sha(
+                fx.dir.path().join("badm").to_str().unwrap(),
+                &wrong_sha,
+                None,
+                timeout,
+            )
+            .is_err()
+        );
+
+        let m_bytes = fx.manifest_bytes.clone();
+        let m_sha = fx.manifest_sha.clone();
+        let api = ApiMock::start(Arc::new(move |_, target| {
+            if target.ends_with(&format!("{m_sha}.json")) {
+                (200, "application/json", m_bytes.clone())
+            } else {
+                (404, "text/plain", b"missing".to_vec())
+            }
+        }));
+        let cache = fx.dir.path().join("cache");
+        assert!(
+            fetch_manifest_by_sha(&api.url(), &"dd".repeat(32), Some(&cache), timeout)
+                .unwrap()
+                .is_none()
+        );
+        let got = fetch_manifest_by_sha(&api.url(), &fx.manifest_sha, Some(&cache), timeout)
+            .unwrap()
+            .unwrap();
+        assert_eq!(got, fx.manifest_bytes);
+        let cached = fetch_manifest_by_sha(
+            "http://127.0.0.1:9",
+            &fx.manifest_sha,
+            Some(&cache),
+            timeout,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(cached, fx.manifest_bytes);
+    }
+
+    #[test]
+    fn indexed_manifests_missing_ovmfs_and_vcek_resolution_cover_all_branches() {
+        let fx = AttestedEnv::new("trust-io-2");
+        let timeout = Duration::from_secs(3);
+        let ovmf_bytes = fx.ovmf.clone();
+        let ovmf_srv = ApiMock::start(Arc::new(move |_, _| {
+            (200, "application/octet-stream", ovmf_bytes.clone())
+        }));
+        let mut m_val: serde_json::Value = serde_json::from_slice(&fx.manifest_bytes).unwrap();
+        m_val["ovmf"]["url"] = format!("{}/ovmf.fd", ovmf_srv.url()).into();
+        let m_http_bytes = serde_json::to_vec(&m_val).unwrap();
+        let m_http_sha = sha256_hex(&m_http_bytes);
+        let rev_sha = fx.manifest_sha.clone();
+        let absent_sha = "ab".repeat(32);
+        let (idx_b, hd_b, rel_key, _) = sign_index_docs(
+            &fx.dir,
+            &[m_http_sha.as_str(), absent_sha.as_str()],
+            std::slice::from_ref(&rev_sha),
+        );
+        let rev_bytes = fx.manifest_bytes.clone();
+        let m_srv_bytes = m_http_bytes;
+        let m_srv_sha = m_http_sha.clone();
+        let idx_srv = ApiMock::start(Arc::new(move |_, target| match target {
+            "/index.json" => (200, "application/json", idx_b.clone()),
+            "/index-head.json" => (200, "application/json", hd_b.clone()),
+            "/err.json" => (500, "text/plain", b"boom".to_vec()),
+            t if t.ends_with(&format!("{m_srv_sha}.json")) => {
+                (200, "application/json", m_srv_bytes.clone())
+            }
+            t if t.ends_with(&format!("{rev_sha}.json")) => {
+                (200, "application/json", rev_bytes.clone())
+            }
+            _ => (404, "text/plain", Vec::new()),
+        }));
+        let cache = fx.dir.path().join("idx-cache");
+        let flags = TrustFlags {
+            manifest_files: Vec::new(),
+            pin_file: None,
+            manifests: None,
+            ovmf_files: Vec::new(),
+            trust_index: None,
+            release_keys: Vec::new(),
+            index_head: None,
+            index_max_age: None,
+            cache_dir: Some(cache),
+            allow_unknown_kernel: false,
+        };
+        let keys = [rel_key];
+        let u_idx = format!("{}/index.json", idx_srv.url());
+        let u_hd = format!("{}/index-head.json", idx_srv.url());
+        let u_err = format!("{}/err.json", idx_srv.url());
+        let other_sk = ed25519_dalek::SigningKey::from_bytes(&[0x42; 32]);
+        let bad_key = [ReleaseKey::from_bytes(other_sk.verifying_key().as_bytes()).unwrap()];
+        for bad in [
+            (u_err.as_str(), "x", keys.as_slice()),
+            (u_idx.as_str(), u_err.as_str(), keys.as_slice()),
+            (u_idx.as_str(), u_hd.as_str(), bad_key.as_slice()),
+        ] {
+            assert!(
+                load_indexed_manifests(
+                    &flags,
+                    (bad.0, bad.1, bad.2, true),
+                    &mut Vec::new(),
+                    None,
+                    timeout
+                )
+                .is_err()
+            );
+        }
+        let no_cache = TrustFlags {
+            manifest_files: Vec::new(),
+            pin_file: None,
+            manifests: None,
+            ovmf_files: Vec::new(),
+            trust_index: None,
+            release_keys: Vec::new(),
+            index_head: None,
+            index_max_age: None,
+            cache_dir: None,
+            allow_unknown_kernel: false,
+        };
+        drop(
+            load_indexed_manifests(
+                &no_cache,
+                (&u_idx, &u_hd, &keys, true),
+                &mut Vec::new(),
+                None,
+                timeout,
+            )
+            .unwrap(),
+        );
+        let tm = load_indexed_manifests(
+            &flags,
+            (&u_idx, &u_hd, &keys, true),
+            &mut vec![b"other".to_vec()],
+            Some(&m_http_sha),
+            timeout,
+        )
+        .unwrap();
+        assert!(tm.withdrawn_reason(&fx.manifest_sha, "00").is_some());
+        check_ovmf_and_vcek_resolution(&fx, &tm, &m_http_sha, &flags, timeout);
+    }
+
+    fn check_ovmf_and_vcek_resolution(
+        fx: &AttestedEnv,
+        tm: &TrustedManifests,
+        m_http_sha: &str,
+        flags: &TrustFlags,
+        timeout: Duration,
+    ) {
+        let tm_dead = TrustedManifests::pinned(
+            std::slice::from_ref(&fx.manifest_sha),
+            std::slice::from_ref(&fx.manifest_bytes),
+        )
+        .unwrap();
+        let no_cache_flags = TrustFlags {
+            manifest_files: Vec::new(),
+            pin_file: None,
+            manifests: None,
+            ovmf_files: Vec::new(),
+            trust_index: None,
+            release_keys: Vec::new(),
+            index_head: None,
+            index_max_age: None,
+            cache_dir: None,
+            allow_unknown_kernel: false,
+        };
+        load_missing_ovmfs(
+            &tm_dead,
+            (None, None),
+            &no_cache_flags,
+            &mut Vec::new(),
+            timeout,
+        );
+
+        let mut ovmfs = Vec::new();
+        load_missing_ovmfs(tm, (None, None), flags, &mut ovmfs, timeout);
+        assert_eq!(ovmfs.len(), 1);
+        load_missing_ovmfs(tm, (None, None), flags, &mut ovmfs, timeout);
+        let mut from_cache = Vec::new();
+        load_missing_ovmfs(
+            tm,
+            (Some(&"88".repeat(32)), Some(m_http_sha)),
+            flags,
+            &mut from_cache,
+            timeout,
+        );
+        assert_eq!(from_cache.len(), 1);
+        check_vcek_resolution(fx, flags.cache_dir.as_deref().unwrap(), timeout);
+    }
+
+    fn check_vcek_resolution(fx: &AttestedEnv, cache: &Path, timeout: Duration) {
+        let report = fx.sign_report([0xaa; 64]);
+        let ask = Some(fx.ask_der.clone());
+        let ark = Some(fx.ark_der.clone());
+        assert_eq!(
+            resolve_public_vceks(
+                &ReportCerts {
+                    report: &[0_u8; 10],
+                    vcek: &None,
+                    ask: &ask,
+                    ark: &ark
+                },
+                &fx.roots,
+                None,
+                timeout,
+            )
+            .len(),
+            0
+        );
+        let inline = Some(fx.vcek_der.clone());
+        assert_eq!(
+            resolve_public_vceks(
+                &ReportCerts {
+                    report: &report,
+                    vcek: &inline,
+                    ask: &ask,
+                    ark: &ark
+                },
+                &fx.roots,
+                None,
+                timeout,
+            )
+            .len(),
+            0
+        );
+        let dead = ApiMock::start(Arc::new(|_, _| (404, "text/plain", Vec::new())));
+        assert_eq!(
+            resolve_vceks_from(
+                &dead.url(),
+                &ReportCerts {
+                    report: &report,
+                    vcek: &None,
+                    ask: &ask,
+                    ark: &ark
+                },
+                &fx.roots,
+                None,
+                timeout,
+            )
+            .len(),
+            0
+        );
+        let vcek_der = fx.vcek_der.clone();
+        let kds = ApiMock::start(Arc::new(move |_, _| {
+            (200, "application/octet-stream", vcek_der.clone())
+        }));
+        let fetched = resolve_vceks_from(
+            &kds.url(),
+            &ReportCerts {
+                report: &report,
+                vcek: &None,
+                ask: &ask,
+                ark: &ark,
+            },
+            &fx.roots,
+            Some(cache),
+            timeout,
+        );
+        assert_eq!(fetched.len(), 1);
+
+        let parsed = parse_report(&report).unwrap();
+        let pub_cand = &kds_vcek_candidates(DEFAULT_KDS_BASE_URL, &parsed)[0];
+        let pub_key = format!("{}.der", sha256_hex(pub_cand.url.as_bytes()));
+        write_cached_blob(cache, "vcek", &pub_key, &fx.vcek_der);
+        let cached = resolve_public_vceks(
+            &ReportCerts {
+                report: &report,
+                vcek: &None,
+                ask: &ask,
+                ark: &ark,
+            },
+            &fx.roots,
+            Some(cache),
+            timeout,
+        );
+        assert_eq!(cached.len(), 1);
+    }
 }
