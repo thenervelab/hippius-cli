@@ -614,11 +614,7 @@ mod tests {
         use std::sync::Arc;
         use std::sync::atomic::{AtomicUsize, Ordering};
 
-        use super::super::test_support::{
-            ApiMock, AttestedEnv, parse_cli, sign_index_docs_at_seq, with_ctx,
-        };
-        use crate::output::Mode;
-        use crate::spec::Asks;
+        use super::super::test_support::{ApiMock, AttestedEnv, parse_cli, sign_index_docs_at_seq};
 
         let fx = AttestedEnv::new("relay-floor");
         let cli = parse_cli(&["hipc", "version"]);
@@ -628,6 +624,12 @@ mod tests {
         newer_val["guest_release"] = 99.into();
         let newer_bytes = serde_json::to_vec(&newer_val).unwrap();
         let newer_sha = sha256_hex(&newer_bytes);
+
+        let mut bad_manifest = newer_val.clone();
+        bad_manifest["schema"] = "bad".into();
+        let bad_bytes = serde_json::to_vec(&bad_manifest).unwrap();
+        let bad_sha = sha256_hex(&bad_bytes);
+        let missing_sha = "dd".repeat(32);
 
         let (idx5, hd5, rk1, _) = sign_index_docs_at_seq(
             &fx.dir,
@@ -640,6 +642,10 @@ mod tests {
             sign_index_docs_at_seq(&fx.dir, 0x19, 4, &[fx.manifest_sha.as_str()], &[]);
         let (idx_k2, hd_k2, rk2, _) =
             sign_index_docs_at_seq(&fx.dir, 0x2a, 1, &[fx.manifest_sha.as_str()], &[]);
+        let (idx_miss, hd_miss, _, _) =
+            sign_index_docs_at_seq(&fx.dir, 0x2a, 2, &[missing_sha.as_str()], &[]);
+        let (idx_bad, hd_bad, _, _) =
+            sign_index_docs_at_seq(&fx.dir, 0x2a, 3, &[bad_sha.as_str()], &[]);
 
         let m_old = fx.manifest_bytes.clone();
         let sha_old = fx.manifest_sha.clone();
@@ -658,11 +664,22 @@ mod tests {
                 (2, t) if t.ends_with("/index-head.json") => {
                     (200, "application/json", hd_k2.clone())
                 }
+                (3, t) if t.ends_with("/index.json") => (200, "application/json", idx_miss.clone()),
+                (3, t) if t.ends_with("/index-head.json") => {
+                    (200, "application/json", hd_miss.clone())
+                }
+                (4, t) if t.ends_with("/index.json") => (200, "application/json", idx_bad.clone()),
+                (4, t) if t.ends_with("/index-head.json") => {
+                    (200, "application/json", hd_bad.clone())
+                }
                 (_, t) if t.ends_with(&format!("/{sha_old}.json")) => {
                     (200, "application/json", m_old.clone())
                 }
                 (_, t) if t.ends_with(&format!("/{sha_new}.json")) => {
                     (200, "application/json", m_new.clone())
+                }
+                (_, t) if t.ends_with(&format!("/{bad_sha}.json")) => {
+                    (200, "application/json", bad_bytes.clone())
                 }
                 _ => (404, "application/json", br#"{"detail":"missing"}"#.to_vec()),
             }
@@ -670,11 +687,28 @@ mod tests {
 
         let mut cfg = fx.relay_cfg(&api.url(), 9443);
         cfg.release_keys = vec![rk1, rk2];
-        with_ctx(&cli.global, Mode::Json, Asks::Never, |ctx| {
+        assert_relay_floor_phases(&cli.global, &cfg, &phase);
+    }
+
+    fn assert_relay_floor_phases(
+        global: &crate::cli::Global,
+        cfg: &RelayConfig,
+        phase: &std::sync::atomic::AtomicUsize,
+    ) {
+        use std::sync::atomic::Ordering;
+
+        use super::super::test_support::with_ctx;
+        use crate::output::Mode;
+        use crate::spec::Asks;
+
+        with_ctx(global, Mode::Json, Asks::Never, |ctx| {
             let client = cfg.load_client(ctx).unwrap();
-            // Phase 0: seq=5 succeeds, persists floor 5 for rk1, and resolves newest guest_release = 99.
             phase.store(0, Ordering::Relaxed);
-            let mut warm = RelayWarm::fetch_index(ctx, &client, &cfg).unwrap();
+            let mut warm = RelayWarm::fetch_index(ctx, &client, cfg).unwrap();
+            assert_eq!(
+                warm.resolve_min_guest_release(ctx, &client, None).unwrap(),
+                99
+            );
             assert_eq!(
                 warm.resolve_min_guest_release(ctx, &client, None).unwrap(),
                 99
@@ -685,27 +719,27 @@ mod tests {
                 1
             );
 
-            // Phase 1: replayed seq=4 under rk1 is rejected as a rolled-back index.
             phase.store(1, Ordering::Relaxed);
-            let Err(err) = RelayWarm::fetch_index(ctx, &client, &cfg) else {
-                panic!("expected seq=4 rollback under rk1 to be rejected");
-            };
+            let err = RelayWarm::fetch_index(ctx, &client, cfg)
+                .err()
+                .expect("expected seq=4 rollback under rk1 to be rejected");
             assert_eq!(err.code(), Code::Validation);
-            assert!(
-                err.message().contains("seq 4 is below 5"),
-                "{}",
-                err.message()
-            );
+            assert!(err.message().contains("seq 4 is below 5"));
 
-            // Phase 2: rotated key rk2 starting at seq=1 has its own independent floor.
             phase.store(2, Ordering::Relaxed);
-            let mut warm_k2 = RelayWarm::fetch_index(ctx, &client, &cfg).unwrap();
+            let mut warm_k2 = RelayWarm::fetch_index(ctx, &client, cfg).unwrap();
             assert_eq!(
                 warm_k2
                     .resolve_min_guest_release(ctx, &client, None)
                     .unwrap(),
                 1
             );
+
+            for p in [3_usize, 4] {
+                phase.store(p, Ordering::Relaxed);
+                let mut w_err = RelayWarm::fetch_index(ctx, &client, cfg).unwrap();
+                assert!(w_err.resolve_min_guest_release(ctx, &client, None).is_err());
+            }
         });
     }
 }

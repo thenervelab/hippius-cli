@@ -844,9 +844,7 @@ mod tests {
 
         let fx_api = Arc::clone(&fx);
         let extra_sha_api = extra_sha.clone();
-        let extra_bytes_api = extra_bytes;
         let scenario = Arc::new(AtomicUsize::new(0));
-        let sc_api = Arc::clone(&scenario);
         let api = ApiMock::start(Arc::new(move |_, target| match target {
             t if t.ends_with("/index.json") => (200, "application/json", idx_b.clone()),
             t if t.ends_with("/index-head.json") => (200, "application/json", hd_b.clone()),
@@ -854,11 +852,7 @@ mod tests {
                 (200, "application/json", fx_api.manifest_bytes.clone())
             }
             t if t.ends_with(&format!("/{extra_sha_api}.json")) => {
-                if sc_api.load(Ordering::Relaxed) < 2 {
-                    (200, "application/json", b"{}".to_vec())
-                } else {
-                    (200, "application/json", extra_bytes_api.clone())
-                }
+                (200, "application/json", b"{}".to_vec())
             }
             t if t.ends_with(&format!("/artefacts/{}", fx_api.ovmf_sha)) => {
                 (200, "application/octet-stream", fx_api.ovmf.clone())
@@ -911,7 +905,8 @@ mod tests {
         );
         let mut cfg = fx.relay_cfg(&api.url(), tls.port());
         cfg.release_keys = vec![rel_key];
-        let args = make_args(&fx, "vm-1a2b", &fx.compose_path, false);
+        let mut args = make_args(&fx, "vm-1a2b", &fx.compose_path, false);
+        args.min_guest_release = Some(1);
 
         with_ctx(&yes_cli.global, Mode::Json, Asks::Always, |ctx| {
             for (sc, ms, code) in [
@@ -978,9 +973,6 @@ mod tests {
                 (_, t) if t.ends_with(&format!("/artefacts/{}", fx_api.ovmf_sha)) => {
                     (200, "application/octet-stream", fx_api.ovmf.clone())
                 }
-                (_, t) if t.contains("/app-engine/kds/") => {
-                    (200, "application/octet-stream", fx_api.vcek_der.clone())
-                }
                 _ => (
                     200,
                     "application/json",
@@ -1019,11 +1011,7 @@ mod tests {
             // 1. Default floor (= newest indexed release 4) rejects VM running release 1 BEFORE POST /secrets.
             let err = push_secrets_with(ctx, &args, &cfg, Duration::from_secs(3)).unwrap_err();
             assert_eq!(err.code(), Code::Validation);
-            assert!(
-                err.message().contains("below required minimum `4`"),
-                "{}",
-                err.message()
-            );
+            assert!(err.message().contains("below required minimum `4`"));
             assert_eq!(posted.load(Ordering::Relaxed), 0);
 
             // 2. Explicit --min-guest-release 1 succeeds on seq=5.
@@ -1036,11 +1024,7 @@ mod tests {
             head_mode.store(1, Ordering::Relaxed);
             let rb = push_secrets_with(ctx, &args, &cfg, Duration::from_secs(3)).unwrap_err();
             assert_eq!(rb.code(), Code::Validation);
-            assert!(
-                rb.message().contains("seq 4 is below 5"),
-                "{}",
-                rb.message()
-            );
+            assert!(rb.message().contains("seq 4 is below 5"));
             assert_eq!(posted.load(Ordering::Relaxed), 1);
         });
     }

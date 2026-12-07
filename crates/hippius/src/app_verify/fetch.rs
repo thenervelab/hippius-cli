@@ -129,147 +129,53 @@ pub fn fetch_public_url(url: &str, limit: usize, timeout: Duration) -> Result<Ve
     Ok(bytes)
 }
 
-fn ensure_heads_dir(cache_dir: &Path) -> Result<std::path::PathBuf, String> {
-    use std::os::unix::fs::{DirBuilderExt as _, PermissionsExt as _};
+const HEAD_FLOOR_GUARDED: crate::private_file::Guarded = crate::private_file::Guarded {
+    what: "the App Engine release head floor",
+    holds: "sequence numbers",
+    included: None,
+    named_by: crate::private_file::NamedBy::Variable("HIPPIUS_CONFIG"),
+};
 
-    let heads_dir = cache_dir.join("heads");
-    for dir in [cache_dir, heads_dir.as_path()] {
-        if let Ok(meta) = std::fs::symlink_metadata(dir) {
-            if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
-                return Err(format!(
-                    "head floor cache path `{}` is not a plain directory",
-                    dir.display()
-                ));
-            }
-        } else {
-            let mut b = std::fs::DirBuilder::new();
-            b.recursive(true).mode(0o700);
-            b.create(dir).map_err(|e| {
-                format!(
-                    "cannot create head floor cache directory `{}`: {e}",
-                    dir.display()
-                )
-            })?;
-        }
-        drop(std::fs::set_permissions(
-            dir,
-            std::fs::Permissions::from_mode(0o700),
-        ));
-    }
-    Ok(heads_dir)
-}
-
-fn read_head_floor_file(path: &Path) -> Result<(u64, u8), String> {
-    match std::fs::symlink_metadata(path) {
-        Ok(meta) => {
-            if meta.file_type().is_symlink() || !meta.file_type().is_file() {
-                return Err(format!(
-                    "head floor state `{}` is not a regular file",
-                    path.display()
-                ));
-            }
-            let raw = std::fs::read(path)
-                .map_err(|e| format!("cannot read head floor state `{}`: {e}", path.display()))?;
-            let val: serde_json::Value = serde_json::from_slice(&raw)
-                .map_err(|e| format!("corrupt head floor state `{}`: {e}", path.display()))?;
-            let s = val
-                .get("seq")
-                .and_then(serde_json::Value::as_u64)
-                .ok_or_else(|| {
-                    format!(
-                        "corrupt head floor state `{}`: missing `seq`",
-                        path.display()
-                    )
-                })?;
-            let v = val
-                .get("head_version")
-                .and_then(serde_json::Value::as_u64)
-                .and_then(|n| u8::try_from(n).ok())
-                .ok_or_else(|| {
-                    format!(
-                        "corrupt head floor state `{}`: missing `head_version`",
-                        path.display()
-                    )
-                })?;
-            Ok((s, v))
-        }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok((0, 0)),
-        Err(e) => Err(format!(
-            "cannot inspect head floor state `{}`: {e}",
-            path.display()
-        )),
-    }
-}
-
-fn lock_head_floor_key(
-    heads_dir: &Path,
-    key: &str,
-) -> Result<(rustix::fd::OwnedFd, rustix::fd::OwnedFd), String> {
-    use rustix::fs::{CWD, FlockOperation, Mode, OFlags, flock, openat};
-
-    let dir_fd = openat(
-        CWD,
-        heads_dir,
-        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-        Mode::empty(),
-    )
-    .map_err(|e| {
-        format!(
-            "cannot open head floor directory `{}`: {e}",
-            heads_dir.display()
-        )
-    })?;
-    let lock_name = format!(".{key}.lock");
-    let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
-    let lock_fd = match openat(
-        &dir_fd,
-        &lock_name,
-        flags | OFlags::CREATE | OFlags::EXCL,
-        Mode::from_raw_mode(0o600),
-    ) {
-        Err(rustix::io::Errno::EXIST) => openat(&dir_fd, &lock_name, flags, Mode::empty()),
-        other => other,
-    }
-    .map_err(|e| {
-        format!(
-            "cannot open head floor lock `{}/{lock_name}`: {e}",
-            heads_dir.display()
-        )
-    })?;
-    flock(&lock_fd, FlockOperation::LockExclusive).map_err(|e| {
-        format!(
-            "cannot lock head floor state `{}/{lock_name}`: {e}",
-            heads_dir.display()
-        )
-    })?;
-    Ok((dir_fd, lock_fd))
+fn parse_head_floor_bytes(raw: &[u8]) -> Result<(u64, u8), String> {
+    let val: serde_json::Value =
+        serde_json::from_slice(raw).map_err(|e| format!("corrupt head floor state: {e}"))?;
+    let s = val
+        .get("seq")
+        .and_then(serde_json::Value::as_u64)
+        .ok_or_else(|| "corrupt head floor state: missing `seq`".to_owned())?;
+    let v = val
+        .get("head_version")
+        .and_then(serde_json::Value::as_u64)
+        .and_then(|n| u8::try_from(n).ok())
+        .ok_or_else(|| "corrupt head floor state: missing `head_version`".to_owned())?;
+    Ok((s, v))
 }
 
 /// Verifies that `(seq, head_version)` does not regress below the persisted floor for release
-/// key `key_id` in `cache_dir`, then atomically persists and syncs the updated monotonic floor
-/// (`0600`) under an exclusive per-key file lock.
+/// key `key_id` in `cache_dir`, then atomically persists and directory-syncs the updated
+/// monotonic floor (`0600`) under an exclusive per-key file lock.
 ///
 /// # Errors
 ///
-/// Returns an error if any path component is a symlink, the per-key lock cannot be acquired, an
-/// existing floor file cannot be read or parsed, `head_version` or `seq` regresses below the
-/// recorded floor, or the updated floor file and directory cannot be synced atomically.
+/// Returns an error if any path component is a symlink or unsafe directory, the per-key lock
+/// cannot be acquired, an existing floor file is malformed, `head_version` or `seq` regresses
+/// below the recorded floor, or the updated floor file cannot be persisted atomically.
 pub fn check_and_advance_head_floor(
     cache_dir: &Path,
     key_id: &str,
     seq: u64,
     head_version: u8,
 ) -> Result<(), String> {
-    use std::io::Write as _;
-    use std::os::unix::fs::OpenOptionsExt as _;
-
-    let heads_dir = ensure_heads_dir(cache_dir)?;
     let scope = format!("release-key:{key_id}");
     let key = hex(&Sha256::digest(scope.as_bytes()));
-    let (dir_fd, _lock_fd) = lock_head_floor_key(&heads_dir, &key)?;
-    let path = heads_dir.join(format!("{key}.json"));
-    let (prev_seq, prev_ver) = read_head_floor_file(&path)?;
-
+    let path = cache_dir.join("heads").join(format!("{key}.json"));
+    let file = crate::private_file::PrivateFile::ensure(&path, HEAD_FLOOR_GUARDED)
+        .map_err(|e| e.to_string())?;
+    let _lock = file.lock().map_err(|e| e.to_string())?;
+    let (prev_seq, prev_ver) = match file.read().map_err(|e| e.to_string())? {
+        Some(raw) => parse_head_floor_bytes(&raw)?,
+        None => (0, 0),
+    };
     if head_version < prev_ver {
         return Err(format!(
             "index head version {head_version} is below version {prev_ver} already seen: a downgrade"
@@ -280,54 +186,8 @@ pub fn check_and_advance_head_floor(
             "index head seq {seq} is below {prev_seq} already seen: a rolled-back index"
         ));
     }
-    if seq == prev_seq && head_version == prev_ver && path.exists() {
-        rustix::fs::fsync(&dir_fd).map_err(|e| {
-            format!(
-                "cannot sync head floor directory `{}`: {e}",
-                heads_dir.display()
-            )
-        })?;
-        return Ok(());
-    }
-
     let json = format!("{{\"seq\":{seq},\"head_version\":{head_version}}}\n");
-    let nonce = draw_nonce().unwrap_or([0_u8; 32]);
-    let suffix = hex(&nonce[..8]);
-    let tmp_path = heads_dir.join(format!("{key}.json.tmp.{}.{suffix}", std::process::id()));
-    let mut tmp = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(&tmp_path)
-        .map_err(|e| {
-            format!(
-                "cannot write head floor state `{}`: {e}",
-                tmp_path.display()
-            )
-        })?;
-    if let Err(e) = tmp.write_all(json.as_bytes()).and_then(|()| tmp.sync_all()) {
-        drop(tmp);
-        drop(std::fs::remove_file(&tmp_path));
-        return Err(format!(
-            "cannot flush head floor state `{}`: {e}",
-            tmp_path.display()
-        ));
-    }
-    drop(tmp);
-    if let Err(e) = std::fs::rename(&tmp_path, &path) {
-        drop(std::fs::remove_file(&tmp_path));
-        return Err(format!(
-            "cannot persist head floor state `{}`: {e}",
-            path.display()
-        ));
-    }
-    rustix::fs::fsync(&dir_fd).map_err(|e| {
-        format!(
-            "cannot sync head floor directory `{}`: {e}",
-            heads_dir.display()
-        )
-    })?;
-    Ok(())
+    file.write(json.as_bytes()).map_err(|e| e.to_string())
 }
 
 /// Reads the persisted `(min_seq, min_head_version)` anti-rollback floor for `scope` in `cache_dir`.
@@ -486,5 +346,30 @@ mod tests {
         handle.join().unwrap();
         // Listener is dropped now: connection refused exercises `.call().map_err(...)`.
         assert!(fetch_public_url(&url, 16, Duration::from_millis(200)).is_err());
+    }
+
+    #[test]
+    fn check_and_advance_head_floor_enforces_monotonicity_and_rejects_corruption() {
+        assert!(parse_head_floor_bytes(b"{").is_err());
+        assert!(parse_head_floor_bytes(br#"{"head_version":1}"#).is_err());
+        assert!(parse_head_floor_bytes(br#"{"seq":1}"#).is_err());
+        assert!(parse_head_floor_bytes(br#"{"seq":1,"head_version":999}"#).is_err());
+        assert_eq!(
+            parse_head_floor_bytes(br#"{"seq":7,"head_version":2}"#).unwrap(),
+            (7, 2)
+        );
+
+        let dir = std::env::temp_dir().join(format!("hipc-head-floor-{}", std::process::id()));
+        drop(std::fs::remove_dir_all(&dir));
+        check_and_advance_head_floor(&dir, "k1", 4, 2).unwrap();
+        check_and_advance_head_floor(&dir, "k1", 4, 2).unwrap();
+        check_and_advance_head_floor(&dir, "k1", 6, 2).unwrap();
+        assert!(check_and_advance_head_floor(&dir, "k1", 5, 2).is_err());
+        assert!(check_and_advance_head_floor(&dir, "k1", 6, 1).is_err());
+
+        let blocker = dir.join("file-not-dir");
+        std::fs::write(&blocker, b"x").unwrap();
+        assert!(check_and_advance_head_floor(&blocker, "k1", 1, 1).is_err());
+        drop(std::fs::remove_dir_all(&dir));
     }
 }

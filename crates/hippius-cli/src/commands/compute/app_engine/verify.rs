@@ -693,14 +693,16 @@ mod tests {
             }),
         );
 
+        let live_args =
+            |id: &str, compose_file: Option<std::path::PathBuf>, min_guest_release| AppLiveVerify {
+                target: AppTarget {
+                    vm_id: VmId::parse(id).unwrap(),
+                },
+                compose_file,
+                min_guest_release,
+            };
         let cfg_http = fx.relay_cfg(&api.url(), tls1_port);
-        let args_bare = AppLiveVerify {
-            target: AppTarget {
-                vm_id: VmId::parse("vm-1a2b").unwrap(),
-            },
-            compose_file: None,
-            min_guest_release: None,
-        };
+        let args_bare = live_args("vm-1a2b", None, None);
         with_ctx(&dry_cli.global, Mode::Json, Asks::Never, |ctx| {
             assert!(apps_verify_with(ctx, &args_bare, &cfg_http, None).is_ok());
         });
@@ -710,23 +712,11 @@ mod tests {
             mode_slot.store(1, Ordering::Relaxed);
             assert!(apps_verify_with(ctx, &args_bare, &cfg_http, Some(http_port)).is_ok());
 
-            let wrong_vm = AppLiveVerify {
-                target: AppTarget {
-                    vm_id: VmId::parse("vm-9999").unwrap(),
-                },
-                compose_file: None,
-                min_guest_release: None,
-            };
+            let wrong_vm = live_args("vm-9999", None, None);
             let mm = apps_verify_with(ctx, &wrong_vm, &cfg_http, Some(http_port)).unwrap_err();
             assert_eq!(mm.code(), Code::Validation);
 
-            let args_owner = AppLiveVerify {
-                target: AppTarget {
-                    vm_id: VmId::parse("vm-1a2b").unwrap(),
-                },
-                compose_file: Some(fx.compose_path.clone()),
-                min_guest_release: None,
-            };
+            let args_owner = live_args("vm-1a2b", Some(fx.compose_path.clone()), None);
             let cfg_dead = fx.relay_cfg(&api.url(), 9);
             assert!(apps_verify_with(ctx, &args_owner, &cfg_dead, None).is_err());
             assert!(apps_verify_with(ctx, &args_owner, &cfg_http, None).is_ok());
@@ -740,6 +730,13 @@ mod tests {
 
             mode_slot.store(2, Ordering::Relaxed);
             assert!(apps_verify_with(ctx, &args_bare, &cfg_http, None).is_ok());
+            let too_high = live_args("vm-1a2b", None, Some(99));
+            assert_eq!(
+                apps_verify_with(ctx, &too_high, &cfg_http, None)
+                    .unwrap_err()
+                    .code(),
+                Code::Validation
+            );
         });
     }
 }
