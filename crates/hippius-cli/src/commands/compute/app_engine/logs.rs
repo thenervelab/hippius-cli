@@ -190,43 +190,37 @@ pub(super) fn logs_with(ctx: &Context<'_>, args: &AppLogs, cfg: &RelayConfig) ->
         owner_http_error(&format!("fetch logs of `{}` on `{vm_id}`", args.service), e)
     })?;
     drop(session);
-    format_logs_output(
+    Ok(format_logs_output(
         ctx,
-        vm_id,
-        &args.service,
-        &compose.sha256,
-        &spki_hex,
+        (vm_id, &args.service, &compose.sha256, &spki_hex),
         &scrubbed,
-    )
+    ))
 }
 
 fn format_logs_output(
     ctx: &Context<'_>,
-    vm_id: &str,
-    service: &str,
-    compose_sha256: &str,
-    spki_hex: &str,
+    (vm_id, service, compose_sha256, spki_hex): (&str, &str, &str, &str),
     scrubbed: &[u8],
-) -> Result<Printed> {
+) -> Printed {
     let text = String::from_utf8_lossy(scrubbed).into_owned();
     match ctx.mode() {
-        Mode::Json => Ok(Printed::Document(json!({
+        Mode::Json => Printed::Document(json!({
             "vm_id": vm_id,
             "service": service,
             "compose_sha256": compose_sha256,
             "spki_sha256": spki_hex,
             "logs": text,
-        }))),
+        })),
         Mode::Text => {
             if text.is_empty() {
                 ctx.note("no logs");
-                return Ok(Printed::Raw(Vec::new()));
+                return Printed::Raw(Vec::new());
             }
             let mut out = text;
             if !out.ends_with('\n') {
                 out.push('\n');
             }
-            Ok(Printed::Raw(out.into_bytes()))
+            Printed::Raw(out.into_bytes())
         }
     }
 }
