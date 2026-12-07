@@ -98,7 +98,10 @@ pub(super) fn require_min_guest_release(
         return Ok(());
     }
     let doc = serde_json::to_value(verdict).expect("Verdict serializes to a JSON Value");
-    let got_label = got_opt.map_or_else(|| "unknown".to_owned(), |g| g.to_string());
+    let got_label = match got_opt {
+        Some(g) => g.to_string(),
+        None => "unknown".to_owned(),
+    };
     let hint_rel = got_opt.unwrap_or(0);
     Err(Error::new(
         Failure::Validation,
@@ -289,6 +292,8 @@ mod tests {
 
         let mut launched = running.clone();
         launched.level = Level::Launched;
+        launched.facts.guest_release = None;
+        assert!(require_channel_bound_app(&launched, "vm-1a2b", &sha, 1).is_err());
         launched.failed_step = Some(Step::Running);
         launched.reason = Some("runner is awaiting-secrets".to_owned());
         let err = render_verdict(&json_ctx, &launched).unwrap_err();

@@ -57,9 +57,7 @@ impl RelayConfig {
             Some(path) => path.clone(),
             None => crate::context::config_path()?,
         };
-        let parent = cfg_file
-            .parent()
-            .unwrap_or_else(|| std::path::Path::new("."));
+        let parent = cfg_file.parent().unwrap_or(std::path::Path::new("."));
         Ok(parent.join("app-engine"))
     }
 }
@@ -145,22 +143,23 @@ impl RelayWarm {
             return Ok(cached);
         }
         let shas: Vec<String> = self.index.manifests.clone();
-        let mut max_rel: Option<u64> = None;
+        let mut newest = 0_u64;
         for sha in &shas {
-            let bytes = self.ensure_manifest(ctx, client, sha)?.ok_or_else(|| {
-                validation_err(format!(
+            let Some(bytes) = self.ensure_manifest(ctx, client, sha)? else {
+                return Err(validation_err(format!(
                     "indexed manifest `{sha}` is unavailable on the manifest relay"
-                ))
-            })?;
-            let tm = TrustedManifest::parse(&bytes).map_err(|e| {
-                validation_err(format!("indexed manifest `{sha}` failed validation: {e}"))
-            })?;
-            max_rel = Some(max_rel.map_or(tm.manifest.guest_release, |cur| {
-                cur.max(tm.manifest.guest_release)
-            }));
+                )));
+            };
+            let tm = match TrustedManifest::parse(&bytes) {
+                Ok(parsed) => parsed,
+                Err(e) => {
+                    return Err(validation_err(format!(
+                        "indexed manifest `{sha}` failed validation: {e}"
+                    )));
+                }
+            };
+            newest = newest.max(tm.manifest.guest_release);
         }
-        let newest =
-            max_rel.ok_or_else(|| validation_err("release index lists no active manifest"))?;
         self.newest_guest_release = Some(newest);
         Ok(newest)
     }

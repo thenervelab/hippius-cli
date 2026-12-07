@@ -151,6 +151,35 @@ fn parse_head_floor_bytes(raw: &[u8]) -> Result<(u64, u8), String> {
     Ok((s, v))
 }
 
+fn check_and_advance_head_floor_inner(
+    path: &Path,
+    seq: u64,
+    head_version: u8,
+) -> crate::Result<std::result::Result<(), String>> {
+    let file = crate::private_file::PrivateFile::ensure(path, HEAD_FLOOR_GUARDED)?;
+    let _lock = file.lock()?;
+    let (prev_seq, prev_ver) = match file.read()? {
+        Some(raw) => match parse_head_floor_bytes(&raw) {
+            Ok(pair) => pair,
+            Err(msg) => return Ok(Err(msg)),
+        },
+        None => (0, 0),
+    };
+    if head_version < prev_ver {
+        return Ok(Err(format!(
+            "index head version {head_version} is below version {prev_ver} already seen: a downgrade"
+        )));
+    }
+    if seq < prev_seq {
+        return Ok(Err(format!(
+            "index head seq {seq} is below {prev_seq} already seen: a rolled-back index"
+        )));
+    }
+    let json = format!("{{\"seq\":{seq},\"head_version\":{head_version}}}\n");
+    file.write(json.as_bytes())?;
+    Ok(Ok(()))
+}
+
 /// Verifies that `(seq, head_version)` does not regress below the persisted floor for release
 /// key `key_id` in `cache_dir`, then atomically persists and directory-syncs the updated
 /// monotonic floor (`0600`) under an exclusive per-key file lock.
@@ -169,25 +198,10 @@ pub fn check_and_advance_head_floor(
     let scope = format!("release-key:{key_id}");
     let key = hex(&Sha256::digest(scope.as_bytes()));
     let path = cache_dir.join("heads").join(format!("{key}.json"));
-    let file = crate::private_file::PrivateFile::ensure(&path, HEAD_FLOOR_GUARDED)
-        .map_err(|e| e.to_string())?;
-    let _lock = file.lock().map_err(|e| e.to_string())?;
-    let (prev_seq, prev_ver) = match file.read().map_err(|e| e.to_string())? {
-        Some(raw) => parse_head_floor_bytes(&raw)?,
-        None => (0, 0),
-    };
-    if head_version < prev_ver {
-        return Err(format!(
-            "index head version {head_version} is below version {prev_ver} already seen: a downgrade"
-        ));
+    match check_and_advance_head_floor_inner(&path, seq, head_version) {
+        Ok(res) => res,
+        Err(e) => Err(e.to_string()),
     }
-    if seq < prev_seq {
-        return Err(format!(
-            "index head seq {seq} is below {prev_seq} already seen: a rolled-back index"
-        ));
-    }
-    let json = format!("{{\"seq\":{seq},\"head_version\":{head_version}}}\n");
-    file.write(json.as_bytes()).map_err(|e| e.to_string())
 }
 
 /// Reads the persisted `(min_seq, min_head_version)` anti-rollback floor for `scope` in `cache_dir`.
@@ -366,6 +380,11 @@ mod tests {
         check_and_advance_head_floor(&dir, "k1", 6, 2).unwrap();
         assert!(check_and_advance_head_floor(&dir, "k1", 5, 2).is_err());
         assert!(check_and_advance_head_floor(&dir, "k1", 6, 1).is_err());
+
+        let scope_k1 = "release-key:k1";
+        let key_k1 = hex(&Sha256::digest(scope_k1.as_bytes()));
+        std::fs::write(dir.join("heads").join(format!("{key_k1}.json")), b"{").unwrap();
+        assert!(check_and_advance_head_floor(&dir, "k1", 7, 2).is_err());
 
         let blocker = dir.join("file-not-dir");
         std::fs::write(&blocker, b"x").unwrap();
