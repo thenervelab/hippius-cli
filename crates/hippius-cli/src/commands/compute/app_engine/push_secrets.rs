@@ -661,7 +661,7 @@ mod tests {
                     (0, _) => Some((200, fx_tls.ratls_evidence(&nonce, "running", true))),
                     (2, 1) | (3, 0) => Some((200, b"not-json".to_vec())),
                     (2, _) => None,
-                    (3, _) => Some((200, fx_tls.ratls_evidence(&nonce, "starting", true))),
+                    (1 | 3, _) => Some((200, fx_tls.ratls_evidence(&nonce, "starting", true))),
                     _ => Some((200, fx_tls.ratls_evidence(&nonce, "awaiting-secrets", true))),
                 }
             }),

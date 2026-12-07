@@ -20,6 +20,10 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the versio
 
 - `hipc compute app-engine apps create` and `apps update` refuse `--secrets-file` as `usage` when `x-hippius.secrets_source` is `owner` (pointing to `hipc compute app-engine apps push-secrets`), send `{}` for `secrets`, and stop post-launch polling cleanly when the app reaches `awaiting-secrets` (setting `next_step` to `hipc compute app-engine apps push-secrets`) or `running`. (#119)
 
+### Security
+
+- Update `serde_json` to `1.0.157` (`RUSTSEC-2026-0650`). (#121)
+
 ## [0.17.2] - 2026-11-27
 
 ### Changed

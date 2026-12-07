@@ -18,8 +18,9 @@ clap_complete = { version = "4.6", default-features = false }
 # std: serde_json and toml need it. derive: the config document types in config.rs.
 serde = { version = "1.0.228", default-features = false, features = ["std", "derive"] }
 # arbitrary_precision: server numbers (Hub paid_per_month, about 1e20) exceed u64 and f64 and
-# must print unchanged. preserve_order: documents keep the server's field order.
-serde_json = { version = "1.0.151", default-features = false, features = ["std", "arbitrary_precision", "preserve_order"] }
+# must print unchanged. preserve_order: documents keep the server's field order. 1.0.157 at
+# least: RUSTSEC-2026-0650.
+serde_json = { version = "1.0.157", default-features = false, features = ["std", "arbitrary_precision", "preserve_order"] }
 # std: implements std::error::Error for the library error.
 thiserror = { version = "2.0", default-features = false, features = ["std"] }
 # fs, process: open the config file without following a symlink, fstat the open descriptor,
