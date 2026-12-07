@@ -177,8 +177,7 @@ pub(super) fn logs_with(ctx: &Context<'_>, args: &AppLogs, cfg: &RelayConfig) ->
         kernel_table_sha256: &kernel_sha,
         allow_unknown_kernel: false,
     });
-    if let Err(err) =
-        require_channel_bound_app(&verdict, vm_id, &compose.sha256, min_guest_release)
+    if let Err(err) = require_channel_bound_app(&verdict, vm_id, &compose.sha256, min_guest_release)
     {
         drop(session);
         return Err(err);

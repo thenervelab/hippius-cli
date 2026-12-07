@@ -624,8 +624,7 @@ mod tests {
         let cli = parse_cli(&["hipc", "version"]);
 
         // Build a newer manifest (guest_release = 99) alongside fx's manifest (guest_release = 3).
-        let mut newer_val: serde_json::Value =
-            serde_json::from_slice(&fx.manifest_bytes).unwrap();
+        let mut newer_val: serde_json::Value = serde_json::from_slice(&fx.manifest_bytes).unwrap();
         newer_val["guest_release"] = 99.into();
         let newer_bytes = serde_json::to_vec(&newer_val).unwrap();
         let newer_sha = sha256_hex(&newer_bytes);
@@ -676,9 +675,13 @@ mod tests {
             // Phase 0: seq=5 succeeds, persists floor 5 for rk1, and resolves newest guest_release = 99.
             phase.store(0, Ordering::Relaxed);
             let mut warm = RelayWarm::fetch_index(ctx, &client, &cfg).unwrap();
-            assert_eq!(warm.resolve_min_guest_release(ctx, &client, None).unwrap(), 99);
             assert_eq!(
-                warm.resolve_min_guest_release(ctx, &client, Some(1)).unwrap(),
+                warm.resolve_min_guest_release(ctx, &client, None).unwrap(),
+                99
+            );
+            assert_eq!(
+                warm.resolve_min_guest_release(ctx, &client, Some(1))
+                    .unwrap(),
                 1
             );
 

@@ -176,7 +176,10 @@ fn read_head_floor_file(path: &Path) -> Result<(u64, u8), String> {
                 .get("seq")
                 .and_then(serde_json::Value::as_u64)
                 .ok_or_else(|| {
-                    format!("corrupt head floor state `{}`: missing `seq`", path.display())
+                    format!(
+                        "corrupt head floor state `{}`: missing `seq`",
+                        path.display()
+                    )
                 })?;
             let v = val
                 .get("head_version")
@@ -296,11 +299,13 @@ pub fn check_and_advance_head_floor(
         .create_new(true)
         .mode(0o600)
         .open(&tmp_path)
-        .map_err(|e| format!("cannot write head floor state `{}`: {e}", tmp_path.display()))?;
-    if let Err(e) = tmp
-        .write_all(json.as_bytes())
-        .and_then(|()| tmp.sync_all())
-    {
+        .map_err(|e| {
+            format!(
+                "cannot write head floor state `{}`: {e}",
+                tmp_path.display()
+            )
+        })?;
+    if let Err(e) = tmp.write_all(json.as_bytes()).and_then(|()| tmp.sync_all()) {
         drop(tmp);
         drop(std::fs::remove_file(&tmp_path));
         return Err(format!(

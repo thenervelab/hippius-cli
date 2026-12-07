@@ -345,12 +345,9 @@ impl RelayRun<'_> {
             kernel_table_sha256: &kernel_sha,
             allow_unknown_kernel: false,
         });
-        if let Err(err) = require_channel_bound_app(
-            &verdict,
-            vm_id,
-            &compose.sha256,
-            self.min_guest_release,
-        ) {
+        if let Err(err) =
+            require_channel_bound_app(&verdict, vm_id, &compose.sha256, self.min_guest_release)
+        {
             drop(session);
             return Err(err);
         }
