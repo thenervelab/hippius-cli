@@ -57,7 +57,10 @@ impl RelayConfig {
             Some(path) => path.clone(),
             None => crate::context::config_path()?,
         };
-        let parent = cfg_file.parent().unwrap_or(std::path::Path::new("."));
+        let parent = match cfg_file.parent() {
+            Some(dir) if !dir.as_os_str().is_empty() => dir,
+            _ => std::path::Path::new("."),
+        };
         Ok(parent.join("app-engine"))
     }
 }
@@ -683,6 +686,13 @@ mod tests {
                 _ => (404, "application/json", br#"{"detail":"missing"}"#.to_vec()),
             }
         }));
+
+        let mut bare_cfg = fx.relay_cfg(&api.url(), 9443);
+        bare_cfg.config_path = Some(PathBuf::from("config.toml"));
+        assert_eq!(
+            bare_cfg.head_cache_dir().unwrap(),
+            PathBuf::from("./app-engine")
+        );
 
         let mut cfg = fx.relay_cfg(&api.url(), 9443);
         cfg.release_keys = vec![rk1, rk2];
