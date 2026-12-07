@@ -339,6 +339,7 @@ pub(super) fn apps_verify_with(
         .with_hint(format!("run `{APPS_LIST_COMMAND}` or `hipc compute app-engine apps get {vm_id}` once the VM boots")));
     };
     let mut warm = RelayWarm::fetch_index(ctx, &client, cfg)?;
+    let min_guest_release = warm.resolve_min_guest_release(ctx, &client, args.min_guest_release)?;
     let parsed_local = local_compose
         .as_ref()
         .and_then(|c| grammar::parse(c.text.as_bytes()).ok());
@@ -379,6 +380,14 @@ pub(super) fn apps_verify_with(
             ),
         )
         .with_details(doc));
+    }
+    if verdict.level != Level::None {
+        super::verdict::require_min_guest_release(
+            &verdict,
+            vm_id,
+            min_guest_release,
+            "attestation rejected",
+        )?;
     }
     render_verdict(ctx, &verdict)
 }
@@ -690,6 +699,7 @@ mod tests {
                 vm_id: VmId::parse("vm-1a2b").unwrap(),
             },
             compose_file: None,
+            min_guest_release: None,
         };
         with_ctx(&dry_cli.global, Mode::Json, Asks::Never, |ctx| {
             assert!(apps_verify_with(ctx, &args_bare, &cfg_http, None).is_ok());
@@ -705,6 +715,7 @@ mod tests {
                     vm_id: VmId::parse("vm-9999").unwrap(),
                 },
                 compose_file: None,
+                min_guest_release: None,
             };
             let mm = apps_verify_with(ctx, &wrong_vm, &cfg_http, Some(http_port)).unwrap_err();
             assert_eq!(mm.code(), Code::Validation);
@@ -714,6 +725,7 @@ mod tests {
                     vm_id: VmId::parse("vm-1a2b").unwrap(),
                 },
                 compose_file: Some(fx.compose_path.clone()),
+                min_guest_release: None,
             };
             let cfg_dead = fx.relay_cfg(&api.url(), 9);
             assert!(apps_verify_with(ctx, &args_owner, &cfg_dead, None).is_err());

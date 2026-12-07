@@ -8,8 +8,9 @@ use std::time::Duration;
 use hippius::app_verify::{
     DEFAULT_EVIDENCE_PORT, Evidence, EvidenceBytes, HeadPolicy, MAX_OVMF_BYTES, MAX_VCEK_BYTES,
     PINNED_RELEASE_KEY_V1_HEX, ReleaseKey, TrustRoots, TrustedManifest, TrustedManifests,
-    VerifiedHead, VerifiedIndex, is_unset_hint, kds_vcek_candidates, manifest, parse_report, ratls,
-    unix_now_secs, vcek_validates, verify_index_with_head, verity_root_from_cmdline,
+    VerifiedHead, VerifiedIndex, check_and_advance_head_floor, is_unset_hint, kds_vcek_candidates,
+    manifest, parse_report, ratls, unix_now_secs, vcek_validates, verify_index_with_head,
+    verity_root_from_cmdline,
 };
 use hippius::routes::compute;
 use hippius::{Client, ConfigFile, Error, Failure, Request, Result, phrase, sha256_hex};
@@ -50,6 +51,17 @@ impl RelayConfig {
             None => ctx.load_authed_client(),
         }
     }
+
+    pub(super) fn head_cache_dir(&self) -> Result<PathBuf> {
+        let cfg_file = match &self.config_path {
+            Some(path) => path.clone(),
+            None => crate::context::config_path()?,
+        };
+        let parent = cfg_file
+            .parent()
+            .unwrap_or_else(|| std::path::Path::new("."));
+        Ok(parent.join("app-engine"))
+    }
 }
 
 pub(super) fn app_request(vm_id: &str) -> Request {
@@ -75,15 +87,18 @@ pub(super) struct RelayWarm {
     manifests: BTreeMap<String, Vec<u8>>,
     ovmfs: BTreeMap<String, Vec<u8>>,
     vceks: BTreeMap<String, Vec<u8>>,
+    newest_guest_release: Option<u64>,
 }
 
 impl RelayWarm {
-    /// Fetches and verifies `index.json` and `index-head.json` under `cfg.release_keys`.
+    /// Fetches and verifies `index.json` and `index-head.json` under `cfg.release_keys`, enforcing
+    /// and advancing the persisted per-release-key `(seq, head_version)` floor.
     pub(super) fn fetch_index(
         ctx: &Context<'_>,
         client: &Client,
         cfg: &RelayConfig,
     ) -> Result<Self> {
+        let cache_dir = cfg.head_cache_dir()?;
         let idx_bytes = ctx
             .send(client, &index_request())
             .map_err(unavailable_hint)?
@@ -102,13 +117,52 @@ impl RelayWarm {
         let (index, head) =
             verify_index_with_head(&idx_bytes, &head_bytes, &cfg.release_keys, policy)
                 .map_err(validation_err)?;
+        check_and_advance_head_floor(&cache_dir, &head.key_id, head.seq, head.head_version)
+            .map_err(validation_err)?;
         Ok(Self {
             index,
             head,
             manifests: BTreeMap::new(),
             ovmfs: BTreeMap::new(),
             vceks: BTreeMap::new(),
+            newest_guest_release: None,
         })
+    }
+
+    /// Resolves the effective minimum `guest_release`: `override_min` when explicitly supplied,
+    /// else the highest `guest_release` across every active (non-revoked) manifest in the verified
+    /// release index, failing closed if any active manifest is missing or invalid.
+    pub(super) fn resolve_min_guest_release(
+        &mut self,
+        ctx: &Context<'_>,
+        client: &Client,
+        override_min: Option<u64>,
+    ) -> Result<u64> {
+        if let Some(explicit) = override_min {
+            return Ok(explicit);
+        }
+        if let Some(cached) = self.newest_guest_release {
+            return Ok(cached);
+        }
+        let shas: Vec<String> = self.index.manifests.clone();
+        let mut max_rel: Option<u64> = None;
+        for sha in &shas {
+            let bytes = self.ensure_manifest(ctx, client, sha)?.ok_or_else(|| {
+                validation_err(format!(
+                    "indexed manifest `{sha}` is unavailable on the manifest relay"
+                ))
+            })?;
+            let tm = TrustedManifest::parse(&bytes).map_err(|e| {
+                validation_err(format!("indexed manifest `{sha}` failed validation: {e}"))
+            })?;
+            max_rel = Some(max_rel.map_or(tm.manifest.guest_release, |cur| {
+                cur.max(tm.manifest.guest_release)
+            }));
+        }
+        let newest =
+            max_rel.ok_or_else(|| validation_err("release index lists no active manifest"))?;
+        self.newest_guest_release = Some(newest);
+        Ok(newest)
     }
 
     /// Pre-warms the newest indexed manifest and its OVMF image before opening `:9443`.
@@ -553,5 +607,102 @@ mod tests {
             .warm_for_evidence(ctx, client, cfg, &unset_bytes)
             .unwrap();
         assert_eq!(w_kds2.fetched_vceks.len(), 1);
+    }
+
+    #[test]
+    fn relay_persists_head_seq_floor_per_release_key_and_resolves_newest_guest_release() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        use super::super::test_support::{
+            ApiMock, AttestedEnv, parse_cli, sign_index_docs_at_seq, with_ctx,
+        };
+        use crate::output::Mode;
+        use crate::spec::Asks;
+
+        let fx = AttestedEnv::new("relay-floor");
+        let cli = parse_cli(&["hipc", "version"]);
+
+        // Build a newer manifest (guest_release = 99) alongside fx's manifest (guest_release = 3).
+        let mut newer_val: serde_json::Value =
+            serde_json::from_slice(&fx.manifest_bytes).unwrap();
+        newer_val["guest_release"] = 99.into();
+        let newer_bytes = serde_json::to_vec(&newer_val).unwrap();
+        let newer_sha = sha256_hex(&newer_bytes);
+
+        let (idx5, hd5, rk1, _) = sign_index_docs_at_seq(
+            &fx.dir,
+            0x19,
+            5,
+            &[fx.manifest_sha.as_str(), newer_sha.as_str()],
+            &[],
+        );
+        let (idx4, hd4, _, _) =
+            sign_index_docs_at_seq(&fx.dir, 0x19, 4, &[fx.manifest_sha.as_str()], &[]);
+        let (idx_k2, hd_k2, rk2, _) =
+            sign_index_docs_at_seq(&fx.dir, 0x2a, 1, &[fx.manifest_sha.as_str()], &[]);
+
+        let m_old = fx.manifest_bytes.clone();
+        let sha_old = fx.manifest_sha.clone();
+        let m_new = newer_bytes;
+        let sha_new = newer_sha;
+        let phase = Arc::new(AtomicUsize::new(0));
+        let phase_bg = Arc::clone(&phase);
+        let api = ApiMock::start(Arc::new(move |_, target| {
+            let p = phase_bg.load(Ordering::Relaxed);
+            match (p, target) {
+                (0, t) if t.ends_with("/index.json") => (200, "application/json", idx5.clone()),
+                (0, t) if t.ends_with("/index-head.json") => (200, "application/json", hd5.clone()),
+                (1, t) if t.ends_with("/index.json") => (200, "application/json", idx4.clone()),
+                (1, t) if t.ends_with("/index-head.json") => (200, "application/json", hd4.clone()),
+                (2, t) if t.ends_with("/index.json") => (200, "application/json", idx_k2.clone()),
+                (2, t) if t.ends_with("/index-head.json") => {
+                    (200, "application/json", hd_k2.clone())
+                }
+                (_, t) if t.ends_with(&format!("/{sha_old}.json")) => {
+                    (200, "application/json", m_old.clone())
+                }
+                (_, t) if t.ends_with(&format!("/{sha_new}.json")) => {
+                    (200, "application/json", m_new.clone())
+                }
+                _ => (404, "application/json", br#"{"detail":"missing"}"#.to_vec()),
+            }
+        }));
+
+        let mut cfg = fx.relay_cfg(&api.url(), 9443);
+        cfg.release_keys = vec![rk1, rk2];
+        with_ctx(&cli.global, Mode::Json, Asks::Never, |ctx| {
+            let client = cfg.load_client(ctx).unwrap();
+            // Phase 0: seq=5 succeeds, persists floor 5 for rk1, and resolves newest guest_release = 99.
+            phase.store(0, Ordering::Relaxed);
+            let mut warm = RelayWarm::fetch_index(ctx, &client, &cfg).unwrap();
+            assert_eq!(warm.resolve_min_guest_release(ctx, &client, None).unwrap(), 99);
+            assert_eq!(
+                warm.resolve_min_guest_release(ctx, &client, Some(1)).unwrap(),
+                1
+            );
+
+            // Phase 1: replayed seq=4 under rk1 is rejected as a rolled-back index.
+            phase.store(1, Ordering::Relaxed);
+            let Err(err) = RelayWarm::fetch_index(ctx, &client, &cfg) else {
+                panic!("expected seq=4 rollback under rk1 to be rejected");
+            };
+            assert_eq!(err.code(), Code::Validation);
+            assert!(
+                err.message().contains("seq 4 is below 5"),
+                "{}",
+                err.message()
+            );
+
+            // Phase 2: rotated key rk2 starting at seq=1 has its own independent floor.
+            phase.store(2, Ordering::Relaxed);
+            let mut warm_k2 = RelayWarm::fetch_index(ctx, &client, &cfg).unwrap();
+            assert_eq!(
+                warm_k2
+                    .resolve_min_guest_release(ctx, &client, None)
+                    .unwrap(),
+                1
+            );
+        });
     }
 }

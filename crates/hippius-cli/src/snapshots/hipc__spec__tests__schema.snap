@@ -6382,6 +6382,15 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "possible_values": [],
           "default": null,
           "help": "The compose file, a regular file (not a symlink) of UTF-8 text of at most 1 MiB, sent byte for byte; - reads stdin"
+        },
+        {
+          "name": "--min-guest-release",
+          "value_name": "RELEASE",
+          "required": false,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "Minimum guest components release number accepted; defaults to the newest indexed release"
         }
       ],
       "required_groups": [],
@@ -6476,6 +6485,15 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "possible_values": [],
           "default": null,
           "help": "Return at most the last N log lines, 1 to 10000"
+        },
+        {
+          "name": "--min-guest-release",
+          "value_name": "RELEASE",
+          "required": false,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "Minimum guest components release number accepted; defaults to the newest indexed release"
         }
       ],
       "required_groups": [],
@@ -6561,6 +6579,15 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "possible_values": [],
           "default": null,
           "help": "Return right after POST /secrets succeeds without waiting for the compose to reach running"
+        },
+        {
+          "name": "--min-guest-release",
+          "value_name": "RELEASE",
+          "required": false,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "Minimum guest components release number accepted; defaults to the newest indexed release"
         }
       ],
       "required_groups": [],

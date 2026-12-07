@@ -135,6 +135,7 @@ pub(super) fn logs_with(ctx: &Context<'_>, args: &AppLogs, cfg: &RelayConfig) ->
     };
 
     let mut warm = RelayWarm::fetch_index(ctx, &client, cfg)?;
+    let min_guest_release = warm.resolve_min_guest_release(ctx, &client, args.min_guest_release)?;
     warm.warm_latest(ctx, &client)?;
 
     let nonce = draw_nonce().map_err(Error::internal)?;
@@ -176,7 +177,9 @@ pub(super) fn logs_with(ctx: &Context<'_>, args: &AppLogs, cfg: &RelayConfig) ->
         kernel_table_sha256: &kernel_sha,
         allow_unknown_kernel: false,
     });
-    if let Err(err) = require_channel_bound_app(&verdict, vm_id, &compose.sha256) {
+    if let Err(err) =
+        require_channel_bound_app(&verdict, vm_id, &compose.sha256, min_guest_release)
+    {
         drop(session);
         return Err(err);
     }
@@ -187,13 +190,30 @@ pub(super) fn logs_with(ctx: &Context<'_>, args: &AppLogs, cfg: &RelayConfig) ->
         owner_http_error(&format!("fetch logs of `{}` on `{vm_id}`", args.service), e)
     })?;
     drop(session);
+    format_logs_output(
+        ctx,
+        vm_id,
+        &args.service,
+        &compose.sha256,
+        &spki_hex,
+        &scrubbed,
+    )
+}
 
-    let text = String::from_utf8_lossy(&scrubbed).into_owned();
+fn format_logs_output(
+    ctx: &Context<'_>,
+    vm_id: &str,
+    service: &str,
+    compose_sha256: &str,
+    spki_hex: &str,
+    scrubbed: &[u8],
+) -> Result<Printed> {
+    let text = String::from_utf8_lossy(scrubbed).into_owned();
     match ctx.mode() {
         Mode::Json => Ok(Printed::Document(json!({
             "vm_id": vm_id,
-            "service": args.service,
-            "compose_sha256": compose.sha256,
+            "service": service,
+            "compose_sha256": compose_sha256,
             "spki_sha256": spki_hex,
             "logs": text,
         }))),
@@ -237,6 +257,7 @@ mod tests {
             service: "web".to_owned(),
             since,
             tail,
+            min_guest_release: None,
         }
     }
 
@@ -354,6 +375,7 @@ mod tests {
             service: svc.to_owned(),
             since: None,
             tail,
+            min_guest_release: None,
         };
         with_ctx(global, Mode::Json, Asks::Never, |ctx| {
             for bad in [
