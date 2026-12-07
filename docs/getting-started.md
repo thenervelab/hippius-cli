@@ -10,7 +10,7 @@ macOS (Apple silicon and Intel) and Linux (x86_64 and aarch64). If Homebrew has 
 curl -q --proto '=https' --tlsv1.2 -fsSL https://github.com/thenervelab/hippius-cli/releases/latest/download/install.sh | sh
 ```
 
-- The script installs to `~/.local/bin` (or `$HIPC_INSTALL_DIR`) with no root, checks `SHA256SUMS`, and checks the signature when `cosign` is on `PATH` (`HIPC_INSTALL_REQUIRE_SIGNATURE=1` makes that required). End the pipe with `sh -s -- 0.18.0` to pin a version.
+- The script installs to `~/.local/bin` (or `$HIPC_INSTALL_DIR`) with no root, verifies the release's `cosign` signature by default (requiring `cosign` 3.0 or later on `PATH` unless `HIPC_INSTALL_SKIP_SIGNATURE=1` opts out), and checks `SHA256SUMS`. End the pipe with `sh -s -- 0.18.0` to pin a version.
 - Homebrew: trust the tap, then install by the full name:
 
   ```sh
