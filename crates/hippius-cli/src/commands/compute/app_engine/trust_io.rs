@@ -2,15 +2,15 @@
 //! fetching, OVMF caching, and AMD KDS VCEK resolution).
 
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use hippius::app_verify::{
     DEFAULT_KDS_BASE_URL, HeadPolicy, MAX_OVMF_BYTES, MAX_VCEK_BYTES, ReleaseKey, TrustRoots,
-    TrustedManifest, TrustedManifests, VerifiedHead, VerifiedIndex, fetch_public_url, hex32,
-    is_unset_hint, kds_vcek_candidates, load_cached_head_state, manifest, parse_report,
-    read_cached_blob, store_cached_head_state, unix_now_secs, vcek_validates,
-    verify_index_with_head, write_cached_blob,
+    TrustedManifest, TrustedManifests, VerifiedHead, VerifiedIndex, check_and_advance_head_floor,
+    fetch_public_url, hex32, is_unset_hint, kds_vcek_candidates, load_cached_head_state, manifest,
+    parse_report, read_cached_blob, unix_now_secs, vcek_validates, verify_index_with_head,
+    write_cached_blob,
 };
 use hippius::{Error, Failure, Result, phrase, sha256_hex};
 
@@ -167,13 +167,30 @@ pub(super) fn fetch_manifest_by_sha(
     Ok(Some(bytes))
 }
 
+fn cache_dir_from_config(cfg: &Path) -> PathBuf {
+    let parent = match cfg.parent() {
+        Some(dir) if !dir.as_os_str().is_empty() => dir,
+        _ => Path::new("."),
+    };
+    parent.join("app-engine")
+}
+
+pub(super) fn effective_cache_dir(flags: &TrustFlags) -> Result<PathBuf> {
+    if let Some(explicit) = &flags.cache_dir {
+        return Ok(explicit.clone());
+    }
+    let cfg = crate::context::config_path()?;
+    Ok(cache_dir_from_config(&cfg))
+}
+
 pub(super) fn load_indexed_manifests(
     flags: &TrustFlags,
-    (index_loc, head_loc, keys, live): (&str, &str, &[ReleaseKey], bool),
+    (index_loc, head_loc, keys, _live): (&str, &str, &[ReleaseKey], bool),
     available: &mut Vec<Vec<u8>>,
     hint_sha: Option<&str>,
     timeout: Duration,
 ) -> Result<TrustedManifests> {
+    let cache_dir = effective_cache_dir(flags)?;
     let index_bytes = read_loc(
         index_loc,
         "--trust-index",
@@ -188,35 +205,49 @@ pub(super) fn load_indexed_manifests(
         manifest::MAX_HEAD_BYTES,
         timeout,
     )?;
-    let (min_seq, min_head_version) = flags
-        .cache_dir
-        .as_deref()
-        .map_or((0, 0), |c| load_cached_head_state(c, index_loc));
-    let max_age_s = flags
-        .index_max_age
-        .or_else(|| live.then_some(manifest::DEFAULT_MAX_AGE_S));
+    let max_age_s = if flags.no_index_max_age {
+        None
+    } else {
+        Some(flags.index_max_age.unwrap_or(manifest::DEFAULT_MAX_AGE_S))
+    };
     let now = if max_age_s.is_some() {
         Some(unix_now_secs().map_err(Error::internal)?)
     } else {
         None
     };
     let policy = HeadPolicy {
-        min_seq,
+        min_seq: flags.index_min_seq.unwrap_or(0),
         now,
         max_age_s,
-        min_head_version,
+        min_head_version: 0,
     };
     let (verified_idx, verified_head): (VerifiedIndex, VerifiedHead) =
-        verify_index_with_head(&index_bytes, &head_bytes, keys, policy)
-            .map_err(|e| validation_err(&e))?;
-    if let Some(cache) = flags.cache_dir.as_deref() {
-        store_cached_head_state(
-            cache,
-            index_loc,
-            verified_head.seq,
-            verified_head.head_version,
-        );
+        verify_index_with_head(&index_bytes, &head_bytes, keys, policy).map_err(validation_err)?;
+    let scope = format!("release-key:{}", verified_head.key_id);
+    let (cur_seq, cur_ver) = load_cached_head_state(&cache_dir, &scope);
+    let (legacy_seq, legacy_ver) = load_cached_head_state(&cache_dir, index_loc);
+    let prior_seq = cur_seq.max(legacy_seq);
+    let prior_ver = cur_ver.max(legacy_ver);
+    if legacy_seq > cur_seq || legacy_ver > cur_ver {
+        check_and_advance_head_floor(&cache_dir, &verified_head.key_id, prior_seq, prior_ver)
+            .map_err(validation_err)?;
     }
+    if flags.no_index_max_age
+        && prior_seq == 0
+        && flags.index_min_seq.is_none()
+        && !flags.index_tofu
+    {
+        return Err(validation_err(
+            "--no-index-max-age with an empty rollback cache requires --index-min-seq or --index-tofu",
+        ));
+    }
+    check_and_advance_head_floor(
+        &cache_dir,
+        &verified_head.key_id,
+        verified_head.seq,
+        verified_head.head_version,
+    )
+    .map_err(validation_err)?;
     let manifest_base = flags.manifests.clone().unwrap_or_else(|| {
         index_loc
             .rsplit_once('/')
@@ -226,22 +257,20 @@ pub(super) fn load_indexed_manifests(
     if let Some(h) =
         hint_sha.filter(|h| !is_unset_hint(h) && verified_idx.manifests.iter().any(|m| m == *h))
         && !available.iter().any(|b| sha256_hex(b) == h)
-        && let Some(b) =
-            fetch_manifest_by_sha(&manifest_base, h, flags.cache_dir.as_deref(), timeout)?
+        && let Some(b) = fetch_manifest_by_sha(&manifest_base, h, Some(&cache_dir), timeout)?
     {
         available.push(b);
     }
     for sha in verified_idx.manifests.iter().rev() {
         if !available.iter().any(|b| sha256_hex(b) == *sha)
-            && let Some(b) =
-                fetch_manifest_by_sha(&manifest_base, sha, flags.cache_dir.as_deref(), timeout)?
+            && let Some(b) = fetch_manifest_by_sha(&manifest_base, sha, Some(&cache_dir), timeout)?
         {
             available.push(b);
         }
     }
     let mut withdrawn = BTreeMap::new();
     for rev in &verified_head.revoked {
-        let root = fetch_manifest_by_sha(&manifest_base, rev, flags.cache_dir.as_deref(), timeout)
+        let root = fetch_manifest_by_sha(&manifest_base, rev, Some(&cache_dir), timeout)
             .ok()
             .flatten()
             .and_then(|b| TrustedManifest::parse(&b).ok())
@@ -268,12 +297,13 @@ pub(super) fn load_missing_ovmfs(
             .filter_map(|s| manifests.get(s).map(|m| m.manifest.ovmf.clone()))
             .collect(),
     };
+    let cache_dir = effective_cache_dir(flags).ok();
     for ovmf in needed {
         if ovmf_images.iter().any(|b| sha256_hex(b) == ovmf.sha256) {
             continue;
         }
         let fname = format!("{}.fd", ovmf.sha256);
-        if let Some(cache) = flags.cache_dir.as_deref()
+        if let Some(cache) = cache_dir.as_deref()
             && let Some(cached) = read_cached_blob(cache, "ovmf", &fname, Some(&ovmf.sha256))
         {
             ovmf_images.push(cached);
@@ -283,7 +313,7 @@ pub(super) fn load_missing_ovmfs(
             && let Ok(fetched) = fetch_public_url(&ovmf.url, MAX_OVMF_BYTES, timeout)
             && sha256_hex(&fetched) == ovmf.sha256
         {
-            if let Some(cache) = flags.cache_dir.as_deref() {
+            if let Some(cache) = cache_dir.as_deref() {
                 write_cached_blob(cache, "ovmf", &fname, &fetched);
             }
             ovmf_images.push(fetched);
@@ -494,6 +524,9 @@ mod tests {
             release_keys: Vec::new(),
             index_head: None,
             index_max_age: None,
+            no_index_max_age: false,
+            index_min_seq: None,
+            index_tofu: false,
             cache_dir: Some(cache),
             allow_unknown_kernel: false,
         };
@@ -519,28 +552,7 @@ mod tests {
                 .is_err()
             );
         }
-        let no_cache = TrustFlags {
-            manifest_files: Vec::new(),
-            pin_file: None,
-            manifests: None,
-            ovmf_files: Vec::new(),
-            trust_index: None,
-            release_keys: Vec::new(),
-            index_head: None,
-            index_max_age: None,
-            cache_dir: None,
-            allow_unknown_kernel: false,
-        };
-        drop(
-            load_indexed_manifests(
-                &no_cache,
-                (&u_idx, &u_hd, &keys, true),
-                &mut Vec::new(),
-                None,
-                timeout,
-            )
-            .unwrap(),
-        );
+        check_index_max_age_and_legacy_floor(&fx, &u_idx, &u_hd, &keys, timeout);
         let tm = load_indexed_manifests(
             &flags,
             (&u_idx, &u_hd, &keys, true),
@@ -551,6 +563,141 @@ mod tests {
         .unwrap();
         assert!(tm.withdrawn_reason(&fx.manifest_sha, "00").is_some());
         check_ovmf_and_vcek_resolution(&fx, &tm, &m_http_sha, &flags, timeout);
+    }
+
+    fn check_index_max_age_and_legacy_floor(
+        fx: &AttestedEnv,
+        u_idx: &str,
+        u_hd: &str,
+        keys: &[ReleaseKey],
+        timeout: Duration,
+    ) {
+        let empty_cache = fx.dir.path().join("empty-no-max-age");
+        let mut no_age_empty = TrustFlags {
+            manifest_files: Vec::new(),
+            pin_file: None,
+            manifests: None,
+            ovmf_files: Vec::new(),
+            trust_index: None,
+            release_keys: Vec::new(),
+            index_head: None,
+            index_max_age: None,
+            no_index_max_age: true,
+            index_min_seq: None,
+            index_tofu: false,
+            cache_dir: Some(empty_cache),
+            allow_unknown_kernel: false,
+        };
+        assert!(
+            load_indexed_manifests(
+                &no_age_empty,
+                (u_idx, u_hd, keys, false),
+                &mut Vec::new(),
+                None,
+                timeout,
+            )
+            .is_err()
+        );
+        no_age_empty.index_tofu = true;
+        drop(
+            load_indexed_manifests(
+                &no_age_empty,
+                (u_idx, u_hd, keys, false),
+                &mut Vec::new(),
+                None,
+                timeout,
+            )
+            .unwrap(),
+        );
+        check_legacy_floor_migration(fx, (u_idx, u_hd), keys, no_age_empty, timeout);
+    }
+
+    fn check_legacy_floor_migration(
+        fx: &AttestedEnv,
+        (u_idx, u_hd): (&str, &str),
+        keys: &[ReleaseKey],
+        base_flags: TrustFlags,
+        timeout: Duration,
+    ) {
+        let migrate_adv_cache = fx.dir.path().join("legacy-advance-cache");
+        let mut migrate_flags = base_flags;
+        migrate_flags.no_index_max_age = false;
+        migrate_flags.index_tofu = false;
+        migrate_flags.cache_dir = Some(migrate_adv_cache.clone());
+        let (idx5, hd5, rk5, _) = super::super::test_support::sign_index_docs_at_seq(
+            &fx.dir,
+            0x11,
+            5,
+            &[fx.manifest_sha.as_str()],
+            &[],
+        );
+        let idx5_path = fx.dir.write("idx5.json", &idx5);
+        let hd5_path = fx.dir.write("hd5.json", &hd5);
+        let idx5_loc = idx5_path.to_string_lossy().into_owned();
+        let hd5_loc = hd5_path.to_string_lossy().into_owned();
+        // Seed legacy floor at seq=2, load head at seq=5 (migrates 2 -> advances to 5), then rerun
+        // at seq=5 while legacy seq=2 remains on disk (must NOT reject 2 < 5).
+        hippius::app_verify::store_cached_head_state(&migrate_adv_cache, &idx5_loc, 2, 1);
+        let keys5 = [rk5];
+        for _ in 0..2 {
+            drop(
+                load_indexed_manifests(
+                    &migrate_flags,
+                    (&idx5_loc, &hd5_loc, &keys5, false),
+                    &mut Vec::new(),
+                    None,
+                    timeout,
+                )
+                .unwrap(),
+            );
+        }
+        let legacy_cache = fx.dir.path().join("legacy-floor-cache");
+        hippius::app_verify::store_cached_head_state(&legacy_cache, u_idx, 99, 2);
+        let legacy_flags = TrustFlags {
+            manifest_files: Vec::new(),
+            pin_file: None,
+            manifests: None,
+            ovmf_files: Vec::new(),
+            trust_index: None,
+            release_keys: Vec::new(),
+            index_head: None,
+            index_max_age: None,
+            no_index_max_age: false,
+            index_min_seq: None,
+            index_tofu: false,
+            cache_dir: Some(legacy_cache),
+            allow_unknown_kernel: false,
+        };
+        assert!(
+            load_indexed_manifests(
+                &legacy_flags,
+                (u_idx, u_hd, keys, false),
+                &mut Vec::new(),
+                None,
+                timeout,
+            )
+            .is_err()
+        );
+        let default_cache_flags = TrustFlags {
+            manifest_files: Vec::new(),
+            pin_file: None,
+            manifests: None,
+            ovmf_files: Vec::new(),
+            trust_index: None,
+            release_keys: Vec::new(),
+            index_head: None,
+            index_max_age: None,
+            no_index_max_age: false,
+            index_min_seq: None,
+            index_tofu: false,
+            cache_dir: None,
+            allow_unknown_kernel: false,
+        };
+        assert!(effective_cache_dir(&default_cache_flags).is_ok());
+        assert_eq!(
+            cache_dir_from_config(Path::new("config.toml")),
+            PathBuf::from("./app-engine")
+        );
     }
 
     fn check_ovmf_and_vcek_resolution(
@@ -574,6 +721,9 @@ mod tests {
             release_keys: Vec::new(),
             index_head: None,
             index_max_age: None,
+            no_index_max_age: false,
+            index_min_seq: None,
+            index_tofu: false,
             cache_dir: None,
             allow_unknown_kernel: false,
         };

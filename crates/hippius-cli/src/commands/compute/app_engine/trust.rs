@@ -10,8 +10,9 @@ use hippius::app_verify::{
 use hippius::{Error, Result, sha256_hex};
 
 use super::trust_io::{
-    ReportCerts, derive_index_and_head, fetch_manifest_by_sha, load_indexed_manifests,
-    load_missing_ovmfs, load_release_key, resolve_public_vceks, validation_err,
+    ReportCerts, derive_index_and_head, effective_cache_dir, fetch_manifest_by_sha,
+    load_indexed_manifests, load_missing_ovmfs, load_release_key, resolve_public_vceks,
+    validation_err,
 };
 use crate::cli::TrustFlags;
 use crate::commands::Input;
@@ -136,18 +137,15 @@ impl<'a> PreparedTrust<'a> {
         hint: &TrustHint<'_>,
         roots: &TrustRoots,
     ) -> Result<LoadedTrust> {
+        let cache_dir = effective_cache_dir(self.flags).ok();
         let mut available = self.local_manifests;
         let manifests = match &self.mode {
             PreparedMode::Pinned(pins) => {
                 for pin in pins {
                     if !available.iter().any(|b| sha256_hex(b) == *pin)
                         && let Some(base) = &self.flags.manifests
-                        && let Some(bytes) = fetch_manifest_by_sha(
-                            base,
-                            pin,
-                            self.flags.cache_dir.as_deref(),
-                            timeout,
-                        )?
+                        && let Some(bytes) =
+                            fetch_manifest_by_sha(base, pin, cache_dir.as_deref(), timeout)?
                     {
                         available.push(bytes);
                     }
@@ -176,9 +174,7 @@ impl<'a> PreparedTrust<'a> {
             timeout,
         );
         let fetched_vceks = match &hint.certs {
-            Some(certs) => {
-                resolve_public_vceks(certs, roots, self.flags.cache_dir.as_deref(), timeout)
-            }
+            Some(certs) => resolve_public_vceks(certs, roots, cache_dir.as_deref(), timeout),
             None => Vec::new(),
         };
         Ok(LoadedTrust {
@@ -204,6 +200,9 @@ mod tests {
             release_keys: Vec::new(),
             index_head: None,
             index_max_age: None,
+            no_index_max_age: false,
+            index_min_seq: None,
+            index_tofu: false,
             cache_dir: None,
             allow_unknown_kernel: false,
         }
