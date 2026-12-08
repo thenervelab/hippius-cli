@@ -1,5 +1,5 @@
-//! `hipc auth login` without `--token-file` at a real terminal: it asks for the token, reads it
-//! with echo off, and puts the terminal back as it was (tenets 5 and 8).
+//! `hipc auth login --paste` at a real terminal: it asks for the token, reads it with echo
+//! off, and puts the terminal back as it was (tenets 5 and 8).
 
 use std::fs::File;
 use std::io::Write as _;
@@ -31,7 +31,7 @@ struct Login {
 /// bytes.
 type Step<'a> = (Option<&'a str>, &'a [u8]);
 
-/// Runs `hipc <flags> auth login` with `HIPPIUS_API_URL` unset, so the default origin asks no
+/// Runs `hipc <flags> auth login --paste` with `HIPPIUS_API_URL` unset, so the default origin asks no
 /// question about it, and stdin, stdout, and stderr on a terminal, and takes `steps` in order.
 fn login_at_a_terminal(
     home: &Home,
@@ -39,7 +39,7 @@ fn login_at_a_terminal(
     env: &[(&str, &str)],
     steps: &[Step<'_>],
 ) -> Login {
-    run_at_a_terminal(home, flags, &[], env, steps)
+    run_at_a_terminal(home, flags, &["--paste"], env, steps)
 }
 
 /// [`login_at_a_terminal`] with `login_flags` after `auth login`.
@@ -125,7 +125,8 @@ fn ctrl_c_at_the_prompt_stores_nothing_and_restores_the_terminal() {
     assert!(
         login.shown.contains(&format!(
             "{PROMPT}\nerror: the token prompt was interrupted\nhint: run `hipc --output text \
-             auth login` and paste the token at the prompt, or pass `--token-file <path>`\n"
+             auth login --paste` and paste the token at the prompt, or pass `--token-file \
+             <path>`\n"
         )),
         "{:?}",
         login.shown
@@ -163,7 +164,8 @@ fn a_token_with_a_space_is_refused() {
     assert!(
         login.shown.contains(
             "error: the token holds a space, a line break, or a character outside visible \
-             ASCII\nhint: run `hipc --output text auth login` and paste the token at the prompt"
+             ASCII\nhint: run `hipc --output text auth login --paste` and paste the token at the \
+             prompt"
         ),
         "{:?}",
         login.shown
@@ -369,7 +371,7 @@ fn the_origin_question_comes_before_the_token_prompt() {
     let login = run_at_a_terminal(
         &home,
         TEXT,
-        &[],
+        &["--paste"],
         &[("HIPPIUS_API_URL", origin)],
         &[(Some("continue? [y/N] "), b"n\r")],
     );
@@ -396,7 +398,7 @@ fn the_origin_question_comes_before_the_token_prompt() {
     let login = run_at_a_terminal(
         &home,
         TEXT,
-        &[],
+        &["--paste"],
         &[("HIPPIUS_API_URL", origin)],
         &[
             (Some("continue? [y/N] "), b"y\r"),

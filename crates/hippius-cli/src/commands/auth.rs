@@ -12,7 +12,7 @@ use hippius::{
 use serde_json::{Map, Value, json};
 use zeroize::Zeroizing;
 
-use crate::cli::Auth;
+use crate::cli::{Auth, LoginArgs};
 use crate::commands::{Input, Printed, account, local_dry_run, object};
 use crate::context::{self, Confirmed, Context, Question, Write, WritePlan};
 use crate::hidden::{self, Typed};
@@ -26,11 +26,18 @@ const ENV_TOKEN_WINS_WARNING: &str = "`HIPPIUS_TOKEN` is set, so later commands 
 /// `logout` (`--local-only` or server-side self-revocation).
 pub(crate) fn run(ctx: &Context<'_>, command: &Auth) -> Result<Printed> {
     match command {
-        Auth::Login(args) if args.web => device::login_web(ctx, args),
+        Auth::Login(args) if signs_in_through_browser(ctx, args) => device::login_web(ctx, args),
         Auth::Login(args) => login(ctx, args.token_file.as_deref()),
         Auth::Status => status(ctx),
         Auth::Logout(args) => logout(ctx, args.local_only),
     }
+}
+
+/// Whether this login is the browser sign-in: a flag asks for it, or, with neither
+/// `--token-file` nor `--paste`, a person at a terminal can read the code and approve it. A
+/// bare login nobody can answer keeps the refusal that names `--token-file`.
+fn signs_in_through_browser(ctx: &Context<'_>, args: &LoginArgs) -> bool {
+    args.asks_for_browser() || (args.token_file.is_none() && !args.paste && ctx.can_prompt())
 }
 
 fn login(ctx: &Context<'_>, token_file: Option<&Path>) -> Result<Printed> {

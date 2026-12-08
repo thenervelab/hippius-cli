@@ -1748,28 +1748,77 @@ mod tests {
     #[test]
     fn there_is_no_token_flag() {
         assert!(Cli::try_parse_from(["hipc", "auth", "login", "--token", "x"]).is_err());
-        // Without `--token-file` or `--web`, a terminal is asked for the token (`auth::login`).
+        // Without a flag, a terminal gets the browser sign-in, and a run nobody can answer is
+        // refused (`auth::signs_in_through_browser`).
         let cli = Cli::try_parse_from(["hipc", "auth", "login"]).unwrap();
+        let Command::Auth(Auth::Login(bare)) = cli.command else {
+            panic!("`hipc auth login` parses as the login");
+        };
+        assert!(bare.token_file.is_none() && !bare.paste && !bare.asks_for_browser());
+        // `--token-file` and `--paste` each store a token the caller holds, so they take
+        // neither each other nor a flag of the browser sign-in.
+        for invalid in [
+            ["hipc", "auth", "login", "--web", "--token-file", "t.txt"].as_slice(),
+            &["hipc", "auth", "login", "--web", "--paste"],
+            &["hipc", "auth", "login", "--paste", "--token-file", "t.txt"],
+            &["hipc", "auth", "login", "--paste", "--no-browser"],
+            &["hipc", "auth", "login", "--paste", "--scopes", "compute"],
+            &["hipc", "auth", "login", "--paste", "--label", "dev"],
+            &[
+                "hipc",
+                "auth",
+                "login",
+                "--token-file",
+                "t.txt",
+                "--no-browser",
+            ],
+            &[
+                "hipc",
+                "auth",
+                "login",
+                "--token-file",
+                "t.txt",
+                "--scopes",
+                "compute",
+            ],
+            &[
+                "hipc",
+                "auth",
+                "login",
+                "--token-file",
+                "t.txt",
+                "--name",
+                "dev",
+            ],
+        ] {
+            assert!(Cli::try_parse_from(invalid).is_err(), "{invalid:?}");
+        }
+        // Each flag only the browser sign-in takes asks for it, with or without `--web`.
+        for browser in [
+            ["hipc", "auth", "login", "--web"].as_slice(),
+            &["hipc", "auth", "login", "--no-browser"],
+            &["hipc", "auth", "login", "--scopes", "compute"],
+            &["hipc", "auth", "login", "--label", "dev"],
+            &["hipc", "auth", "login", "--name", "dev"],
+        ] {
+            let cli = Cli::try_parse_from(browser).unwrap();
+            let Command::Auth(Auth::Login(args)) = cli.command else {
+                panic!("{browser:?} parses as the login");
+            };
+            assert!(args.asks_for_browser(), "{browser:?}");
+        }
+        let paste = Cli::try_parse_from(["hipc", "auth", "login", "--paste"]).unwrap();
         assert!(matches!(
-            cli.command,
+            paste.command,
             Command::Auth(Auth::Login(LoginArgs {
                 token_file: None,
+                paste: true,
                 web: false,
                 no_browser: false,
                 scopes: None,
                 label: None,
             }))
         ));
-        // `--web` conflicts with `--token-file`, and `--no-browser`, `--scopes`, `--label`
-        // require `--web`.
-        for invalid in [
-            ["hipc", "auth", "login", "--web", "--token-file", "t.txt"].as_slice(),
-            &["hipc", "auth", "login", "--no-browser"],
-            &["hipc", "auth", "login", "--scopes", "compute"],
-            &["hipc", "auth", "login", "--label", "dev"],
-        ] {
-            assert!(Cli::try_parse_from(invalid).is_err(), "{invalid:?}");
-        }
         let web = Cli::try_parse_from([
             "hipc",
             "auth",
@@ -1788,6 +1837,7 @@ mod tests {
             web.command,
             Command::Auth(Auth::Login(LoginArgs {
                 token_file: None,
+                paste: false,
                 web: true,
                 no_browser: true,
                 scopes: Some(_),
