@@ -54,7 +54,7 @@ pub fn without_fields(value: Value, withheld: &dyn Fn(&str) -> bool) -> Value {
 /// [`is_secret_field`] folds a name: `client_secret`, `robot_secret`, and `secret` all end in
 /// `secret`, and `netbird_setup_key` in `setupkey`. A name that ends in `token` is a secret
 /// too unless it is the bare word, which [`is_secret_field`] says why.
-const SECRET_FIELD_ENDINGS: [&str; 11] = [
+const SECRET_FIELD_ENDINGS: [&str; 12] = [
     "secret",
     "password",
     "passphrase",
@@ -66,6 +66,7 @@ const SECRET_FIELD_ENDINGS: [&str; 11] = [
     "privatekey",
     "accesskey",
     "apikey",
+    "devicecode",
 ];
 
 /// Whether a field named `name` holds a secret (tenet 9), in any spelling the server may
@@ -92,7 +93,54 @@ pub(crate) fn is_secret_field(name: &str) -> bool {
 /// What [`redact_value`] writes in place of the secret.
 const REDACTED: &str = "<redacted>";
 
-/// `text` with every occurrence of each of `secrets` replaced by `<redacted>`. Every place any
+/// Prefixes of self-identifying Hippius secrets that must never appear in error output:
+/// personal access tokens (`hipc_pat_...`) and device authorization codes (`hipc_dev_...`).
+const SECRET_VALUE_PREFIXES: [&str; 2] = ["hipc_pat_", "hipc_dev_"];
+
+/// Every `(start, end)` byte span in `text` that begins with one of [`SECRET_VALUE_PREFIXES`]
+/// followed by at least one token character (`A-Z`, `a-z`, `0-9`, `_`, `-`, or `%XX`
+/// percent-escapes).
+fn prefixed_token_spans(text: &str) -> Vec<(usize, usize)> {
+    let bytes = text.as_bytes();
+    let mut spans = Vec::new();
+    for prefix in SECRET_VALUE_PREFIXES {
+        let mut from = 0;
+        while let Some(at) = text[from..].find(prefix) {
+            let start = from + at;
+            let body_start = start + prefix.len();
+            let mut end = body_start;
+            while end < bytes.len() {
+                let b = bytes[end];
+                if b.is_ascii_alphanumeric() || b == b'_' || b == b'-' {
+                    end += 1;
+                } else if b == b'%'
+                    && end + 2 < bytes.len()
+                    && bytes[end + 1].is_ascii_hexdigit()
+                    && bytes[end + 2].is_ascii_hexdigit()
+                {
+                    end += 3;
+                } else {
+                    break;
+                }
+            }
+            if end > body_start {
+                spans.push((start, end));
+                from = end;
+            } else {
+                from = body_start;
+            }
+        }
+    }
+    spans
+}
+
+/// Whether `text` contains a `hipc_pat_...` token or `hipc_dev_...` device code.
+pub fn has_prefixed_token(text: &str) -> bool {
+    !prefixed_token_spans(text).is_empty()
+}
+
+/// `text` with every occurrence of each of `secrets` (and any self-identifying
+/// `hipc_pat_...` or `hipc_dev_...` token) replaced by `<redacted>`. Every place any
 /// secret matches is found first, overlapping matches included, and matches that overlap are
 /// one span with one marker: so neither secret of two that overlap in the text shows a part of
 /// itself, a shorter secret is never replaced inside a longer one that holds it, and none is
@@ -104,7 +152,7 @@ const REDACTED: &str = "<redacted>";
 ///
 /// When a secret is empty, which would match between every two characters.
 pub fn redact_all<S: AsRef<str>>(text: String, secrets: &[S]) -> String {
-    let mut spans: Vec<(usize, usize)> = Vec::new();
+    let mut spans = prefixed_token_spans(&text);
     for secret in secrets {
         let secret = secret.as_ref();
         assert!(!secret.is_empty(), "an empty secret cannot be redacted");
@@ -225,10 +273,11 @@ const LONG_SECRET: usize = 8;
 /// word), may be one of `secrets`, so that it is printed only as `<redacted>`: it is one of
 /// them, or holds one of eight bytes or more.
 pub fn holds_secret<S: AsRef<str>>(text: &str, secrets: &[S]) -> bool {
-    secrets
-        .iter()
-        .map(AsRef::as_ref)
-        .any(|secret| secret == text || (secret.len() >= LONG_SECRET && text.contains(secret)))
+    has_prefixed_token(text)
+        || secrets
+            .iter()
+            .map(AsRef::as_ref)
+            .any(|secret| secret == text || (secret.len() >= LONG_SECRET && text.contains(secret)))
 }
 
 /// The field name `name` as a redacted copy prints it: `<redacted>` when it may be one of
@@ -496,6 +545,8 @@ mod tests {
             "join_command",
             "passphrase",
             "private-key",
+            "device_code",
+            "DeviceCode",
         ] {
             assert!(is_secret_field(name), "{name}");
         }
@@ -506,11 +557,37 @@ mod tests {
             "access_key_id",
             "secret_name",
             "password_set",
+            "user_code",
+            "code",
             "id",
             "",
         ] {
             assert!(!is_secret_field(name), "{name}");
         }
+    }
+
+    #[test]
+    fn prefixed_pat_and_device_codes_are_redacted_even_when_unlisted() {
+        let empty: &[&str] = &[];
+        assert_eq!(
+            redact_all(
+                "bad hipc_pat_AbCdEf0123_-9 and hipc_dev_XyZ%2F99%ZZ! bare hipc_pat_ end"
+                    .to_owned(),
+                empty,
+            ),
+            "bad <redacted> and <redacted>%ZZ! bare hipc_pat_ end"
+        );
+        assert!(has_prefixed_token("x hipc_pat_abc y"));
+        assert!(has_prefixed_token("hipc_dev_123"));
+        assert!(!has_prefixed_token("hipc_pat_"));
+        assert!(!has_prefixed_token("ordinary text"));
+        assert_eq!(
+            redact_value_all(
+                json!({"hipc_pat_key123": "echo hipc_dev_code456", "user_code": "WDJB-MJHT"}),
+                empty,
+            ),
+            json!({"<redacted>": "echo <redacted>", "user_code": "WDJB-MJHT"})
+        );
     }
 
     /// All secrets at once, whatever order they come in: a short secret cuts neither a longer

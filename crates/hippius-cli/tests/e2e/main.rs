@@ -10,6 +10,7 @@ mod app_engine_create;
 mod app_engine_update;
 mod app_engine_verify;
 mod auth;
+mod auth_web;
 mod backups;
 mod billing;
 mod billing_reads;

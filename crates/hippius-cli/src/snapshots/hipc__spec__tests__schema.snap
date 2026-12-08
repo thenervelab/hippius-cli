@@ -236,7 +236,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
         "auth",
         "login"
       ],
-      "about": "Store a console API token in the profile; needs --yes at another API origin or to replace a stored token",
+      "about": "Sign in through the browser or store a console API token in the profile; needs --yes at another API origin or to replace a stored token",
       "effect": "idempotent",
       "confirmation": true,
       "reveal": false,
@@ -254,11 +254,56 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The file holding the token, or - for stdin; without it, a terminal is asked"
+          "help": "The file holding the token, or - for stdin; without it or --web, a terminal is asked"
+        },
+        {
+          "name": "--web",
+          "value_name": null,
+          "required": false,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "Sign in through the browser with a device code and store a scoped personal access token"
+        },
+        {
+          "name": "--no-browser",
+          "value_name": null,
+          "required": false,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "Print the verification URL and code on stderr without opening a browser; requires --web"
+        },
+        {
+          "name": "--scopes",
+          "value_name": "SCOPE",
+          "required": false,
+          "repeats": true,
+          "possible_values": [],
+          "default": null,
+          "help": "Scopes to request for the browser token, repeatable or comma-separated; requires --web"
+        },
+        {
+          "name": "--label",
+          "value_name": "LABEL",
+          "required": false,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "Machine label for the browser token (1 to 64 ASCII letters, digits, hyphens, underscores, or dots); requires --web"
         }
       ],
       "required_groups": [],
-      "routes": []
+      "routes": [
+        {
+          "method": "POST",
+          "path": "/api/auth/device/start/"
+        },
+        {
+          "method": "POST",
+          "path": "/api/auth/device/poll/"
+        }
+      ]
     },
     {
       "path": [
@@ -293,7 +338,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
         "auth",
         "logout"
       ],
-      "about": "Remove the stored token from the profile; does not revoke it on the server; needs --yes",
+      "about": "Revoke the stored token on the server and remove it from the profile; needs --yes",
       "effect": "idempotent",
       "confirmation": true,
       "reveal": false,
@@ -303,9 +348,24 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
       "refused_when": null,
       "guards": [],
       "args": [],
-      "flags": [],
+      "flags": [
+        {
+          "name": "--local-only",
+          "value_name": null,
+          "required": false,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "Remove the stored token from the local profile without calling the server to revoke it"
+        }
+      ],
       "required_groups": [],
-      "routes": []
+      "routes": [
+        {
+          "method": "POST",
+          "path": "/api/auth/tokens/revoke-self/"
+        }
+      ]
     },
     {
       "path": [

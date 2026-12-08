@@ -7,7 +7,7 @@ use std::io::Write as _;
 use std::process::{Output, Stdio};
 
 use crate::common::terminal::{Screen, pty};
-use crate::common::{self, Home, Reply, Server, TOKEN, no_server, route, route_each_of};
+use crate::common::{self, Home, Reply, Server, TOKEN, no_server, route, route_each_of, route_of};
 
 /// Runs `hipc --output text auth logout` at a terminal, as `at_a_terminal` does.
 fn logout_at_a_terminal(typed: &[u8], stderr_on_terminal: bool) -> (Output, String) {
@@ -874,28 +874,43 @@ fn while_another_run_changes_the_token(
     (status.code(), shown)
 }
 
-/// Stores `token` in the default profile of `home`, as a second `hipc` run would.
-fn login_with(home: &Home, token: &str) {
+/// Stores `token` in the default profile of `home` bound to `origin`, as a second `hipc` run
+/// would.
+fn login_with_at(home: &Home, origin: &str, token: &str) {
     let file = home.file("token", token.as_bytes());
-    let run = common::Hipc::new(home).run(&[
-        "--yes",
-        "auth",
-        "login",
-        "--token-file",
-        file.to_str().expect("a UTF-8 temp path"),
-    ]);
+    let run = common::Hipc::new(home)
+        .env("HIPPIUS_API_URL", origin)
+        .run(&[
+            "--yes",
+            "auth",
+            "login",
+            "--token-file",
+            file.to_str().expect("a UTF-8 temp path"),
+        ]);
     assert_eq!(run.code(), Some(0), "{}", run.stderr());
 }
 
+/// Stores `token` in the default profile of `home`, as a second `hipc` run would.
+fn login_with(home: &Home, token: &str) {
+    login_with_at(home, no_server(), token);
+}
+
 /// A logout removes the token its question was about. A token another run stores or
-/// replaces while the prompt waits was not confirmed, so it stays, and the logout exits 2.
+/// replaces while the prompt waits was not confirmed, so it stays, and the logout exits 2
+/// without revoking the replacement token.
 #[test]
 fn logout_leaves_a_token_stored_while_its_prompt_waited() {
+    let server = Server::start(vec![route_of(
+        &hippius::routes::auth::TOKEN_REVOKE_SELF,
+        [],
+        Reply::json(200, r#"{"revoked":true,"token_id":"tok_1"}"#),
+    )]);
     let replacement = "token-replaced-during-prompt";
     // No token when asked, one stored meanwhile.
     let home = Home::new();
-    let (code, shown) =
-        logout_while_another_run_changes_the_token(&home, || login_with(&home, replacement));
+    let (code, shown) = logout_while_another_run_changes_the_token(&home, || {
+        login_with_at(&home, server.url(), replacement);
+    });
     assert_eq!(code, Some(2), "{shown}");
     assert!(
         shown.contains(
@@ -906,28 +921,33 @@ fn logout_leaves_a_token_stored_while_its_prompt_waited() {
         "{shown:?}"
     );
     assert!(home.config_text().contains(replacement));
-    // One token when asked, another stored meanwhile.
+    assert_eq!(server.requests().len(), 0);
+    // One token when asked, another stored meanwhile: the replacement is never revoked.
     let home = Home::new();
-    login_with(&home, "token-confirmed-at-the-prompt");
-    let (code, shown) =
-        logout_while_another_run_changes_the_token(&home, || login_with(&home, replacement));
+    login_with_at(&home, server.url(), "token-confirmed-at-the-prompt");
+    let (code, shown) = logout_while_another_run_changes_the_token(&home, || {
+        login_with_at(&home, server.url(), replacement);
+    });
     assert_eq!(code, Some(2), "{shown}");
     assert!(home.config_text().contains(replacement), "{shown}");
-    // Another logout removed it meanwhile: the goal is met, and nothing is left to keep.
+    assert_eq!(server.requests().len(), 0);
+    // Another logout removed it meanwhile: the goal is met, and no second revoke is sent.
     let home = Home::new();
-    login_with(&home, "token-confirmed-at-the-prompt");
+    login_with_at(&home, server.url(), "token-confirmed-at-the-prompt");
     let (code, shown) = logout_while_another_run_changes_the_token(&home, || {
-        let run = common::Hipc::new(&home).run(&["--yes", "auth", "logout"]);
+        let run = common::Hipc::tokenless(&home, &server).run(&["--yes", "auth", "logout"]);
         assert_eq!(run.code(), Some(0), "{}", run.stderr());
     });
     assert_eq!(code, Some(0), "{shown}");
     assert!(!home.config_text().contains("token-confirmed"), "{shown}");
-    // The token the question named is removed.
+    assert_eq!(server.requests().len(), 1);
+    // The token the question named is revoked and removed.
     let home = Home::new();
-    login_with(&home, "token-confirmed-at-the-prompt");
+    login_with_at(&home, server.url(), "token-confirmed-at-the-prompt");
     let (code, shown) = logout_while_another_run_changes_the_token(&home, || {});
     assert_eq!(code, Some(0), "{shown}");
     assert!(!home.config_text().contains("token-confirmed"), "{shown}");
+    assert_eq!(server.requests().len(), 2);
 }
 
 /// A login that replaces a stored token asks first. A different token another run stores

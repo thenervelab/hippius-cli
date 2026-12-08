@@ -1,0 +1,699 @@
+//! End-to-end tests for `hipc auth login --web` (device-code browser sign-in) and
+//! `hipc auth logout [--local-only]` (server-side self-revocation).
+
+use std::os::unix::fs::PermissionsExt as _;
+use std::process::Stdio;
+
+use hippius::routes::{account, auth};
+use serde_json::{Value, json};
+
+use crate::common::terminal::{Screen, pty};
+use crate::common::{
+    self, ACCOUNTS, Hipc, Home, ME, MEMBER, PROJECT, Reply, Server, no_server, route_each_of,
+    route_of,
+};
+
+const DEV_CODE: &str = "hipc_dev_a1b2c3d4e5f6g7h8i9j0k1l2m3n4o5p6q7r8s9t0u1v";
+const PAT_TOKEN: &str = "hipc_pat_0123456789abcdefghijklmnopqrstuvwxyzABCDEF";
+
+fn start_json(verification_uri: &str, expires_in: u64, interval: u64) -> String {
+    json!({
+        "device_code": DEV_CODE,
+        "user_code": "WDJB-MJHT",
+        "verification_uri": verification_uri,
+        "verification_uri_complete": format!("{verification_uri}?code=WDJB-MJHT"),
+        "expires_in": expires_in,
+        "interval": interval,
+        "label": "macbook-pro",
+        "scopes": ["billing", "compute", "read", "registry", "storage"],
+    })
+    .to_string()
+}
+
+fn approved_json(label: &str, scopes: &[&str]) -> String {
+    json!({
+        "access_token": PAT_TOKEN,
+        "token_type": "Token",
+        "token_id": "tok_a1b2c3d4e5f60718293a",
+        "label": label,
+        "scopes": scopes,
+        "created_at": "2026-12-08T10:01:12Z",
+        "expires_at": null,
+    })
+    .to_string()
+}
+
+#[test]
+fn web_login_polls_unauthenticated_stores_metadata_and_manual_login_clears_it() {
+    let server = Server::start(vec![
+        route_of(
+            &auth::DEVICE_START,
+            [],
+            Reply::json(
+                200,
+                &start_json("https://console.hippius.com/auth/device", 600, 5),
+            ),
+        ),
+        route_each_of(
+            &auth::DEVICE_POLL,
+            [],
+            vec![
+                Reply::json(400, r#"{"error":"authorization_pending","interval":5}"#),
+                Reply::json(400, r#"{"error":"slow_down","interval":10}"#),
+                Reply::json(200, &approved_json("devbox", &["compute", "storage"])),
+            ],
+        ),
+        route_of(&account::ACCOUNTS, [], Reply::json(200, ACCOUNTS)),
+        route_of(&account::USER, [], Reply::json(200, ME)),
+    ]);
+
+    let home = Home::new();
+    home.write_config(&format!(
+        "[profiles.default]\ntoken = \"old-stored-token-0000\"\ntoken_origin = \"{}\"\n",
+        server.url()
+    ));
+
+    let run = Hipc::against(&home, &server)
+        .env("HIPPIUS_ACCOUNT", MEMBER)
+        .env("HIPPIUS_PROJECT", PROJECT)
+        .run(&[
+            "--output",
+            "text",
+            "auth",
+            "login",
+            "--web",
+            "--no-browser",
+            "--scopes",
+            "s3,compute",
+            "--scopes",
+            "storage",
+            "--label",
+            "devbox",
+            "--yes",
+        ]);
+    assert_eq!(run.code(), Some(0), "{}", run.stderr());
+    assert!(run.stderr().contains(
+        "note: open `https://console.hippius.com/auth/device` in a browser and enter the code \
+             `WDJB-MJHT`\n"
+    ));
+    assert!(run.stderr().contains("warning: `HIPPIUS_TOKEN` is set"));
+    for leaked in [PAT_TOKEN, DEV_CODE] {
+        assert!(!run.stdout().contains(leaked) && !run.stderr().contains(leaked));
+    }
+
+    let requests = server.requests();
+    assert_eq!(requests.len(), 4);
+    assert_eq!(
+        requests[0].json(),
+        json!({"label": "devbox", "scopes": ["compute", "storage"]})
+    );
+    assert_eq!(requests[1].json(), json!({"device_code": DEV_CODE}));
+    for req in &requests {
+        assert_eq!(req.header("authorization"), None);
+        assert_eq!(req.header("x-hippius-account"), None);
+        assert_eq!(req.header("x-hippius-project"), None);
+    }
+
+    let status = Hipc::tokenless(&home, &server)
+        .run(&["auth", "status"])
+        .ok();
+    assert_eq!(status["token_source"], "config");
+    assert_eq!(status["token_id"], "tok_a1b2c3d4e5f60718293a");
+    assert_eq!(status["token_label"], "devbox");
+    assert_eq!(status["scopes"], json!(["compute", "storage"]));
+    assert_eq!(status["token_preview"], "CDEF");
+
+    // Replacing with `--token-file` clears stale `token_id`, `token_label`, and `scopes`.
+    let manual = home.file("manual.tok", b"manual-replacement-token-9876\n");
+    Hipc::tokenless(&home, &server)
+        .run(&[
+            "auth",
+            "login",
+            "--token-file",
+            manual.to_str().unwrap(),
+            "--yes",
+        ])
+        .ok();
+    let after = Hipc::tokenless(&home, &server)
+        .run(&["auth", "status"])
+        .ok();
+    assert_eq!(after["token_id"], Value::Null);
+    assert_eq!(after["token_label"], Value::Null);
+    assert_eq!(after["scopes"], Value::Null);
+    assert_eq!(after["token_preview"], "9876");
+}
+
+#[test]
+fn web_login_dry_run_and_preflight_guards_send_nothing() {
+    let server = Server::start(vec![]);
+    let home = Home::new();
+
+    let dry = Hipc::without_api_url(&home)
+        .run(&["auth", "login", "--web", "--dry-run"])
+        .ok();
+    assert_eq!(dry["dry_run"], true);
+    assert_eq!(dry["action"], "store_token");
+    assert_eq!(dry["profile"], "default");
+    assert_eq!(dry["token_stored"], true);
+    assert_eq!(dry["replaces_token"], false);
+    assert_eq!(dry["token_origin"], "https://api.hippius.com");
+    assert_eq!(
+        dry["scopes"],
+        json!(["billing", "compute", "read", "registry", "storage"])
+    );
+    assert!(dry["label"].as_str().is_some_and(|s| !s.is_empty()));
+    assert_eq!(dry["opens_browser"], false);
+    assert!(!home.config().exists());
+
+    for args in [
+        &[
+            "auth",
+            "login",
+            "--web",
+            "--scopes",
+            "invalid_scope",
+            "--yes",
+        ][..],
+        &["auth", "login", "--web", "--scopes", "BAD!", "--yes"],
+        &["auth", "login", "--web", "--scopes", "", "--yes"],
+        &["auth", "login", "--web", "--label", "bad label", "--yes"],
+    ] {
+        Hipc::tokenless(&home, &server).run(args).fails(2, "usage");
+    }
+
+    Hipc::tokenless(&home, &server)
+        .run(&["auth", "login", "--web", "--no-browser"])
+        .fails(2, "confirmation_required");
+
+    home.write_config(
+        "[profiles.default]\ntoken = \"existing-tok-1234\"\ntoken_origin = \"https://api.hippius.com\"\n",
+    );
+    let dry_replace = Hipc::without_api_url(&home)
+        .run(&["auth", "login", "--web", "--dry-run"])
+        .ok();
+    assert_eq!(dry_replace["replaces_token"], true);
+    Hipc::without_api_url(&home)
+        .run(&["auth", "login", "--web", "--no-browser"])
+        .fails(2, "confirmation_required");
+
+    assert!(server.requests().is_empty());
+}
+
+#[test]
+fn web_login_handles_denied_expired_and_invalid_grant_responses() {
+    let home = Home::new();
+
+    let denied_srv = Server::start(vec![
+        route_of(
+            &auth::DEVICE_START,
+            [],
+            Reply::json(200, &start_json("http://127.0.0.1:8080/device", 600, 5)),
+        ),
+        route_of(
+            &auth::DEVICE_POLL,
+            [],
+            Reply::json(400, r#"{"error":"access_denied"}"#),
+        ),
+    ]);
+    let err = Hipc::tokenless(&home, &denied_srv)
+        .run(&["auth", "login", "--web", "--no-browser", "--yes"])
+        .fails(1, "auth");
+    assert_eq!(err["message"], "sign-in was denied in the console");
+    assert!(err["hint"].as_str().unwrap().contains("auth login --web"));
+    assert!(!home.config().exists());
+
+    let expired_srv = Server::start(vec![
+        route_of(
+            &auth::DEVICE_START,
+            [],
+            Reply::json(200, &start_json("http://[::1]:8080/device", 600, 5)),
+        ),
+        route_of(
+            &auth::DEVICE_POLL,
+            [],
+            Reply::json(400, r#"{"error":"expired_token"}"#),
+        ),
+    ]);
+    let err = Hipc::tokenless(&home, &expired_srv)
+        .run(&["auth", "login", "--web", "--no-browser", "--yes"])
+        .fails(1, "timeout");
+    assert_eq!(
+        err["message"],
+        "the device code expired before sign-in completed"
+    );
+
+    let deadline_srv = Server::start(vec![
+        route_of(
+            &auth::DEVICE_START,
+            [],
+            Reply::json(200, &start_json("http://localhost:8080/device", 1, 5)),
+        ),
+        route_of(
+            &auth::DEVICE_POLL,
+            [],
+            Reply::json(503, r#"{"detail":"busy"}"#).header("Retry-After", "5"),
+        ),
+    ]);
+    let err = Hipc::tokenless(&home, &deadline_srv)
+        .run(&["auth", "login", "--web", "--no-browser", "--yes"])
+        .fails(1, "timeout");
+    assert_eq!(
+        err["message"],
+        "the device code expired before sign-in completed"
+    );
+}
+
+#[test]
+fn web_login_recovers_from_transient_503_and_scrubs_upstream_leaks() {
+    let home = Home::new();
+    let invalid_srv = Server::start(vec![
+        route_of(
+            &auth::DEVICE_START,
+            [],
+            Reply::json(
+                200,
+                &start_json("https://console.hippius.com/auth/device", 600, 5),
+            ),
+        ),
+        route_of(
+            &auth::DEVICE_POLL,
+            [],
+            Reply::json(
+                400,
+                &format!(
+                    r#"{{"error":"invalid_grant","detail":"leaked {DEV_CODE} and {PAT_TOKEN}"}}"#
+                ),
+            ),
+        ),
+    ]);
+    let run = Hipc::tokenless(&home, &invalid_srv).run(&[
+        "auth",
+        "login",
+        "--web",
+        "--no-browser",
+        "--yes",
+    ]);
+    let err = run.fails(1, "auth");
+    assert!(!run.stderr().contains(DEV_CODE) && !run.stderr().contains(PAT_TOKEN));
+    assert!(
+        err["details"]["detail"]
+            .as_str()
+            .unwrap()
+            .contains("<redacted>")
+    );
+
+    let recover_srv = Server::start(vec![
+        route_of(
+            &auth::DEVICE_START,
+            [],
+            Reply::json(
+                200,
+                &start_json("https://console.hippius.com/auth/device", 600, 5),
+            ),
+        ),
+        route_each_of(
+            &auth::DEVICE_POLL,
+            [],
+            vec![
+                Reply::json(503, r#"{"detail":"restarting"}"#),
+                Reply::json(200, &approved_json("laptop", &["read"])),
+            ],
+        ),
+    ]);
+    let ok_home = Home::new();
+    let ok_run = Hipc::tokenless(&ok_home, &recover_srv).run(&[
+        "--output",
+        "text",
+        "auth",
+        "login",
+        "--web",
+        "--no-browser",
+        "--yes",
+    ]);
+    assert_eq!(ok_run.code(), Some(0), "{}", ok_run.stderr());
+    assert!(
+        ok_run
+            .stderr()
+            .contains("signed in and stored the token; run ")
+    );
+
+    for (reply, expected_code) in [
+        (Reply::bytes(200, "text/plain", b"not json"), "internal"),
+        (Reply::json(400, r#"{"error":"weird_error"}"#), "validation"),
+        (
+            Reply::bytes(400, "text/plain", b"bad request"),
+            "validation",
+        ),
+        (Reply::json(500, r#"{"detail":"boom"}"#), "internal"),
+    ] {
+        let srv = Server::start(vec![
+            route_of(
+                &auth::DEVICE_START,
+                [],
+                Reply::json(
+                    200,
+                    &start_json("https://console.hippius.com/auth/device", 600, 5),
+                ),
+            ),
+            route_of(&auth::DEVICE_POLL, [], reply),
+        ]);
+        let run =
+            Hipc::tokenless(&home, &srv).run(&["auth", "login", "--web", "--no-browser", "--yes"]);
+        run.fails(1, expected_code);
+        assert!(!run.stderr().contains(DEV_CODE));
+    }
+}
+
+#[test]
+fn web_login_in_a_pty_spawns_or_skips_browser_opener() {
+    let home = Home::new();
+    let bin = home.path().join("bin");
+    std::fs::create_dir(&bin).unwrap();
+    let opened_log = home.path().join("opened.log");
+    let fail_flag = home.path().join("fail-opener");
+    for tool in ["xdg-open", "open"] {
+        let path = bin.join(tool);
+        let script = format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\n[ ! -e '{}' ]\n",
+            opened_log.display(),
+            fail_flag.display()
+        );
+        std::fs::write(&path, script).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    let path_env = format!(
+        "{}:{}",
+        bin.display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    let make_server = || {
+        Server::start(vec![
+            route_of(
+                &auth::DEVICE_START,
+                [],
+                Reply::json(
+                    200,
+                    &start_json("https://console.hippius.com/auth/device", 600, 5),
+                ),
+            ),
+            route_of(
+                &auth::DEVICE_POLL,
+                [],
+                Reply::json(200, &approved_json("desktop", &["compute"])),
+            ),
+        ])
+    };
+    let run_pty = |home: &Home, url: &str, extra_env: &[(&str, &str)]| -> (Option<i32>, String) {
+        let (master, terminal) = pty();
+        let side = || Stdio::from(terminal.try_clone().unwrap());
+        let mut cmd = common::command(home);
+        cmd.env("HIPPIUS_API_URL", url)
+            .env("PATH", &path_env)
+            .env("DISPLAY", ":99")
+            .envs(extra_env.iter().copied())
+            .args(["--output", "text", "auth", "login", "--web", "--yes"])
+            .stdin(side())
+            .stdout(side())
+            .stderr(side());
+        let child = cmd.spawn().unwrap();
+        drop(cmd);
+        let keyboard = std::fs::File::from(master);
+        let screen = Screen::read(&keyboard);
+        let status = common::finish(child, None, &["auth", "login", "--web"]).status;
+        let shown = screen.close();
+        drop(terminal);
+        (status.code(), shown)
+    };
+
+    let srv1 = make_server();
+    let (code, shown) = run_pty(&home, srv1.url(), &[]);
+    assert_eq!(code, Some(0), "{shown}");
+    assert_eq!(
+        std::fs::read_to_string(&opened_log).unwrap(),
+        "https://console.hippius.com/auth/device\n"
+    );
+    assert!(!shown.contains("could not open a browser automatically"));
+
+    std::fs::write(&fail_flag, "1").unwrap();
+    let srv2 = make_server();
+    let (code, shown) = run_pty(&home, srv2.url(), &[]);
+    assert_eq!(code, Some(0), "{shown}");
+    assert!(
+        shown.contains(
+            "note: could not open a browser automatically; open \
+             `https://console.hippius.com/auth/device` manually"
+        ),
+        "{shown}"
+    );
+
+    std::fs::remove_file(&opened_log).unwrap();
+    let srv3 = make_server();
+    let (code, _) = run_pty(
+        &home,
+        srv3.url(),
+        &[("SSH_CONNECTION", "10.0.0.1 1234 10.0.0.2 22")],
+    );
+    assert_eq!(code, Some(0));
+    assert!(!opened_log.exists(), "opener must not run over SSH");
+}
+
+#[test]
+fn web_login_guards_concurrent_config_edits_and_argv_prefixes() {
+    let cas_home = Home::new();
+    let config_path = cas_home.config();
+    let cas_srv = Server::start(vec![
+        route_of(
+            &auth::DEVICE_START,
+            [],
+            Reply::json(
+                200,
+                &start_json("https://console.hippius.com/auth/device", 600, 5),
+            ),
+        ),
+        route_of(
+            &auth::DEVICE_POLL,
+            [],
+            Reply::json(200, &approved_json("desktop", &["compute"])).before(move || {
+                let dir = config_path.parent().unwrap();
+                std::fs::create_dir_all(dir).unwrap();
+                std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+                std::fs::write(
+                    &config_path,
+                    "[profiles.default]\ntoken = \"concurrent-winner-token\"\n",
+                )
+                .unwrap();
+                std::fs::set_permissions(&config_path, std::fs::Permissions::from_mode(0o600))
+                    .unwrap();
+            }),
+        ),
+    ]);
+    let cas_err = Hipc::tokenless(&cas_home, &cas_srv)
+        .run(&["auth", "login", "--web", "--no-browser", "--yes"])
+        .fails(2, "usage");
+    assert!(
+        cas_err["message"]
+            .as_str()
+            .unwrap()
+            .contains("changed while the question waited")
+    );
+    assert!(cas_home.config_text().contains("concurrent-winner-token"));
+    assert!(!cas_home.config_text().contains(PAT_TOKEN));
+
+    let home = Home::new();
+    for secret in [PAT_TOKEN, DEV_CODE] {
+        let run = Hipc::new(&home).run(&["--profile", secret, "version"]);
+        let err = run.fails(2, "usage");
+        assert!(
+            err["message"]
+                .as_str()
+                .unwrap()
+                .contains("the command line holds an API token")
+        );
+        assert!(!run.stderr().contains(secret));
+    }
+}
+
+#[test]
+fn logout_revokes_stored_token_and_handles_204_401_and_409_legacy() {
+    let bound_srv = Server::start(vec![route_of(
+        &auth::TOKEN_REVOKE_SELF,
+        [],
+        Reply::bytes(204, "application/json", b""),
+    )]);
+    let other_srv = Server::start(vec![]);
+    let home = Home::new();
+    home.write_config(&format!(
+        "[profiles.default]\ntoken = \"{PAT_TOKEN}\"\ntoken_origin = \"{}\"\n\
+         token_id = \"tok_abc\"\ntoken_label = \"box\"\ntoken_scopes = [\"read\"]\n",
+        bound_srv.url()
+    ));
+    let doc = Hipc::new(&home)
+        .env("HIPPIUS_API_URL", other_srv.url())
+        .with_env_token(other_srv.url(), "env-token-must-never-be-revoked")
+        .run(&["--json", "auth", "logout", "--yes"])
+        .ok();
+    assert_eq!(doc["profile"], "default");
+    assert_eq!(doc["token_stored"], false);
+    assert_eq!(doc["server_revoked"], true);
+    assert!(
+        doc["warnings"][0]
+            .as_str()
+            .unwrap()
+            .contains("`HIPPIUS_TOKEN` is set in the environment and was not revoked")
+    );
+    assert!(other_srv.requests().is_empty());
+    let req = bound_srv.only_request();
+    assert_eq!(
+        req.header("authorization"),
+        Some(&*format!("Token {PAT_TOKEN}"))
+    );
+    assert_eq!(req.json(), json!({}));
+    assert!(!home.config_text().contains(PAT_TOKEN));
+    assert!(!home.config_text().contains("tok_abc"));
+
+    let srv_401 = Server::start(vec![route_of(
+        &auth::TOKEN_REVOKE_SELF,
+        [],
+        Reply::json(401, r#"{"detail":"Invalid token."}"#),
+    )]);
+    home.write_config(&format!(
+        "[profiles.default]\ntoken = \"{PAT_TOKEN}\"\ntoken_origin = \"{}\"\n",
+        srv_401.url()
+    ));
+    let doc = Hipc::tokenless(&home, &srv_401)
+        .run(&["auth", "logout", "--yes"])
+        .ok();
+    assert_eq!(doc["server_revoked"], false);
+    assert!(!home.config_text().contains(PAT_TOKEN));
+
+    let srv_409 = Server::start(vec![route_of(
+        &auth::TOKEN_REVOKE_SELF,
+        [],
+        Reply::json(409, r#"{"error":"legacy_token_not_self_revocable"}"#),
+    )]);
+    home.write_config(&format!(
+        "[profiles.default]\ntoken = \"0123456789abcdef0123456789abcdef01234567\"\n\
+         token_origin = \"{}\"\n",
+        srv_409.url()
+    ));
+    let text_run =
+        Hipc::tokenless(&home, &srv_409).run(&["--output", "text", "auth", "logout", "--yes"]);
+    assert_eq!(text_run.code(), Some(0), "{}", text_run.stderr());
+    assert!(
+        text_run
+            .stderr()
+            .contains("warning: the stored token was a legacy account-wide token")
+    );
+    assert!(!home.config_text().contains("0123456789abcdef"));
+}
+
+#[test]
+fn logout_fails_closed_on_5xx_other_409_and_network_errors() {
+    let home = Home::new();
+    let srv_500 = Server::start(vec![route_each_of(
+        &auth::TOKEN_REVOKE_SELF,
+        [],
+        vec![
+            Reply::json(500, r#"{"detail":"db down"}"#),
+            Reply::json(409, r#"{"error":"some_other_conflict"}"#),
+            Reply::bytes(409, "text/plain", b"plain conflict"),
+        ],
+    )]);
+    home.write_config(&format!(
+        "[profiles.default]\ntoken = \"{PAT_TOKEN}\"\ntoken_origin = \"{}\"\n",
+        srv_500.url()
+    ));
+    let err_500 = Hipc::tokenless(&home, &srv_500)
+        .run(&["auth", "logout", "--yes"])
+        .fails(1, "internal");
+    assert!(
+        err_500["hint"]
+            .as_str()
+            .unwrap()
+            .contains("hipc auth logout --local-only --yes")
+    );
+    assert!(home.config_text().contains(PAT_TOKEN));
+
+    let err_409 = Hipc::tokenless(&home, &srv_500)
+        .run(&["auth", "logout", "--yes"])
+        .fails(1, "conflict");
+    assert!(
+        err_409["hint"]
+            .as_str()
+            .unwrap()
+            .contains("hipc auth logout --local-only --yes")
+    );
+    assert!(home.config_text().contains(PAT_TOKEN));
+
+    Hipc::tokenless(&home, &srv_500)
+        .run(&["auth", "logout", "--yes"])
+        .fails(1, "conflict");
+    assert!(home.config_text().contains(PAT_TOKEN));
+
+    // Concurrent config removal or replacement while `revoke-self` is in flight:
+    let cleared_path = home.config();
+    let srv_cleared = Server::start(vec![route_of(
+        &auth::TOKEN_REVOKE_SELF,
+        [],
+        Reply::json(200, r#"{"revoked":true}"#).before(move || {
+            std::fs::write(&cleared_path, "[profiles.default]\n").unwrap();
+            std::fs::set_permissions(&cleared_path, std::fs::Permissions::from_mode(0o600))
+                .unwrap();
+        }),
+    )]);
+    home.write_config(&format!(
+        "[profiles.default]\ntoken = \"{PAT_TOKEN}\"\ntoken_origin = \"{}\"\n",
+        srv_cleared.url()
+    ));
+    let cleared_doc = Hipc::tokenless(&home, &srv_cleared)
+        .run(&["auth", "logout", "--yes"])
+        .ok();
+    assert_eq!(cleared_doc["server_revoked"], true);
+
+    let swapped_path = home.config();
+    let srv_swapped = Server::start(vec![route_of(
+        &auth::TOKEN_REVOKE_SELF,
+        [],
+        Reply::json(200, r#"{"revoked":true}"#).before(move || {
+            std::fs::write(
+                &swapped_path,
+                "[profiles.default]\ntoken = \"swapped-during-revoke\"\n",
+            )
+            .unwrap();
+            std::fs::set_permissions(&swapped_path, std::fs::Permissions::from_mode(0o600))
+                .unwrap();
+        }),
+    )]);
+    home.write_config(&format!(
+        "[profiles.default]\ntoken = \"{PAT_TOKEN}\"\ntoken_origin = \"{}\"\n",
+        srv_swapped.url()
+    ));
+    Hipc::tokenless(&home, &srv_swapped)
+        .run(&["auth", "logout", "--yes"])
+        .fails(2, "usage");
+    assert!(home.config_text().contains("swapped-during-revoke"));
+
+    home.write_config(&format!(
+        "[profiles.default]\ntoken = \"{PAT_TOKEN}\"\ntoken_origin = \"{}\"\n",
+        no_server()
+    ));
+    let err_net = Hipc::new(&home)
+        .run(&["auth", "logout", "--yes"])
+        .fails(1, "unavailable");
+    assert!(
+        err_net["hint"]
+            .as_str()
+            .unwrap()
+            .contains("hipc auth logout --local-only --yes")
+    );
+    assert!(home.config_text().contains(PAT_TOKEN));
+
+    let local_ok = Hipc::new(&home)
+        .run(&["auth", "logout", "--local-only", "--yes"])
+        .ok();
+    assert_eq!(
+        local_ok,
+        json!({"profile": "default", "token_stored": false, "server_revoked": false})
+    );
+    assert!(!home.config_text().contains(PAT_TOKEN));
+}

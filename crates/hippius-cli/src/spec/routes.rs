@@ -6,8 +6,8 @@
 //! is listed.
 
 use hippius::routes::{
-    Endpoint, Route, account, billing, cdn, compute, databases, drive, hub, kubernetes, network,
-    operator, runners, s3, support,
+    Endpoint, Route, account, auth, billing, cdn, compute, databases, drive, hub, kubernetes,
+    network, operator, runners, s3, support,
 };
 
 /// The endpoints of the route constants given, as `routes` returns them.
@@ -55,7 +55,9 @@ pub(super) fn routes(path: &[&str]) -> Vec<&'static Endpoint> {
 /// The routes of `hipc auth ...`, by the rest of the path.
 fn of_auth(path: &[&str]) -> Vec<&'static Endpoint> {
     match path {
+        ["login"] => sends![auth::DEVICE_START, auth::DEVICE_POLL],
         ["status"] => sends![account::ACCOUNTS, account::USER],
+        ["logout"] => sends![auth::TOKEN_REVOKE_SELF],
         _ => Vec::new(),
     }
 }

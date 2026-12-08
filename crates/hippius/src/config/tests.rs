@@ -1076,3 +1076,99 @@ fn a_config_directory_that_cannot_be_created_is_usage() {
     );
     fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn token_metadata_and_stored_credential_round_trip_and_clear() {
+    let mut file = ConfigFile {
+        path: PathBuf::from("c.toml"),
+        document: Document::default(),
+    };
+    assert!(!file.has_non_empty_token("default"));
+    assert!(file.stored_credential("default").unwrap().is_none());
+
+    let web_tok = Token::new("hipc_pat_webtoken0123456789", &Source::Argument).unwrap();
+    let meta = TokenMetadata {
+        token_id: Some("tok_abc123".to_owned()),
+        label: Some("macbook-pro".to_owned()),
+        scopes: Some(vec!["compute".to_owned(), "storage".to_owned()]),
+    };
+    file.set_token_with_metadata("default", &web_tok, "http://127.0.0.1:8080/", &meta)
+        .unwrap();
+    assert!(file.has_non_empty_token("default"));
+    let (cred_tok, cred_origin) = file.stored_credential("default").unwrap().unwrap();
+    assert_eq!(cred_tok.expose(), "hipc_pat_webtoken0123456789");
+    assert_eq!(cred_origin.value, "http://127.0.0.1:8080");
+
+    let overrides = Overrides {
+        api_url: Some(Given {
+            value: "http://127.0.0.1:8080".to_owned(),
+            source: Source::Flag("--api-url"),
+        }),
+        ..Overrides::default()
+    };
+    let settings = file.settings(&overrides).unwrap();
+    assert_eq!(settings.token_metadata, meta);
+
+    // An environment token never inherits the stored profile's token metadata.
+    let env_overrides = Overrides {
+        token: Some(Token::new("env-token-0123456789", &Source::Argument).unwrap()),
+        ..Overrides::default()
+    };
+    let env_settings = file.settings(&env_overrides).unwrap();
+    assert_eq!(env_settings.token_metadata, TokenMetadata::default());
+
+    // Replacing with a plain `set_token` clears stale `--web` metadata.
+    let manual_tok = Token::new("manual-token-0123456789", &Source::Argument).unwrap();
+    file.set_token("default", &manual_tok, "http://127.0.0.1:8080")
+        .unwrap();
+    assert_eq!(
+        file.settings(&overrides).unwrap().token_metadata,
+        TokenMetadata::default()
+    );
+
+    // `clear_token` clears token, origin, and metadata alike.
+    file.set_token_with_metadata("default", &web_tok, DEFAULT_API_URL, &meta)
+        .unwrap();
+    file.clear_token("default");
+    assert!(file.stored_credential("default").unwrap().is_none());
+    assert_eq!(
+        file.settings(&Overrides::default()).unwrap().token_metadata,
+        TokenMetadata::default()
+    );
+
+    // Legacy / hand-edited profiles: fallback to `api_url` or default, blank token, broken
+    // token, and broken `token_origin`.
+    let text = "[profiles.no_token]\napi_url = \"http://127.0.0.1:9\"\n\
+                [profiles.blank]\ntoken = \"   \"\n\
+                [profiles.api_fallback]\ntoken = \"tok_legacy_123\"\napi_url = \"http://127.0.0.1:9/\"\n\
+                [profiles.default_fallback]\ntoken = \"tok_def_123\"\n\
+                [profiles.bad_tok]\ntoken = \"tok a\\nb\"\n\
+                [profiles.bad_origin]\ntoken = \"tok_ok_123\"\ntoken_origin = \"not a url\"\n";
+    let parsed =
+        ConfigFile::parse(PathBuf::from("c.toml"), Some(Zeroizing::new(text.into()))).unwrap();
+    assert!(parsed.stored_credential("no_token").unwrap().is_none());
+    assert!(parsed.stored_credential("blank").unwrap().is_none());
+    assert!(!parsed.has_non_empty_token("blank"));
+    assert_eq!(
+        parsed
+            .stored_credential("api_fallback")
+            .unwrap()
+            .unwrap()
+            .1
+            .value,
+        "http://127.0.0.1:9"
+    );
+    assert_eq!(
+        parsed
+            .stored_credential("default_fallback")
+            .unwrap()
+            .unwrap()
+            .1
+            .value,
+        DEFAULT_API_URL
+    );
+    let bad_tok = parsed.stored_credential("bad_tok").unwrap_err();
+    assert!(bad_tok.hint().unwrap().contains("--local-only"));
+    let bad_origin = parsed.stored_credential("bad_origin").unwrap_err();
+    assert!(bad_origin.hint().unwrap().contains("--local-only"));
+}

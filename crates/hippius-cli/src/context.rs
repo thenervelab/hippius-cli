@@ -381,6 +381,18 @@ impl<'a> Context<'a> {
         self.global.dry_run
     }
 
+    pub(crate) fn no_input(&self) -> bool {
+        self.global.no_input
+    }
+
+    pub(crate) fn is_automation(&self) -> bool {
+        self.terminal.is_automation()
+    }
+
+    pub(crate) fn stderr_is_terminal(&self) -> bool {
+        self.terminal.stderr_is_terminal()
+    }
+
     pub(crate) fn request_timeout(&self) -> Duration {
         Duration::from_secs(self.global.request_timeout)
     }

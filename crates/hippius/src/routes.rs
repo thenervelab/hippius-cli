@@ -69,6 +69,7 @@ macro_rules! vocabulary {
 }
 
 pub mod account;
+pub mod auth;
 pub mod billing;
 pub mod cdn;
 pub mod compute;
@@ -916,6 +917,7 @@ pub(crate) fn matching(form: &str) -> impl Iterator<Item = &'static Endpoint> {
 pub fn all() -> impl Iterator<Item = &'static Endpoint> {
     [
         account::ALL,
+        auth::ALL,
         billing::ALL,
         cdn::ALL,
         compute::ALL,

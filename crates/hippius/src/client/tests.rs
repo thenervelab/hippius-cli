@@ -12,6 +12,7 @@ fn settings(api_url: &str, account: Selection) -> Settings {
         credential: Credential::Stored(
             crate::config::Token::new("t0k3n", &Source::Argument).unwrap(),
         ),
+        token_metadata: crate::config::TokenMetadata::default(),
         account,
         project: None,
         billing: None,
@@ -1954,6 +1955,28 @@ fn a_dry_run_refuses_a_target_the_real_run_cannot_send() {
         message.starts_with(r"`/a/../b\u{60}x/` has an empty"),
         "{message}"
     );
+}
+
+#[test]
+fn unauthenticated_and_stored_token_clients_scrub_prefixed_secrets() {
+    let given = Given {
+        value: "HTTPS://API.Hippius.com/".to_owned(),
+        source: Source::Flag("--api-url"),
+    };
+    let unauth = Client::unauthenticated(&given, Duration::from_secs(1)).unwrap();
+    assert_eq!(unauth.origin_str(), "https://api.hippius.com");
+    assert!(unauth.check_token().is_ok());
+    let scrubbed = unauth.without_token(
+        Error::internal("upstream leaked hipc_pat_SecretToken99 and hipc_dev_Code88")
+            .with_details(json!({"detail": "hipc_pat_SecretToken99"})),
+    );
+    assert!(!scrubbed.to_json().to_string().contains("SecretToken99"));
+    assert!(!scrubbed.to_json().to_string().contains("Code88"));
+
+    let tok = crate::config::Token::new("hipc_pat_Stored123456", &Source::Argument).unwrap();
+    let stored = Client::for_stored_token(tok, &given, Duration::from_secs(1)).unwrap();
+    assert_eq!(stored.origin_str(), "https://api.hippius.com");
+    assert!(stored.check_token().is_ok());
 }
 
 /// Checks `transport_error` for each case: (error, is a write, code, side effects,

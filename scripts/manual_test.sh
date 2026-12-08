@@ -990,8 +990,8 @@ check_token() {
 }
 
 logout() {
-  step local ok "Log out" "remove the stored token from this machine" \
-    -- hipc --output text auth logout --yes
+  step local ok "Log out" "remove the stored token from this machine without revoking it" \
+    -- hipc --output text auth logout --local-only --yes
   check always "the config file no longer holds the token" -- no_token_in "$H/.hippius/config.toml"
 }
 

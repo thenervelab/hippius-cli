@@ -421,6 +421,10 @@ const WRITTEN_OUT: &[(&str, &str)] = &[
     ("GET", "/api/referral/analytics/"),
     ("POST", "/api/account/deletion/"),
     ("DELETE", "/api/account/deletion/"),
+    // auth
+    ("POST", "/api/auth/device/start/"),
+    ("POST", "/api/auth/device/poll/"),
+    ("POST", "/api/auth/tokens/revoke-self/"),
     // billing
     ("GET", "/api/billing/credits/balance/"),
     ("GET", "/api/billing/transactions/"),

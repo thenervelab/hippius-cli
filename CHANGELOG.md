@@ -6,6 +6,12 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the versio
 
 ## [Unreleased]
 
+### Added
+
+- `hipc auth login --web [--no-browser] [--scopes <SCOPE>...] [--label <LABEL>]` signs in through the browser via the OAuth 2.0 device-authorization flow (`POST /api/auth/device/start/` and `POST /api/auth/device/poll/`), requesting `billing`, `compute`, `read`, `registry`, and `storage` by default (everything except `account`), validating `verification_uri` and `user_code` locally, skipping browser launch automatically in headless/SSH/CI/agent environments or with `--no-browser`, and storing the scoped `hipc_pat_...` personal access token and non-secret metadata (`token_id`, `token_label`, `token_scopes`) in `config.toml` (mode `0600`). `hipc auth status` reports `token_id`, `token_label`, and `scopes` for stored tokens. (#10)
+- `hipc auth logout [--local-only] --yes` revokes the profile's stored token on the server via `POST /api/auth/tokens/revoke-self/` against its bound `token_origin` (never revoking `HIPPIUS_TOKEN` from the environment), handles already-revoked (`401`) and legacy account-wide tokens (`409` `legacy_token_not_self_revocable`) cleanly, fails closed without deleting the local token on network or `5xx` errors unless `--local-only` is passed, and reports `"server_revoked"` in its output. (#10)
+- Redaction scrubs self-identifying `hipc_pat_...` personal access tokens and `hipc_dev_...` device codes (and `device_code` fields) from upstream error responses and refuses command lines carrying them. (#10)
+
 ## [0.19.2] - 2026-12-08
 
 ### Fixed

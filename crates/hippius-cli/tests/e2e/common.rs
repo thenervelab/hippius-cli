@@ -729,6 +729,12 @@ pub(crate) fn command(home: &Home) -> Command {
         // `hipc s3 configure` writes these files instead of the ones under `HOME`.
         "AWS_CONFIG_FILE",
         "AWS_SHARED_CREDENTIALS_FILE",
+        // Headless and SSH variables read by `hipc auth login --web`.
+        "SSH_CONNECTION",
+        "SSH_CLIENT",
+        "SSH_TTY",
+        "DISPLAY",
+        "WAYLAND_DISPLAY",
     ]
     .into_iter()
     .chain(PROXY_VARIABLES)
@@ -932,7 +938,15 @@ impl Hipc {
                 client,
             })
         };
-        Expected(resolved())
+        let auth_mode =
+            if args.contains(&"auth") && args.contains(&"login") && args.contains(&"--web") {
+                AuthMode::Unauthenticated
+            } else if args.contains(&"auth") && args.contains(&"logout") {
+                AuthMode::StoredProfileOnly
+            } else {
+                AuthMode::Standard
+            };
+        Expected(resolved(), auth_mode)
     }
 
     /// The variable `name` as this run sets it, an empty one as unset, as in `hipc`; or the
@@ -961,9 +975,20 @@ fn flag_value(args: &[&str], flag: &str) -> Option<String> {
     value
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AuthMode {
+    Standard,
+    /// `hipc auth login --web`: never sends `Authorization`, even when `HIPPIUS_TOKEN` or a
+    /// stored token exists.
+    Unauthenticated,
+    /// `hipc auth logout`: sends the profile's stored token to its bound `token_origin`, never
+    /// `HIPPIUS_TOKEN`.
+    StoredProfileOnly,
+}
+
 /// What each request of one run must carry: the run's settings and the client the library
 /// builds from them, or `None` when they do not resolve and `hipc` refuses before sending.
-struct Expected(Option<Resolved>);
+struct Expected(Option<Resolved>, AuthMode);
 
 /// One run's inputs as `hipc` reads them, and what they resolve to.
 struct Resolved {
@@ -986,18 +1011,45 @@ impl Expected {
         let (settings, client) = (&resolved.settings, &resolved.client);
         let api_origin = settings.api_url.eq_ignore_ascii_case(server_url);
         let authorization = request.header("authorization");
-        match (settings.token().is_some(), api_origin) {
-            (true, true) => {
+        match self.1 {
+            AuthMode::Unauthenticated => {
+                assert_eq!(authorization, None, "{what} carries a token");
+            }
+            AuthMode::StoredProfileOnly => {
+                let (stored_tok, bound_origin) = resolved
+                    .file
+                    .stored_credential(&settings.profile)
+                    .ok()
+                    .flatten()
+                    .unwrap_or_else(|| panic!("{what} sent without a stored profile token"));
+                assert!(
+                    bound_origin.value.eq_ignore_ascii_case(server_url),
+                    "{what} sent to {server_url}, not bound origin {}",
+                    bound_origin.value
+                );
                 let sent = authorization.unwrap_or_else(|| panic!("{what} has no token"));
-                // `Token` keeps its text private; the client identity holds a fingerprint
-                // of it, so equal identities on one origin mean the same token.
+                let stored_client =
+                    Client::for_stored_token(stored_tok, &bound_origin, Duration::from_secs(1))
+                        .expect("stored credential resolves");
                 assert_eq!(
-                    identity(resolved, sent),
-                    client.identity(),
-                    "{what} has another token"
+                    identity_at(&bound_origin.value, resolved, sent),
+                    stored_client.identity(),
+                    "{what} sent a token other than the stored profile token"
                 );
             }
-            _ => assert_eq!(authorization, None, "{what} carries a token"),
+            AuthMode::Standard => match (settings.token().is_some(), api_origin) {
+                (true, true) => {
+                    let sent = authorization.unwrap_or_else(|| panic!("{what} has no token"));
+                    // `Token` keeps its text private; the client identity holds a fingerprint
+                    // of it, so equal identities on one origin mean the same token.
+                    assert_eq!(
+                        identity(resolved, sent),
+                        client.identity(),
+                        "{what} has another token"
+                    );
+                }
+                _ => assert_eq!(authorization, None, "{what} carries a token"),
+            },
         }
         // This pins the wiring: `hipc` sends, once, each header the library computes for the
         // run's selection and this path. It cannot catch a wrong classification, since the
@@ -1037,6 +1089,10 @@ impl Expected {
 /// The client identity of the run's inputs with the token in `authorization` instead. A
 /// token override always wins, so this resolves through the same library calls as `hipc`.
 fn identity(resolved: &Resolved, authorization: &str) -> String {
+    identity_at(&resolved.settings.api_url, resolved, authorization)
+}
+
+fn identity_at(origin: &str, resolved: &Resolved, authorization: &str) -> String {
     let token = authorization
         .strip_prefix("Token ")
         .expect("the fixed-header check before this one holds the Token scheme");
@@ -1045,14 +1101,17 @@ fn identity(resolved: &Resolved, authorization: &str) -> String {
     let given = &resolved.overrides;
     let overrides = Overrides {
         profile: given.profile.clone(),
-        api_url: given.api_url.clone(),
+        api_url: Some(Given {
+            value: origin.to_owned(),
+            source: Source::Argument,
+        }),
         account: given.account.clone(),
         project: given.project.clone(),
         billing: given.billing.clone(),
         token: Some(Token::new(token, &Source::Argument).expect("a token `hipc` sent is valid")),
         // Bound to the origin the token went to, so a stored token sent there resolves too.
         token_origin: Some(Given {
-            value: resolved.settings.api_url.clone(),
+            value: origin.to_owned(),
             source: Source::Argument,
         }),
     };

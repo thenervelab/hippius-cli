@@ -127,7 +127,7 @@ pub(crate) fn poll_until<W: Wait>(
 /// The pause `interval` stands for in this build: `interval` itself, except that a debug
 /// build run with [`TEST_POLL_INTERVAL_MS`] set waits that long instead. A zero pause stays
 /// zero, so a read sent at once still is.
-fn paced(interval: Duration) -> Duration {
+pub(crate) fn paced(interval: Duration) -> Duration {
     if interval.is_zero() {
         return interval;
     }
@@ -161,7 +161,7 @@ const fn test_poll_interval() -> Option<Duration> {
 /// `retry_after_ms`, and whether the server asked for it: its `Retry-After` when that is at
 /// least `interval`, else `interval`, the loop's own pause, which a deadline cuts short
 /// without skipping the last read (tenet 4).
-fn after(retry_after_ms: Option<u64>, interval: Duration) -> (Duration, bool) {
+pub(crate) fn after(retry_after_ms: Option<u64>, interval: Duration) -> (Duration, bool) {
     match retry_after_ms.map(Duration::from_millis) {
         Some(asked) if asked >= interval => (asked, true),
         _ => (interval, false),

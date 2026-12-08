@@ -95,6 +95,16 @@ impl Terminal {
         self.automation || !self.stdout_tty
     }
 
+    /// Whether `CI` or an active `AI_AGENT` variable marks the caller as automation.
+    pub(crate) fn is_automation(&self) -> bool {
+        self.automation
+    }
+
+    /// Whether stderr is attached to a terminal.
+    pub(crate) fn stderr_is_terminal(&self) -> bool {
+        self.stderr_tty
+    }
+
     /// The mode for the parsed global flags.
     pub(crate) fn resolve(&self, global: &Global) -> Mode {
         self.mode(if global.json {

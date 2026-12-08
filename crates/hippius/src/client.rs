@@ -705,6 +705,60 @@ impl Client {
         })
     }
 
+    /// An unauthenticated client for `origin`, sending no `Authorization`, account, project,
+    /// or billing header even when `HIPPIUS_TOKEN` or a profile is set: for the device-code
+    /// browser sign-in (`POST /api/auth/device/start/` and `POST /api/auth/device/poll/`).
+    ///
+    /// # Errors
+    ///
+    /// `usage` when `origin` is not a valid API origin.
+    pub fn unauthenticated(origin: &Given, timeout: Duration) -> Result<Self> {
+        let settings = Settings {
+            profile: crate::config::DEFAULT_PROFILE.to_owned(),
+            api_url: origin.value.clone(),
+            api_url_source: origin.source.clone(),
+            credential: Credential::None {
+                profile: crate::config::DEFAULT_PROFILE.to_owned(),
+                path: std::path::PathBuf::new(),
+            },
+            token_metadata: crate::config::TokenMetadata::default(),
+            account: Selection::Own,
+            project: None,
+            billing: None,
+        };
+        Self::new(&settings, timeout)
+    }
+
+    /// A client authenticated strictly with `token` against its bound `origin`, sending no
+    /// account, project, or billing header and ignoring `HIPPIUS_TOKEN`: for
+    /// `hipc auth logout`'s `POST /api/auth/tokens/revoke-self/`.
+    ///
+    /// # Errors
+    ///
+    /// `usage` when `origin` is not a valid API origin.
+    pub fn for_stored_token(
+        token: crate::config::Token,
+        origin: &Given,
+        timeout: Duration,
+    ) -> Result<Self> {
+        let settings = Settings {
+            profile: crate::config::DEFAULT_PROFILE.to_owned(),
+            api_url: origin.value.clone(),
+            api_url_source: origin.source.clone(),
+            credential: Credential::Stored(token),
+            token_metadata: crate::config::TokenMetadata::default(),
+            account: Selection::Own,
+            project: None,
+            billing: None,
+        };
+        Self::new(&settings, timeout).map(Self::requiring_token)
+    }
+
+    /// The normalized API origin this client sends to.
+    pub fn origin_str(&self) -> &str {
+        self.origin.as_str()
+    }
+
     /// This client for routes that need a token: [`Client::send`] refuses without one, so
     /// a command can check its own flags and run `--dry-run` first, then fail on the token
     /// only when it would send (tenet 5).
@@ -1385,11 +1439,7 @@ impl Client {
     /// the error quotes the answer, as the invite token is, in each spelling
     /// [`token_spellings`] lists.
     fn without_token(&self, error: Error) -> Error {
-        let Some(token) = self.credential.token() else {
-            return error;
-        };
-        // Cleared on drop, as [`Client::sent_token_spellings`] is.
-        let spellings = zeroize::Zeroizing::new(token_spellings(token.expose()));
+        let spellings = self.sent_token_spellings();
         error.redacted_all(&spellings)
     }
 }

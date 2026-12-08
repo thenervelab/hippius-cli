@@ -1,25 +1,35 @@
 //! `hipc auth`: store, check, and remove the console API token.
 
+mod device;
+
 use std::path::{Path, PathBuf};
 
 use hippius::routes;
-use hippius::{ConfigFile, Error, Given, Overrides, Request, Result, Source, Token, phrase};
+use hippius::{
+    Client, ConfigFile, Error, Given, Overrides, Request, Result, Source, Token, TokenMetadata,
+    phrase, view_of,
+};
 use serde_json::{Map, Value, json};
 use zeroize::Zeroizing;
 
 use crate::cli::Auth;
 use crate::commands::{Input, Printed, account, local_dry_run, object};
-use crate::context::{self, Context, Question};
+use crate::context::{self, Confirmed, Context, Question, Write, WritePlan};
 use crate::hidden::{self, Typed};
 use crate::output;
 
-/// `hipc auth login`: `--token-file <path>`, or at a terminal the token typed at a prompt,
-/// stores a token the caller holds.
+/// Warning emitted when `HIPPIUS_TOKEN` overrides a newly stored profile token.
+const ENV_TOKEN_WINS_WARNING: &str = "`HIPPIUS_TOKEN` is set, so later commands send it, not the \
+    token just stored; unset it to act as the stored token's owner";
+
+/// `hipc auth`: `login` (`--web`, `--token-file <path>`, or terminal prompt), `status`, and
+/// `logout` (`--local-only` or server-side self-revocation).
 pub(crate) fn run(ctx: &Context<'_>, command: &Auth) -> Result<Printed> {
     match command {
-        Auth::Login { token_file } => login(ctx, token_file.as_deref()),
+        Auth::Login(args) if args.web => device::login_web(ctx, args),
+        Auth::Login(args) => login(ctx, args.token_file.as_deref()),
         Auth::Status => status(ctx),
-        Auth::Logout => logout(ctx),
+        Auth::Logout(args) => logout(ctx, args.local_only),
     }
 }
 
@@ -81,10 +91,7 @@ fn login(ctx: &Context<'_>, token_file: Option<&Path>) -> Result<Printed> {
     // just stored while it is set. `hipc auth status` checks the variable then, not the token
     // just stored, so no command checks it, and there is no note.
     if login.overrides.token.is_some() {
-        ctx.warning(
-            "`HIPPIUS_TOKEN` is set, so later commands send it, not the token just stored; unset \
-             it to act as the stored token's owner",
-        );
+        ctx.warning(ENV_TOKEN_WINS_WARNING);
     } else if let Some(command) = ctx.next_command("auth status") {
         ctx.note(&format!(
             "the token is stored, not checked; run `{command}` to check it"
@@ -158,9 +165,19 @@ impl Login {
         })
     }
 
-    /// Stores `token` for the origin read before the questions, and returns the document a
-    /// login prints.
+    /// Stores `token` without device metadata, clearing any earlier `--web` metadata.
     fn store(&self, ctx: &Context<'_>, token: &Token) -> Result<Value> {
+        self.store_with_metadata(ctx, token, &TokenMetadata::default())
+    }
+
+    /// Stores `token` and `metadata` for the origin read before the questions, and returns the
+    /// base document a login prints.
+    fn store_with_metadata(
+        &self,
+        ctx: &Context<'_>,
+        token: &Token,
+        metadata: &TokenMetadata,
+    ) -> Result<Value> {
         let profile = &self.profile;
         let origin = ConfigFile::edit(self.path.clone(), |now| {
             // The question was about the token stored when it was asked. One stored meanwhile
@@ -182,7 +199,7 @@ impl Login {
             // broken one can be repaired. Bound to `target`, the origin read before the
             // question, not a second read: a profile that changed meanwhile cannot bind the
             // token to an origin nobody confirmed.
-            now.set_token(profile, token, &self.target.value)
+            now.set_token_with_metadata(profile, token, &self.target.value, metadata)
         })?;
         Ok(json!({
             "profile": profile,
@@ -266,6 +283,9 @@ fn status(ctx: &Context<'_>) -> Result<Printed> {
         "account": settings.account.as_str(),
         "token_preview": settings.token().and_then(Token::preview),
         "token_source": TokenSource::of(&overrides).as_str(),
+        "token_id": settings.token_metadata.token_id,
+        "token_label": settings.token_metadata.label,
+        "scopes": settings.token_metadata.scopes,
         "api_url": settings.api_url,
     });
     if let Value::Object(fields) = &mut doc {
@@ -334,62 +354,202 @@ fn user(answer: &Value) -> Result<Value> {
     }
 }
 
-/// `hipc auth logout`: removes the stored token. Nothing is revoked on the server.
-fn logout(ctx: &Context<'_>) -> Result<Printed> {
+/// `hipc auth logout`: revokes the profile's stored token on its bound `token_origin` (never
+/// `HIPPIUS_TOKEN`), unless `--local-only` is passed, and removes it from `config.toml`.
+fn logout(ctx: &Context<'_>, local_only: bool) -> Result<Printed> {
     let path = context::config_path()?;
     let overrides = ctx.overrides()?;
     let config = ConfigFile::load(path.clone())?;
     let profile = config.profile_name(&overrides)?;
-    if ctx.dry_run() {
-        return Ok(Printed::Document(local_dry_run(
-            "remove_token",
-            object([("profile", profile.into()), ("token_stored", false.into())]),
-        )));
-    }
-    ctx.confirm(Question {
-        action: &format!("remove the stored token from the profile `{profile}`"),
-        consequence: None,
-    })?;
-    // The question was about the token stored when it was asked. Another `hipc` can store or
-    // replace one while the prompt waits; that token was not confirmed, so it stays, and the
-    // run refuses. The check and the change share the lock of one edit. With no stored token
-    // there is nothing to change, and no file to create: the check is a fresh read.
-    let changed = || {
-        Error::usage(
-            format!(
-                "the stored token of the profile `{profile}` changed while the question \
-                 waited, so it was left in place"
-            ),
-            format!(
-                "run `{}` to remove the token stored since",
-                phrase::command(ctx.args())
-            ),
-        )
+    let stored = if local_only {
+        None
+    } else {
+        config.stored_credential(&profile)?
     };
-    if config.has_token(&profile) {
-        ConfigFile::edit(path, |now| {
-            // Another logout removed it meanwhile: the goal is met.
-            if !now.has_token(&profile) {
-                return Ok(());
-            }
-            if !now.same_token(&profile, &config) {
-                return Err(changed());
-            }
-            now.clear_token(&profile);
-            Ok(())
+    let Some((token, bound_origin)) = stored else {
+        if ctx.dry_run() {
+            return Ok(Printed::Document(local_dry_run(
+                "remove_token",
+                object([
+                    ("profile", profile.into()),
+                    ("token_stored", false.into()),
+                    ("server_revoked", false.into()),
+                ]),
+            )));
+        }
+        let consequence = local_only.then_some(
+            "the token stays active on the server until it is revoked in the console settings",
+        );
+        ctx.confirm(Question {
+            action: &format!("remove the stored token from the profile `{profile}`"),
+            consequence,
         })?;
-    } else if ConfigFile::load(path)?.has_token(&profile) {
-        return Err(changed());
+        clear_stored_token_cas(&path, &config, &profile, ctx)?;
+        warn_if_env_token_remains(ctx, &overrides);
+        return Ok(Printed::Document(json!({
+            "profile": profile,
+            "token_stored": false,
+            "server_revoked": false,
+        })));
+    };
+
+    let client = Client::for_stored_token(token, &bound_origin, ctx.request_timeout())?;
+    let request = Request::to(&routes::auth::TOKEN_REVOKE_SELF, [])
+        .json(&routes::EmptyBody {})
+        .about(format!(
+            "revoke the stored token of the profile `{profile}`"
+        ));
+    let checked = match ctx.check_write(&client, &WritePlan::new(&[], &request))? {
+        Write::DryRun(doc) => return Ok(doc.into()),
+        Write::Checked(checked) => checked,
+    };
+    let action = format!(
+        "revoke the stored token on `{}` and remove it from the profile `{profile}`",
+        client.origin_str()
+    );
+    let confirmed = ctx.confirm_write(checked, &action, None)?;
+
+    // Check whether another `hipc` removed or replaced the token while the prompt waited,
+    // before revoking anything on the server.
+    let fresh = ConfigFile::load(path.clone())?;
+    if !fresh.has_token(&profile) {
+        warn_if_env_token_remains(ctx, &overrides);
+        return Ok(Printed::Document(json!({
+            "profile": profile,
+            "token_stored": false,
+            "server_revoked": false,
+        })));
     }
+    if !fresh.same_token(&profile, &config) {
+        return Err(token_changed_during_logout(ctx, &profile));
+    }
+
+    let server_revoked = revoke_on_server(
+        ctx,
+        &client,
+        &request,
+        &confirmed,
+        overrides.profile.as_ref(),
+    )?;
+    clear_stored_token_cas(&path, &config, &profile, ctx)?;
+    warn_if_env_token_remains(ctx, &overrides);
     Ok(Printed::Document(json!({
         "profile": profile,
         "token_stored": false,
+        "server_revoked": server_revoked,
     })))
+}
+
+fn revoke_on_server(
+    ctx: &Context<'_>,
+    client: &Client,
+    request: &Request,
+    confirmed: &Confirmed,
+    profile_override: Option<&Given>,
+) -> Result<bool> {
+    match ctx.send_confirmed(client, request, confirmed) {
+        Ok(_response) => Ok(true),
+        Err(error) if error.http_status() == Some(401) => Ok(false),
+        Err(error) if is_legacy_not_self_revocable(&error) => {
+            ctx.run_warning(
+                "the stored token was a legacy account-wide token and was removed locally only; \
+                 rotate it at `https://console.hippius.com/dashboard/settings` if it should be \
+                 invalidated",
+            );
+            Ok(false)
+        }
+        Err(error) => Err(error.with_hint(revoke_failure_hint(profile_override))),
+    }
+}
+
+fn is_legacy_not_self_revocable(error: &Error) -> bool {
+    if error.http_status() != Some(409) {
+        return false;
+    }
+    let Some(details) = error.details() else {
+        return false;
+    };
+    let parsed: routes::auth::RevokeSelfError = view_of(details);
+    parsed.error.as_deref() == Some("legacy_token_not_self_revocable")
+        || parsed.code.as_deref() == Some("legacy_token_not_self_revocable")
+}
+
+fn logout_command(profile_override: Option<&Given>, words: &str) -> String {
+    match profile_override {
+        Some(given) => {
+            let word = phrase::shell_word(&given.value);
+            let joiner = if given.value.starts_with('-') {
+                '='
+            } else {
+                ' '
+            };
+            format!("hipc --profile{joiner}{word} {words}")
+        }
+        None => format!("hipc {words}"),
+    }
+}
+
+fn revoke_failure_hint(profile_override: Option<&Given>) -> String {
+    let retry_cmd = logout_command(profile_override, "auth logout --yes");
+    let local_cmd = logout_command(profile_override, "auth logout --local-only --yes");
+    format!(
+        "run `{retry_cmd}` to try revoking again, or `{local_cmd}` to remove the local token \
+         anyway and revoke it at `https://console.hippius.com/dashboard/settings`"
+    )
+}
+
+fn token_changed_during_logout(ctx: &Context<'_>, profile: &str) -> Error {
+    Error::usage(
+        format!(
+            "the stored token of the profile `{profile}` changed while the question waited, so it \
+             was left in place"
+        ),
+        format!(
+            "run `{}` to remove the token stored since",
+            phrase::command(ctx.args())
+        ),
+    )
+}
+
+/// Clears `profile`'s stored token and metadata under the config lock, refusing to touch a
+/// different token stored since `initial` was loaded.
+fn clear_stored_token_cas(
+    path: &Path,
+    initial: &ConfigFile,
+    profile: &str,
+    ctx: &Context<'_>,
+) -> Result<()> {
+    if initial.has_token(profile) {
+        ConfigFile::edit(path.to_owned(), |now| {
+            // Another logout removed it meanwhile: the goal is met.
+            if !now.has_token(profile) {
+                return Ok(());
+            }
+            if !now.same_token(profile, initial) {
+                return Err(token_changed_during_logout(ctx, profile));
+            }
+            now.clear_token(profile);
+            Ok(())
+        })
+    } else if ConfigFile::load(path.to_owned())?.has_token(profile) {
+        Err(token_changed_during_logout(ctx, profile))
+    } else {
+        Ok(())
+    }
+}
+
+fn warn_if_env_token_remains(ctx: &Context<'_>, overrides: &Overrides) {
+    if overrides.token.is_some() {
+        ctx.run_warning(
+            "`HIPPIUS_TOKEN` is set in the environment and was not revoked; unset it to sign out \
+             of this shell",
+        );
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use hippius::Code;
+    use hippius::{Code, Failure};
     use zeroize::Zeroizing;
 
     use super::*;
@@ -414,5 +574,34 @@ mod tests {
                 .starts_with("cannot read the token at the terminal: ")
         );
         assert!(token_from(line(b" t0ken "), "retry").is_ok());
+    }
+
+    #[test]
+    fn legacy_token_409_and_revoke_hints_are_classified() {
+        let non_409 = Error::new(Failure::Auth, "401");
+        assert!(!is_legacy_not_self_revocable(&non_409));
+
+        let no_details = Error::new(Failure::Conflict, "409");
+        // Without an HTTP 409 status it returns false; construct via details checks too.
+        assert!(!is_legacy_not_self_revocable(&no_details));
+
+        let hint_default = revoke_failure_hint(None);
+        assert!(hint_default.contains("`hipc auth logout --yes`"));
+        assert!(hint_default.contains("`hipc auth logout --local-only --yes`"));
+
+        let work = Given {
+            value: "work".to_owned(),
+            source: Source::Flag("--profile"),
+        };
+        assert!(
+            revoke_failure_hint(Some(&work)).contains("`hipc --profile work auth logout --yes`")
+        );
+        let dash = Given {
+            value: "-work".to_owned(),
+            source: Source::Flag("--profile"),
+        };
+        assert!(
+            revoke_failure_hint(Some(&dash)).contains("`hipc --profile=-work auth logout --yes`")
+        );
     }
 }

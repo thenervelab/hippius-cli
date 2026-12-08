@@ -48,15 +48,18 @@ Expect `Verified OK` and `: OK` (`sha256sum -c -` works on Linux too). Anything 
 
 ## Log in
 
-Sign in at https://console.hippius.com with Google, GitHub, or Apple and create an API token in [Settings](https://console.hippius.com/dashboard/settings). If you sign in with a 12-word access key, get your token from the access-key sign-in described at https://docs.hippius.com/use/wallet-login. `hipc` signs in with that token only; it never asks for your 12 words. Then:
+Sign in through your browser with a device code (which mints a scoped personal access token for this machine), or create an API token in [Settings](https://console.hippius.com/dashboard/settings) after signing in at https://console.hippius.com (or via https://docs.hippius.com/use/wallet-login for a 12-word access key; `hipc` never asks for your 12 words):
 
 ```sh
-hipc auth login                     # paste the token at the prompt; it is not shown
+hipc auth login --web               # approve in the browser; prints URL + code on stderr
+hipc auth login                     # or paste an existing token at the hidden prompt
 hipc auth status
 ```
 
-- The token comes from the prompt, stdin, or a file, never the command line. The prompt appears only at a terminal; a script or an agent passes `--token-file <path>`, or `--token-file -` for stdin. On macOS, `pbpaste | hipc auth login --token-file -` works too.
-- It is stored in `~/.hippius/config.toml` (mode `0600`) and sent only to the API it was stored for. `hipc auth status` shows its last four characters, never the token.
+- `hipc auth login --web` requests every scope except `account` by default (`--scopes compute,storage` requests specific scopes, and `--label devbox` sets the machine label; over SSH or with `--no-browser` it prints the URL and code on stderr without opening a browser).
+- With manual token login, the token comes from the prompt, stdin, or a file, never the command line. The prompt appears only at a terminal; a script passes `--token-file <path>`, or `--token-file -` for stdin. On macOS, `pbpaste | hipc auth login --token-file -` works too.
+- It is stored in `~/.hippius/config.toml` (mode `0600`) and sent only to the API it was stored for. `hipc auth status` shows its last four characters and any stored `token_id`, `token_label`, and `scopes`, never the token.
+- `hipc auth logout --yes` revokes the stored token on the server and removes it from `config.toml`; pass `hipc auth logout --local-only --yes` to remove it locally without revoking it on the server.
 - For one run or a pipeline, set `HIPPIUS_TOKEN` instead; it is stored nowhere, and it is sent only to `https://api.hippius.com` unless `HIPPIUS_TOKEN_ORIGIN` names another origin.
 - For CI, store only the token, as the runner's `HIPPIUS_TOKEN` secret. Never put a 12-word access key on a runner: it controls the whole account.
 

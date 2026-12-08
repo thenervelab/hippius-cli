@@ -77,7 +77,9 @@ pub(crate) use crate::cli::account::{
     MarketingConsent, MemberUpdate, Members, Notifications, Projects, Referrals,
 };
 pub(crate) use crate::cli::api::Api;
-pub(crate) use crate::cli::auth::Auth;
+#[cfg(test)]
+use crate::cli::auth::LogoutArgs;
+pub(crate) use crate::cli::auth::{Auth, LoginArgs};
 pub(crate) use crate::cli::backups::{
     BackupPolicy, BackupPolicyUpdate, BackupRestore, Backups, FailoverMode, backup_interval,
 };
@@ -488,6 +490,7 @@ const TOP_EXAMPLES: &[&str] = &[
     "hipc api GET /accounts/",
 ];
 const AUTH_EXAMPLES: &[&str] = &[
+    "hipc auth login --web",
     "hipc auth login --token-file token.txt",
     "hipc auth status",
     "hipc auth logout --yes",
@@ -1745,11 +1748,56 @@ mod tests {
     #[test]
     fn there_is_no_token_flag() {
         assert!(Cli::try_parse_from(["hipc", "auth", "login", "--token", "x"]).is_err());
-        // Without `--token-file`, a terminal is asked for the token (`auth::login`).
+        // Without `--token-file` or `--web`, a terminal is asked for the token (`auth::login`).
         let cli = Cli::try_parse_from(["hipc", "auth", "login"]).unwrap();
         assert!(matches!(
             cli.command,
-            Command::Auth(Auth::Login { token_file: None })
+            Command::Auth(Auth::Login(LoginArgs {
+                token_file: None,
+                web: false,
+                no_browser: false,
+                scopes: None,
+                label: None,
+            }))
+        ));
+        // `--web` conflicts with `--token-file`, and `--no-browser`, `--scopes`, `--label`
+        // require `--web`.
+        for invalid in [
+            ["hipc", "auth", "login", "--web", "--token-file", "t.txt"].as_slice(),
+            &["hipc", "auth", "login", "--no-browser"],
+            &["hipc", "auth", "login", "--scopes", "compute"],
+            &["hipc", "auth", "login", "--label", "dev"],
+        ] {
+            assert!(Cli::try_parse_from(invalid).is_err(), "{invalid:?}");
+        }
+        let web = Cli::try_parse_from([
+            "hipc",
+            "auth",
+            "login",
+            "--web",
+            "--no-browser",
+            "--scopes",
+            "compute,s3",
+            "--scopes",
+            "billing",
+            "--label",
+            "devbox",
+        ])
+        .unwrap();
+        assert!(matches!(
+            web.command,
+            Command::Auth(Auth::Login(LoginArgs {
+                token_file: None,
+                web: true,
+                no_browser: true,
+                scopes: Some(_),
+                label: Some(_),
+            }))
+        ));
+        let logout = Cli::try_parse_from(["hipc", "auth", "logout", "--local-only"]).unwrap();
+        assert!(matches!(
+            logout.command,
+            Command::Auth(Auth::Logout(LogoutArgs { local_only: true }))
         ));
         // Nor a flag that takes a seed phrase: the access-key login is gone, so each of its
         // flags is an unknown argument.
