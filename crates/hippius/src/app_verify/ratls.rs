@@ -56,6 +56,10 @@ pub const DEFAULT_POLL_GAP: Duration = Duration::from_millis(1600);
 /// Refill pause before opening a multi-request `KeptSession` to `:9443` (`2.0s`).
 pub const DEFAULT_PRE_KEEP_PAUSE: Duration = Duration::from_millis(2000);
 
+/// How a transport error from this module ends when a socket read or write ran out of time.
+/// The OS reports that as `WouldBlock` on Unix, whose text reads like a refused connection.
+pub const IO_TIMED_OUT: &str = "timed out waiting for the peer";
+
 const MAX_HEADER_BYTES: usize = 16 * 1024;
 const MAX_NONCE_BODY: usize = 1024;
 
@@ -533,7 +537,7 @@ fn read_http_response(
         if buf.len() > MAX_HEADER_BYTES {
             return Err("response headers exceed 16 KiB".to_owned());
         }
-        let n = read_some(&mut chunk).map_err(|e| e.to_string())?;
+        let n = read_some(&mut chunk).map_err(io_str)?;
         if n == 0 {
             return Err("connection closed before response headers".to_owned());
         }
@@ -581,7 +585,7 @@ fn read_http_response(
             return Err(format!("response body exceeds {limit} bytes"));
         }
         while body.len() < n {
-            let k = read_some(&mut chunk).map_err(|e| e.to_string())?;
+            let k = read_some(&mut chunk).map_err(io_str)?;
             if k == 0 {
                 return Err("response body truncated".to_owned());
             }
@@ -597,7 +601,7 @@ fn read_http_response(
         Some(n) if n > limit => Err(format!("response body exceeds {limit} bytes")),
         Some(n) => {
             while body.len() < n {
-                let k = read_some(&mut chunk).map_err(|e| e.to_string())?;
+                let k = read_some(&mut chunk).map_err(io_str)?;
                 if k == 0 {
                     return Err("response body truncated".to_owned());
                 }
@@ -611,7 +615,7 @@ fn read_http_response(
                 if body.len() > raw_limit {
                     return Err(format!("response body exceeds {limit} bytes"));
                 }
-                let k = read_some(&mut chunk).map_err(|e| e.to_string())?;
+                let k = read_some(&mut chunk).map_err(io_str)?;
                 if k == 0 {
                     break;
                 }
@@ -666,7 +670,10 @@ fn retry_eintr(op: &mut dyn FnMut() -> io::Result<usize>) -> io::Result<usize> {
     reason = "signature matches Result::map_err(io_str)"
 )]
 fn io_str(e: io::Error) -> String {
-    e.to_string()
+    match e.kind() {
+        io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut => IO_TIMED_OUT.to_owned(),
+        _ => e.to_string(),
+    }
 }
 
 fn http_get_inner(
@@ -2404,5 +2411,18 @@ mod tests {
         ));
         drop(sess4);
         srv.join().unwrap();
+    }
+
+    // The kernel completes the connection from the listen queue, and nothing ever answers.
+    #[test]
+    fn a_silent_peer_is_reported_as_timed_out() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let deadline = || Instant::now() + Duration::from_millis(300);
+        let plain = http_get("127.0.0.1", port, "/x", 16, deadline()).unwrap_err();
+        assert!(plain.ends_with(IO_TIMED_OUT), "{plain}");
+        let cfg = evidence_client_config().unwrap();
+        let tls = connect_ra_tls("127.0.0.1", port, cfg, deadline()).unwrap_err();
+        assert!(tls.ends_with(IO_TIMED_OUT), "{tls}");
     }
 }

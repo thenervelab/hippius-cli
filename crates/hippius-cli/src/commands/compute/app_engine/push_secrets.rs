@@ -829,6 +829,61 @@ mod tests {
         });
     }
 
+    // A VM that stops answering is a timeout, not a failed attestation or an unreachable host.
+    #[test]
+    fn push_secrets_reports_a_stalled_vm_as_a_timeout() {
+        let fx = Arc::new(AttestedEnv::new("push-stall"));
+        let yes_cli = parse_cli(&["hipc", "--yes", "version"]);
+        let api = super::super::test_support::start_relay_api(
+            &fx,
+            Arc::new(|| {
+                br#"{"vm_id":"vm-1a2b","status":"running","public_ip":"127.0.0.1"}"#.to_vec()
+            }),
+        );
+        let scenario = Arc::new(AtomicUsize::new(0));
+        let step = Arc::new(AtomicUsize::new(0));
+        let sc_bg = Arc::clone(&scenario);
+        let st_bg = Arc::clone(&step);
+        let fx_tls = Arc::clone(&fx);
+        let tls = TlsMock::start(
+            &fx.ratls_cert_pem,
+            &fx.ratls_key_pem,
+            Arc::new(move |_, method, target, _| {
+                if target.ends_with("/nonce") {
+                    return Some((
+                        200,
+                        serde_json::to_vec(&json!({"nonce": "77".repeat(32)})).unwrap(),
+                    ));
+                }
+                let sc = sc_bg.load(Ordering::Relaxed);
+                if method == "POST" {
+                    std::thread::sleep(STALL);
+                    return None;
+                }
+                let nonce = extract_nonce(target);
+                if sc == 0 && st_bg.fetch_add(1, Ordering::Relaxed) == 1 {
+                    std::thread::sleep(STALL);
+                    return None;
+                }
+                Some((200, fx_tls.ratls_evidence(&nonce, "awaiting-secrets", true)))
+            }),
+        );
+        let cfg = fx.relay_cfg(&api.url(), tls.port());
+        let args = make_args(&fx, "vm-1a2b", &fx.compose_path, true);
+
+        with_ctx(&yes_cli.global, Mode::Json, Asks::Always, |ctx| {
+            // The session that would carry the secrets stalls: nothing was sent.
+            let e_open = push_secrets_with(ctx, &args, &cfg, SHORT_WAIT).unwrap_err();
+            assert_eq!(e_open.code(), Code::Timeout, "{}", e_open.message());
+            assert!(matches!(e_open.side_effects(), SideEffects::None));
+            // The POST of the secrets stalls: they may have arrived.
+            scenario.store(1, Ordering::Relaxed);
+            let e_post = push_secrets_with(ctx, &args, &cfg, SHORT_WAIT).unwrap_err();
+            assert_eq!(e_post.code(), Code::Timeout, "{}", e_post.message());
+            assert!(matches!(e_post.side_effects(), SideEffects::Partial));
+        });
+    }
+
     #[test]
     fn push_secrets_covers_warm_failures_and_post_fetch_deadlines() {
         use super::super::test_support::{ApiMock, sign_index_docs};
