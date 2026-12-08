@@ -45,6 +45,7 @@ struct RelayRun<'a> {
     cfg: &'a RelayConfig,
     warm: RelayWarm,
     gate: IpGate,
+    min_guest_release: u64,
 }
 
 pub(super) fn push_secrets(ctx: &Context<'_>, args: &AppPushSecrets) -> Result<Printed> {
@@ -152,6 +153,7 @@ pub(super) fn push_secrets_with(
 
     let overall_deadline = Instant::now() + wait_timeout;
     let mut warm = RelayWarm::fetch_index(ctx, &client, cfg)?;
+    let min_guest_release = warm.resolve_min_guest_release(ctx, &client, args.min_guest_release)?;
     warm.warm_latest(ctx, &client)?;
     let ip = wait_for_public_ip(ctx, &client, vm_id, overall_deadline)?;
 
@@ -161,6 +163,7 @@ pub(super) fn push_secrets_with(
         cfg,
         warm,
         gate: IpGate::with_timings(cfg.poll_gap, cfg.pre_keep_pause),
+        min_guest_release,
     };
     run.wait_for_awaiting_secrets(vm_id, &ip, overall_deadline)?;
     let session_spki = run.verify_and_post_secrets(
@@ -342,7 +345,9 @@ impl RelayRun<'_> {
             kernel_table_sha256: &kernel_sha,
             allow_unknown_kernel: false,
         });
-        if let Err(err) = require_channel_bound_app(&verdict, vm_id, &compose.sha256) {
+        if let Err(err) =
+            require_channel_bound_app(&verdict, vm_id, &compose.sha256, self.min_guest_release)
+        {
             drop(session);
             return Err(err);
         }
@@ -445,8 +450,13 @@ impl RelayRun<'_> {
                         kernel_table_sha256: &kernel_sha,
                         allow_unknown_kernel: false,
                     });
-                    require_channel_bound_app(&verdict, vm_id, &compose.sha256)
-                        .map_err(|e| e.with_side_effects(SideEffects::Partial))?;
+                    require_channel_bound_app(
+                        &verdict,
+                        vm_id,
+                        &compose.sha256,
+                        self.min_guest_release,
+                    )
+                    .map_err(|e| e.with_side_effects(SideEffects::Partial))?;
                     if verdict.level == Level::Running {
                         if let Value::Object(map) = &mut pushed_doc
                             && let Ok(v) = serde_json::to_value(&verdict)
@@ -516,6 +526,7 @@ mod tests {
             owner_key_file: fx.owner_key_path.clone(),
             secrets_file: fx.secrets_path.clone(),
             no_wait,
+            min_guest_release: None,
         }
     }
 
@@ -661,7 +672,7 @@ mod tests {
                     (0, _) => Some((200, fx_tls.ratls_evidence(&nonce, "running", true))),
                     (2, 1) | (3, 0) => Some((200, b"not-json".to_vec())),
                     (2, _) => None,
-                    (3, _) => Some((200, fx_tls.ratls_evidence(&nonce, "starting", true))),
+                    (1 | 3, _) => Some((200, fx_tls.ratls_evidence(&nonce, "starting", true))),
                     _ => Some((200, fx_tls.ratls_evidence(&nonce, "awaiting-secrets", true))),
                 }
             }),
@@ -821,7 +832,8 @@ mod tests {
         let fx = Arc::new(AttestedEnv::new("push-4"));
         let yes_cli = parse_cli(&["hipc", "--yes", "version"]);
         let mut extra_val: Value = serde_json::from_slice(&fx.manifest_bytes).unwrap();
-        extra_val["guest_release"] = 2.into();
+        extra_val["guest_release"] = 1.into();
+        extra_val["initrd"]["sha256"] = "ee".repeat(32).into();
         let extra_bytes = serde_json::to_vec(&extra_val).unwrap();
         let extra_sha = sha256_hex(&extra_bytes);
         let (idx_b, hd_b, rel_key, _) = sign_index_docs(
@@ -832,6 +844,7 @@ mod tests {
 
         let fx_api = Arc::clone(&fx);
         let extra_sha_api = extra_sha.clone();
+        let scenario = Arc::new(AtomicUsize::new(0));
         let api = ApiMock::start(Arc::new(move |_, target| match target {
             t if t.ends_with("/index.json") => (200, "application/json", idx_b.clone()),
             t if t.ends_with("/index-head.json") => (200, "application/json", hd_b.clone()),
@@ -855,7 +868,6 @@ mod tests {
             ),
         }));
 
-        let scenario = Arc::new(AtomicUsize::new(0));
         let step = Arc::new(AtomicUsize::new(0));
         let sc_bg = Arc::clone(&scenario);
         let st_bg = Arc::clone(&step);
@@ -893,7 +905,8 @@ mod tests {
         );
         let mut cfg = fx.relay_cfg(&api.url(), tls.port());
         cfg.release_keys = vec![rel_key];
-        let args = make_args(&fx, "vm-1a2b", &fx.compose_path, false);
+        let mut args = make_args(&fx, "vm-1a2b", &fx.compose_path, false);
+        args.min_guest_release = Some(1);
 
         with_ctx(&yes_cli.global, Mode::Json, Asks::Always, |ctx| {
             for (sc, ms, code) in [
@@ -908,6 +921,111 @@ mod tests {
                     push_secrets_with(ctx, &args, &cfg, Duration::from_millis(ms)).unwrap_err();
                 assert_eq!(err.code(), code);
             }
+        });
+    }
+
+    #[test]
+    fn push_secrets_enforces_newest_indexed_guest_release_and_persisted_head_seq_floor() {
+        use super::super::test_support::{ApiMock, sign_index_docs_at_seq};
+
+        let fx = Arc::new(AttestedEnv::new("push-floor"));
+        let yes_cli = parse_cli(&["hipc", "--yes", "version"]);
+
+        // Index holds fx.manifest (guest_release = 1) and a newer manifest (guest_release = 4).
+        let mut newer_val: Value = serde_json::from_slice(&fx.manifest_bytes).unwrap();
+        newer_val["guest_release"] = 4.into();
+        newer_val["initrd"]["sha256"] = "99".repeat(32).into();
+        let newer_bytes = serde_json::to_vec(&newer_val).unwrap();
+        let newer_sha = sha256_hex(&newer_bytes);
+
+        let (idx_seq5, hd_seq5, rel_key, _) = sign_index_docs_at_seq(
+            &fx.dir,
+            0x19,
+            5,
+            &[fx.manifest_sha.as_str(), newer_sha.as_str()],
+            &[],
+        );
+        let (idx_seq4, hd_seq4, _, _) =
+            sign_index_docs_at_seq(&fx.dir, 0x19, 4, &[fx.manifest_sha.as_str()], &[]);
+
+        let head_mode = Arc::new(AtomicUsize::new(0));
+        let hm_bg = Arc::clone(&head_mode);
+        let fx_api = Arc::clone(&fx);
+        let newer_sha_api = newer_sha;
+        let newer_bytes_api = newer_bytes;
+        let api = ApiMock::start(Arc::new(move |_, target| {
+            let m = hm_bg.load(Ordering::Relaxed);
+            match (m, target) {
+                (0, t) if t.ends_with("/index.json") => (200, "application/json", idx_seq5.clone()),
+                (0, t) if t.ends_with("/index-head.json") => {
+                    (200, "application/json", hd_seq5.clone())
+                }
+                (_, t) if t.ends_with("/index.json") => (200, "application/json", idx_seq4.clone()),
+                (_, t) if t.ends_with("/index-head.json") => {
+                    (200, "application/json", hd_seq4.clone())
+                }
+                (_, t) if t.ends_with(&format!("/{}.json", fx_api.manifest_sha)) => {
+                    (200, "application/json", fx_api.manifest_bytes.clone())
+                }
+                (_, t) if t.ends_with(&format!("/{newer_sha_api}.json")) => {
+                    (200, "application/json", newer_bytes_api.clone())
+                }
+                (_, t) if t.ends_with(&format!("/artefacts/{}", fx_api.ovmf_sha)) => {
+                    (200, "application/octet-stream", fx_api.ovmf.clone())
+                }
+                _ => (
+                    200,
+                    "application/json",
+                    br#"{"vm_id":"vm-1a2b","status":"running","public_ip":"127.0.0.1"}"#.to_vec(),
+                ),
+            }
+        }));
+
+        let posted = Arc::new(AtomicUsize::new(0));
+        let posted_bg = Arc::clone(&posted);
+        let fx_t = Arc::clone(&fx);
+        let tls = TlsMock::start(
+            &fx.ratls_cert_pem,
+            &fx.ratls_key_pem,
+            Arc::new(move |_, method, target, _| {
+                if target.ends_with("/nonce") {
+                    return Some((
+                        200,
+                        serde_json::to_vec(&json!({"nonce": "66".repeat(32)})).unwrap(),
+                    ));
+                }
+                if method == "POST" {
+                    posted_bg.fetch_add(1, Ordering::Relaxed);
+                    return Some((200, br#"{"ok":true}"#.to_vec()));
+                }
+                let nonce = extract_nonce(target);
+                Some((200, fx_t.ratls_evidence(&nonce, "awaiting-secrets", true)))
+            }),
+        );
+
+        let mut cfg = fx.relay_cfg(&api.url(), tls.port());
+        cfg.release_keys = vec![rel_key];
+        let mut args = make_args(&fx, "vm-1a2b", &fx.compose_path, true);
+
+        with_ctx(&yes_cli.global, Mode::Json, Asks::Always, |ctx| {
+            // 1. Default floor (= newest indexed release 4) rejects VM running release 1 BEFORE POST /secrets.
+            let err = push_secrets_with(ctx, &args, &cfg, Duration::from_secs(3)).unwrap_err();
+            assert_eq!(err.code(), Code::Validation);
+            assert!(err.message().contains("below required minimum `4`"));
+            assert_eq!(posted.load(Ordering::Relaxed), 0);
+
+            // 2. Explicit --min-guest-release 1 succeeds on seq=5.
+            args.min_guest_release = Some(1);
+            assert!(push_secrets_with(ctx, &args, &cfg, Duration::from_secs(3)).is_ok());
+            assert_eq!(posted.load(Ordering::Relaxed), 1);
+
+            // 3. Replaying seq=4 head (dropping release 4 from index) is refused before any RA-TLS contact.
+            args.min_guest_release = None;
+            head_mode.store(1, Ordering::Relaxed);
+            let rb = push_secrets_with(ctx, &args, &cfg, Duration::from_secs(3)).unwrap_err();
+            assert_eq!(rb.code(), Code::Validation);
+            assert!(rb.message().contains("seq 4 is below 5"));
+            assert_eq!(posted.load(Ordering::Relaxed), 1);
         });
     }
 }

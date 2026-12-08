@@ -11,8 +11,8 @@ macOS (Apple silicon and Intel) and Linux (x86_64 and aarch64).
 If Homebrew has the IPFS-era `hipc` 0.0.x (`brew list --versions hipc` shows it), run `brew uninstall hipc` first, so the old one does not come first on `PATH`, or move it onto this one with Homebrew as below.
 
 ```sh
-# into ~/.local/bin, no root, checks the release's checksum, and its signature when cosign
-# is installed (HIPC_INSTALL_REQUIRE_SIGNATURE=1 makes that required)
+# into ~/.local/bin, no root, verifies the release's cosign signature (requires cosign >= 3.0
+# on PATH; set HIPC_INSTALL_SKIP_SIGNATURE=1 to opt out) and SHA-256 checksum
 curl -q --proto '=https' --tlsv1.2 -fsSL https://github.com/thenervelab/hippius-cli/releases/latest/download/install.sh | sh
 ```
 

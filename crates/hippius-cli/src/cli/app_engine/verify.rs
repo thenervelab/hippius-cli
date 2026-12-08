@@ -33,10 +33,19 @@ pub(crate) struct TrustFlags {
     /// A path or URL to a signed index-head.json; defaults to sibling index-head.json beside --trust-index
     #[arg(long, value_name = "URL_OR_PATH")]
     pub(crate) index_head: Option<String>,
-    /// Maximum age of index-head.json in seconds
-    #[arg(long, value_name = "SECONDS")]
+    /// Maximum age of index-head.json in seconds; defaults to 604800 (7 days)
+    #[arg(long, value_name = "SECONDS", conflicts_with = "no_index_max_age")]
     pub(crate) index_max_age: Option<u64>,
-    /// A directory to cache downloaded manifests, OVMF images, VCEK certificates, and head seq
+    /// Disable the 7-day index-head age check; requires a non-empty rollback cache, --index-min-seq, or --index-tofu
+    #[arg(long, conflicts_with = "index_max_age")]
+    pub(crate) no_index_max_age: bool,
+    /// Minimum sequence number required on index-head.json
+    #[arg(long, value_name = "SEQ", value_parser = clap::value_parser!(u64).range(1..))]
+    pub(crate) index_min_seq: Option<u64>,
+    /// Trust the first index-head.json on an empty rollback cache when --no-index-max-age is set
+    #[arg(long)]
+    pub(crate) index_tofu: bool,
+    /// A directory to cache downloaded manifests, OVMF images, VCEK certificates, and head seq; defaults to ~/.hippius/app-engine
     #[arg(long, value_name = "PATH")]
     pub(crate) cache_dir: Option<PathBuf>,
     /// Downgrade a measured kernel absent from the built-in kernel table to a residual warning
@@ -46,6 +55,11 @@ pub(crate) struct TrustFlags {
 
 /// Flags of `hipc compute app-engine verify`.
 #[derive(Debug, Args)]
+#[command(group(
+    clap::ArgGroup::new("expected_compose")
+        .required(true)
+        .args(["compose_file", "compose_sha256", "compose_from_evidence"])
+))]
 pub(crate) struct AppVerify {
     /// Live VM endpoint to challenge: tls://<host>:<port> or http://<host>:9080
     #[arg(long, value_name = "URL", conflicts_with_all = ["evidence_file", "nonce"])]
@@ -60,9 +74,16 @@ pub(crate) struct AppVerify {
         long = "compose-file",
         value_name = "PATH",
         help = compose_help(),
-        long_help = compose_long_help()
+        long_help = compose_long_help(),
+        conflicts_with_all = ["compose_sha256", "compose_from_evidence"]
     )]
     pub(crate) compose_file: Option<PathBuf>,
+    /// Expected 64-hex SHA-256 digest of the measured compose when --compose-file is not given
+    #[arg(long, value_name = "HEX", value_parser = sha256_hex_arg, conflicts_with = "compose_from_evidence")]
+    pub(crate) compose_sha256: Option<[u8; 32]>,
+    /// Accept whatever compose YAML the VM publishes in its evidence instead of verifying an expected compose
+    #[arg(long)]
+    pub(crate) compose_from_evidence: bool,
     /// Runner RA-TLS evidence port on the VM when --url targets a separate x-hippius.tls.port
     #[arg(
         long,
@@ -77,6 +98,18 @@ pub(crate) struct AppVerify {
 
 /// Flags of `hipc compute app-engine verify-quote`.
 #[derive(Debug, Args)]
+#[command(
+    group(
+        clap::ArgGroup::new("expected_service")
+            .required(true)
+            .args(["service", "any_service"])
+    ),
+    group(
+        clap::ArgGroup::new("expected_user_data")
+            .required(true)
+            .args(["user_data", "any_user_data"])
+    )
+)]
 pub(crate) struct AppVerifyQuote {
     /// Path to a hippius.app-workload-quote.v1 JSON file (- reads stdin)
     #[arg(long, value_name = "PATH")]
@@ -84,17 +117,28 @@ pub(crate) struct AppVerifyQuote {
     #[command(flatten)]
     pub(crate) compose: ComposeFile,
     /// Expected compose service name that requested the quote
-    #[arg(long, value_name = "NAME", value_parser = compose_service_name)]
+    #[arg(long, value_name = "NAME", value_parser = compose_service_name, conflicts_with = "any_service")]
     pub(crate) service: Option<String>,
+    /// Accept a workload quote emitted by any service in the compose
+    #[arg(long)]
+    pub(crate) any_service: bool,
     /// Expected user_data bound into the quote, as 0 to 128 hex characters (up to 64 bytes)
-    #[arg(long, value_name = "HEX", value_parser = user_data_hex)]
+    #[arg(long, value_name = "HEX", value_parser = user_data_hex, conflicts_with = "any_user_data")]
     pub(crate) user_data: Option<Box<[u8]>>,
+    /// Accept any user_data payload bound into the workload quote
+    #[arg(long)]
+    pub(crate) any_user_data: bool,
     #[command(flatten)]
     pub(crate) trust: TrustFlags,
 }
 
 /// Flags of `hipc compute app-engine apps verify`.
 #[derive(Debug, Args)]
+#[command(group(
+    clap::ArgGroup::new("expected_compose")
+        .required(true)
+        .args(["compose_file", "compose_sha256", "trust_api_compose"])
+))]
 pub(crate) struct AppLiveVerify {
     #[command(flatten)]
     pub(crate) target: AppTarget,
@@ -102,9 +146,19 @@ pub(crate) struct AppLiveVerify {
         long = "compose-file",
         value_name = "PATH",
         help = compose_help(),
-        long_help = compose_long_help()
+        long_help = compose_long_help(),
+        conflicts_with_all = ["compose_sha256", "trust_api_compose"]
     )]
     pub(crate) compose_file: Option<PathBuf>,
+    /// Expected 64-hex SHA-256 digest of the measured compose when --compose-file is not given
+    #[arg(long, value_name = "HEX", value_parser = sha256_hex_arg, conflicts_with = "trust_api_compose")]
+    pub(crate) compose_sha256: Option<[u8; 32]>,
+    /// Use the compose and TLS port returned by the control-plane API instead of a local --compose-file
+    #[arg(long)]
+    pub(crate) trust_api_compose: bool,
+    /// Minimum guest components release number accepted; defaults to the newest indexed release
+    #[arg(long, value_name = "RELEASE")]
+    pub(crate) min_guest_release: Option<u64>,
 }
 
 /// Flags of `hipc compute app-engine apps logs`.
@@ -126,6 +180,9 @@ pub(crate) struct AppLogs {
     /// Return at most the last N log lines, 1 to 10000
     #[arg(long, value_name = "LINES", value_parser = clap::value_parser!(u32).range(1..=10_000))]
     pub(crate) tail: Option<u32>,
+    /// Minimum guest components release number accepted; defaults to the newest indexed release
+    #[arg(long, value_name = "RELEASE")]
+    pub(crate) min_guest_release: Option<u64>,
 }
 
 /// Flags of `hipc compute app-engine apps push-secrets`.
@@ -144,6 +201,9 @@ pub(crate) struct AppPushSecrets {
     /// Return right after POST /secrets succeeds without waiting for the compose to reach running
     #[arg(long)]
     pub(crate) no_wait: bool,
+    /// Minimum guest components release number accepted; defaults to the newest indexed release
+    #[arg(long, value_name = "RELEASE")]
+    pub(crate) min_guest_release: Option<u64>,
 }
 
 fn owner_key_file(text: &str) -> Result<PathBuf, String> {
@@ -160,6 +220,13 @@ fn owner_key_file(text: &str) -> Result<PathBuf, String> {
 fn nonce_hex(text: &str) -> Result<[u8; 32], String> {
     hippius::app_verify::hex32(&text.to_ascii_lowercase())
         .ok_or_else(|| "a nonce is 64 hex characters (32 bytes)".to_owned())
+}
+
+fn sha256_hex_arg(text: &str) -> Result<[u8; 32], String> {
+    match hippius::app_verify::hex32(&text.to_ascii_lowercase()) {
+        Some(digest) => Ok(digest),
+        None => Err("a SHA-256 digest is 64 hex characters (32 bytes)".to_owned()),
+    }
 }
 
 fn compose_service_name(text: &str) -> Result<String, String> {
@@ -215,6 +282,8 @@ mod tests {
 
         assert!(nonce_hex("abcd").is_err());
         assert_eq!(nonce_hex(&"AB".repeat(32)).unwrap(), [0xab; 32]);
+        assert!(sha256_hex_arg("abcd").is_err());
+        assert_eq!(sha256_hex_arg(&"CD".repeat(32)).unwrap(), [0xcd; 32]);
 
         assert!(compose_service_name("-bad").is_err());
         assert!(compose_service_name("Bad").is_err());

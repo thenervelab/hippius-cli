@@ -6,14 +6,17 @@
 /// Maximum nesting depth accepted when decoding untrusted CBOR.
 const MAX_DEPTH: usize = 8;
 
-/// A CBOR value of the subset App Engine formats use.
+/// A CBOR value of the subset App Engine formats use, plus negative integers and simple
+/// booleans/null so forward-tolerant decoders can skip unknown additive fields cleanly.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Cbor {
     Uint(u64),
+    NegInt(u64),
     Bytes(Vec<u8>),
     Text(String),
     Array(Vec<Self>),
     Map(Vec<(Self, Self)>),
+    Simple(u8),
 }
 
 /// Why decoding canonical CBOR failed.
@@ -66,6 +69,7 @@ pub(crate) fn encode_canonical(value: &Cbor) -> Result<Vec<u8>, CborError> {
 fn encode_into(value: &Cbor, out: &mut Vec<u8>) -> Result<(), CborError> {
     match value {
         Cbor::Uint(n) => push_head(out, 0, *n),
+        Cbor::NegInt(n) => push_head(out, 1, *n),
         Cbor::Bytes(bytes) => {
             push_head(out, 2, bytes.len() as u64);
             out.extend_from_slice(bytes);
@@ -97,6 +101,7 @@ fn encode_into(value: &Cbor, out: &mut Vec<u8>) -> Result<(), CborError> {
                 out.extend_from_slice(&vb);
             }
         }
+        Cbor::Simple(info) => out.push((7 << 5) | (*info & 0x1f)),
     }
     Ok(())
 }
@@ -183,6 +188,7 @@ impl<'a> Cursor<'a> {
         let (major, info) = (head >> 5, head & 0x1f);
         match major {
             0 => Ok(Cbor::Uint(self.arg(info)?)),
+            1 => Ok(Cbor::NegInt(self.arg(info)?)),
             2 => {
                 let n = self.len_arg(info)?;
                 Ok(Cbor::Bytes(self.take(n)?.to_vec()))
@@ -218,6 +224,7 @@ impl<'a> Cursor<'a> {
                 }
                 Ok(Cbor::Map(entries))
             }
+            7 if matches!(info, 20..=22) => Ok(Cbor::Simple(info)),
             _ => Err(CborError::Syntax("unsupported CBOR major type")),
         }
     }
@@ -241,6 +248,12 @@ mod tests {
         ] {
             let encoded = encode_canonical(&Cbor::Uint(n)).unwrap();
             assert_eq!(decode_canonical(&encoded).unwrap(), Cbor::Uint(n));
+            let neg_encoded = encode_canonical(&Cbor::NegInt(n)).unwrap();
+            assert_eq!(decode_canonical(&neg_encoded).unwrap(), Cbor::NegInt(n));
+        }
+        for s in 20_u8..=22 {
+            let encoded = encode_canonical(&Cbor::Simple(s)).unwrap();
+            assert_eq!(decode_canonical(&encoded).unwrap(), Cbor::Simple(s));
         }
         // Length-first key sorting: "b" (len 1) comes before "aa" (len 2).
         let map = Cbor::Map(vec![
@@ -290,7 +303,8 @@ mod tests {
             &[][..],
             &[0x18],                   // truncated
             &[0x9f, 0x01, 0xff],       // indefinite array
-            &[0x20],                   // negative int (major 1)
+            &[0xc0, 0x00],             // tag (major 6)
+            &[0xf7],                   // undefined (unsupported simple value)
             &[0x61, 0xff],             // invalid UTF-8 text
             &[0x01, 0x02],             // trailing byte
             &[0x85, 0x01],             // array length > remaining

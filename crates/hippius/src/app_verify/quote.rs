@@ -224,13 +224,29 @@ impl Observation {
             let Cbor::Text(k) = k else {
                 return bad("keys are text");
             };
-            match (k.as_str(), val) {
-                ("state", Cbor::Text(s)) if text_ok(&s, 256) => state = Some(s),
-                ("runner", Cbor::Text(s)) if text_ok(&s, 64) => runner = Some(s),
-                ("transform_v", Cbor::Uint(u)) => transform_v = Some(u),
-                ("foreign", Cbor::Uint(u)) => foreign = Some(u),
-                ("services", Cbor::Array(items)) => services = Some(decode_services(items)?),
-                (other, _) => return bad(&format!("key `{other}` or its type")),
+            match k.as_str() {
+                "state" => match val {
+                    Cbor::Text(s) if text_ok(&s, 256) => state = Some(s),
+                    _ => return bad("key `state` or its type"),
+                },
+                "runner" => match val {
+                    Cbor::Text(s) if text_ok(&s, 64) => runner = Some(s),
+                    _ => return bad("key `runner` or its type"),
+                },
+                "transform_v" => match val {
+                    Cbor::Uint(u) => transform_v = Some(u),
+                    _ => return bad("key `transform_v` or its type"),
+                },
+                "foreign" => match val {
+                    Cbor::Uint(u) => foreign = Some(u),
+                    _ => return bad("key `foreign` or its type"),
+                },
+                "services" => match val {
+                    Cbor::Array(items) => services = Some(decode_services(items)?),
+                    _ => return bad("key `services` or its type"),
+                },
+                other if text_ok(other, 64) => {}
+                other => return bad(&format!("key `{other}` out of form")),
             }
         }
         let (Some(state), Some(runner), Some(transform_v), Some(services), Some(foreign)) =
@@ -2086,6 +2102,37 @@ mod tests {
         let obs_cbor = obs.encode().unwrap();
         assert_eq!(Observation::decode(&obs_cbor).unwrap(), obs);
 
+        // Forward tolerance: unknown additive fields (including booleans, null, and negative ints)
+        // are ignored while bad key forms still fail closed.
+        let mut entries = vec![
+            (
+                Cbor::Text("state".to_owned()),
+                Cbor::Text("running".to_owned()),
+            ),
+            (
+                Cbor::Text("runner".to_owned()),
+                Cbor::Text("hippius-app-runner/0.1.0".to_owned()),
+            ),
+            (Cbor::Text("transform_v".to_owned()), Cbor::Uint(1)),
+            (
+                Cbor::Text("services".to_owned()),
+                Cbor::Array(vec![Cbor::Array(vec![
+                    Cbor::Text("gateway".to_owned()),
+                    Cbor::Bytes(vec![0xaa; 32]),
+                    Cbor::Text("running".to_owned()),
+                ])]),
+            ),
+            (Cbor::Text("foreign".to_owned()), Cbor::Uint(0)),
+            (Cbor::Text("sealed_ok".to_owned()), Cbor::Simple(21)),
+            (Cbor::Text("soc_note".to_owned()), Cbor::Simple(22)),
+            (Cbor::Text("delta".to_owned()), Cbor::NegInt(0)),
+        ];
+        let ext_cbor = super::super::cbor::encode_canonical(&Cbor::Map(entries.clone())).unwrap();
+        assert_eq!(Observation::decode(&ext_cbor).unwrap(), obs);
+        entries.push((Cbor::Text(String::new()), Cbor::Uint(1)));
+        let bad_key_cbor = super::super::cbor::encode_canonical(&Cbor::Map(entries)).unwrap();
+        assert!(Observation::decode(&bad_key_cbor).is_err());
+
         let mut unsorted = obs;
         unsorted.services.insert(
             0,
@@ -2439,6 +2486,32 @@ mod tests {
             .is_err()
         );
         assert!(Observation::decode(&cbor_enc(Cbor::Map(vec![]))).is_err());
+        for bad_entry in [
+            (Cbor::Text("state".to_owned()), Cbor::Uint(1)),
+            (Cbor::Text("runner".to_owned()), Cbor::Uint(1)),
+            (
+                Cbor::Text("transform_v".to_owned()),
+                Cbor::Text("1".to_owned()),
+            ),
+            (Cbor::Text("foreign".to_owned()), Cbor::Text("0".to_owned())),
+            (Cbor::Text("services".to_owned()), Cbor::Uint(1)),
+            (Cbor::Text(String::new()), Cbor::Uint(1)),
+        ] {
+            assert!(Observation::decode(&cbor_enc(Cbor::Map(vec![bad_entry]))).is_err());
+        }
+        // Forward-tolerant decoding accepts additive canonical CBOR keys (e.g. `boot_count`).
+        let forward_obs = cbor_enc(Cbor::Map(vec![
+            (
+                Cbor::Text("state".to_owned()),
+                Cbor::Text("running".to_owned()),
+            ),
+            (Cbor::Text("runner".to_owned()), Cbor::Text("r".to_owned())),
+            (Cbor::Text("foreign".to_owned()), Cbor::Uint(0)),
+            (Cbor::Text("services".to_owned()), Cbor::Array(vec![])),
+            (Cbor::Text("boot_count".to_owned()), Cbor::Uint(7)),
+            (Cbor::Text("transform_v".to_owned()), Cbor::Uint(1)),
+        ]));
+        assert_eq!(Observation::decode(&forward_obs).unwrap().state, "running");
 
         let mk_obs_map = |svcs: Vec<Cbor>| {
             cbor_enc(Cbor::Map(vec![

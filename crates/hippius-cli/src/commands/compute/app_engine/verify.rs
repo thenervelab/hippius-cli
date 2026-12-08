@@ -60,6 +60,12 @@ pub(super) fn transport_err(action: &str, why: &str) -> Error {
 }
 
 pub(super) fn verify_cmd(ctx: &Context<'_>, args: &AppVerify) -> Result<Printed> {
+    if args.compose_file.is_none() && args.compose_sha256.is_none() && !args.compose_from_evidence {
+        return Err(Error::usage(
+            "`hipc compute app-engine verify` requires `--compose-file`, `--compose-sha256`, or `--compose-from-evidence`",
+            "pass `--compose-file <path>` (or `--compose-sha256 <64 hex>`), or `--compose-from-evidence` to inspect whatever compose the VM publishes",
+        ));
+    }
     let compose = args.compose_file.as_deref().map(read_compose).transpose()?;
     if let Some(c) = &compose {
         c.warn_of_invisible_bytes(ctx);
@@ -102,9 +108,11 @@ pub(super) fn verify_cmd(ctx: &Context<'_>, args: &AppVerify) -> Result<Printed>
         )));
     }
     let timeout = ctx.request_timeout();
-    let expected = compose.as_ref().map_or(ExpectedCompose::FromEvidence, |c| {
-        ExpectedCompose::Bytes(c.text.as_bytes())
-    });
+    let expected = match (&compose, args.compose_sha256) {
+        (Some(c), _) => ExpectedCompose::Bytes(c.text.as_bytes()),
+        (None, Some(sha)) => ExpectedCompose::Sha256(sha),
+        (None, None) => ExpectedCompose::FromEvidence,
+    };
     let allow_unknown_kernel = args.trust.allow_unknown_kernel;
     let verdict = if let Some(endpoint) = live_endpoint {
         verify_live(
@@ -257,6 +265,18 @@ fn load_prepared(
 }
 
 pub(super) fn verify_quote_cmd(ctx: &Context<'_>, args: &AppVerifyQuote) -> Result<Printed> {
+    if args.service.is_none() && !args.any_service {
+        return Err(Error::usage(
+            "`hipc compute app-engine verify-quote` requires `--service <name>` or `--any-service`",
+            "pass `--service <name>` for the compose service expected to emit the quote, or `--any-service` to accept any service",
+        ));
+    }
+    if args.user_data.is_none() && !args.any_user_data {
+        return Err(Error::usage(
+            "`hipc compute app-engine verify-quote` requires `--user-data <hex>` or `--any-user-data`",
+            "pass `--user-data <hex>` for the expected bound bytes, or `--any-user-data` to accept any bound data",
+        ));
+    }
     let compose = read_compose(&args.compose.path)?;
     compose.warn_of_invisible_bytes(ctx);
     let raw_quote = Input {
@@ -314,6 +334,12 @@ pub(super) fn apps_verify_with(
     cfg: &RelayConfig,
     http_port_override: Option<u16>,
 ) -> Result<Printed> {
+    if args.compose_file.is_none() && args.compose_sha256.is_none() && !args.trust_api_compose {
+        return Err(Error::usage(
+            "`hipc compute app-engine apps verify` requires `--compose-file`, `--compose-sha256`, or `--trust-api-compose`",
+            "pass `--compose-file <path>` to verify against a local compose file, or `--trust-api-compose` to use the compose and TLS settings returned by the API",
+        ));
+    }
     let local_compose = args.compose_file.as_deref().map(read_compose).transpose()?;
     if let Some(c) = &local_compose {
         c.warn_of_invisible_bytes(ctx);
@@ -339,6 +365,7 @@ pub(super) fn apps_verify_with(
         .with_hint(format!("run `{APPS_LIST_COMMAND}` or `hipc compute app-engine apps get {vm_id}` once the VM boots")));
     };
     let mut warm = RelayWarm::fetch_index(ctx, &client, cfg)?;
+    let min_guest_release = warm.resolve_min_guest_release(ctx, &client, args.min_guest_release)?;
     let parsed_local = local_compose
         .as_ref()
         .and_then(|c| grammar::parse(c.text.as_bytes()).ok());
@@ -350,10 +377,15 @@ pub(super) fn apps_verify_with(
         .as_ref()
         .is_some_and(|g| g.x_hippius.effective_secrets_source() == grammar::SecretsSource::Owner)
         || app.secrets_source.as_deref() == Some("owner");
-    let expected = match (&local_compose, app.compose.as_deref()) {
-        (Some(c), _) => ExpectedCompose::Bytes(c.text.as_bytes()),
-        (None, Some(stored)) => ExpectedCompose::Bytes(stored.as_bytes()),
-        (None, None) => ExpectedCompose::FromEvidence,
+    let expected = match (&local_compose, args.compose_sha256, app.compose.as_deref()) {
+        (Some(c), _, _) => ExpectedCompose::Bytes(c.text.as_bytes()),
+        (None, Some(sha), _) => ExpectedCompose::Sha256(sha),
+        (None, None, Some(stored)) => ExpectedCompose::Bytes(stored.as_bytes()),
+        (None, None, None) => {
+            return Err(Error::internal(
+                "the app document carries no `compose` field for `--trust-api-compose`",
+            ));
+        }
     };
     let endpoint = if tls_port.is_some() || is_owner {
         TargetEndpoint::Tls {
@@ -379,6 +411,14 @@ pub(super) fn apps_verify_with(
             ),
         )
         .with_details(doc));
+    }
+    if verdict.level != Level::None {
+        super::verdict::require_min_guest_release(
+            &verdict,
+            vm_id,
+            min_guest_release,
+            "attestation rejected",
+        )?;
     }
     render_verdict(ctx, &verdict)
 }
@@ -479,6 +519,9 @@ mod tests {
             release_keys: Vec::new(),
             index_head: None,
             index_max_age: None,
+            no_index_max_age: false,
+            index_min_seq: None,
+            index_tofu: false,
             cache_dir: None,
             allow_unknown_kernel: false,
         }
@@ -496,15 +539,22 @@ mod tests {
         let cli = parse_cli(&["hipc", "version"]);
         let dry_cli = parse_cli(&["hipc", "--dry-run", "version"]);
 
-        let base_args = AppVerify {
+        let mut base_args = AppVerify {
             url: None,
             evidence_file: None,
             nonce: None,
             compose_file: None,
+            compose_sha256: None,
+            compose_from_evidence: false,
             evidence_port: 9443,
             trust: trust_flags(&fx),
         };
         with_ctx(&cli.global, Mode::Json, Asks::Never, |ctx| {
+            // V7: missing compose expectation is usage error before endpoint check.
+            assert_eq!(verify_cmd(ctx, &base_args).unwrap_err().code(), Code::Usage);
+            base_args.compose_from_evidence = true;
+            assert_eq!(verify_cmd(ctx, &base_args).unwrap_err().code(), Code::Usage);
+            base_args.evidence_file = Some(fx.compose_path.clone());
             assert_eq!(verify_cmd(ctx, &base_args).unwrap_err().code(), Code::Usage);
         });
 
@@ -516,29 +566,41 @@ mod tests {
         with_ctx(&dry_cli.global, Mode::Json, Asks::Never, |ctx| {
             let mut live_dry = AppVerify {
                 url: Some("tls://127.0.0.1:9443".to_owned()),
-                ..AppVerify {
-                    url: None,
-                    evidence_file: None,
-                    nonce: None,
-                    compose_file: None,
-                    evidence_port: 9443,
-                    trust: trust_flags(&fx),
-                }
+                evidence_file: None,
+                nonce: None,
+                compose_file: None,
+                compose_sha256: Some([0x11; 32]),
+                compose_from_evidence: false,
+                evidence_port: 9443,
+                trust: trust_flags(&fx),
             };
             assert!(verify_cmd(ctx, &live_dry).is_ok());
             live_dry.url = None;
             live_dry.evidence_file = Some(ev_path.clone());
             live_dry.nonce = Some([5; 32]);
             assert!(verify_cmd(ctx, &live_dry).is_ok());
-            let q_args = AppVerifyQuote {
+            let mut q_args = AppVerifyQuote {
                 quote_file: quote_path.clone(),
                 compose: ComposeFile {
                     path: fx.compose_path.clone(),
                 },
-                service: Some("web".to_owned()),
+                service: None,
+                any_service: false,
                 user_data: None,
+                any_user_data: false,
                 trust: trust_flags(&fx),
             };
+            // V4: missing --service/--any-service or --user-data/--any-user-data is usage error.
+            assert_eq!(
+                verify_quote_cmd(ctx, &q_args).unwrap_err().code(),
+                Code::Usage
+            );
+            q_args.service = Some("web".to_owned());
+            assert_eq!(
+                verify_quote_cmd(ctx, &q_args).unwrap_err().code(),
+                Code::Usage
+            );
+            q_args.any_user_data = true;
             assert!(verify_quote_cmd(ctx, &q_args).is_ok());
         });
 
@@ -560,6 +622,8 @@ mod tests {
             evidence_file: Some(ev_path.to_path_buf()),
             nonce: Some([5; 32]),
             compose_file: None,
+            compose_sha256: None,
+            compose_from_evidence: true,
             evidence_port: 9443,
             trust: TrustFlags {
                 manifest_files: Vec::new(),
@@ -570,6 +634,9 @@ mod tests {
                 release_keys: Vec::new(),
                 index_head: None,
                 index_max_age: None,
+                no_index_max_age: false,
+                index_min_seq: None,
+                index_tofu: false,
                 cache_dir: None,
                 allow_unknown_kernel: false,
             },
@@ -581,6 +648,8 @@ mod tests {
                 evidence_file: Some(ev_path.to_path_buf()),
                 nonce: Some([5; 32]),
                 compose_file: None,
+                compose_sha256: Some([0x22; 32]),
+                compose_from_evidence: false,
                 evidence_port: 9443,
                 trust: trust_flags(fx),
             };
@@ -609,6 +678,8 @@ mod tests {
                     evidence_file: None,
                     nonce: None,
                     compose_file: None,
+                    compose_sha256: None,
+                    compose_from_evidence: true,
                     evidence_port: 9,
                     trust: trust_flags(fx),
                 };
@@ -620,6 +691,8 @@ mod tests {
                     evidence_file: None,
                     nonce: None,
                     compose_file: None,
+                    compose_sha256: None,
+                    compose_from_evidence: true,
                     evidence_port: port,
                     trust: trust_flags(fx),
                 };
@@ -631,7 +704,7 @@ mod tests {
     #[test]
     fn apps_verify_with_verifies_relayed_http_and_ratls_and_detects_vm_mismatch() {
         let fx = Arc::new(AttestedEnv::new("apps-verify"));
-        let cli = parse_cli(&["hipc", "version"]);
+        let cli = parse_cli(&["hipc", "--request-timeout", "120", "version"]);
         let dry_cli = parse_cli(&["hipc", "--dry-run", "version"]);
 
         let fx_http = Arc::clone(&fx);
@@ -684,41 +757,83 @@ mod tests {
             }),
         );
 
-        let cfg_http = fx.relay_cfg(&api.url(), tls1_port);
-        let args_bare = AppLiveVerify {
+        let live_args = |id: &str,
+                         compose_file: Option<std::path::PathBuf>,
+                         compose_sha256: Option<[u8; 32]>,
+                         trust_api_compose: bool,
+                         min_guest_release: Option<u64>| AppLiveVerify {
             target: AppTarget {
-                vm_id: VmId::parse("vm-1a2b").unwrap(),
+                vm_id: VmId::parse(id).unwrap(),
             },
-            compose_file: None,
+            compose_file,
+            compose_sha256,
+            trust_api_compose,
+            min_guest_release,
         };
+        let cfg_http = fx.relay_cfg(&api.url(), tls1_port);
+        let args_missing = live_args("vm-1a2b", None, None, false, None);
+        let args_bare = live_args("vm-1a2b", None, None, true, None);
+        let args_sha = live_args("vm-1a2b", None, Some([0x11; 32]), false, None);
         with_ctx(&dry_cli.global, Mode::Json, Asks::Never, |ctx| {
+            assert_eq!(
+                apps_verify_with(ctx, &args_missing, &cfg_http, None)
+                    .unwrap_err()
+                    .code(),
+                Code::Usage
+            );
             assert!(apps_verify_with(ctx, &args_bare, &cfg_http, None).is_ok());
         });
-        with_ctx(&cli.global, Mode::Json, Asks::Never, |ctx| {
-            assert!(apps_verify_with(ctx, &args_bare, &cfg_http, Some(9)).is_err());
-            assert!(apps_verify_with(ctx, &args_bare, &cfg_http, Some(http_port)).is_ok());
-            mode_slot.store(1, Ordering::Relaxed);
-            assert!(apps_verify_with(ctx, &args_bare, &cfg_http, Some(http_port)).is_ok());
+        assert_relayed_http_and_tls_cases(
+            (&cli.global, &fx, &api, &cfg_http, &mode_slot),
+            (&args_bare, &args_sha, http_port, tls2.port()),
+        );
+    }
 
-            let wrong_vm = AppLiveVerify {
-                target: AppTarget {
-                    vm_id: VmId::parse("vm-9999").unwrap(),
-                },
-                compose_file: None,
-            };
-            let mm = apps_verify_with(ctx, &wrong_vm, &cfg_http, Some(http_port)).unwrap_err();
+    fn assert_relayed_http_and_tls_cases(
+        (global, fx, api, cfg_http, mode_slot): (
+            &crate::cli::Global,
+            &AttestedEnv,
+            &ApiMock,
+            &RelayConfig,
+            &AtomicUsize,
+        ),
+        (args_bare, args_sha, http_port, tls2_port): (&AppLiveVerify, &AppLiveVerify, u16, u16),
+    ) {
+        let live_args = |id: &str,
+                         compose_file: Option<std::path::PathBuf>,
+                         compose_sha256: Option<[u8; 32]>,
+                         trust_api_compose: bool,
+                         min_guest_release: Option<u64>| AppLiveVerify {
+            target: AppTarget {
+                vm_id: VmId::parse(id).unwrap(),
+            },
+            compose_file,
+            compose_sha256,
+            trust_api_compose,
+            min_guest_release,
+        };
+        with_ctx(global, Mode::Json, Asks::Never, |ctx| {
+            assert!(apps_verify_with(ctx, args_bare, cfg_http, Some(9)).is_err());
+            assert!(apps_verify_with(ctx, args_bare, cfg_http, Some(http_port)).is_ok());
+            assert!(apps_verify_with(ctx, args_sha, cfg_http, Some(http_port)).is_err());
+            mode_slot.store(1, Ordering::Relaxed);
+            assert_eq!(
+                apps_verify_with(ctx, args_bare, cfg_http, Some(http_port))
+                    .unwrap_err()
+                    .code(),
+                Code::Internal
+            );
+            mode_slot.store(0, Ordering::Relaxed);
+
+            let wrong_vm = live_args("vm-9999", None, None, true, None);
+            let mm = apps_verify_with(ctx, &wrong_vm, cfg_http, Some(http_port)).unwrap_err();
             assert_eq!(mm.code(), Code::Validation);
 
-            let args_owner = AppLiveVerify {
-                target: AppTarget {
-                    vm_id: VmId::parse("vm-1a2b").unwrap(),
-                },
-                compose_file: Some(fx.compose_path.clone()),
-            };
+            let args_owner = live_args("vm-1a2b", Some(fx.compose_path.clone()), None, false, None);
             let cfg_dead = fx.relay_cfg(&api.url(), 9);
             assert!(apps_verify_with(ctx, &args_owner, &cfg_dead, None).is_err());
-            assert!(apps_verify_with(ctx, &args_owner, &cfg_http, None).is_ok());
-            let cfg_bare = fx.relay_cfg(&api.url(), tls2.port());
+            assert!(apps_verify_with(ctx, &args_owner, cfg_http, None).is_ok());
+            let cfg_bare = fx.relay_cfg(&api.url(), tls2_port);
             assert_eq!(
                 apps_verify_with(ctx, &args_owner, &cfg_bare, None)
                     .unwrap_err()
@@ -727,7 +842,14 @@ mod tests {
             );
 
             mode_slot.store(2, Ordering::Relaxed);
-            assert!(apps_verify_with(ctx, &args_bare, &cfg_http, None).is_ok());
+            assert!(apps_verify_with(ctx, args_bare, cfg_http, None).is_ok());
+            let too_high = live_args("vm-1a2b", None, None, true, Some(99));
+            assert_eq!(
+                apps_verify_with(ctx, &too_high, cfg_http, None)
+                    .unwrap_err()
+                    .code(),
+                Code::Validation
+            );
         });
     }
 }

@@ -1,9 +1,8 @@
-//! Verifier-owned measured-cmdline template v1 and customer-keys guardian cmdline grammar.
+//! Verifier-owned measured-cmdline template v1 for App Engine (`hippius.app=v1`).
 
 #![forbid(unsafe_code)]
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::net::{Ipv4Addr, Ipv6Addr};
 
 use super::grammar::is_hex64;
 
@@ -18,6 +17,9 @@ pub(crate) const MAX_VCPUS: u32 = 512;
 
 /// Maximum SNP attestation report byte length accepted in an evidence/quote envelope.
 pub(crate) const MAX_SNP_REPORT_LEN: usize = 4096;
+
+/// Canonical host vsock relay endpoint emitted by `vali` for KBS and lifecycle calls.
+pub(crate) const CANONICAL_HOST_VSOCK_URL: &str = "vsock://2:19266";
 
 const VERITY_ROOT_KEY: &str = "dm-verity.root";
 const COMPOSE_SHA256_KEY: &str = "hippius.compose_sha256";
@@ -43,10 +45,7 @@ enum Pattern {
     VmId,
     LeaseId,
     FlavorSlug,
-    HostVsock,
-    Dedicated,
     Literal(&'static str),
-    CustomerKeys,
 }
 
 const PER_VM: &[(&str, Pattern, bool)] = &[
@@ -62,12 +61,16 @@ const PER_VM: &[(&str, Pattern, bool)] = &[
     ("hippius.eol_nonce", Pattern::Hex64, false),
     ("hippius.family_id", Pattern::HexBytes, false),
     ("hippius.resource_class", Pattern::FlavorSlug, false),
-    ("hippius.vali_url", Pattern::HostVsock, false),
-    ("hippius.kbs_url", Pattern::HostVsock, false),
-    ("hippius.dedicated", Pattern::Dedicated, false),
-    ("hippius.key_mode", Pattern::CustomerKeys, false),
-    ("hippius.guardian_pk", Pattern::CustomerKeys, false),
-    ("hippius.guardian_ep", Pattern::CustomerKeys, false),
+    (
+        "hippius.vali_url",
+        Pattern::Literal(CANONICAL_HOST_VSOCK_URL),
+        false,
+    ),
+    (
+        "hippius.kbs_url",
+        Pattern::Literal(CANONICAL_HOST_VSOCK_URL),
+        false,
+    ),
     ("hippius.attest_resources", Pattern::Literal("1"), false),
     ("accept_memory", Pattern::Literal("eager"), false),
     ("hippius.rootfs_sha256", Pattern::Hex64, false),
@@ -156,160 +159,8 @@ fn matches_pattern(p: Pattern, v: &str) -> bool {
                             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
                 })
         }
-        Pattern::HostVsock => v.strip_prefix("vsock://2:").is_some_and(|port| {
-            (1..=5).contains(&port.len())
-                && port.bytes().all(|c| c.is_ascii_digit())
-                && port.parse::<u32>().is_ok_and(|p| (1..=65_535).contains(&p))
-        }),
-        Pattern::Dedicated => is_dedicated(v),
         Pattern::Literal(lit) => v == lit,
-        Pattern::CustomerKeys => !v.is_empty(),
     }
-}
-
-fn is_dedicated(v: &str) -> bool {
-    let entries: Vec<&str> = v.split(',').collect();
-    if entries.len() > 8 {
-        return false;
-    }
-    let mut slots = Vec::new();
-    for entry in entries {
-        let parts: Vec<&str> = entry.split(':').collect();
-        let (slot, size) = match parts.as_slice() {
-            [s, g] | [s, g, "i"] => (*s, *g),
-            _ => return false,
-        };
-        let Some(idx) = slot.strip_prefix('x') else {
-            return false;
-        };
-        let idx_ok = !idx.is_empty()
-            && idx.len() <= 2
-            && idx.bytes().all(|c| c.is_ascii_digit())
-            && (idx.len() == 1 || !idx.starts_with('0'))
-            && idx.parse::<u32>().is_ok_and(|n| n < 24);
-        let size_ok = !size.is_empty()
-            && size.bytes().all(|c| c.is_ascii_digit())
-            && !size.starts_with('0')
-            && size
-                .parse::<u64>()
-                .is_ok_and(|g| (1000..=1_048_576).contains(&g));
-        if !idx_ok || !size_ok || slots.contains(&slot) {
-            return false;
-        }
-        slots.push(slot);
-    }
-    true
-}
-
-/// Validates the customer-keys guardian tokens (`hippius.key_mode`, `hippius.guardian_pk`,
-/// `hippius.guardian_ep`) on an already printable, unquoted, single-space cmdline.
-fn check_customer_keys(
-    cmdline: &str,
-    tokens: &BTreeMap<String, String>,
-) -> Result<(), &'static str> {
-    let mode = tokens.get("hippius.key_mode").map(String::as_str);
-    let pk = tokens.get("hippius.guardian_pk").map(String::as_str);
-    let ep = tokens.get("hippius.guardian_ep").map(String::as_str);
-    if mode.is_none() && pk.is_none() && ep.is_none() {
-        return Ok(());
-    }
-    if cmdline.contains("cc:") || cmdline.contains("end_cc") {
-        return Err("guardian-cmdline-cloud-init-directive");
-    }
-    match mode.unwrap_or("hippius") {
-        "hippius" => {
-            if pk.is_some() || ep.is_some() {
-                return Err("guardian-cmdline-orphan-guardian-token");
-            }
-            Ok(())
-        }
-        "split" | "customer" => {
-            let pk = pk.ok_or("guardian-cmdline-missing-guardian-pk")?;
-            let ep = ep.ok_or("guardian-cmdline-missing-guardian-ep")?;
-            if !is_hex64(pk) {
-                return Err("guardian-cmdline-bad-guardian-pk");
-            }
-            if !valid_guardian_ep_hex(ep) {
-                return Err("guardian-cmdline-bad-guardian-ep");
-            }
-            Ok(())
-        }
-        _ => Err("guardian-cmdline-unknown-mode"),
-    }
-}
-
-fn valid_guardian_ep_hex(hex_str: &str) -> bool {
-    const MAX_EP_LEN: usize = 259;
-    let b = hex_str.as_bytes();
-    if b.is_empty() || !b.len().is_multiple_of(2) || b.len() > 2 * MAX_EP_LEN {
-        return false;
-    }
-    let mut raw = Vec::with_capacity(b.len() / 2);
-    for pair in b.as_chunks::<2>().0 {
-        let nibble = |c: u8| match c {
-            b'0'..=b'9' => Some(c - b'0'),
-            b'a'..=b'f' => Some(c - b'a' + 10),
-            _ => None,
-        };
-        let (Some(hi), Some(lo)) = (nibble(pair[0]), nibble(pair[1])) else {
-            return false;
-        };
-        raw.push((hi << 4) | lo);
-    }
-    let Ok(ep) = std::str::from_utf8(&raw) else {
-        return false;
-    };
-    is_canonical_endpoint(ep)
-}
-
-fn is_canonical_endpoint(s: &str) -> bool {
-    let (host_ok, port) = if let Some(rest) = s.strip_prefix('[') {
-        let Some((inner, after)) = rest.split_once("]:") else {
-            return false;
-        };
-        let ok = inner
-            .bytes()
-            .all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f' | b':' | b'.'))
-            && inner
-                .parse::<Ipv6Addr>()
-                .is_ok_and(|addr| addr.to_string() == inner);
-        (ok, after)
-    } else {
-        let Some((host, port)) = s.rsplit_once(':') else {
-            return false;
-        };
-        (is_canonical_host_or_ipv4(host), port)
-    };
-    host_ok
-        && !port.starts_with('0')
-        && port.bytes().all(|b| b.is_ascii_digit())
-        && port.parse::<u16>().is_ok()
-}
-
-fn is_canonical_host_or_ipv4(host: &str) -> bool {
-    if host.is_empty() || host.len() > 253 {
-        return false;
-    }
-    if host.bytes().all(|b| b.is_ascii_digit() || b == b'.') {
-        return host
-            .parse::<Ipv4Addr>()
-            .is_ok_and(|addr| addr.to_string() == host);
-    }
-    let mut last = "";
-    for label in host.split('.') {
-        if label.is_empty()
-            || label.len() > 63
-            || label.starts_with('-')
-            || label.ends_with('-')
-            || !label
-                .bytes()
-                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
-        {
-            return false;
-        }
-        last = label;
-    }
-    !last.bytes().all(|b| b.is_ascii_digit())
 }
 
 /// Checks `cmdline` against measured-cmdline template `template_v` and `verity_root`.
@@ -399,7 +250,6 @@ pub(crate) fn check(
             return Err(format!("cmdline-required-missing: `{k}`"));
         }
     }
-    check_customer_keys(cmdline, &tokens).map_err(|why| format!("cmdline-customer-keys: {why}"))?;
     Ok(AppCmdline {
         compose_sha256: tokens.remove(COMPOSE_SHA256_KEY).unwrap_or_default(),
         vm_id: tokens.remove(VM_ID_KEY).unwrap_or_default(),
@@ -433,28 +283,13 @@ mod tests {
         assert_eq!(parsed.compose_sha256, SHA);
         assert_eq!(parsed.vm_id, "vm-1");
 
-        // Optional per-VM patterns: HexBytes, Decimal, FlavorSlug, HostVsock, Dedicated, Literal, CustomerKeys.
-        let ep_v4 = hex(b"203.0.113.1:443");
-        let ep_v6 = hex(b"[2001:db8::1]:8443");
-        let ep_dns = hex(b"guardian.example.com:443");
-        for extra in [
-            format!(
-                "{base} hippius.validator_id=0102 hippius.disk_gb=50 hippius.resource_class=small-1 \
-                 hippius.vali_url=vsock://2:4000 hippius.dedicated=x0:1000,x2:2000:i \
-                 accept_memory=eager hippius.key_mode=hippius"
-            ),
-            format!(
-                "{base} hippius.key_mode=split hippius.guardian_pk={SHA} hippius.guardian_ep={ep_v4}"
-            ),
-            format!(
-                "{base} hippius.key_mode=customer hippius.guardian_pk={SHA} hippius.guardian_ep={ep_v6}"
-            ),
-            format!(
-                "{base} hippius.key_mode=split hippius.guardian_pk={SHA} hippius.guardian_ep={ep_dns}"
-            ),
-        ] {
-            assert!(check(&extra, 1, ROOT).is_ok(), "{extra}");
-        }
+        // Optional per-VM patterns: HexBytes, Decimal, FlavorSlug, canonical HostVsock, Literal.
+        let valid = format!(
+            "{base} hippius.validator_id=0102 hippius.disk_gb=50 hippius.resource_class=small-1 \
+             hippius.vali_url=vsock://2:19266 hippius.kbs_url=vsock://2:19266 \
+             accept_memory=eager hippius.attest_resources=1 hippius.rootfs_sha256={SHA}"
+        );
+        assert!(check(&valid, 1, ROOT).is_ok());
 
         // Template version, non-printable, quote, spacing, too long.
         assert!(
@@ -561,45 +396,25 @@ mod tests {
     }
 
     #[test]
-    fn dedicated_and_customer_keys_edge_cases() {
+    fn refuses_customer_keys_dedicated_disks_and_non_canonical_vsock_ports() {
         let base = base_cmdline(ROOT, SHA, "vm-1");
         let ep_v4 = hex(b"203.0.113.1:443");
-        for bad_ded in ["a,b,c,d,e,f,g,h,i", "x0", "y0:1000", "x01:1000", "x0:500"] {
-            assert!(!is_dedicated(bad_ded), "{bad_ded}");
-        }
-        for bad_ck in [
-            format!("{base} hippius.key_mode=cc:"),
-            format!("{base} hippius.key_mode=end_cc"),
+        for refused in [
+            format!("{base} hippius.key_mode=hippius"),
+            format!(
+                "{base} hippius.key_mode=customer hippius.guardian_pk={SHA} hippius.guardian_ep={ep_v4}"
+            ),
+            format!(
+                "{base} hippius.key_mode=split hippius.guardian_pk={SHA} hippius.guardian_ep={ep_v4}"
+            ),
             format!("{base} hippius.guardian_pk={SHA}"),
-            format!("{base} hippius.key_mode=other"),
-            format!("{base} hippius.key_mode=split"),
-            format!("{base} hippius.key_mode=split hippius.guardian_pk={SHA}"),
-            format!(
-                "{base} hippius.key_mode=split hippius.guardian_pk=abcd hippius.guardian_ep={ep_v4}"
-            ),
-            format!(
-                "{base} hippius.key_mode=split hippius.guardian_pk={SHA} hippius.guardian_ep=zz"
-            ),
-            format!(
-                "{base} hippius.key_mode=split hippius.guardian_pk={SHA} hippius.guardian_ep=abc"
-            ),
-            format!(
-                "{base} hippius.key_mode=split hippius.guardian_pk={SHA} hippius.guardian_ep=ff"
-            ),
+            format!("{base} hippius.guardian_ep={ep_v4}"),
+            format!("{base} hippius.dedicated=x0:1000"),
+            format!("{base} hippius.kbs_url=vsock://2:4000"),
+            format!("{base} hippius.vali_url=vsock://2:19271"),
+            format!("{base} hippius.kbs_url=https://kbs.example"),
         ] {
-            assert!(check(&bad_ck, 1, ROOT).is_err(), "{bad_ck}");
-        }
-        for bad_ep in [
-            "[2001:db8::1]",
-            "host",
-            "",
-            ":443",
-            "1.2.3:443",
-            "-bad.com:443",
-            "host.123:443",
-            "host.com:0443",
-        ] {
-            assert!(!is_canonical_endpoint(bad_ep), "{bad_ep}");
+            assert!(check(&refused, 1, ROOT).is_err());
         }
     }
 }

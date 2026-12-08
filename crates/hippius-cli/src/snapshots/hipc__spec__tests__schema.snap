@@ -5770,6 +5770,24 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "help": "The compose file, a regular file (not a symlink) of UTF-8 text of at most 1 MiB, sent byte for byte; - reads stdin"
         },
         {
+          "name": "--compose-sha256",
+          "value_name": "HEX",
+          "required": false,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "Expected 64-hex SHA-256 digest of the measured compose when --compose-file is not given"
+        },
+        {
+          "name": "--compose-from-evidence",
+          "value_name": null,
+          "required": false,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "Accept whatever compose YAML the VM publishes in its evidence instead of verifying an expected compose"
+        },
+        {
           "name": "--evidence-port",
           "value_name": "PORT",
           "required": false,
@@ -5848,7 +5866,34 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "Maximum age of index-head.json in seconds"
+          "help": "Maximum age of index-head.json in seconds; defaults to 604800 (7 days)"
+        },
+        {
+          "name": "--no-index-max-age",
+          "value_name": null,
+          "required": false,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "Disable the 7-day index-head age check; requires a non-empty rollback cache, --index-min-seq, or --index-tofu"
+        },
+        {
+          "name": "--index-min-seq",
+          "value_name": "SEQ",
+          "required": false,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "Minimum sequence number required on index-head.json"
+        },
+        {
+          "name": "--index-tofu",
+          "value_name": null,
+          "required": false,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "Trust the first index-head.json on an empty rollback cache when --no-index-max-age is set"
         },
         {
           "name": "--cache-dir",
@@ -5857,7 +5902,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "A directory to cache downloaded manifests, OVMF images, VCEK certificates, and head seq"
+          "help": "A directory to cache downloaded manifests, OVMF images, VCEK certificates, and head seq; defaults to ~/.hippius/app-engine"
         },
         {
           "name": "--allow-unknown-kernel",
@@ -5869,7 +5914,16 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "help": "Downgrade a measured kernel absent from the built-in kernel table to a residual warning"
         }
       ],
-      "required_groups": [],
+      "required_groups": [
+        {
+          "names": [
+            "--compose-file",
+            "--compose-sha256",
+            "--compose-from-evidence"
+          ],
+          "multiple": false
+        }
+      ],
       "routes": []
     },
     {
@@ -5917,6 +5971,15 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "help": "Expected compose service name that requested the quote"
         },
         {
+          "name": "--any-service",
+          "value_name": null,
+          "required": false,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "Accept a workload quote emitted by any service in the compose"
+        },
+        {
           "name": "--user-data",
           "value_name": "HEX",
           "required": false,
@@ -5924,6 +5987,15 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "possible_values": [],
           "default": null,
           "help": "Expected user_data bound into the quote, as 0 to 128 hex characters (up to 64 bytes)"
+        },
+        {
+          "name": "--any-user-data",
+          "value_name": null,
+          "required": false,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "Accept any user_data payload bound into the workload quote"
         },
         {
           "name": "--manifest-file",
@@ -5995,7 +6067,34 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "Maximum age of index-head.json in seconds"
+          "help": "Maximum age of index-head.json in seconds; defaults to 604800 (7 days)"
+        },
+        {
+          "name": "--no-index-max-age",
+          "value_name": null,
+          "required": false,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "Disable the 7-day index-head age check; requires a non-empty rollback cache, --index-min-seq, or --index-tofu"
+        },
+        {
+          "name": "--index-min-seq",
+          "value_name": "SEQ",
+          "required": false,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "Minimum sequence number required on index-head.json"
+        },
+        {
+          "name": "--index-tofu",
+          "value_name": null,
+          "required": false,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "Trust the first index-head.json on an empty rollback cache when --no-index-max-age is set"
         },
         {
           "name": "--cache-dir",
@@ -6004,7 +6103,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "A directory to cache downloaded manifests, OVMF images, VCEK certificates, and head seq"
+          "help": "A directory to cache downloaded manifests, OVMF images, VCEK certificates, and head seq; defaults to ~/.hippius/app-engine"
         },
         {
           "name": "--allow-unknown-kernel",
@@ -6016,7 +6115,22 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "help": "Downgrade a measured kernel absent from the built-in kernel table to a residual warning"
         }
       ],
-      "required_groups": [],
+      "required_groups": [
+        {
+          "names": [
+            "--service",
+            "--any-service"
+          ],
+          "multiple": false
+        },
+        {
+          "names": [
+            "--user-data",
+            "--any-user-data"
+          ],
+          "multiple": false
+        }
+      ],
       "routes": []
     },
     {
@@ -6382,9 +6496,45 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "possible_values": [],
           "default": null,
           "help": "The compose file, a regular file (not a symlink) of UTF-8 text of at most 1 MiB, sent byte for byte; - reads stdin"
+        },
+        {
+          "name": "--compose-sha256",
+          "value_name": "HEX",
+          "required": false,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "Expected 64-hex SHA-256 digest of the measured compose when --compose-file is not given"
+        },
+        {
+          "name": "--trust-api-compose",
+          "value_name": null,
+          "required": false,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "Use the compose and TLS port returned by the control-plane API instead of a local --compose-file"
+        },
+        {
+          "name": "--min-guest-release",
+          "value_name": "RELEASE",
+          "required": false,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "Minimum guest components release number accepted; defaults to the newest indexed release"
         }
       ],
-      "required_groups": [],
+      "required_groups": [
+        {
+          "names": [
+            "--compose-file",
+            "--compose-sha256",
+            "--trust-api-compose"
+          ],
+          "multiple": false
+        }
+      ],
       "routes": [
         {
           "method": "GET",
@@ -6476,6 +6626,15 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "possible_values": [],
           "default": null,
           "help": "Return at most the last N log lines, 1 to 10000"
+        },
+        {
+          "name": "--min-guest-release",
+          "value_name": "RELEASE",
+          "required": false,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "Minimum guest components release number accepted; defaults to the newest indexed release"
         }
       ],
       "required_groups": [],
@@ -6561,6 +6720,15 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "possible_values": [],
           "default": null,
           "help": "Return right after POST /secrets succeeds without waiting for the compose to reach running"
+        },
+        {
+          "name": "--min-guest-release",
+          "value_name": "RELEASE",
+          "required": false,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "Minimum guest components release number accepted; defaults to the newest indexed release"
         }
       ],
       "required_groups": [],

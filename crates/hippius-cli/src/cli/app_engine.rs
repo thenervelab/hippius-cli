@@ -77,7 +77,7 @@ pub(crate) enum AppEngine {
          --compose-file owner-compose.yaml --pin-file pins.txt --manifest-file manifest.json \
          --ovmf-file ovmf.fd",
     ]))]
-    Verify(AppVerify),
+    Verify(Box<AppVerify>),
     /// Verify a hippius.app-workload-quote.v1 document from /run/hippius/guest.sock offline
     ///
     /// Prints a hippius.app-verdict.v1 document in JSON mode (or a summary in text mode), exits 0
@@ -85,12 +85,13 @@ pub(crate) enum AppEngine {
     /// exits 2 usage when flags or trust sources are missing or invalid. Does not use an API token.
     #[command(after_help = examples(&[
         "hipc compute app-engine verify-quote --quote-file quote.json \
-         --compose-file owner-compose.yaml --manifest-file manifest.json --ovmf-file ovmf.fd",
-        "hipc compute app-engine verify-quote --quote-file quote.json \
          --compose-file owner-compose.yaml --service web --user-data deadbeef \
          --manifest-file manifest.json --ovmf-file ovmf.fd",
+        "hipc compute app-engine verify-quote --quote-file quote.json \
+         --compose-file owner-compose.yaml --any-service --any-user-data \
+         --manifest-file manifest.json --ovmf-file ovmf.fd",
     ]))]
-    VerifyQuote(AppVerifyQuote),
+    VerifyQuote(Box<AppVerifyQuote>),
     /// The account's apps: each is a VM, so delete, power, resize, and backups go through hipc
     /// compute vms and hipc compute backups with its vm_id
     ///
@@ -194,8 +195,8 @@ pub(crate) enum AppEngineApps {
     /// secrets_source is owner, else http://<public_ip>:9080) with a fresh 32-byte nonce. Exits 0
     /// when level is running and 1 validation otherwise.
     #[command(after_help = examples(&[
-        "hipc compute app-engine apps verify vm-1a2b",
         "hipc compute app-engine apps verify vm-1a2b --compose-file owner-compose.yaml",
+        "hipc compute app-engine apps verify vm-1a2b --trust-api-compose",
     ]))]
     Verify(AppLiveVerify),
     /// Fetch terminal-sanitized container logs from an app over verified RA-TLS (:9443)

@@ -36,6 +36,17 @@
       "config_package": "linux-modules-6.8.0-147-generic",
       "suite": "noble-updates",
       "deb_sha256": "08432502e565a8a3b4ab13bd8b01788a0a83c9398c8a1e9350f1225991bc4fbb"
+    },
+    {
+      "kernel_sha256": "83c9ad01c3198d234cdf451e416bb10f969c369b04855be1b5bcf9133b0c13cd",
+      "distro": "ubuntu-24.04",
+      "package": "linux-image-6.8.0-155-generic",
+      "version": "6.8.0-155.155",
+      "release": "6.8.0-155-generic",
+      "config_sha256": "1567d2a25def7b2b917022f8517ab25929d70629bf946e79b2f738b97d7c4089",
+      "config_package": "linux-modules-6.8.0-155-generic",
+      "suite": "noble-updates",
+      "deb_sha256": "eab1d540837a2c00ef51d32292eeaebff4513356c8de77de90889c989b1723fd"
     }
   ]
 }

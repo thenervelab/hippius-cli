@@ -129,6 +129,81 @@ pub fn fetch_public_url(url: &str, limit: usize, timeout: Duration) -> Result<Ve
     Ok(bytes)
 }
 
+const HEAD_FLOOR_GUARDED: crate::private_file::Guarded = crate::private_file::Guarded {
+    what: "the App Engine release head floor",
+    holds: "sequence numbers",
+    included: None,
+    named_by: crate::private_file::NamedBy::Variable("HIPPIUS_CONFIG"),
+};
+
+fn parse_head_floor_bytes(raw: &[u8]) -> Result<(u64, u8), String> {
+    let val: serde_json::Value =
+        serde_json::from_slice(raw).map_err(|e| format!("corrupt head floor state: {e}"))?;
+    let s = val
+        .get("seq")
+        .and_then(serde_json::Value::as_u64)
+        .ok_or_else(|| "corrupt head floor state: missing `seq`".to_owned())?;
+    let v = val
+        .get("head_version")
+        .and_then(serde_json::Value::as_u64)
+        .and_then(|n| u8::try_from(n).ok())
+        .ok_or_else(|| "corrupt head floor state: missing `head_version`".to_owned())?;
+    Ok((s, v))
+}
+
+fn check_and_advance_head_floor_inner(
+    path: &Path,
+    seq: u64,
+    head_version: u8,
+) -> crate::Result<std::result::Result<(), String>> {
+    let file = crate::private_file::PrivateFile::ensure(path, HEAD_FLOOR_GUARDED)?;
+    let _lock = file.lock()?;
+    let (prev_seq, prev_ver) = match file.read()? {
+        Some(raw) => match parse_head_floor_bytes(&raw) {
+            Ok(pair) => pair,
+            Err(msg) => return Ok(Err(msg)),
+        },
+        None => (0, 0),
+    };
+    if head_version < prev_ver {
+        return Ok(Err(format!(
+            "index head version {head_version} is below version {prev_ver} already seen: a downgrade"
+        )));
+    }
+    if seq < prev_seq {
+        return Ok(Err(format!(
+            "index head seq {seq} is below {prev_seq} already seen: a rolled-back index"
+        )));
+    }
+    let json = format!("{{\"seq\":{seq},\"head_version\":{head_version}}}\n");
+    file.write(json.as_bytes())?;
+    Ok(Ok(()))
+}
+
+/// Verifies that `(seq, head_version)` does not regress below the persisted floor for release
+/// key `key_id` in `cache_dir`, then atomically persists and directory-syncs the updated
+/// monotonic floor (`0600`) under an exclusive per-key file lock.
+///
+/// # Errors
+///
+/// Returns an error if any path component is a symlink or unsafe directory, the per-key lock
+/// cannot be acquired, an existing floor file is malformed, `head_version` or `seq` regresses
+/// below the recorded floor, or the updated floor file cannot be persisted atomically.
+pub fn check_and_advance_head_floor(
+    cache_dir: &Path,
+    key_id: &str,
+    seq: u64,
+    head_version: u8,
+) -> Result<(), String> {
+    let scope = format!("release-key:{key_id}");
+    let key = hex(&Sha256::digest(scope.as_bytes()));
+    let path = cache_dir.join("heads").join(format!("{key}.json"));
+    match check_and_advance_head_floor_inner(&path, seq, head_version) {
+        Ok(res) => res,
+        Err(e) => Err(e.to_string()),
+    }
+}
+
 /// Reads the persisted `(min_seq, min_head_version)` anti-rollback floor for `scope` in `cache_dir`.
 pub fn load_cached_head_state(cache_dir: &Path, scope: &str) -> (u64, u8) {
     let key = hex(&Sha256::digest(scope.as_bytes()));
@@ -285,5 +360,35 @@ mod tests {
         handle.join().unwrap();
         // Listener is dropped now: connection refused exercises `.call().map_err(...)`.
         assert!(fetch_public_url(&url, 16, Duration::from_millis(200)).is_err());
+    }
+
+    #[test]
+    fn check_and_advance_head_floor_enforces_monotonicity_and_rejects_corruption() {
+        assert!(parse_head_floor_bytes(b"{").is_err());
+        assert!(parse_head_floor_bytes(br#"{"head_version":1}"#).is_err());
+        assert!(parse_head_floor_bytes(br#"{"seq":1}"#).is_err());
+        assert!(parse_head_floor_bytes(br#"{"seq":1,"head_version":999}"#).is_err());
+        assert_eq!(
+            parse_head_floor_bytes(br#"{"seq":7,"head_version":2}"#).unwrap(),
+            (7, 2)
+        );
+
+        let dir = std::env::temp_dir().join(format!("hipc-head-floor-{}", std::process::id()));
+        drop(std::fs::remove_dir_all(&dir));
+        check_and_advance_head_floor(&dir, "k1", 4, 2).unwrap();
+        check_and_advance_head_floor(&dir, "k1", 4, 2).unwrap();
+        check_and_advance_head_floor(&dir, "k1", 6, 2).unwrap();
+        assert!(check_and_advance_head_floor(&dir, "k1", 5, 2).is_err());
+        assert!(check_and_advance_head_floor(&dir, "k1", 6, 1).is_err());
+
+        let scope_k1 = "release-key:k1";
+        let key_k1 = hex(&Sha256::digest(scope_k1.as_bytes()));
+        std::fs::write(dir.join("heads").join(format!("{key_k1}.json")), b"{").unwrap();
+        assert!(check_and_advance_head_floor(&dir, "k1", 7, 2).is_err());
+
+        let blocker = dir.join("file-not-dir");
+        std::fs::write(&blocker, b"x").unwrap();
+        assert!(check_and_advance_head_floor(&blocker, "k1", 1, 1).is_err());
+        drop(std::fs::remove_dir_all(&dir));
     }
 }
