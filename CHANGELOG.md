@@ -6,6 +6,12 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the versio
 
 ## [Unreleased]
 
+## [0.19.1] - 2026-12-08
+
+### Added
+
+- Built-in App Engine Ubuntu 24.04 kernel table (`kernels.json`) adds `linux-image-6.8.0-155-generic` (`6.8.0-155.155`, `83c9ad01c3198d234cdf451e416bb10f969c369b04855be1b5bcf9133b0c13cd`) from `noble-updates`.
+
 ## [0.19.0] - 2026-12-08
 
 ### Changed
