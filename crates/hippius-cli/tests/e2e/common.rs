@@ -1013,7 +1013,16 @@ impl Expected {
         let authorization = request.header("authorization");
         match self.1 {
             AuthMode::Unauthenticated => {
-                assert_eq!(authorization, None, "{what} carries a token");
+                if request.path() == "/api/auth/tokens/revoke-self/" {
+                    let sent =
+                        authorization.unwrap_or_else(|| panic!("{what} has no orphan PAT token"));
+                    assert!(
+                        sent.starts_with("Token hipc_pat_"),
+                        "{what} sent unexpected token on orphan revoke"
+                    );
+                } else {
+                    assert_eq!(authorization, None, "{what} carries a token");
+                }
             }
             AuthMode::StoredProfileOnly => {
                 let (stored_tok, bound_origin) = resolved
@@ -1181,6 +1190,19 @@ impl Run {
         self.json()
     }
 
+    /// Exit 0, only `note: ` lines on stderr (such as `hipc auth login --web`'s browser
+    /// verification URL and code), and a JSON document on stdout.
+    pub(crate) fn ok_with_notes(&self) -> Value {
+        assert_eq!(self.code(), Some(0), "stderr: {}", self.stderr());
+        assert!(
+            !self.stderr().is_empty()
+                && self.stderr().lines().all(|line| line.starts_with("note: ")),
+            "expected note: lines on stderr, got: {}",
+            self.stderr()
+        );
+        self.json()
+    }
+
     /// [`Run::ok`] without a dry run's `confirmation` and `confirmation_when`
     /// ([`requests_part`]), for a test of the requests a dry run lists.
     pub(crate) fn dry_ok(&self) -> Value {
@@ -1206,6 +1228,30 @@ impl Run {
         error["error"].clone()
     }
 
+    /// Like [`Run::fails`], after `note: ` lines printed before the failure (such as
+    /// `hipc auth login --web`'s verification URL and code before polling fails).
+    pub(crate) fn fails_with_notes(&self, exit: i32, code: &str) -> Value {
+        assert_eq!(self.code(), Some(exit), "stderr: {}", self.stderr());
+        let stdout = self.stdout();
+        assert!(
+            stdout.is_empty(),
+            "stdout must be empty on failure, got {} bytes: {stdout:.200}",
+            stdout.len()
+        );
+        let stderr = self.stderr();
+        let lines: Vec<&str> = stderr.lines().collect();
+        let [notes @ .., last] = &lines[..] else {
+            panic!("stderr is empty");
+        };
+        assert!(
+            !notes.is_empty() && notes.iter().all(|line| line.starts_with("note: ")),
+            "expected leading note: lines before error JSON, got: {stderr}"
+        );
+        let error: Value = serde_json::from_str(last).expect("last stderr line is JSON error");
+        assert_eq!(error["error"]["code"], code, "{stderr}");
+        error["error"].clone()
+    }
+
     /// No test token in any output, whatever the outcome.
     fn assert_no_secret(&self) {
         let all = [&self.0.stdout[..], &self.0.stderr[..]].concat();
@@ -1225,29 +1271,37 @@ impl Run {
             assert_warnings(&document);
         }
         // In JSON mode the warnings of a result with no place for them are one object on
-        // stderr, after any `--debug` lines.
-        if let [debug @ .., line] = &lines[..]
+        // stderr, after any `--debug` or device-verification `note:` lines.
+        if let [leading @ .., line] = &lines[..]
             && let Ok(object) = serde_json::from_str::<Value>(line)
             && object.get("warnings").is_some()
             && object.get("error").is_none()
         {
-            assert!(
-                debug.iter().all(|other| other.starts_with("debug: ")),
-                "{stderr}"
-            );
+            for other in leading {
+                if let Some(note) = other.strip_prefix("note: ") {
+                    assert_voice(note);
+                } else {
+                    assert!(other.starts_with("debug: "), "{stderr}");
+                }
+            }
             assert_warnings(&object);
             return;
         }
-        // In JSON mode the error object is the last line, after any `--debug` lines.
-        if let [debug @ .., line] = &lines[..]
+        // In JSON mode the error object is the last line, after any `--debug` or
+        // device-verification `note:` lines.
+        if let [leading @ .., line] = &lines[..]
             && let Ok(object) = serde_json::from_str::<Value>(line)
             && object.get("error").is_some()
         {
-            for other in debug {
-                assert!(
-                    other.starts_with("debug: "),
-                    "a line beside the JSON: {other:?}"
-                );
+            for other in leading {
+                if let Some(note) = other.strip_prefix("note: ") {
+                    assert_voice(note);
+                } else {
+                    assert!(
+                        other.starts_with("debug: "),
+                        "a line beside the JSON: {other:?}"
+                    );
+                }
             }
             let error = &object["error"];
             let hint = error["hint"].as_str();

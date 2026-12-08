@@ -87,6 +87,9 @@ pub(crate) struct DryRun {
     /// The cancel a Hub subscribe with `--replace` may send before its `POST`
     /// ([`DryRun::may_cancel_first`]).
     may_cancel_first: Option<Value>,
+    /// Extra top-level metadata fields for a hybrid network-and-config flow such as
+    /// `hipc auth login --web`, boxed so `DryRun` stays compact inside [`Asked`].
+    extra: Option<Box<Map<String, Value>>>,
 }
 
 impl DryRun {
@@ -96,7 +99,15 @@ impl DryRun {
             requests,
             reads_first: None,
             may_cancel_first: None,
+            extra: None,
         }
+    }
+
+    /// Adds `extra` fields beside `requests`, such as the target profile, scopes, label, and
+    /// browser-opening decision of `hipc auth login --web`.
+    pub(crate) fn with_fields(mut self, extra: Map<String, Value>) -> Self {
+        self.extra = Some(Box::new(extra));
+        self
     }
 
     /// Adds `reads_first`, `read` as [`Context::describe`] describes it: a read a real run
@@ -133,6 +144,7 @@ impl From<DryRun> for Value {
             requests,
             reads_first,
             may_cancel_first,
+            extra,
         } = dry_run;
         let mut doc = Map::new();
         doc.insert("dry_run".to_owned(), true.into());
@@ -146,6 +158,9 @@ impl From<DryRun> for Value {
                 .into_iter()
                 .filter_map(|(field, value)| Some((field.to_owned(), value?))),
         );
+        if let Some(extra) = extra {
+            doc.extend(*extra);
+        }
         Self::Object(doc)
     }
 }
@@ -266,6 +281,13 @@ impl<'a> Context<'a> {
     /// the error object or the `warnings` object of tenet 3 on stderr.
     pub(crate) fn note(&self, text: &str) {
         self.aside("note", text);
+    }
+
+    /// Prints a `note:` line on stderr in every output mode, even under `--quiet`: for the
+    /// verification URL and short user code of `hipc auth login --web`, without which a
+    /// caller in JSON/pipe/CI/headless mode cannot complete sign-in.
+    pub(crate) fn device_notice(text: &str) {
+        output::note(&format!("note: {text}\n"));
     }
 
     /// Prints a `warning:` line, as [`Context::note`] does: the command did what it said, but

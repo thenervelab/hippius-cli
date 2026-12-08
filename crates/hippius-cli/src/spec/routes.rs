@@ -55,7 +55,11 @@ pub(super) fn routes(path: &[&str]) -> Vec<&'static Endpoint> {
 /// The routes of `hipc auth ...`, by the rest of the path.
 fn of_auth(path: &[&str]) -> Vec<&'static Endpoint> {
     match path {
-        ["login"] => sends![auth::DEVICE_START, auth::DEVICE_POLL],
+        ["login"] => sends![
+            auth::DEVICE_START,
+            auth::DEVICE_POLL,
+            auth::TOKEN_REVOKE_SELF,
+        ],
         ["status"] => sends![account::ACCOUNTS, account::USER],
         ["logout"] => sends![auth::TOKEN_REVOKE_SELF],
         _ => Vec::new(),

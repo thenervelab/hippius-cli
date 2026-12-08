@@ -1,27 +1,29 @@
 //! Device-code browser sign-in (`hipc auth login --web`): local `--scopes` and `--label`
-//! validation, hostname sanitization, headless/SSH detection, response validation, and
-//! RFC 8628 polling.
+//! validation, hostname sanitization, headless/SSH detection, response validation,
+//! best-effort orphan-PAT revocation, and RFC 8628 polling.
 
 use std::collections::BTreeSet;
+use std::ffi::OsStr;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use hippius::routes;
 use hippius::{
-    Client, Error, Failure, Request, Result, SecretValue, Source, Token, TokenMetadata, view_of,
+    Client, Error, Failure, Given, Request, Result, SecretValue, SideEffects, Slot, Source, Token,
+    TokenMetadata, has_prefixed_token, rfc3339_seconds, view_of,
 };
 use serde_json::{Value, json};
 use zeroize::Zeroizing;
 
 use super::Login;
 use crate::cli::LoginArgs;
-use crate::commands::{self, Printed, local_dry_run, object, poll};
-use crate::context::{self, Context};
+use crate::commands::{self, Printed, object, poll};
+use crate::context::Context;
 
 /// Default scopes requested when `--scopes` is omitted: every product scope except `account`.
 const DEFAULT_SCOPES: [&str; 5] = ["billing", "compute", "read", "registry", "storage"];
 
-/// Maximum number of scope items accepted on `--scopes`.
+/// Maximum number of scope items accepted on `--scopes` or from the server.
 const MAX_SCOPES: usize = 16;
 
 /// Hint listing all canonical scopes and the `s3` / `s3:read` aliases.
@@ -40,14 +42,14 @@ pub(super) fn login_web(ctx: &Context<'_>, args: &LoginArgs) -> Result<Printed> 
     let login = Login::new(ctx)?;
     let replaces = login.config.has_non_empty_token(&login.profile);
     let opens_browser = detect_should_open_browser(ctx, args.no_browser);
+    let client = Client::unauthenticated(&login.target, ctx.request_timeout())?;
     if ctx.dry_run() {
-        let mut fields = login.dry_run(&super::placeholder_token(), replaces)?;
-        fields.extend(object([
-            ("scopes", json!(scopes)),
-            ("label", label.into()),
-            ("opens_browser", opens_browser.into()),
-        ]));
-        return Ok(Printed::Document(local_dry_run("store_token", fields)));
+        return dry_run_web(
+            ctx,
+            &login,
+            &client,
+            (&label, &scopes, replaces, opens_browser),
+        );
     }
     ctx.confirm_origin(
         &login.target,
@@ -57,21 +59,32 @@ pub(super) fn login_web(ctx: &Context<'_>, args: &LoginArgs) -> Result<Printed> 
     if replaces {
         login.confirm_replace(ctx, "a different one")?;
     }
-    let client = Client::unauthenticated(&login.target, ctx.request_timeout())?;
     let start = start_device_flow(ctx, &client, &label, &scopes)?;
-    ctx.note(&format!(
+    Context::device_notice(&format!(
         "open `{}` in a browser and enter the code `{}`",
         start.verification_uri, start.user_code
     ));
     let opener = browser_opener_program(cfg!(target_os = "macos"));
-    maybe_open_browser(ctx, &start.verification_uri, opens_browser, opener);
-    let approved = poll_for_token(ctx, &client, &start, (&label, &scopes))?;
+    maybe_open_browser(&start.verification_uri, opens_browser, opener);
+    let approved = poll_for_token(ctx, &client, &login.target, &start, &scopes)?;
+    ctx.mark_written();
     let metadata = TokenMetadata {
-        token_id: approved.token_id.clone(),
+        token_id: Some(approved.token_id.clone()),
         label: Some(approved.label.clone()),
         scopes: Some(approved.scopes.clone()),
     };
-    let mut doc = login.store_with_metadata(ctx, &approved.token, &metadata)?;
+    let mut doc = match login.store_with_metadata(ctx, &approved.token, &metadata) {
+        Ok(doc) => doc,
+        Err(store_err) => {
+            let revoked = revoke_orphaned_pat(ctx, &login.target, approved.token);
+            return Err(unstored_pat_error(
+                ctx,
+                &store_err,
+                &approved.token_id,
+                revoked,
+            ));
+        }
+    };
     if let Value::Object(fields) = &mut doc {
         fields.extend(object([
             ("token_id", json!(approved.token_id)),
@@ -89,6 +102,77 @@ pub(super) fn login_web(ctx: &Context<'_>, args: &LoginArgs) -> Result<Printed> 
         ));
     }
     Ok(Printed::Document(doc))
+}
+
+fn dry_run_web(
+    ctx: &Context<'_>,
+    login: &Login,
+    client: &Client,
+    (label, scopes, replaces, opens_browser): (&str, &[String], bool, bool),
+) -> Result<Printed> {
+    let start_req = Request::to(&routes::auth::DEVICE_START, [])
+        .json(&routes::auth::DeviceStartBody { label, scopes });
+    let poll_req =
+        Request::to(&routes::auth::DEVICE_POLL, []).json(&routes::auth::DevicePollBody {
+            device_code: "<the device_code the start returns>",
+        });
+    let mut extra = object([("action", "store_token".into())]);
+    extra.extend(login.dry_run(&super::placeholder_token(), replaces)?);
+    extra.extend(object([
+        ("scopes", json!(scopes)),
+        ("label", label.into()),
+        ("opens_browser", opens_browser.into()),
+    ]));
+    let dry = ctx.dry_run_of(client, &[&start_req, &poll_req])?;
+    Ok(Printed::from(dry.with_fields(extra)))
+}
+
+/// Best-effort self-revocation of a newly minted personal access token that could not be
+/// persisted locally (for example after a concurrent `config.toml` edit or a contract mismatch
+/// in the remaining response fields).
+fn revoke_orphaned_pat(ctx: &Context<'_>, origin: &Given, token: Token) -> bool {
+    let revoke_client = Client::for_stored_token(token, origin, ctx.request_timeout())
+        .expect("the login target origin was validated by Login::new");
+    let request = Request::to(&routes::auth::TOKEN_REVOKE_SELF, [])
+        .json(&routes::EmptyBody {})
+        .about("revoke the unstored browser token")
+        .changes_nothing();
+    match ctx.send(&revoke_client, &request) {
+        Ok(_) => true,
+        Err(err) => err.http_status() == Some(401),
+    }
+}
+
+fn unstored_pat_error(
+    ctx: &Context<'_>,
+    store_err: &Error,
+    token_id: &str,
+    revoked: bool,
+) -> Error {
+    let rerun = rerun_web_hint(ctx);
+    if revoked {
+        Error::new(
+            Failure::Conflict,
+            format!(
+                "{}; the newly issued token `{token_id}` was revoked on the server",
+                store_err.message()
+            ),
+        )
+        .with_side_effects(SideEffects::Partial)
+        .with_hint(rerun)
+    } else {
+        Error::new(
+            Failure::Conflict,
+            format!(
+                "{}; could not revoke the newly issued token `{token_id}` on the server",
+                store_err.message()
+            ),
+        )
+        .with_side_effects(SideEffects::Partial)
+        .with_hint(format!(
+            "revoke `{token_id}` at `https://console.hippius.com/dashboard/settings`, then {rerun}"
+        ))
+    }
 }
 
 /// Validates, normalizes (`s3` -> `storage`, `s3:read` -> `storage:read`), deduplicates, and
@@ -169,7 +253,7 @@ fn canonical_scope(value: &str) -> Option<&'static str> {
 /// environment variables.
 pub(super) fn resolve_label(given: Option<&str>) -> Result<String> {
     if let Some(label) = given {
-        if is_valid_label(label) {
+        if is_valid_cli_label(label) {
             return Ok(label.to_owned());
         }
         return Err(Error::usage(
@@ -187,8 +271,15 @@ fn is_label_byte(b: u8) -> bool {
     b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-')
 }
 
-fn is_valid_label(value: &str) -> bool {
+fn is_valid_cli_label(value: &str) -> bool {
     !value.is_empty() && value.len() <= 64 && value.bytes().all(is_label_byte)
+}
+
+/// Server-returned token labels may also include single spaces (`[A-Za-z0-9._ -]{1,64}`,
+/// non-empty once trimmed) if edited in the Console approval page.
+fn is_valid_server_label(value: &str) -> bool {
+    let trimmed = value.trim();
+    !trimmed.is_empty() && value.len() <= 64 && value.bytes().all(|b| is_label_byte(b) || b == b' ')
 }
 
 /// Sanitizes raw hostname bytes to `[A-Za-z0-9._-]{1,64}` with leading and trailing
@@ -236,12 +327,22 @@ const fn should_open_browser(env: BrowserEnv) -> bool {
     !env.is_linux || env.has_linux_display
 }
 
+fn is_non_empty_env_value(value: Option<&OsStr>) -> bool {
+    match value {
+        Some(raw) => !raw.to_string_lossy().trim().is_empty(),
+        None => false,
+    }
+}
+
+fn has_non_empty_env(name: &str) -> bool {
+    is_non_empty_env_value(std::env::var_os(name).as_deref())
+}
+
 fn detect_should_open_browser(ctx: &Context<'_>, no_browser: bool) -> bool {
-    let ssh = context::env_os("SSH_CONNECTION").is_some()
-        || context::env_os("SSH_CLIENT").is_some()
-        || context::env_os("SSH_TTY").is_some();
-    let has_linux_display =
-        context::env_os("DISPLAY").is_some() || context::env_os("WAYLAND_DISPLAY").is_some();
+    let ssh = has_non_empty_env("SSH_CONNECTION")
+        || has_non_empty_env("SSH_CLIENT")
+        || has_non_empty_env("SSH_TTY");
+    let has_linux_display = has_non_empty_env("DISPLAY") || has_non_empty_env("WAYLAND_DISPLAY");
     should_open_browser(BrowserEnv {
         no_browser,
         no_input: ctx.no_input(),
@@ -267,9 +368,9 @@ fn run_browser_opener(program: &str, verification_uri: &str) -> bool {
     matches!(status, Ok(exit) if exit.success())
 }
 
-fn maybe_open_browser(ctx: &Context<'_>, uri: &str, should_open: bool, program: &str) {
+fn maybe_open_browser(uri: &str, should_open: bool, program: &str) {
     if should_open && !run_browser_opener(program, uri) {
-        ctx.note(&format!(
+        Context::device_notice(&format!(
             "could not open a browser automatically; open `{uri}` manually"
         ));
     }
@@ -297,10 +398,14 @@ fn start_device_flow(
     let response = ctx.send(client, &request)?;
     let secret_doc = SecretValue::new(response.document()?);
     let answer: routes::auth::DeviceStartAnswer = view_of(secret_doc.as_value());
-    validate_start(answer)
+    let allow_loopback_http = client.origin_str().starts_with("http://");
+    validate_start(answer, allow_loopback_http)
 }
 
-fn validate_start(answer: routes::auth::DeviceStartAnswer) -> Result<ValidatedStart> {
+fn validate_start(
+    answer: routes::auth::DeviceStartAnswer,
+    allow_loopback_http: bool,
+) -> Result<ValidatedStart> {
     let Some(device_code) = answer.device_code else {
         return Err(Error::internal(
             "cannot start the browser sign-in: the API answered without `device_code`",
@@ -329,7 +434,7 @@ fn validate_start(answer: routes::auth::DeviceStartAnswer) -> Result<ValidatedSt
             "cannot start the browser sign-in: the API answered without `verification_uri`",
         ));
     };
-    if !is_valid_verification_uri(&verification_uri) {
+    if !is_valid_verification_uri(&verification_uri, allow_loopback_http) {
         return Err(Error::internal(
             "cannot start the browser sign-in: the API answered with an unsafe `verification_uri`",
         ));
@@ -340,8 +445,10 @@ fn validate_start(answer: routes::auth::DeviceStartAnswer) -> Result<ValidatedSt
         ));
     };
     let expires_in = raw_expires.clamp(1, 1800);
+    // RFC 8628 defines `interval` as a minimum wait between polls: enforce a 5s floor without
+    // capping larger server-requested intervals.
     let interval = match answer.interval {
-        Some(secs) => secs.clamp(5, 60),
+        Some(secs) => secs.max(5),
         None => 5,
     };
     Ok(ValidatedStart {
@@ -361,13 +468,15 @@ fn is_valid_user_code(code: &str) -> bool {
 }
 
 /// Validates `verification_uri`: visible ASCII, no query string (`?`), no fragment (`#`), no
-/// credentials (`@`), and `https://` (or `http://` strictly to `127.0.0.1`, `[::1]`, or
-/// `localhost` for local loopback mock servers).
-fn is_valid_verification_uri(uri: &str) -> bool {
+/// credentials (`@`), no embedded `hipc_pat_` / `hipc_dev_` token (literal or
+/// percent-encoded), and `https://` strictly whenever the API origin is `https://` (allowing
+/// loopback `http://127.0.0.1`, `http://[::1]`, or `http://localhost` only when the API origin
+/// itself is loopback `http://`).
+fn is_valid_verification_uri(uri: &str, allow_loopback_http: bool) -> bool {
     if uri.is_empty() || uri.len() > 2048 || !uri.bytes().all(|b| b.is_ascii_graphic()) {
         return false;
     }
-    if uri.contains(['?', '#', '@', '\\']) {
+    if uri.contains(['?', '#', '@', '\\']) || has_prefixed_token(uri) {
         return false;
     }
     let Some((scheme, rest)) = uri.split_once("://") else {
@@ -415,7 +524,7 @@ fn is_valid_verification_uri(uri: &str) -> bool {
     }
     match scheme {
         "https" => true,
-        "http" => {
+        "http" if allow_loopback_http => {
             host.eq_ignore_ascii_case("127.0.0.1")
                 || host.eq_ignore_ascii_case("localhost")
                 || host.eq_ignore_ascii_case("[::1]")
@@ -424,9 +533,10 @@ fn is_valid_verification_uri(uri: &str) -> bool {
     }
 }
 
-/// Updates the poll interval in seconds for `authorization_pending` (`slow_down = false`) or
-/// `slow_down` (`slow_down = true`, RFC 8628 section 3.5: `+5s` persisted for all remaining
-/// polls), clamped to `5..=60`.
+/// Updates the minimum poll interval in seconds for `authorization_pending` (`slow_down =
+/// false`) or `slow_down` (`slow_down = true`, RFC 8628 section 3.5: `+5s` persisted for all
+/// remaining polls), with a 5s floor and no upper cap so the server's minimum is always
+/// honoured.
 const fn next_poll_interval(current: u64, slow_down: bool, server_interval: Option<u64>) -> u64 {
     let base = if slow_down {
         current.saturating_add(5)
@@ -437,29 +547,25 @@ const fn next_poll_interval(current: u64, slow_down: bool, server_interval: Opti
         Some(asked) if asked > base => asked,
         _ => base,
     };
-    if candidate < 5 {
-        5
-    } else if candidate > 60 {
-        60
-    } else {
-        candidate
-    }
+    if candidate < 5 { 5 } else { candidate }
 }
 
+#[derive(Debug)]
 struct ApprovedToken {
     token: Token,
-    token_id: Option<String>,
+    token_id: String,
     label: String,
     scopes: Vec<String>,
-    created_at: Option<String>,
+    created_at: String,
     expires_at: Option<String>,
 }
 
 fn poll_for_token(
     ctx: &Context<'_>,
     client: &Client,
+    origin: &Given,
     start: &ValidatedStart,
-    fallback: (&str, &[String]),
+    requested_scopes: &[String],
 ) -> Result<ApprovedToken> {
     let device_code = start.device_code.as_str();
     let code_redactions = hippius::redactions([device_code]);
@@ -491,7 +597,14 @@ fn poll_for_token(
                 };
                 let secret_doc = SecretValue::new(doc);
                 let answer: routes::auth::DevicePollAnswer = view_of(secret_doc.as_value());
-                return validate_approved(answer, fallback.0, fallback.1);
+                return match validate_approved(answer, requested_scopes) {
+                    Ok(approved) => Ok(approved),
+                    Err((Some(orphan), err)) => {
+                        let _best_effort = revoke_orphaned_pat(ctx, origin, orphan);
+                        Err(err.with_side_effects(SideEffects::Partial))
+                    }
+                    Err((None, err)) => Err(err),
+                };
             }
             Err(error) if error.http_status() == Some(400) => {
                 let poll_err: routes::auth::DevicePollError = match error.details() {
@@ -567,37 +680,108 @@ fn rerun_web_hint(ctx: &Context<'_>) -> String {
     commands::run_hint(ctx, "auth login --web", "to start a new browser sign-in")
 }
 
-fn validate_approved(
-    answer: routes::auth::DevicePollAnswer,
-    fallback_label: &str,
-    fallback_scopes: &[String],
-) -> Result<ApprovedToken> {
-    let Some(raw_token) = answer.access_token else {
+fn parse_pat_token(raw: Option<&str>) -> Result<Token> {
+    let Some(raw_token) = raw else {
         return Err(Error::internal(
             "cannot complete the browser sign-in: the API answered without `access_token`",
         ));
     };
-    let Ok(token) = Token::new(&raw_token, &Source::Default) else {
+    let Ok(token) = Token::new(raw_token, &Source::Default) else {
         return Err(Error::internal(
             "cannot complete the browser sign-in: the API answered with a malformed `access_token`",
         ));
     };
-    let token_id = match answer.token_id {
-        Some(id) if is_clean_id(&id) => Some(id),
-        _ => None,
+    if !is_valid_pat_token(raw_token.trim()) {
+        return Err(Error::internal(
+            "cannot complete the browser sign-in: the API answered with an `access_token` that is \
+             not a `hipc_pat_` personal access token",
+        ));
+    }
+    Ok(token)
+}
+
+/// Validates the `200` device-poll approval body strictly against the backend contract.
+/// When `access_token` is a valid `hipc_pat_...` token and a later metadata field fails
+/// validation, returns `Some(token)` alongside the error so the caller can immediately
+/// self-revoke the unstored PAT.
+fn validate_approved(
+    answer: routes::auth::DevicePollAnswer,
+    requested_scopes: &[String],
+) -> std::result::Result<ApprovedToken, (Option<Token>, Error)> {
+    let token = match parse_pat_token(answer.access_token.as_deref().map(String::as_str)) {
+        Ok(tok) => tok,
+        Err(err) => return Err((None, err)),
     };
-    let label = match answer.label {
-        Some(lbl) if is_valid_label(&lbl) => lbl,
-        _ => fallback_label.to_owned(),
+    let Some(token_id) = answer.token_id else {
+        return Err((
+            Some(token),
+            Error::internal(
+                "cannot complete the browser sign-in: the API answered without `token_id`",
+            ),
+        ));
     };
-    let scopes = normalize_approved_scopes(answer.scopes.as_deref(), fallback_scopes);
-    let created_at = match answer.created_at {
-        Some(ts) if is_clean_timestamp(&ts) => Some(ts),
-        _ => None,
+    if !is_valid_token_id(&token_id) {
+        return Err((
+            Some(token),
+            Error::internal(
+                "cannot complete the browser sign-in: the API answered with a malformed `token_id`",
+            ),
+        ));
+    }
+    let Some(label) = answer.label else {
+        return Err((
+            Some(token),
+            Error::internal(
+                "cannot complete the browser sign-in: the API answered without `label`",
+            ),
+        ));
     };
+    if !is_valid_server_label(&label) {
+        return Err((
+            Some(token),
+            Error::internal(
+                "cannot complete the browser sign-in: the API answered with a malformed `label`",
+            ),
+        ));
+    }
+    let Some(scopes) = validate_granted_scopes(answer.scopes.as_deref(), requested_scopes) else {
+        return Err((
+            Some(token),
+            Error::internal(
+                "cannot complete the browser sign-in: the API answered without valid granted \
+                 `scopes` within the requested set",
+            ),
+        ));
+    };
+    let Some(created_at) = answer.created_at else {
+        return Err((
+            Some(token),
+            Error::internal(
+                "cannot complete the browser sign-in: the API answered without `created_at`",
+            ),
+        ));
+    };
+    if rfc3339_seconds(&created_at).is_none() {
+        return Err((
+            Some(token),
+            Error::internal(
+                "cannot complete the browser sign-in: the API answered with a malformed \
+                 `created_at` timestamp",
+            ),
+        ));
+    }
     let expires_at = match answer.expires_at {
-        Some(ts) if is_clean_timestamp(&ts) => Some(ts),
-        _ => None,
+        Slot::Null => None,
+        Slot::Value(ts) if rfc3339_seconds(&ts).is_some() => Some(ts),
+        Slot::Missing | Slot::Other | Slot::Value(_) => {
+            return Err((
+                Some(token),
+                Error::internal(
+                    "cannot complete the browser sign-in: the API answered with a malformed \
+                     `expires_at` timestamp",
+                ),
+            ));
+        }
     };
     Ok(ApprovedToken {
         token,
@@ -609,45 +793,53 @@ fn validate_approved(
     })
 }
 
-fn is_clean_id(value: &str) -> bool {
-    !value.is_empty()
-        && value.len() <= 64
-        && value
+fn is_valid_pat_token(value: &str) -> bool {
+    let Some(rest) = value.strip_prefix("hipc_pat_") else {
+        return false;
+    };
+    rest.len() >= 8
+        && rest
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
 }
 
-fn is_clean_timestamp(value: &str) -> bool {
-    !value.is_empty() && value.len() <= 64 && value.bytes().all(|b| b.is_ascii_graphic())
+fn is_valid_token_id(value: &str) -> bool {
+    let Some(hex) = value.strip_prefix("tok_") else {
+        return false;
+    };
+    (16..=64).contains(&hex.len())
+        && hex
+            .bytes()
+            .all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f'))
 }
 
-fn normalize_approved_scopes(server: Option<&[String]>, fallback: &[String]) -> Vec<String> {
-    let Some(items) = server else {
-        return fallback.to_vec();
-    };
-    if items.is_empty() || items.len() > 32 || !items.iter().all(|s| is_scope_token(s)) {
-        return fallback.to_vec();
+fn validate_granted_scopes(
+    server: Option<&[String]>,
+    requested_scopes: &[String],
+) -> Option<Vec<String>> {
+    let items = server?;
+    if items.is_empty() || items.len() > MAX_SCOPES {
+        return None;
     }
-    let mut sorted = BTreeSet::new();
+    let mut granted = BTreeSet::new();
     for item in items {
-        let name = match canonical_scope(item) {
-            Some(known) => known.to_owned(),
-            None => item.clone(),
-        };
-        sorted.insert(name);
+        if !is_scope_token(item) {
+            return None;
+        }
+        let canonical = canonical_scope(item)?;
+        if !requested_scopes.iter().any(|req| req == canonical) {
+            return None;
+        }
+        granted.insert(canonical.to_owned());
     }
-    sorted.into_iter().collect()
+    Some(granted.into_iter().collect())
 }
 
 #[cfg(test)]
 mod tests {
-    use clap::Parser as _;
     use hippius::Code;
 
     use super::*;
-    use crate::cli::Cli;
-    use crate::output::{Mode, Terminal};
-    use crate::spec::Asks;
 
     #[test]
     fn scopes_default_normalize_deduplicate_and_reject_invalid() {
@@ -725,6 +917,8 @@ mod tests {
             assert!(!err.message().contains("bad label"));
             assert!(err.hint().unwrap().contains("`macbook-pro`"));
         }
+        assert!(is_valid_server_label("MacBook Pro"));
+        assert!(!is_valid_server_label("   "));
 
         assert_eq!(sanitize_hostname(b""), "hipc");
         assert_eq!(sanitize_hostname(b"...---___"), "hipc");
@@ -779,32 +973,18 @@ mod tests {
             ..base
         }));
 
+        assert!(!is_non_empty_env_value(None));
+        assert!(!is_non_empty_env_value(Some(OsStr::new(""))));
+        assert!(!is_non_empty_env_value(Some(OsStr::new("   "))));
+        assert!(is_non_empty_env_value(Some(OsStr::new(":0"))));
+
         assert_eq!(browser_opener_program(true), "open");
         assert_eq!(browser_opener_program(false), "xdg-open");
 
-        let cli = Cli::try_parse_from(["hipc", "--quiet", "version"]).unwrap();
-        let terminal = Terminal::detect();
-        let ctx = Context::new(&cli.global, &terminal, Mode::Text, &[], Asks::Never);
+        maybe_open_browser("https://console.hippius.com/auth/device", false, "false");
+        maybe_open_browser("https://console.hippius.com/auth/device", true, "true");
+        maybe_open_browser("https://console.hippius.com/auth/device", true, "false");
         maybe_open_browser(
-            &ctx,
-            "https://console.hippius.com/auth/device",
-            false,
-            "false",
-        );
-        maybe_open_browser(
-            &ctx,
-            "https://console.hippius.com/auth/device",
-            true,
-            "true",
-        );
-        maybe_open_browser(
-            &ctx,
-            "https://console.hippius.com/auth/device",
-            true,
-            "false",
-        );
-        maybe_open_browser(
-            &ctx,
             "https://console.hippius.com/auth/device",
             true,
             "/nonexistent/hipc-no-such-browser-opener",
@@ -812,16 +992,22 @@ mod tests {
     }
 
     #[test]
-    fn verification_uri_and_start_validators_reject_unsafe_fields() {
+    fn verification_uri_enforces_https_and_rejects_secrets() {
         for good in [
             "https://console.hippius.com/auth/device",
             "https://console.hippius.com:8443/auth/device",
             "https://console.hippius.com",
+        ] {
+            assert!(is_valid_verification_uri(good, false), "{good}");
+            assert!(is_valid_verification_uri(good, true), "{good}");
+        }
+        for loopback in [
             "http://127.0.0.1:8080/auth/device",
             "http://[::1]:8080/auth/device",
             "http://localhost:3000/auth/device",
         ] {
-            assert!(is_valid_verification_uri(good), "{good}");
+            assert!(!is_valid_verification_uri(loopback, false), "{loopback}");
+            assert!(is_valid_verification_uri(loopback, true), "{loopback}");
         }
         for bad in [
             "",
@@ -831,6 +1017,8 @@ mod tests {
             "https://user:pass@console.hippius.com/auth/device",
             "https://console.hippius.com\\evil",
             "https://console.hippius.com/auth/\u{1b}[31m",
+            "https://console.hippius.com/auth/hipc_dev_leaked123",
+            "https://console.hippius.com/auth/hipc%5Fpat%5Fleaked123",
             "http://console.hippius.com/auth/device",
             "ftp://console.hippius.com/auth/device",
             "console.hippius.com/auth/device",
@@ -844,9 +1032,12 @@ mod tests {
             "https://console.hippius.com:0/auth",
             "https://console.hippius.com:65536/auth",
         ] {
-            assert!(!is_valid_verification_uri(bad), "{bad}");
+            assert!(!is_valid_verification_uri(bad, true), "{bad}");
         }
+    }
 
+    #[test]
+    fn start_validator_clamps_expiry_and_preserves_higher_intervals() {
         let valid = || routes::auth::DeviceStartAnswer {
             device_code: Some(Zeroizing::new("hipc_dev_valid_12345".to_owned())),
             user_code: Some("WDJB-MJHT".to_owned()),
@@ -854,15 +1045,27 @@ mod tests {
             expires_in: Some(0),
             interval: Some(1),
         };
-        let clamped = validate_start(valid()).unwrap();
+        let clamped = validate_start(valid(), false).unwrap();
         assert_eq!((clamped.expires_in, clamped.interval), (1, 5));
-        let high = validate_start(routes::auth::DeviceStartAnswer {
-            expires_in: Some(99_999),
-            interval: None,
-            ..valid()
-        })
+        let high = validate_start(
+            routes::auth::DeviceStartAnswer {
+                expires_in: Some(99_999),
+                interval: Some(120),
+                ..valid()
+            },
+            false,
+        )
         .unwrap();
-        assert_eq!((high.expires_in, high.interval), (1800, 5));
+        assert_eq!((high.expires_in, high.interval), (1800, 120));
+        let default_iv = validate_start(
+            routes::auth::DeviceStartAnswer {
+                interval: None,
+                ..valid()
+            },
+            false,
+        )
+        .unwrap();
+        assert_eq!(default_iv.interval, 5);
 
         for invalid in [
             routes::auth::DeviceStartAnswer {
@@ -886,7 +1089,7 @@ mod tests {
                 ..valid()
             },
             routes::auth::DeviceStartAnswer {
-                verification_uri: Some("http://evil.example/device".to_owned()),
+                verification_uri: Some("http://localhost:3000/device".to_owned()),
                 ..valid()
             },
             routes::auth::DeviceStartAnswer {
@@ -894,97 +1097,155 @@ mod tests {
                 ..valid()
             },
         ] {
-            assert!(validate_start(invalid).is_err());
+            assert!(validate_start(invalid, false).is_err());
         }
     }
 
     #[test]
-    fn poll_interval_and_approved_validators_normalize_and_clamp() {
+    fn poll_interval_and_strict_approved_validators_enforce_contract() {
         assert_eq!(next_poll_interval(5, false, None), 5);
         assert_eq!(next_poll_interval(5, false, Some(2)), 5);
         assert_eq!(next_poll_interval(5, false, Some(12)), 12);
         assert_eq!(next_poll_interval(12, false, Some(8)), 12);
-        assert_eq!(next_poll_interval(5, false, Some(120)), 60);
+        assert_eq!(next_poll_interval(5, false, Some(120)), 120);
         assert_eq!(next_poll_interval(2, false, None), 5);
         assert_eq!(next_poll_interval(5, true, None), 10);
         assert_eq!(next_poll_interval(5, true, Some(8)), 10);
         assert_eq!(next_poll_interval(5, true, Some(20)), 20);
-        assert_eq!(next_poll_interval(58, true, None), 60);
+        assert_eq!(next_poll_interval(58, true, None), 63);
 
-        let fallback_scopes = vec!["compute".to_owned()];
-        assert!(
-            validate_approved(
-                routes::auth::DevicePollAnswer::default(),
-                "devbox",
-                &fallback_scopes,
-            )
-            .is_err()
-        );
-        assert!(
-            validate_approved(
-                routes::auth::DevicePollAnswer {
-                    access_token: Some(Zeroizing::new("bad token".to_owned())),
-                    ..routes::auth::DevicePollAnswer::default()
-                },
-                "devbox",
-                &fallback_scopes,
-            )
-            .is_err()
-        );
+        let requested = vec!["compute".to_owned(), "storage".to_owned()];
+        let valid_approved = || routes::auth::DevicePollAnswer {
+            access_token: Some(Zeroizing::new("hipc_pat_0123456789abcdef".to_owned())),
+            token_id: Some("tok_a1b2c3d4e5f60718293a".to_owned()),
+            label: Some("MacBook Pro".to_owned()),
+            scopes: Some(vec!["s3".to_owned()]),
+            created_at: Some("2026-12-08T10:01:12Z".to_owned()),
+            expires_at: Slot::Null,
+        };
+        let ok = validate_approved(valid_approved(), &requested).unwrap();
+        assert_eq!(ok.token_id, "tok_a1b2c3d4e5f60718293a");
+        assert_eq!(ok.label, "MacBook Pro");
+        assert_eq!(ok.scopes, ["storage"]);
+        assert_eq!(ok.expires_at, None);
 
-        let approved = validate_approved(
+        let with_exp = validate_approved(
             routes::auth::DevicePollAnswer {
-                access_token: Some(Zeroizing::new("hipc_pat_0123456789abcdef".to_owned())),
-                token_id: Some("bad id!".to_owned()),
-                label: Some("bad label!".to_owned()),
-                scopes: Some(vec!["s3".to_owned(), "future:scope".to_owned()]),
-                created_at: Some("bad ts".to_owned()),
-                expires_at: Some("2027-01-01T00:00:00Z".to_owned()),
+                expires_at: Slot::Value("2027-01-01T00:00:00Z".to_owned()),
+                ..valid_approved()
             },
-            "devbox",
-            &fallback_scopes,
+            &requested,
         )
         .unwrap();
-        assert_eq!(approved.token_id, None);
-        assert_eq!(approved.label, "devbox");
-        assert_eq!(approved.scopes, ["future:scope", "storage"]);
-        assert_eq!(approved.created_at, None);
-        assert_eq!(approved.expires_at.as_deref(), Some("2027-01-01T00:00:00Z"));
+        assert_eq!(with_exp.expires_at.as_deref(), Some("2027-01-01T00:00:00Z"));
 
-        let fallback_used = validate_approved(
+        // Invalid `access_token` shapes return `(None, Error)` (no PAT to revoke).
+        for no_pat in [
             routes::auth::DevicePollAnswer {
-                access_token: Some(Zeroizing::new("hipc_pat_0123456789abcdef".to_owned())),
-                token_id: Some("tok_ok_1".to_owned()),
-                label: Some("macbook".to_owned()),
-                scopes: Some(vec!["BAD SCOPE".to_owned()]),
-                created_at: Some("2026-12-08T10:00:00Z".to_owned()),
-                expires_at: None,
+                access_token: None,
+                ..valid_approved()
             },
-            "devbox",
-            &fallback_scopes,
-        )
-        .unwrap();
-        assert_eq!(fallback_used.token_id.as_deref(), Some("tok_ok_1"));
-        assert_eq!(fallback_used.label, "macbook");
-        assert_eq!(fallback_used.scopes, fallback_scopes);
-        assert_eq!(
-            fallback_used.created_at.as_deref(),
-            Some("2026-12-08T10:00:00Z")
-        );
-
-        let none_scopes = validate_approved(
             routes::auth::DevicePollAnswer {
-                access_token: Some(Zeroizing::new("hipc_pat_0123456789abcdef".to_owned())),
-                scopes: None,
-                ..routes::auth::DevicePollAnswer::default()
+                access_token: Some(Zeroizing::new("bad token".to_owned())),
+                ..valid_approved()
             },
-            "devbox",
-            &fallback_scopes,
-        )
-        .unwrap();
-        assert_eq!(none_scopes.scopes, fallback_scopes);
+            routes::auth::DevicePollAnswer {
+                access_token: Some(Zeroizing::new("not_pat_0123456789abcdef".to_owned())),
+                ..valid_approved()
+            },
+            routes::auth::DevicePollAnswer {
+                access_token: Some(Zeroizing::new("hipc_pat_short".to_owned())),
+                ..valid_approved()
+            },
+        ] {
+            let (orphan, _) = validate_approved(no_pat, &requested).unwrap_err();
+            assert!(orphan.is_none());
+        }
 
         let no_details = poll_terminal_error(Error::internal("x"), None, &[]);
         assert!(no_details.details().is_none());
+    }
+
+    #[test]
+    fn approved_metadata_violations_yield_orphan_pat_for_revocation() {
+        let requested = vec!["compute".to_owned(), "storage".to_owned()];
+        let valid_approved = || routes::auth::DevicePollAnswer {
+            access_token: Some(Zeroizing::new("hipc_pat_0123456789abcdef".to_owned())),
+            token_id: Some("tok_a1b2c3d4e5f60718293a".to_owned()),
+            label: Some("devbox".to_owned()),
+            scopes: Some(vec!["compute".to_owned()]),
+            created_at: Some("2026-12-08T10:01:12Z".to_owned()),
+            expires_at: Slot::Null,
+        };
+        let too_many_scopes: Vec<String> = (0..17).map(|_| "compute".to_owned()).collect();
+        for bad in [
+            routes::auth::DevicePollAnswer {
+                token_id: None,
+                ..valid_approved()
+            },
+            routes::auth::DevicePollAnswer {
+                token_id: Some("bad_prefix_0123456789abcdef".to_owned()),
+                ..valid_approved()
+            },
+            routes::auth::DevicePollAnswer {
+                token_id: Some("tok_short".to_owned()),
+                ..valid_approved()
+            },
+            routes::auth::DevicePollAnswer {
+                label: None,
+                ..valid_approved()
+            },
+            routes::auth::DevicePollAnswer {
+                label: Some("bad\nlabel".to_owned()),
+                ..valid_approved()
+            },
+            routes::auth::DevicePollAnswer {
+                scopes: None,
+                ..valid_approved()
+            },
+            routes::auth::DevicePollAnswer {
+                scopes: Some(Vec::new()),
+                ..valid_approved()
+            },
+            routes::auth::DevicePollAnswer {
+                scopes: Some(too_many_scopes),
+                ..valid_approved()
+            },
+            routes::auth::DevicePollAnswer {
+                scopes: Some(vec!["BAD SCOPE".to_owned()]),
+                ..valid_approved()
+            },
+            routes::auth::DevicePollAnswer {
+                scopes: Some(vec!["unknown".to_owned()]),
+                ..valid_approved()
+            },
+            routes::auth::DevicePollAnswer {
+                scopes: Some(vec!["account".to_owned()]),
+                ..valid_approved()
+            },
+            routes::auth::DevicePollAnswer {
+                created_at: None,
+                ..valid_approved()
+            },
+            routes::auth::DevicePollAnswer {
+                created_at: Some("not-rfc3339".to_owned()),
+                ..valid_approved()
+            },
+            routes::auth::DevicePollAnswer {
+                expires_at: Slot::Missing,
+                ..valid_approved()
+            },
+            routes::auth::DevicePollAnswer {
+                expires_at: Slot::Other,
+                ..valid_approved()
+            },
+            routes::auth::DevicePollAnswer {
+                expires_at: Slot::Value("not-rfc3339".to_owned()),
+                ..valid_approved()
+            },
+        ] {
+            let (orphan, _) = validate_approved(bad, &requested).unwrap_err();
+            assert!(orphan.is_some());
+        }
     }
 }

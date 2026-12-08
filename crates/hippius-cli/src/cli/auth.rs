@@ -12,10 +12,11 @@ pub(crate) enum Auth {
     /// another API origin or to replace a stored token
     ///
     /// Pass --web to start a device-code browser sign-in (POST /api/auth/device/start/ and
-    /// POST /api/auth/device/poll/), which prints the verification URL and short code on stderr,
-    /// opens the browser when running in a local desktop terminal (skipped with --no-browser,
-    /// --no-input, CI, AI_AGENT, over SSH, without a display on Linux, or when stderr is not a
-    /// terminal), and stores the scoped personal access token once approved.
+    /// POST /api/auth/device/poll/), which prints the verification URL and short code on stderr
+    /// in every output mode, opens the browser when running in a local desktop terminal (skipped
+    /// with --no-browser, --no-input, CI, AI_AGENT, over SSH, without a non-empty DISPLAY or
+    /// WAYLAND_DISPLAY on Linux, or when stderr is not a terminal), and stores the scoped
+    /// personal access token once approved.
     ///
     /// Without --web, create a token in the console at
     /// https://console.hippius.com/dashboard/settings; an account that signs in with a 12-word

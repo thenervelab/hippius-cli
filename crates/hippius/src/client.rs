@@ -400,6 +400,7 @@ pub struct Response {
 
 impl Drop for Response {
     fn drop(&mut self) {
+        zeroize::Zeroize::zeroize(&mut self.body);
         self.token_spellings
             .iter_mut()
             .for_each(zeroize::Zeroize::zeroize);

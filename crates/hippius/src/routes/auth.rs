@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
 use crate::routes::Route;
-use crate::view::field;
+use crate::view::{Slot, field};
 
 routes! {
     /// Starts an OAuth 2.0 device-authorization browser sign-in flow.
@@ -93,9 +93,9 @@ pub struct DevicePollAnswer {
     /// When the token was created (RFC 3339).
     #[serde(default, deserialize_with = "field")]
     pub created_at: Option<String>,
-    /// When the token expires (RFC 3339), if ever.
-    #[serde(default, deserialize_with = "field")]
-    pub expires_at: Option<String>,
+    /// When the token expires (RFC 3339), or `null` if it does not expire.
+    #[serde(default)]
+    pub expires_at: Slot<String>,
 }
 
 impl fmt::Debug for DevicePollAnswer {
@@ -193,7 +193,7 @@ mod tests {
         }));
         assert!(!format!("{approved:?}").contains("hipc_pat_secret_token_456"));
         assert_eq!(approved.token_id.as_deref(), Some("tok_123"));
-        assert_eq!(approved.expires_at, None);
+        assert_eq!(approved.expires_at, Slot::Null);
 
         let err: DevicePollError = view_of(&json!({"error": "slow_down", "interval": 10}));
         assert_eq!(err.error.as_deref(), Some("slow_down"));

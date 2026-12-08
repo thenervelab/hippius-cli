@@ -6,8 +6,8 @@ use std::path::{Path, PathBuf};
 
 use hippius::routes;
 use hippius::{
-    Client, ConfigFile, Error, Given, Overrides, Request, Result, Source, Token, TokenMetadata,
-    phrase, view_of,
+    Client, ConfigFile, Error, Failure, Given, Overrides, Request, Result, SideEffects, Source,
+    Token, TokenMetadata, phrase, view_of,
 };
 use serde_json::{Map, Value, json};
 use zeroize::Zeroizing;
@@ -384,7 +384,7 @@ fn logout(ctx: &Context<'_>, local_only: bool) -> Result<Printed> {
             action: &format!("remove the stored token from the profile `{profile}`"),
             consequence,
         })?;
-        clear_stored_token_cas(&path, &config, &profile, ctx)?;
+        clear_stored_token_cas(&path, &config, &profile, ctx, LogoutStage::LocalOnly)?;
         warn_if_env_token_remains(ctx, &overrides);
         return Ok(Printed::Document(json!({
             "profile": profile,
@@ -431,7 +431,7 @@ fn logout(ctx: &Context<'_>, local_only: bool) -> Result<Printed> {
         &confirmed,
         overrides.profile.as_ref(),
     )?;
-    clear_stored_token_cas(&path, &config, &profile, ctx)?;
+    clear_stored_token_cas(&path, &config, &profile, ctx, LogoutStage::AfterServerCall)?;
     warn_if_env_token_remains(ctx, &overrides);
     Ok(Printed::Document(json!({
         "profile": profile,
@@ -511,6 +511,34 @@ fn token_changed_during_logout(ctx: &Context<'_>, profile: &str) -> Error {
     )
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LogoutStage {
+    /// Before any server request was sent (`--local-only`, or no stored token): a concurrent
+    /// change leaves `side_effects: none` and exits 2 (`usage`).
+    LocalOnly,
+    /// After `POST /api/auth/tokens/revoke-self/` ran: a concurrent change must exit 1
+    /// (`conflict`) with `side_effects: partial`.
+    AfterServerCall,
+}
+
+fn cas_conflict_error(ctx: &Context<'_>, profile: &str, stage: LogoutStage) -> Error {
+    match stage {
+        LogoutStage::LocalOnly => token_changed_during_logout(ctx, profile),
+        LogoutStage::AfterServerCall => Error::new(
+            Failure::Conflict,
+            format!(
+                "the previous token of the profile `{profile}` was revoked on the server, and a \
+                 new token stored meanwhile was left in place"
+            ),
+        )
+        .with_side_effects(SideEffects::Partial)
+        .with_hint(format!(
+            "run `{}` if the newly stored token should also be revoked",
+            phrase::command(ctx.args())
+        )),
+    }
+}
+
 /// Clears `profile`'s stored token and metadata under the config lock, refusing to touch a
 /// different token stored since `initial` was loaded.
 fn clear_stored_token_cas(
@@ -518,6 +546,7 @@ fn clear_stored_token_cas(
     initial: &ConfigFile,
     profile: &str,
     ctx: &Context<'_>,
+    stage: LogoutStage,
 ) -> Result<()> {
     if initial.has_token(profile) {
         ConfigFile::edit(path.to_owned(), |now| {
@@ -526,13 +555,13 @@ fn clear_stored_token_cas(
                 return Ok(());
             }
             if !now.same_token(profile, initial) {
-                return Err(token_changed_during_logout(ctx, profile));
+                return Err(cas_conflict_error(ctx, profile, stage));
             }
             now.clear_token(profile);
             Ok(())
         })
     } else if ConfigFile::load(path.to_owned())?.has_token(profile) {
-        Err(token_changed_during_logout(ctx, profile))
+        Err(cas_conflict_error(ctx, profile, stage))
     } else {
         Ok(())
     }

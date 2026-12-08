@@ -94,41 +94,74 @@ pub(crate) fn is_secret_field(name: &str) -> bool {
 const REDACTED: &str = "<redacted>";
 
 /// Prefixes of self-identifying Hippius secrets that must never appear in error output:
-/// personal access tokens (`hipc_pat_...`) and device authorization codes (`hipc_dev_...`).
-const SECRET_VALUE_PREFIXES: [&str; 2] = ["hipc_pat_", "hipc_dev_"];
+/// personal access tokens (`hipc_pat_...`) and device authorization codes (`hipc_dev_...`),
+/// matched both literally and with `%XX` percent-encoding inside the prefix or body.
+const SECRET_VALUE_PREFIXES: [&[u8]; 2] = [b"hipc_pat_", b"hipc_dev_"];
+
+fn hex_nibble(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
+
+/// Decodes one byte at `pos`, either a `%XX` percent-escape (`was_escaped == true`) or a
+/// literal byte (`was_escaped == false`).
+fn decode_byte_at(bytes: &[u8], pos: usize) -> (u8, usize, bool) {
+    if bytes[pos] == b'%'
+        && pos + 2 < bytes.len()
+        && let (Some(hi), Some(lo)) = (hex_nibble(bytes[pos + 1]), hex_nibble(bytes[pos + 2]))
+    {
+        return ((hi << 4) | lo, pos + 3, true);
+    }
+    (bytes[pos], pos + 1, false)
+}
+
+fn match_prefixed_token_at(bytes: &[u8], start: usize, prefix: &[u8]) -> Option<usize> {
+    let mut pos = start;
+    for &expected in prefix {
+        if pos >= bytes.len() {
+            return None;
+        }
+        let (decoded, next, _) = decode_byte_at(bytes, pos);
+        if decoded != expected {
+            return None;
+        }
+        pos = next;
+    }
+    let body_start = pos;
+    while pos < bytes.len() {
+        let (decoded, next, was_escaped) = decode_byte_at(bytes, pos);
+        let in_body = decoded.is_ascii_alphanumeric()
+            || decoded == b'_'
+            || decoded == b'-'
+            || (was_escaped && matches!(decoded, b'/' | b'+' | b'=' | b':'));
+        if !in_body {
+            break;
+        }
+        pos = next;
+    }
+    (pos > body_start).then_some(pos)
+}
 
 /// Every `(start, end)` byte span in `text` that begins with one of [`SECRET_VALUE_PREFIXES`]
-/// followed by at least one token character (`A-Z`, `a-z`, `0-9`, `_`, `-`, or `%XX`
-/// percent-escapes).
+/// (literal or `%XX` percent-encoded) followed by at least one token character.
 fn prefixed_token_spans(text: &str) -> Vec<(usize, usize)> {
     let bytes = text.as_bytes();
     let mut spans = Vec::new();
     for prefix in SECRET_VALUE_PREFIXES {
-        let mut from = 0;
-        while let Some(at) = text[from..].find(prefix) {
-            let start = from + at;
-            let body_start = start + prefix.len();
-            let mut end = body_start;
-            while end < bytes.len() {
-                let b = bytes[end];
-                if b.is_ascii_alphanumeric() || b == b'_' || b == b'-' {
-                    end += 1;
-                } else if b == b'%'
-                    && end + 2 < bytes.len()
-                    && bytes[end + 1].is_ascii_hexdigit()
-                    && bytes[end + 2].is_ascii_hexdigit()
-                {
-                    end += 3;
-                } else {
-                    break;
-                }
+        let mut idx = 0;
+        while idx < bytes.len() {
+            if text.is_char_boundary(idx)
+                && let Some(end) = match_prefixed_token_at(bytes, idx, prefix)
+            {
+                spans.push((idx, end));
+                idx = end;
+                continue;
             }
-            if end > body_start {
-                spans.push((start, end));
-                from = end;
-            } else {
-                from = body_start;
-            }
+            idx += 1;
         }
     }
     spans
@@ -577,9 +610,20 @@ mod tests {
             ),
             "bad <redacted> and <redacted>%ZZ! bare hipc_pat_ end"
         );
+        assert_eq!(
+            redact_all(
+                "é hipc%5Fpat%5Fs3cr3t%20ok and hipc%5fdev%5fc0de& %68%69%70%63%5f%70%61%74%5fhex hipc_pa"
+                    .to_owned(),
+                empty,
+            ),
+            "é <redacted>%20ok and <redacted>& <redacted> hipc_pa"
+        );
         assert!(has_prefixed_token("x hipc_pat_abc y"));
+        assert!(has_prefixed_token("x hipc%5Fpat%5Fabc y"));
+        assert!(has_prefixed_token("x hipc%5fdev%5f123 y"));
         assert!(has_prefixed_token("hipc_dev_123"));
         assert!(!has_prefixed_token("hipc_pat_"));
+        assert!(!has_prefixed_token("hipc%5Fpat%5F"));
         assert!(!has_prefixed_token("ordinary text"));
         assert_eq!(
             redact_value_all(

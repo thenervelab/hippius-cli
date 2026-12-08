@@ -1796,6 +1796,9 @@ dry_run_checks() {
   offline "auth login --web --dry-run" 0 --dry-run auth login --web --label devbox
   expect "web login dry-run stores nothing" \
     '.dry_run == true and .label == "devbox" and (.scopes | length) == 5'
+  expect_requests "web login dry-run lists start and poll" \
+    "POST $(route_ending "auth login" POST /start/)" \
+    "POST $(route_ending "auth login" POST /poll/)"
   offline "hub subscribe --replace --dry-run" 0 --dry-run hub subscription subscribe --plan 1 --replace
   expect "replace may cancel first" '.may_cancel_first.method == "DELETE"'
   expect "replace lists every request" \

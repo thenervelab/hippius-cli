@@ -237,7 +237,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
         "login"
       ],
       "about": "Sign in through the browser or store a console API token in the profile; needs --yes at another API origin or to replace a stored token",
-      "effect": "idempotent",
+      "effect": "non_idempotent",
       "confirmation": true,
       "reveal": false,
       "pagination": false,
@@ -302,6 +302,10 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
         {
           "method": "POST",
           "path": "/api/auth/device/poll/"
+        },
+        {
+          "method": "POST",
+          "path": "/api/auth/tokens/revoke-self/"
         }
       ]
     },
