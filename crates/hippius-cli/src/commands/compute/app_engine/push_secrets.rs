@@ -510,6 +510,11 @@ mod tests {
     use crate::output::Mode;
     use crate::spec::Asks;
 
+    // A push must reach the stalled answer before its deadline, or it fails with another
+    // error, so the wait leaves a slow runner room and the stall outlasts it.
+    const SHORT_WAIT: Duration = Duration::from_millis(2500);
+    const STALL: Duration = Duration::from_millis(3000);
+
     fn make_args(
         fx: &AttestedEnv,
         vm: &str,
@@ -781,11 +786,11 @@ mod tests {
                     (0, 3) => None,
                     (0 | 1, _) => Some((200, fx_h.ratls_evidence(&nonce, "running", true))),
                     (2, _) => {
-                        std::thread::sleep(Duration::from_millis(750));
+                        std::thread::sleep(STALL);
                         None
                     }
                     _ => {
-                        std::thread::sleep(Duration::from_millis(750));
+                        std::thread::sleep(STALL);
                         Some((200, fx_h.ratls_evidence(&nonce, "awaiting-secrets", true)))
                     }
                 }
@@ -818,9 +823,8 @@ mod tests {
             for sc in [2_usize, 3] {
                 scenario.store(sc, Ordering::Relaxed);
                 step.store(0, Ordering::Relaxed);
-                let e_to =
-                    push_secrets_with(ctx, &args, &cfg, Duration::from_millis(700)).unwrap_err();
-                assert_eq!(e_to.code(), Code::Timeout);
+                let e_to = push_secrets_with(ctx, &args, &cfg, SHORT_WAIT).unwrap_err();
+                assert_eq!(e_to.code(), Code::Timeout, "{sc}: {}", e_to.message());
             }
         });
     }
@@ -858,7 +862,7 @@ mod tests {
                 (200, "application/octet-stream", fx_api.ovmf.clone())
             }
             t if t.contains("/app-engine/kds/") => {
-                std::thread::sleep(Duration::from_millis(1300));
+                std::thread::sleep(STALL);
                 (200, "application/octet-stream", fx_api.vcek_der.clone())
             }
             _ => (
@@ -912,14 +916,14 @@ mod tests {
             for (sc, ms, code) in [
                 (0_usize, 3000_u64, Code::Validation),
                 (1, 3000, Code::Validation),
-                (2, 1100, Code::Timeout),
-                (3, 1200, Code::Timeout),
+                (2, 2500, Code::Timeout),
+                (3, 2500, Code::Timeout),
             ] {
                 scenario.store(sc, Ordering::Relaxed);
                 step.store(0, Ordering::Relaxed);
                 let err =
                     push_secrets_with(ctx, &args, &cfg, Duration::from_millis(ms)).unwrap_err();
-                assert_eq!(err.code(), code);
+                assert_eq!(err.code(), code, "{sc}: {}", err.message());
             }
         });
     }
