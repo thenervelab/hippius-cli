@@ -6,6 +6,16 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the versio
 
 ## [Unreleased]
 
+## [0.19.0] - 2026-12-08
+
+### Changed
+
+- `scripts/install.sh` requires `cosign` 3.0 or later on `PATH` and verifies the release's Sigstore bundle by default unless `HIPC_INSTALL_SKIP_SIGNATURE=1` is set (`HIPC_INSTALL_REQUIRE_SIGNATURE=1` overrides `HIPC_INSTALL_SKIP_SIGNATURE=1`). (#123)
+- `hipc compute app-engine apps verify`, `apps logs`, and `apps push-secrets` persist a monotonic `(seq, head_version)` floor per release key under `~/.hippius/app-engine/heads/` and require the VM's attested `guest_release` to be at least the newest active release in the signed index by default (`--min-guest-release <RELEASE>` overrides). (#122)
+- `hipc compute app-engine verify` and `verify-quote` default `--cache-dir` to `~/.hippius/app-engine` (migrating any cached `0.18.0` head floor), enforce the 7-day `--index-max-age` freshness window by default unless `--no-index-max-age` is paired with a populated rollback cache, `--index-min-seq`, or `--index-tofu`, and forward-tolerate additive CBOR keys in attested runner `Observation` records.
+- `hipc compute app-engine verify` requires `--compose-file`, `--compose-sha256`, or `--compose-from-evidence`; `apps verify` requires `--compose-file`, `--compose-sha256`, or `--trust-api-compose`; and `verify-quote` requires `--service <NAME>` (or `--any-service`) and `--user-data <HEX>` (or `--any-user-data`).
+- Measured App Engine cmdline template `v1` refuses `hippius.key_mode`, `hippius.guardian_pk`, `hippius.guardian_ep`, and `hippius.dedicated` tokens and pins `hippius.kbs_url` and `hippius.vali_url` to `vsock://2:19266`; `apps logs` and `apps push-secrets` require `observation.foreign == 0` and manifest `runner` / `transform_v` agreement before signing owner requests.
+
 ## [0.18.0] - 2026-12-07
 
 ### Added

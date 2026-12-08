@@ -230,6 +230,7 @@ fn verify_and_verify_quote_enforce_usage_and_return_structured_verdict_details()
         "verify",
         "--url",
         "https://127.0.0.1:9443",
+        "--compose-from-evidence",
     ]);
     run.fails(2, "usage");
 
@@ -455,15 +456,6 @@ fn owner_secrets_create_and_update_set_next_step_on_awaiting_secrets() {
 fn apps_verify_logs_and_push_secrets_enforce_preconditions_and_dry_runs() {
     let home = Home::new();
     let _fx = setup_fixture(&home);
-    home.file(
-        "bundle-compose.yaml",
-        format!(
-            "x-hippius:\n  version: 1\n  secrets:\n    - \"DB_PASSWORD\"\nservices:\n  web:\n    \
-             image: \"nginx@sha256:{}\"\n    secrets:\n      - \"DB_PASSWORD\"\n",
-            "11".repeat(32)
-        )
-        .as_bytes(),
-    );
 
     let no_ip_app = json!({
         "vm_id": "vm-1a2b",
@@ -493,6 +485,18 @@ fn apps_verify_logs_and_push_secrets_enforce_preconditions_and_dry_runs() {
     Hipc::against(&home, &server)
         .current_dir(home.path())
         .run(&["compute", "app-engine", "apps", "verify", "vm-1a2b"])
+        .fails(2, "usage");
+
+    Hipc::against(&home, &server)
+        .current_dir(home.path())
+        .run(&[
+            "compute",
+            "app-engine",
+            "apps",
+            "verify",
+            "vm-1a2b",
+            "--trust-api-compose",
+        ])
         .fails(1, "conflict");
 
     Hipc::against(&home, &server)
@@ -511,6 +515,22 @@ fn apps_verify_logs_and_push_secrets_enforce_preconditions_and_dry_runs() {
             "web",
         ])
         .fails(1, "conflict");
+}
+
+#[test]
+fn push_secrets_and_logs_refuse_bundle_composes_and_redact_missing_key_paths() {
+    let home = Home::new();
+    let _fx = setup_fixture(&home);
+    home.file(
+        "bundle-compose.yaml",
+        format!(
+            "x-hippius:\n  version: 1\n  secrets:\n    - \"DB_PASSWORD\"\nservices:\n  web:\n    \
+             image: \"nginx@sha256:{}\"\n    secrets:\n      - \"DB_PASSWORD\"\n",
+            "11".repeat(32)
+        )
+        .as_bytes(),
+    );
+    let server = Server::start(Vec::new());
 
     Hipc::against(&home, &server)
         .current_dir(home.path())
@@ -696,6 +716,8 @@ fn apps_verify_logs_and_push_secrets_support_dry_run() {
             "apps",
             "verify",
             "vm-1a2b",
+            "--compose-file",
+            "owner-compose.yaml",
         ],
         vec![
             "--dry-run",

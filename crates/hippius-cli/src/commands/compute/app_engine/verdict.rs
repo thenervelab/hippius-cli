@@ -181,7 +181,41 @@ pub(super) fn require_channel_bound_app(
         expected_vm_id,
         min_guest_release,
         "refusing to sign owner request",
-    )
+    )?;
+    let Some(obs) = verdict.facts.observation.as_ref() else {
+        return Err(Error::new(
+            Failure::Validation,
+            format!(
+                "refusing to sign owner request: attested evidence on `{expected_vm_id}` carries no runner observation"
+            ),
+        )
+        .with_details(details()));
+    };
+    if obs.foreign != 0 {
+        return Err(Error::new(
+            Failure::Validation,
+            format!(
+                "refusing to sign owner request: attested observation on `{expected_vm_id}` reports `{}` foreign container(s) outside the compose project",
+                obs.foreign
+            ),
+        )
+        .with_details(details()));
+    }
+    let expected_transform = hippius::app_verify::grammar::TRANSFORM_V;
+    if verdict.facts.runner_version.as_deref() != Some(obs.runner.as_str())
+        || obs.transform_v != expected_transform
+    {
+        let want_runner = verdict.facts.runner_version.as_deref().unwrap_or("unknown");
+        return Err(Error::new(
+            Failure::Validation,
+            format!(
+                "refusing to sign owner request: attested observation runner `{}` (transform `v{}`) does not match trusted manifest runner `{want_runner}` (transform `v{expected_transform}`)",
+                obs.runner, obs.transform_v
+            ),
+        )
+        .with_details(details()));
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -208,6 +242,7 @@ mod tests {
                 product: Some(Product::Genoa),
                 manifest_sha256: Some("bb".repeat(32)),
                 guest_release: Some(3),
+                runner_version: Some("hippius-app-runner/0.1.0".to_owned()),
                 channel_bound: Some(true),
                 quote_service: Some("web".to_owned()),
                 observation: Some(ObservationFacts {
@@ -289,6 +324,28 @@ mod tests {
         let mut unbound = running.clone();
         unbound.facts.channel_bound = Some(false);
         assert!(require_channel_bound_app(&unbound, "vm-1a2b", &sha, 3).is_err());
+
+        let mut foreign_obs = running.clone();
+        foreign_obs.facts.observation.as_mut().unwrap().foreign = 1;
+        assert!(require_channel_bound_app(&foreign_obs, "vm-1a2b", &sha, 3).is_err());
+
+        let mut wrong_runner = running.clone();
+        wrong_runner.facts.observation.as_mut().unwrap().runner =
+            "hippius-app-runner/0.0.1".to_owned();
+        assert!(require_channel_bound_app(&wrong_runner, "vm-1a2b", &sha, 3).is_err());
+
+        let mut wrong_transform = running.clone();
+        wrong_transform
+            .facts
+            .observation
+            .as_mut()
+            .unwrap()
+            .transform_v = 99;
+        assert!(require_channel_bound_app(&wrong_transform, "vm-1a2b", &sha, 3).is_err());
+
+        let mut no_obs = running.clone();
+        no_obs.facts.observation = None;
+        assert!(require_channel_bound_app(&no_obs, "vm-1a2b", &sha, 3).is_err());
 
         let mut launched = running.clone();
         launched.level = Level::Launched;
