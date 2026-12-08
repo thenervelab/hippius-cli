@@ -739,7 +739,7 @@ pub(super) fn extract_nonce(target: &str) -> [u8; 32] {
     hex32(&hex_str[..64]).unwrap()
 }
 
-fn read_http_req(sock: &mut TcpStream) -> Option<(String, String, Vec<u8>)> {
+fn read_http_req(sock: &mut TcpStream) -> Option<(String, String, String, Vec<u8>)> {
     let mut buf = Vec::new();
     let mut tmp = [0_u8; 4096];
     let hdr_end = loop {
@@ -752,7 +752,7 @@ fn read_http_req(sock: &mut TcpStream) -> Option<(String, String, Vec<u8>)> {
         }
         buf.extend_from_slice(&tmp[..n]);
     };
-    let head = std::str::from_utf8(&buf[..hdr_end]).unwrap();
+    let head = std::str::from_utf8(&buf[..hdr_end]).unwrap().to_owned();
     let mut parts = head.lines().next().unwrap().split_whitespace();
     let method = parts.next().unwrap().to_owned();
     let target = parts.next().unwrap().to_owned();
@@ -769,7 +769,7 @@ fn read_http_req(sock: &mut TcpStream) -> Option<(String, String, Vec<u8>)> {
         let n = sock.read(&mut tmp).unwrap();
         body.extend_from_slice(&tmp[..n]);
     }
-    Some((method, target, body))
+    Some((method, target, head, body))
 }
 
 fn write_http_resp(sock: &mut TcpStream, status: u16, content_type: &str, body: &[u8]) {
@@ -802,8 +802,19 @@ impl ApiMock {
                     break;
                 }
                 sock.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
-                let (method, target, _) = read_http_req(&mut sock).unwrap();
-                let (status, ctype, body) = handler(&method, &target);
+                let (method, target, head, _) = read_http_req(&mut sock).unwrap();
+                let drf_406 = head
+                    .lines()
+                    .any(|l| l.trim().eq_ignore_ascii_case("accept: application/octet-stream"));
+                let (status, ctype, body) = if drf_406 {
+                    (
+                        406,
+                        "application/json",
+                        br#"{"detail":"Could not satisfy the request Accept header."}"#.to_vec(),
+                    )
+                } else {
+                    handler(&method, &target)
+                };
                 write_http_resp(&mut sock, status, ctype, &body);
             }
         });

@@ -6,6 +6,12 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the versio
 
 ## [Unreleased]
 
+## [0.19.2] - 2026-12-08
+
+### Fixed
+
+- `hipc compute app-engine apps verify`, `apps logs`, and `apps push-secrets` send `Accept: */*` on the authenticated OVMF (`/api/compute/app-engine/manifests/artefacts/<sha256>`) and AMD KDS (`/api/compute/app-engine/kds/<path>`) binary relay endpoints so Django REST Framework content negotiation does not reject the requests with `HTTP 406 Not Acceptable`.
+
 ## [0.19.1] - 2026-12-08
 
 ### Added

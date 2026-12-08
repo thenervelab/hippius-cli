@@ -217,7 +217,7 @@ impl RelayWarm {
             return Ok(Some(existing.clone()));
         }
         let req = Request::to(&compute::APP_ENGINE_MANIFEST_ARTEFACT, [&sha])
-            .accept("application/octet-stream")
+            .accept("*/*")
             .about(format!("get the OVMF boot artefact `{sha}`"));
         let resp = match ctx.send(client, &req) {
             Ok(r) => r,
@@ -324,7 +324,7 @@ impl RelayWarm {
             let (raw_path, query) = cand.url.split_once('?').unwrap_or((&cand.url, ""));
             let rel = raw_path.trim_start_matches('/');
             let mut req = Request::to(&compute::APP_ENGINE_KDS, [&rel])
-                .accept("application/octet-stream")
+                .accept("*/*")
                 .about(format!(
                     "get AMD VCEK certificate for `{}`",
                     cand.product.label()
@@ -537,6 +537,13 @@ mod tests {
         let cfg = fx.relay_cfg(&api.url(), 9443);
         with_ctx(global, Mode::Json, Asks::Never, |ctx| {
             let client = cfg.load_client(ctx).unwrap();
+            let bad_accept = Request::to(&compute::APP_ENGINE_MANIFEST_ARTEFACT, [&fx.ovmf_sha])
+                .accept("application/octet-stream")
+                .about("verify DRF 406 on bare octet-stream Accept");
+            assert_eq!(
+                ctx.send(&client, &bad_accept).unwrap_err().http_status(),
+                Some(406)
+            );
             let mut warm = RelayWarm::fetch_index(ctx, &client, &cfg).unwrap();
             assert!(
                 warm.ensure_manifest(ctx, &client, &"cc".repeat(32))
