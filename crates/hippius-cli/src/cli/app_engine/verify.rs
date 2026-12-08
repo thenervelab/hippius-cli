@@ -105,6 +105,9 @@ pub(crate) struct AppLiveVerify {
         long_help = compose_long_help()
     )]
     pub(crate) compose_file: Option<PathBuf>,
+    /// Minimum guest components release number accepted; defaults to the newest indexed release
+    #[arg(long, value_name = "RELEASE")]
+    pub(crate) min_guest_release: Option<u64>,
 }
 
 /// Flags of `hipc compute app-engine apps logs`.
@@ -126,6 +129,9 @@ pub(crate) struct AppLogs {
     /// Return at most the last N log lines, 1 to 10000
     #[arg(long, value_name = "LINES", value_parser = clap::value_parser!(u32).range(1..=10_000))]
     pub(crate) tail: Option<u32>,
+    /// Minimum guest components release number accepted; defaults to the newest indexed release
+    #[arg(long, value_name = "RELEASE")]
+    pub(crate) min_guest_release: Option<u64>,
 }
 
 /// Flags of `hipc compute app-engine apps push-secrets`.
@@ -144,6 +150,9 @@ pub(crate) struct AppPushSecrets {
     /// Return right after POST /secrets succeeds without waiting for the compose to reach running
     #[arg(long)]
     pub(crate) no_wait: bool,
+    /// Minimum guest components release number accepted; defaults to the newest indexed release
+    #[arg(long, value_name = "RELEASE")]
+    pub(crate) min_guest_release: Option<u64>,
 }
 
 fn owner_key_file(text: &str) -> Result<PathBuf, String> {

@@ -359,7 +359,17 @@ pub(super) fn sign_index_docs(
     manifest_shas: &[&str],
     revoked: &[String],
 ) -> (Vec<u8>, Vec<u8>, ReleaseKey, String) {
-    let rel_sk = SigningKey::from_bytes(&[0x19_u8; 32]);
+    sign_index_docs_at_seq(dir, 0x19, 1, manifest_shas, revoked)
+}
+
+pub(super) fn sign_index_docs_at_seq(
+    dir: &TestDir,
+    key_seed_byte: u8,
+    seq: u64,
+    manifest_shas: &[&str],
+    revoked: &[String],
+) -> (Vec<u8>, Vec<u8>, ReleaseKey, String) {
+    let rel_sk = SigningKey::from_bytes(&[key_seed_byte; 32]);
     let rel_hex = hex_of(rel_sk.verifying_key().as_bytes());
     let key_id = sha256_hex(rel_sk.verifying_key().as_bytes());
     dir.write("release.pub", format!("{rel_hex}\n").as_bytes());
@@ -383,11 +393,11 @@ pub(super) fn sign_index_docs(
     let issued_at = unix_now_secs().unwrap();
     let rev_bytes: Vec<[u8; 32]> = revoked.iter().map(|r| hex32(r).unwrap()).collect();
     let msg =
-        manifest::head_signed_message(1, &hex32(&entries_sha).unwrap(), issued_at, &rev_bytes);
+        manifest::head_signed_message(seq, &hex32(&entries_sha).unwrap(), issued_at, &rev_bytes);
     let sig = rel_sk.sign(&msg);
     let head_bytes = serde_json::to_vec(&json!({
         "schema": "hippius.app-image-index-head.v1",
-        "seq": 1,
+        "seq": seq,
         "entries_sha256": entries_sha,
         "revoked": revoked,
         "issued_at": issued_at,

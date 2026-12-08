@@ -23,9 +23,9 @@ pub use self::amd::{
 };
 pub use self::digest::MAX_OVMF_BYTES;
 pub use self::fetch::{
-    DEFAULT_KDS_BASE_URL, PINNED_RELEASE_KEY_V1_HEX, draw_nonce, fetch_public_url,
-    load_cached_head_state, parse_pin_file, read_cached_blob, store_cached_head_state,
-    unix_now_secs, verity_root_from_cmdline, write_cached_blob,
+    DEFAULT_KDS_BASE_URL, PINNED_RELEASE_KEY_V1_HEX, check_and_advance_head_floor, draw_nonce,
+    fetch_public_url, load_cached_head_state, parse_pin_file, read_cached_blob,
+    store_cached_head_state, unix_now_secs, verity_root_from_cmdline, write_cached_blob,
 };
 pub use self::manifest::{
     FoundBy, HeadAnchorFields, HeadPolicy, Index, IndexHead, IndexHeadV1_1, KernelTable,
