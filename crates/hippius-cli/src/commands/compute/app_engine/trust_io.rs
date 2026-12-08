@@ -1,0 +1,841 @@
+//! Helper functions for [`super`] unauthenticated trust loading (index verification, manifest
+//! fetching, OVMF caching, and AMD KDS VCEK resolution).
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use hippius::app_verify::{
+    DEFAULT_KDS_BASE_URL, HeadPolicy, MAX_OVMF_BYTES, MAX_VCEK_BYTES, ReleaseKey, TrustRoots,
+    TrustedManifest, TrustedManifests, VerifiedHead, VerifiedIndex, check_and_advance_head_floor,
+    fetch_public_url, hex32, is_unset_hint, kds_vcek_candidates, load_cached_head_state, manifest,
+    parse_report, read_cached_blob, unix_now_secs, vcek_validates, verify_index_with_head,
+    write_cached_blob,
+};
+use hippius::{Error, Failure, Result, phrase, sha256_hex};
+
+use crate::cli::TrustFlags;
+use crate::commands::Input;
+
+pub(super) struct ReportCerts<'a> {
+    pub(super) report: &'a [u8],
+    pub(super) vcek: &'a Option<Vec<u8>>,
+    pub(super) ask: &'a Option<Vec<u8>>,
+    pub(super) ark: &'a Option<Vec<u8>>,
+}
+
+pub(super) fn validation_err(why: impl AsRef<str>) -> Error {
+    Error::new(
+        Failure::Validation,
+        format!(
+            "cannot verify trust material: {}",
+            phrase::quote(why.as_ref())
+        ),
+    )
+}
+
+pub(super) fn load_release_key(raw: &str) -> Result<ReleaseKey> {
+    let trimmed = raw.trim();
+    if trimmed.len() == 64 && trimmed.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return ReleaseKey::from_hex(trimmed).map_err(|why| {
+            Error::usage(
+                format!("invalid `--release-key`: {why}"),
+                "pass `--release-key` a valid 64-character hex Ed25519 public key or file",
+            )
+        });
+    }
+    let input = Input {
+        path: Path::new(raw),
+        flag: "--release-key",
+        what: "release key",
+    };
+    let text = input.read_text(4096)?;
+    ReleaseKey::from_hex(&text).map_err(|why| {
+        Error::usage(
+            format!("invalid release key in {}: {why}", input.name()),
+            "pass `--release-key` a file containing a 64-character hex Ed25519 public key",
+        )
+    })
+}
+
+pub(super) fn derive_index_and_head(index_raw: &str) -> (String, String) {
+    if is_http(index_raw) {
+        let trimmed = index_raw.trim_end_matches('/');
+        if let Some(base) = trimmed.strip_suffix("/index.json") {
+            (trimmed.to_owned(), format!("{base}/index-head.json"))
+        } else if Path::new(trimmed)
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("json"))
+        {
+            let base = trimmed.rsplit_once('/').map_or(trimmed, |(b, _)| b);
+            (trimmed.to_owned(), format!("{base}/index-head.json"))
+        } else {
+            (
+                format!("{trimmed}/index.json"),
+                format!("{trimmed}/index-head.json"),
+            )
+        }
+    } else {
+        let path = Path::new(index_raw);
+        if path.is_dir() {
+            (
+                path.join("index.json").to_string_lossy().into_owned(),
+                path.join("index-head.json").to_string_lossy().into_owned(),
+            )
+        } else {
+            let parent = path.parent().unwrap_or_else(|| Path::new("."));
+            (
+                index_raw.to_owned(),
+                parent
+                    .join("index-head.json")
+                    .to_string_lossy()
+                    .into_owned(),
+            )
+        }
+    }
+}
+
+fn is_http(loc: &str) -> bool {
+    loc.starts_with("https://") || loc.starts_with("http://")
+}
+
+fn read_loc(
+    loc: &str,
+    flag: &'static str,
+    what: &'static str,
+    limit: usize,
+    timeout: Duration,
+) -> Result<Vec<u8>> {
+    if is_http(loc) {
+        fetch_public_url(loc, limit, timeout).map_err(|why| {
+            Error::new(
+                Failure::Unavailable,
+                format!("cannot fetch {what}: {}", phrase::quote(&why)),
+            )
+        })
+    } else {
+        Input {
+            path: Path::new(loc),
+            flag,
+            what,
+        }
+        .read_file(limit as u64)
+    }
+}
+
+pub(super) fn fetch_manifest_by_sha(
+    base: &str,
+    sha: &str,
+    cache_dir: Option<&Path>,
+    timeout: Duration,
+) -> Result<Option<Vec<u8>>> {
+    if hex32(sha).is_none() {
+        return Ok(None);
+    }
+    let fname = format!("{sha}.json");
+    if let Some(cache) = cache_dir
+        && let Some(cached) = read_cached_blob(cache, "manifests", &fname, Some(sha))
+    {
+        return Ok(Some(cached));
+    }
+    let bytes = if is_http(base) {
+        let url = format!("{}/{fname}", base.trim_end_matches('/'));
+        let Ok(b) = fetch_public_url(&url, manifest::MAX_MANIFEST_BYTES, timeout) else {
+            return Ok(None);
+        };
+        b
+    } else {
+        let path = Path::new(base).join(&fname);
+        if !path.exists() {
+            return Ok(None);
+        }
+        Input {
+            path: &path,
+            flag: "--manifests",
+            what: "manifest",
+        }
+        .read_file(manifest::MAX_MANIFEST_BYTES as u64)?
+    };
+    if !sha256_hex(&bytes).eq_ignore_ascii_case(sha) {
+        return Err(validation_err(format!(
+            "manifest {fname} does not hash to {sha}"
+        )));
+    }
+    if let Some(cache) = cache_dir {
+        write_cached_blob(cache, "manifests", &fname, &bytes);
+    }
+    Ok(Some(bytes))
+}
+
+fn cache_dir_from_config(cfg: &Path) -> PathBuf {
+    let parent = match cfg.parent() {
+        Some(dir) if !dir.as_os_str().is_empty() => dir,
+        _ => Path::new("."),
+    };
+    parent.join("app-engine")
+}
+
+pub(super) fn effective_cache_dir(flags: &TrustFlags) -> Result<PathBuf> {
+    if let Some(explicit) = &flags.cache_dir {
+        return Ok(explicit.clone());
+    }
+    let cfg = crate::context::config_path()?;
+    Ok(cache_dir_from_config(&cfg))
+}
+
+pub(super) fn load_indexed_manifests(
+    flags: &TrustFlags,
+    (index_loc, head_loc, keys, _live): (&str, &str, &[ReleaseKey], bool),
+    available: &mut Vec<Vec<u8>>,
+    hint_sha: Option<&str>,
+    timeout: Duration,
+) -> Result<TrustedManifests> {
+    let cache_dir = effective_cache_dir(flags)?;
+    let index_bytes = read_loc(
+        index_loc,
+        "--trust-index",
+        "release index",
+        manifest::MAX_INDEX_BYTES,
+        timeout,
+    )?;
+    let head_bytes = read_loc(
+        head_loc,
+        "--index-head",
+        "release index head",
+        manifest::MAX_HEAD_BYTES,
+        timeout,
+    )?;
+    let max_age_s = if flags.no_index_max_age {
+        None
+    } else {
+        Some(flags.index_max_age.unwrap_or(manifest::DEFAULT_MAX_AGE_S))
+    };
+    let now = if max_age_s.is_some() {
+        Some(unix_now_secs().map_err(Error::internal)?)
+    } else {
+        None
+    };
+    let policy = HeadPolicy {
+        min_seq: flags.index_min_seq.unwrap_or(0),
+        now,
+        max_age_s,
+        min_head_version: 0,
+    };
+    let (verified_idx, verified_head): (VerifiedIndex, VerifiedHead) =
+        verify_index_with_head(&index_bytes, &head_bytes, keys, policy).map_err(validation_err)?;
+    let scope = format!("release-key:{}", verified_head.key_id);
+    let (cur_seq, cur_ver) = load_cached_head_state(&cache_dir, &scope);
+    let (legacy_seq, legacy_ver) = load_cached_head_state(&cache_dir, index_loc);
+    let prior_seq = cur_seq.max(legacy_seq);
+    let prior_ver = cur_ver.max(legacy_ver);
+    if legacy_seq > cur_seq || legacy_ver > cur_ver {
+        check_and_advance_head_floor(&cache_dir, &verified_head.key_id, prior_seq, prior_ver)
+            .map_err(validation_err)?;
+    }
+    if flags.no_index_max_age
+        && prior_seq == 0
+        && flags.index_min_seq.is_none()
+        && !flags.index_tofu
+    {
+        return Err(validation_err(
+            "--no-index-max-age with an empty rollback cache requires --index-min-seq or --index-tofu",
+        ));
+    }
+    check_and_advance_head_floor(
+        &cache_dir,
+        &verified_head.key_id,
+        verified_head.seq,
+        verified_head.head_version,
+    )
+    .map_err(validation_err)?;
+    let manifest_base = flags.manifests.clone().unwrap_or_else(|| {
+        index_loc
+            .rsplit_once('/')
+            .map_or(".", |(b, _)| b)
+            .to_owned()
+    });
+    if let Some(h) =
+        hint_sha.filter(|h| !is_unset_hint(h) && verified_idx.manifests.iter().any(|m| m == *h))
+        && !available.iter().any(|b| sha256_hex(b) == h)
+        && let Some(b) = fetch_manifest_by_sha(&manifest_base, h, Some(&cache_dir), timeout)?
+    {
+        available.push(b);
+    }
+    for sha in verified_idx.manifests.iter().rev() {
+        if !available.iter().any(|b| sha256_hex(b) == *sha)
+            && let Some(b) = fetch_manifest_by_sha(&manifest_base, sha, Some(&cache_dir), timeout)?
+        {
+            available.push(b);
+        }
+    }
+    let mut withdrawn = BTreeMap::new();
+    for rev in &verified_head.revoked {
+        let root = fetch_manifest_by_sha(&manifest_base, rev, Some(&cache_dir), timeout)
+            .ok()
+            .flatten()
+            .and_then(|b| TrustedManifest::parse(&b).ok())
+            .map(|m| m.manifest.rootfs.verity_root);
+        withdrawn.insert(rev.clone(), root);
+    }
+    TrustedManifests::from_index_available(&verified_idx, available)
+        .map(|tm| tm.with_withdrawn(verified_head.seq, withdrawn))
+        .map_err(validation_err)
+}
+
+pub(super) fn load_missing_ovmfs(
+    manifests: &TrustedManifests,
+    (verity_root, hint_sha): (Option<&str>, Option<&str>),
+    flags: &TrustFlags,
+    ovmf_images: &mut Vec<Vec<u8>>,
+    timeout: Duration,
+) {
+    let needed = match (verity_root, hint_sha) {
+        (Some(vr), Some(h)) => manifests.ovmf_for(vr, h),
+        _ => manifests
+            .shas()
+            .iter()
+            .filter_map(|s| manifests.get(s).map(|m| m.manifest.ovmf.clone()))
+            .collect(),
+    };
+    let cache_dir = effective_cache_dir(flags).ok();
+    for ovmf in needed {
+        if ovmf_images.iter().any(|b| sha256_hex(b) == ovmf.sha256) {
+            continue;
+        }
+        let fname = format!("{}.fd", ovmf.sha256);
+        if let Some(cache) = cache_dir.as_deref()
+            && let Some(cached) = read_cached_blob(cache, "ovmf", &fname, Some(&ovmf.sha256))
+        {
+            ovmf_images.push(cached);
+            continue;
+        }
+        if is_http(&ovmf.url)
+            && let Ok(fetched) = fetch_public_url(&ovmf.url, MAX_OVMF_BYTES, timeout)
+            && sha256_hex(&fetched) == ovmf.sha256
+        {
+            if let Some(cache) = cache_dir.as_deref() {
+                write_cached_blob(cache, "ovmf", &fname, &fetched);
+            }
+            ovmf_images.push(fetched);
+        }
+    }
+}
+
+pub(super) fn resolve_public_vceks(
+    certs: &ReportCerts<'_>,
+    roots: &TrustRoots,
+    cache_dir: Option<&Path>,
+    timeout: Duration,
+) -> Vec<Vec<u8>> {
+    resolve_vceks_from(DEFAULT_KDS_BASE_URL, certs, roots, cache_dir, timeout)
+}
+
+pub(super) fn resolve_vceks_from(
+    kds_base_url: &str,
+    certs: &ReportCerts<'_>,
+    roots: &TrustRoots,
+    cache_dir: Option<&Path>,
+    timeout: Duration,
+) -> Vec<Vec<u8>> {
+    let Ok(parsed) = parse_report(certs.report) else {
+        return Vec::new();
+    };
+    let chain = (certs.ask, certs.ark);
+    if let Some(der) = certs.vcek
+        && roots
+            .roots()
+            .iter()
+            .any(|r| vcek_validates(&parsed, r.product, der, chain, roots))
+    {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    for cand in kds_vcek_candidates(kds_base_url, &parsed) {
+        let key = format!("{}.der", sha256_hex(cand.url.as_bytes()));
+        if let Some(cache) = cache_dir
+            && let Some(cached) = read_cached_blob(cache, "vcek", &key, None)
+            && vcek_validates(&parsed, cand.product, &cached, chain, roots)
+        {
+            out.push(cached);
+            return out;
+        }
+        if let Ok(der) = fetch_public_url(&cand.url, MAX_VCEK_BYTES, timeout)
+            && vcek_validates(&parsed, cand.product, &der, chain, roots)
+        {
+            if let Some(cache) = cache_dir {
+                write_cached_blob(cache, "vcek", &key, &der);
+            }
+            out.push(der);
+            return out;
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use super::super::test_support::{ApiMock, AttestedEnv, sign_index_docs, tlv};
+    use super::*;
+
+    #[test]
+    fn release_keys_index_derivation_and_manifest_fetching_cover_all_sources() {
+        assert_eq!(tlv(0x04, &[0_u8; 130]).len(), 133);
+        let fx = AttestedEnv::new("trust-io-1");
+        assert!(load_release_key(&fx.release_pub_hex).is_ok());
+        assert!(load_release_key(&format!("01{}", "00".repeat(31))).is_err());
+        let pub_file = fx.dir.path().join("release.pub");
+        assert!(load_release_key(pub_file.to_str().unwrap()).is_ok());
+        let bad_pub = fx.dir.write("bad.pub", b"not-hex\n");
+        assert!(load_release_key(bad_pub.to_str().unwrap()).is_err());
+        assert!(load_release_key(fx.dir.path().join("missing.pub").to_str().unwrap()).is_err());
+
+        assert_eq!(
+            derive_index_and_head("https://example.com/a/index.json"),
+            (
+                "https://example.com/a/index.json".to_owned(),
+                "https://example.com/a/index-head.json".to_owned(),
+            )
+        );
+        assert_eq!(
+            derive_index_and_head("http://example.com/a/custom.JSON"),
+            (
+                "http://example.com/a/custom.JSON".to_owned(),
+                "http://example.com/a/index-head.json".to_owned(),
+            )
+        );
+        assert_eq!(
+            derive_index_and_head("https://example.com/a/"),
+            (
+                "https://example.com/a/index.json".to_owned(),
+                "https://example.com/a/index-head.json".to_owned(),
+            )
+        );
+        let (d_idx, d_hd) = derive_index_and_head(fx.dir.path().to_str().unwrap());
+        assert!(d_idx.ends_with("/index.json") && d_hd.ends_with("/index-head.json"));
+        let (f_idx, f_hd) = derive_index_and_head(fx.index_path.to_str().unwrap());
+        assert_eq!(f_idx, fx.index_path.to_string_lossy());
+        assert!(f_hd.ends_with("/index-head.json"));
+        assert_eq!(
+            derive_index_and_head(""),
+            (String::new(), "./index-head.json".to_owned())
+        );
+
+        let timeout = Duration::from_secs(3);
+        assert!(
+            fetch_manifest_by_sha("http://127.0.0.1:9", "bad", None, timeout)
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            fetch_manifest_by_sha(
+                fx.dir.path().to_str().unwrap(),
+                &"ff".repeat(32),
+                None,
+                timeout
+            )
+            .unwrap()
+            .is_none()
+        );
+        let wrong_sha = "ee".repeat(32);
+        fx.dir.write(&format!("badm/{wrong_sha}.json"), b"{}");
+        assert!(
+            fetch_manifest_by_sha(
+                fx.dir.path().join("badm").to_str().unwrap(),
+                &wrong_sha,
+                None,
+                timeout,
+            )
+            .is_err()
+        );
+
+        let m_bytes = fx.manifest_bytes.clone();
+        let m_sha = fx.manifest_sha.clone();
+        let api = ApiMock::start(Arc::new(move |_, target| {
+            if target.ends_with(&format!("{m_sha}.json")) {
+                (200, "application/json", m_bytes.clone())
+            } else {
+                (404, "text/plain", b"missing".to_vec())
+            }
+        }));
+        let cache = fx.dir.path().join("cache");
+        assert!(
+            fetch_manifest_by_sha(&api.url(), &"dd".repeat(32), Some(&cache), timeout)
+                .unwrap()
+                .is_none()
+        );
+        let got = fetch_manifest_by_sha(&api.url(), &fx.manifest_sha, Some(&cache), timeout)
+            .unwrap()
+            .unwrap();
+        assert_eq!(got, fx.manifest_bytes);
+        let cached = fetch_manifest_by_sha(
+            "http://127.0.0.1:9",
+            &fx.manifest_sha,
+            Some(&cache),
+            timeout,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(cached, fx.manifest_bytes);
+    }
+
+    #[test]
+    fn indexed_manifests_missing_ovmfs_and_vcek_resolution_cover_all_branches() {
+        let fx = AttestedEnv::new("trust-io-2");
+        let timeout = Duration::from_secs(3);
+        let ovmf_bytes = fx.ovmf.clone();
+        let ovmf_srv = ApiMock::start(Arc::new(move |_, _| {
+            (200, "application/octet-stream", ovmf_bytes.clone())
+        }));
+        let mut m_val: serde_json::Value = serde_json::from_slice(&fx.manifest_bytes).unwrap();
+        m_val["ovmf"]["url"] = format!("{}/ovmf.fd", ovmf_srv.url()).into();
+        let m_http_bytes = serde_json::to_vec(&m_val).unwrap();
+        let m_http_sha = sha256_hex(&m_http_bytes);
+        let rev_sha = fx.manifest_sha.clone();
+        let absent_sha = "ab".repeat(32);
+        let (idx_b, hd_b, rel_key, _) = sign_index_docs(
+            &fx.dir,
+            &[m_http_sha.as_str(), absent_sha.as_str()],
+            std::slice::from_ref(&rev_sha),
+        );
+        let rev_bytes = fx.manifest_bytes.clone();
+        let m_srv_bytes = m_http_bytes;
+        let m_srv_sha = m_http_sha.clone();
+        let idx_srv = ApiMock::start(Arc::new(move |_, target| match target {
+            "/index.json" => (200, "application/json", idx_b.clone()),
+            "/index-head.json" => (200, "application/json", hd_b.clone()),
+            "/err.json" => (500, "text/plain", b"boom".to_vec()),
+            t if t.ends_with(&format!("{m_srv_sha}.json")) => {
+                (200, "application/json", m_srv_bytes.clone())
+            }
+            t if t.ends_with(&format!("{rev_sha}.json")) => {
+                (200, "application/json", rev_bytes.clone())
+            }
+            _ => (404, "text/plain", Vec::new()),
+        }));
+        let cache = fx.dir.path().join("idx-cache");
+        let flags = TrustFlags {
+            manifest_files: Vec::new(),
+            pin_file: None,
+            manifests: None,
+            ovmf_files: Vec::new(),
+            trust_index: None,
+            release_keys: Vec::new(),
+            index_head: None,
+            index_max_age: None,
+            no_index_max_age: false,
+            index_min_seq: None,
+            index_tofu: false,
+            cache_dir: Some(cache),
+            allow_unknown_kernel: false,
+        };
+        let keys = [rel_key];
+        let u_idx = format!("{}/index.json", idx_srv.url());
+        let u_hd = format!("{}/index-head.json", idx_srv.url());
+        let u_err = format!("{}/err.json", idx_srv.url());
+        let other_sk = ed25519_dalek::SigningKey::from_bytes(&[0x42; 32]);
+        let bad_key = [ReleaseKey::from_bytes(other_sk.verifying_key().as_bytes()).unwrap()];
+        for bad in [
+            (u_err.as_str(), "x", keys.as_slice()),
+            (u_idx.as_str(), u_err.as_str(), keys.as_slice()),
+            (u_idx.as_str(), u_hd.as_str(), bad_key.as_slice()),
+        ] {
+            assert!(
+                load_indexed_manifests(
+                    &flags,
+                    (bad.0, bad.1, bad.2, true),
+                    &mut Vec::new(),
+                    None,
+                    timeout
+                )
+                .is_err()
+            );
+        }
+        check_index_max_age_and_legacy_floor(&fx, &u_idx, &u_hd, &keys, timeout);
+        let tm = load_indexed_manifests(
+            &flags,
+            (&u_idx, &u_hd, &keys, true),
+            &mut vec![b"other".to_vec()],
+            Some(&m_http_sha),
+            timeout,
+        )
+        .unwrap();
+        assert!(tm.withdrawn_reason(&fx.manifest_sha, "00").is_some());
+        check_ovmf_and_vcek_resolution(&fx, &tm, &m_http_sha, &flags, timeout);
+    }
+
+    fn check_index_max_age_and_legacy_floor(
+        fx: &AttestedEnv,
+        u_idx: &str,
+        u_hd: &str,
+        keys: &[ReleaseKey],
+        timeout: Duration,
+    ) {
+        let empty_cache = fx.dir.path().join("empty-no-max-age");
+        let mut no_age_empty = TrustFlags {
+            manifest_files: Vec::new(),
+            pin_file: None,
+            manifests: None,
+            ovmf_files: Vec::new(),
+            trust_index: None,
+            release_keys: Vec::new(),
+            index_head: None,
+            index_max_age: None,
+            no_index_max_age: true,
+            index_min_seq: None,
+            index_tofu: false,
+            cache_dir: Some(empty_cache),
+            allow_unknown_kernel: false,
+        };
+        assert!(
+            load_indexed_manifests(
+                &no_age_empty,
+                (u_idx, u_hd, keys, false),
+                &mut Vec::new(),
+                None,
+                timeout,
+            )
+            .is_err()
+        );
+        no_age_empty.index_tofu = true;
+        drop(
+            load_indexed_manifests(
+                &no_age_empty,
+                (u_idx, u_hd, keys, false),
+                &mut Vec::new(),
+                None,
+                timeout,
+            )
+            .unwrap(),
+        );
+        check_legacy_floor_migration(fx, (u_idx, u_hd), keys, no_age_empty, timeout);
+    }
+
+    fn check_legacy_floor_migration(
+        fx: &AttestedEnv,
+        (u_idx, u_hd): (&str, &str),
+        keys: &[ReleaseKey],
+        base_flags: TrustFlags,
+        timeout: Duration,
+    ) {
+        let migrate_adv_cache = fx.dir.path().join("legacy-advance-cache");
+        let mut migrate_flags = base_flags;
+        migrate_flags.no_index_max_age = false;
+        migrate_flags.index_tofu = false;
+        migrate_flags.cache_dir = Some(migrate_adv_cache.clone());
+        let (idx5, hd5, rk5, _) = super::super::test_support::sign_index_docs_at_seq(
+            &fx.dir,
+            0x11,
+            5,
+            &[fx.manifest_sha.as_str()],
+            &[],
+        );
+        let idx5_path = fx.dir.write("idx5.json", &idx5);
+        let hd5_path = fx.dir.write("hd5.json", &hd5);
+        let idx5_loc = idx5_path.to_string_lossy().into_owned();
+        let hd5_loc = hd5_path.to_string_lossy().into_owned();
+        // Seed legacy floor at seq=2, load head at seq=5 (migrates 2 -> advances to 5), then rerun
+        // at seq=5 while legacy seq=2 remains on disk (must NOT reject 2 < 5).
+        hippius::app_verify::store_cached_head_state(&migrate_adv_cache, &idx5_loc, 2, 1);
+        let keys5 = [rk5];
+        for _ in 0..2 {
+            drop(
+                load_indexed_manifests(
+                    &migrate_flags,
+                    (&idx5_loc, &hd5_loc, &keys5, false),
+                    &mut Vec::new(),
+                    None,
+                    timeout,
+                )
+                .unwrap(),
+            );
+        }
+        let legacy_cache = fx.dir.path().join("legacy-floor-cache");
+        hippius::app_verify::store_cached_head_state(&legacy_cache, u_idx, 99, 2);
+        let legacy_flags = TrustFlags {
+            manifest_files: Vec::new(),
+            pin_file: None,
+            manifests: None,
+            ovmf_files: Vec::new(),
+            trust_index: None,
+            release_keys: Vec::new(),
+            index_head: None,
+            index_max_age: None,
+            no_index_max_age: false,
+            index_min_seq: None,
+            index_tofu: false,
+            cache_dir: Some(legacy_cache),
+            allow_unknown_kernel: false,
+        };
+        assert!(
+            load_indexed_manifests(
+                &legacy_flags,
+                (u_idx, u_hd, keys, false),
+                &mut Vec::new(),
+                None,
+                timeout,
+            )
+            .is_err()
+        );
+        let default_cache_flags = TrustFlags {
+            manifest_files: Vec::new(),
+            pin_file: None,
+            manifests: None,
+            ovmf_files: Vec::new(),
+            trust_index: None,
+            release_keys: Vec::new(),
+            index_head: None,
+            index_max_age: None,
+            no_index_max_age: false,
+            index_min_seq: None,
+            index_tofu: false,
+            cache_dir: None,
+            allow_unknown_kernel: false,
+        };
+        assert!(effective_cache_dir(&default_cache_flags).is_ok());
+        assert_eq!(
+            cache_dir_from_config(Path::new("config.toml")),
+            PathBuf::from("./app-engine")
+        );
+    }
+
+    fn check_ovmf_and_vcek_resolution(
+        fx: &AttestedEnv,
+        tm: &TrustedManifests,
+        m_http_sha: &str,
+        flags: &TrustFlags,
+        timeout: Duration,
+    ) {
+        let tm_dead = TrustedManifests::pinned(
+            std::slice::from_ref(&fx.manifest_sha),
+            std::slice::from_ref(&fx.manifest_bytes),
+        )
+        .unwrap();
+        let no_cache_flags = TrustFlags {
+            manifest_files: Vec::new(),
+            pin_file: None,
+            manifests: None,
+            ovmf_files: Vec::new(),
+            trust_index: None,
+            release_keys: Vec::new(),
+            index_head: None,
+            index_max_age: None,
+            no_index_max_age: false,
+            index_min_seq: None,
+            index_tofu: false,
+            cache_dir: None,
+            allow_unknown_kernel: false,
+        };
+        load_missing_ovmfs(
+            &tm_dead,
+            (None, None),
+            &no_cache_flags,
+            &mut Vec::new(),
+            timeout,
+        );
+
+        let mut ovmfs = Vec::new();
+        load_missing_ovmfs(tm, (None, None), flags, &mut ovmfs, timeout);
+        assert_eq!(ovmfs.len(), 1);
+        load_missing_ovmfs(tm, (None, None), flags, &mut ovmfs, timeout);
+        let mut from_cache = Vec::new();
+        load_missing_ovmfs(
+            tm,
+            (Some(&"88".repeat(32)), Some(m_http_sha)),
+            flags,
+            &mut from_cache,
+            timeout,
+        );
+        assert_eq!(from_cache.len(), 1);
+        check_vcek_resolution(fx, flags.cache_dir.as_deref().unwrap(), timeout);
+    }
+
+    fn check_vcek_resolution(fx: &AttestedEnv, cache: &Path, timeout: Duration) {
+        let report = fx.sign_report([0xaa; 64]);
+        let ask = Some(fx.ask_der.clone());
+        let ark = Some(fx.ark_der.clone());
+        assert_eq!(
+            resolve_public_vceks(
+                &ReportCerts {
+                    report: &[0_u8; 10],
+                    vcek: &None,
+                    ask: &ask,
+                    ark: &ark
+                },
+                &fx.roots,
+                None,
+                timeout,
+            )
+            .len(),
+            0
+        );
+        let inline = Some(fx.vcek_der.clone());
+        assert_eq!(
+            resolve_public_vceks(
+                &ReportCerts {
+                    report: &report,
+                    vcek: &inline,
+                    ask: &ask,
+                    ark: &ark
+                },
+                &fx.roots,
+                None,
+                timeout,
+            )
+            .len(),
+            0
+        );
+        let dead = ApiMock::start(Arc::new(|_, _| (404, "text/plain", Vec::new())));
+        assert_eq!(
+            resolve_vceks_from(
+                &dead.url(),
+                &ReportCerts {
+                    report: &report,
+                    vcek: &None,
+                    ask: &ask,
+                    ark: &ark
+                },
+                &fx.roots,
+                None,
+                timeout,
+            )
+            .len(),
+            0
+        );
+        let vcek_der = fx.vcek_der.clone();
+        let kds = ApiMock::start(Arc::new(move |_, _| {
+            (200, "application/octet-stream", vcek_der.clone())
+        }));
+        let fetched = resolve_vceks_from(
+            &kds.url(),
+            &ReportCerts {
+                report: &report,
+                vcek: &None,
+                ask: &ask,
+                ark: &ark,
+            },
+            &fx.roots,
+            Some(cache),
+            timeout,
+        );
+        assert_eq!(fetched.len(), 1);
+
+        let parsed = parse_report(&report).unwrap();
+        let pub_cand = &kds_vcek_candidates(DEFAULT_KDS_BASE_URL, &parsed)[0];
+        let pub_key = format!("{}.der", sha256_hex(pub_cand.url.as_bytes()));
+        write_cached_blob(cache, "vcek", &pub_key, &fx.vcek_der);
+        let cached = resolve_public_vceks(
+            &ReportCerts {
+                report: &report,
+                vcek: &None,
+                ask: &ask,
+                ark: &ark,
+            },
+            &fx.roots,
+            Some(cache),
+            timeout,
+        );
+        assert_eq!(cached.len(), 1);
+    }
+}

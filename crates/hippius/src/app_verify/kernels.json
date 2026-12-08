@@ -1,0 +1,52 @@
+{
+  "format": "hippius.app-kernel-table.v1",
+  "generated_by": "build-kernel-table.py v1",
+  "sources": [
+    {
+      "distro": "ubuntu-24.04",
+      "archive": "http://archive.ubuntu.com/ubuntu",
+      "suites": [
+        "noble-updates",
+        "noble-security"
+      ],
+      "signing_key_fingerprints": [
+        "F6ECB3762474EDA9D21B7022871920D1991BC93C"
+      ]
+    }
+  ],
+  "kernels": [
+    {
+      "kernel_sha256": "bae162f72d687f8f87909f1dfedea1dfe16adefe40da51f649d9a9b6d498342b",
+      "distro": "ubuntu-24.04",
+      "package": "linux-image-6.8.0-146-generic",
+      "version": "6.8.0-146.146",
+      "release": "6.8.0-146-generic",
+      "config_sha256": "90ded03cb0bfd9b3839fd4b1d25f7b932aaa278b93a0545a2630175544403354",
+      "config_package": "linux-modules-6.8.0-146-generic",
+      "suite": "noble-updates",
+      "deb_sha256": "5ff8d86009ba6c30a6aacfe47a5176969bbb6591438c913d29881032d071e83f"
+    },
+    {
+      "kernel_sha256": "41ba36d860aa0b0cd995f4ca8856d80249b244577e704929b55be13fbd1ebd2f",
+      "distro": "ubuntu-24.04",
+      "package": "linux-image-6.8.0-147-generic",
+      "version": "6.8.0-147.147",
+      "release": "6.8.0-147-generic",
+      "config_sha256": "cf8454bc2e67effab87a5bff3c39042f2d8d106b6a777c4302e52f50d23b7400",
+      "config_package": "linux-modules-6.8.0-147-generic",
+      "suite": "noble-updates",
+      "deb_sha256": "08432502e565a8a3b4ab13bd8b01788a0a83c9398c8a1e9350f1225991bc4fbb"
+    },
+    {
+      "kernel_sha256": "83c9ad01c3198d234cdf451e416bb10f969c369b04855be1b5bcf9133b0c13cd",
+      "distro": "ubuntu-24.04",
+      "package": "linux-image-6.8.0-155-generic",
+      "version": "6.8.0-155.155",
+      "release": "6.8.0-155-generic",
+      "config_sha256": "1567d2a25def7b2b917022f8517ab25929d70629bf946e79b2f738b97d7c4089",
+      "config_package": "linux-modules-6.8.0-155-generic",
+      "suite": "noble-updates",
+      "deb_sha256": "eab1d540837a2c00ef51d32292eeaebff4513356c8de77de90889c989b1723fd"
+    }
+  ]
+}

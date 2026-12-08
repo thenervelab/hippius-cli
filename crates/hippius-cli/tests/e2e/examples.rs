@@ -211,7 +211,89 @@ fn example_home() -> Home {
     home.file("cloudflare.json", br#"{"api_token":"cf-example-token"}"#);
     home.file("compose.yaml", b"services:\n  web:\n    image: nginx\n");
     home.file("secrets.json", br#"{"DB_PASSWORD":"example"}"#);
+    write_app_engine_example_files(&home);
     home
+}
+
+fn write_app_engine_example_files(home: &Home) {
+    use std::fmt::Write as _;
+
+    let owner_seed = "07".repeat(32);
+    let owner_vk = ed25519_dalek::SigningKey::from_bytes(&[0x07; 32]).verifying_key();
+    let owner_pub_hex = owner_vk
+        .as_bytes()
+        .iter()
+        .fold(String::with_capacity(64), |mut out, b| {
+            write!(out, "{b:02x}").expect("writing hex into String cannot fail");
+            out
+        });
+    home.file("owner.key", format!("{owner_seed}\n").as_bytes());
+    let owner_compose = format!(
+        "x-hippius:\n  version: 1\n  secrets:\n    - \"DB_PASSWORD\"\n  secrets_source: \
+         \"owner\"\n  logs: \"owner\"\n  owner_keys:\n    - \"ed25519:{owner_pub_hex}\"\n\
+         services:\n  web:\n    image: \"nginx@sha256:{}\"\n    secrets:\n      - \
+         \"DB_PASSWORD\"\n",
+        "11".repeat(32)
+    );
+    home.file("owner-compose.yaml", owner_compose.as_bytes());
+    let ovmf = b"example-ovmf";
+    home.file("ovmf.fd", ovmf);
+    let manifest_json = serde_json::json!({
+        "schema": "hippius.app-image-manifest.v1",
+        "image": "hippius-app-ubuntu-24.04",
+        "bake_id": "bake-1",
+        "guest_release": 1,
+        "distro": "ubuntu-24.04",
+        "ovmf": {
+            "url": "https://example.com/ovmf.fd",
+            "sha256": hippius::sha256_hex(ovmf),
+            "sha384": "22".repeat(48),
+        },
+        "kernel": {
+            "url": "https://example.com/vmlinuz",
+            "sha256": "bae162f72d687f8f87909f1dfedea1dfe16adefe40da51f649d9a9b6d498342b",
+        },
+        "initrd": {
+            "url": "https://example.com/initrd",
+            "sha256": "33".repeat(32),
+            "base_initrd_sha256": "44".repeat(32),
+            "release_cpio_sha256": "55".repeat(32),
+        },
+        "rootfs": {
+            "img_url": "https://example.com/rootfs.img",
+            "img_sha256": "66".repeat(32),
+            "verity_url": "https://example.com/rootfs.verity",
+            "verity_sha256": "77".repeat(32),
+            "verity_root": "88".repeat(32),
+        },
+        "cmdline_template_v": 1,
+        "guest_features": 1,
+        "policy": "0x30000",
+        "vmpl": 0,
+        "min_tcb": {},
+        "kernel_meta": {
+            "version": "6.8.0-146.146",
+            "config_sha256": "90ded03cb0bfd9b3839fd4b1d25f7b932aaa278b93a0545a2630175544403354",
+        },
+        "runner": {
+            "version": "hippius-app-runner/0.1.0",
+            "compose_grammar": 1,
+            "transform": 1,
+            "source_commit": "0123456789abcdef0123456789abcdef01234567",
+        },
+        "engine": {
+            "docker": "27.3.1",
+            "containerd": "1.7.23",
+            "compose": "2.29.7",
+        },
+        "published_at": "2026-12-01T00:00:00Z",
+    })
+    .to_string();
+    let manifest_sha = hippius::sha256_hex(manifest_json.as_bytes());
+    home.file("manifest.json", manifest_json.as_bytes());
+    home.file("pins.txt", format!("{manifest_sha}\n").as_bytes());
+    home.file("evidence.json", b"{}");
+    home.file("quote.json", b"{}");
 }
 
 /// The file flags that write a file rather than read one.
@@ -220,9 +302,10 @@ const WRITES_A_FILE: [&str; 2] = ["--secret-file", "--output-file"];
 /// The file flags read as a private file (owner-only mode) and then parsed: the config file
 /// passes the mode check and is refused by its shape (a TOML file is not a JSON object, nor a
 /// phrase), not by name, and nothing of it is quoted.
-const READ_AS_A_PRIVATE_FILE: [&str; 4] = [
+const READ_AS_A_PRIVATE_FILE: [&str; 5] = [
     "--credentials-file",
     "--secrets-file",
+    "--owner-key-file",
     "--cluster-key-file",
     "--hotkey-file",
 ];
@@ -454,7 +537,7 @@ fn every_confirmed_command_refuses_without_yes_and_sends_no_write() {
 /// The commands whose real run always sends more than one request, which a dry run lists
 /// (`TENETS.md` tenet 5). A list replace is told by its `reads_first`, and Hub
 /// `--replace` by its `may_cancel_first`.
-const MORE_THAN_ONE_REQUEST: [&str; 27] = [
+const MORE_THAN_ONE_REQUEST: [&str; 30] = [
     "auth status",
     "billing subscriptions",
     "billing auto-reload update",
@@ -482,6 +565,9 @@ const MORE_THAN_ONE_REQUEST: [&str; 27] = [
     "hub subscription subscribe",
     "support tickets update",
     "compute app-engine apps create",
+    "compute app-engine apps verify",
+    "compute app-engine apps logs",
+    "compute app-engine apps push-secrets",
     // The group list, which shows the network exists, then the topology or the isolation.
     "network topology",
     "network isolation get",

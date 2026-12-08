@@ -4,6 +4,48 @@ All notable changes to `hipc`, named `hip` up to 0.14.0, are listed here. The fo
 follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the version follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+## [0.19.2] - 2026-12-08
+
+### Fixed
+
+- `hipc compute app-engine apps verify`, `apps logs`, and `apps push-secrets` send `Accept: */*` on the authenticated OVMF (`/api/compute/app-engine/manifests/artefacts/<sha256>`) and AMD KDS (`/api/compute/app-engine/kds/<path>`) binary relay endpoints so Django REST Framework content negotiation does not reject the requests with `HTTP 406 Not Acceptable`.
+
+## [0.19.1] - 2026-12-08
+
+### Added
+
+- Built-in App Engine Ubuntu 24.04 kernel table (`kernels.json`) adds `linux-image-6.8.0-155-generic` (`6.8.0-155.155`, `83c9ad01c3198d234cdf451e416bb10f969c369b04855be1b5bcf9133b0c13cd`) from `noble-updates`.
+
+## [0.19.0] - 2026-12-08
+
+### Changed
+
+- `scripts/install.sh` requires `cosign` 3.0 or later on `PATH` and verifies the release's Sigstore bundle by default unless `HIPC_INSTALL_SKIP_SIGNATURE=1` is set (`HIPC_INSTALL_REQUIRE_SIGNATURE=1` overrides `HIPC_INSTALL_SKIP_SIGNATURE=1`). (#123)
+- `hipc compute app-engine apps verify`, `apps logs`, and `apps push-secrets` persist a monotonic `(seq, head_version)` floor per release key under `~/.hippius/app-engine/heads/` and require the VM's attested `guest_release` to be at least the newest active release in the signed index by default (`--min-guest-release <RELEASE>` overrides). (#122)
+- `hipc compute app-engine verify` and `verify-quote` default `--cache-dir` to `~/.hippius/app-engine` (migrating any cached `0.18.0` head floor), enforce the 7-day `--index-max-age` freshness window by default unless `--no-index-max-age` is paired with a populated rollback cache, `--index-min-seq`, or `--index-tofu`, and forward-tolerate additive CBOR keys in attested runner `Observation` records.
+- `hipc compute app-engine verify` requires `--compose-file`, `--compose-sha256`, or `--compose-from-evidence`; `apps verify` requires `--compose-file`, `--compose-sha256`, or `--trust-api-compose`; and `verify-quote` requires `--service <NAME>` (or `--any-service`) and `--user-data <HEX>` (or `--any-user-data`).
+- Measured App Engine cmdline template `v1` refuses `hippius.key_mode`, `hippius.guardian_pk`, `hippius.guardian_ep`, and `hippius.dedicated` tokens and pins `hippius.kbs_url` and `hippius.vali_url` to `vsock://2:19266`; `apps logs` and `apps push-secrets` require `observation.foreign == 0` and manifest `runner` / `transform_v` agreement before signing owner requests.
+
+## [0.18.0] - 2026-12-07
+
+### Added
+
+- `hipc compute app-engine verify` verifies an App Engine VM's SEV-SNP attestation live (`--url tls://<ip>:<port>` or `http://<ip>:9080` with a fresh 32-byte nonce) or from recorded evidence (`--evidence-file <path> --nonce <64 hex>`) without an API token, against pinned manifests (`--manifest-file`, `--pin-file`) or a signed release index (`--trust-index`, `--release-key`, `--index-head`, `--index-max-age`). Outputs `hippius.app-verdict.v1` JSON (or a text summary), exiting `0` when `level` is `running`, `1` `validation` when attestation fails or stops at `launched`, and `2` `usage` on invalid flags or missing trust sources. (#119)
+- `hipc compute app-engine verify-quote` verifies a `hippius.app-workload-quote.v1` document from `/run/hippius/guest.sock` offline against `--compose-file` and optional `--service` and `--user-data`. (#119)
+- `hipc compute app-engine apps verify <vm_id>` verifies a running app VM live using the API's manifest, OVMF, and KDS relays under the pinned Hippius release key `v1` and embedded AMD roots. (#119)
+- `hipc compute app-engine apps logs <vm_id>` verifies SEV-SNP RA-TLS `:9443` (`channel_bound` true, exact `vm_id`, and local `compose_sha256`) before signing `HIPPIUS_APP_OWNER_REQ_V1` with `--owner-key-file` on the same TLS 1.3 session and returning sanitized container logs. (#119)
+- `hipc compute app-engine apps push-secrets <vm_id>` validates `x-hippius.secrets_source: owner` and `--secrets-file` locally, confirms (`--yes`), warms the signed release index, manifest, OVMF, and VCEK, waits for `awaiting-secrets` with rate-limit pacing, verifies a fresh RA-TLS `:9443` session before signing `HIPPIUS_APP_OWNER_BODY_REQ_V1` and sending `POST /secrets`, and waits for `running` unless `--no-wait` is passed. (#119)
+
+### Changed
+
+- `hipc compute app-engine apps create` and `apps update` refuse `--secrets-file` as `usage` when `x-hippius.secrets_source` is `owner` (pointing to `hipc compute app-engine apps push-secrets`), send `{}` for `secrets`, and stop post-launch polling cleanly when the app reaches `awaiting-secrets` (setting `next_step` to `hipc compute app-engine apps push-secrets`) or `running`. (#119)
+
+### Security
+
+- Update `serde_json` to `1.0.157` (`RUSTSEC-2026-0650`). (#121)
+
 ## [0.17.2] - 2026-11-27
 
 ### Changed

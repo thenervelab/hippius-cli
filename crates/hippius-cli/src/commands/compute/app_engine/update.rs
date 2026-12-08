@@ -16,12 +16,15 @@ use hippius::routes::compute::{self, Vm};
 use hippius::{
     AppSecrets, Client, Error, Request, Response, Result, SecretValue, Slot, phrase, view_of,
 };
-use serde_json::Value;
+use serde_json::{Value, json};
 
-use super::create::{SECRETS_FLAG, printable, sanitized};
+use super::create::{
+    SECRETS_FLAG, compose_sets_owner_secrets, owner_secrets_file_refusal, printable, sanitized,
+};
 use super::{APPS_LIST_COMMAND, Compose, Hashed, check_hash, read_compose, unavailable_hint};
 use crate::cli::AppUpdate;
 use crate::commands::Printed;
+use crate::commands::compute::launch::finalize_app_doc;
 use crate::context::{Confirmed, Context, Write, WritePlan};
 
 /// What the question says a compose change does to the running app. Secrets, when sent too,
@@ -78,6 +81,7 @@ struct Loaded<'a> {
     compose: Option<Compose>,
     secrets: Option<AppSecrets>,
     change: Change,
+    owner_secrets: bool,
 }
 
 impl Loaded<'_> {
@@ -157,6 +161,10 @@ fn put(vm_id: &str, compose: Option<&Compose>, secrets: Option<&Value>, action: 
 
 pub(super) fn update(ctx: &Context<'_>, args: &AppUpdate) -> Result<Printed> {
     let mut loaded = load(args)?;
+    let local_owner = loaded
+        .compose
+        .as_ref()
+        .is_some_and(|c| compose_sets_owner_secrets(&c.text));
     if let Some(compose) = &loaded.compose {
         compose.warn_of_invisible_bytes(ctx);
     }
@@ -165,11 +173,17 @@ pub(super) fn update(ctx: &Context<'_>, args: &AppUpdate) -> Result<Printed> {
     let action = change.action(loaded.vm_id);
     let reads = reads_of(&loaded);
     let before = reads.before();
+    let empty_secrets = json!({});
     let placeholders = loaded.secrets.as_ref().map(AppSecrets::placeholder_body);
+    let draft_secrets = if local_owner {
+        Some(&empty_secrets)
+    } else {
+        placeholders.as_ref()
+    };
     let draft = put(
         loaded.vm_id,
         loaded.compose.as_ref(),
-        placeholders.as_ref(),
+        draft_secrets,
         &action,
     );
     let checked = match ctx.check_write(&client, &WritePlan::new(&before, &draft))? {
@@ -181,13 +195,32 @@ pub(super) fn update(ctx: &Context<'_>, args: &AppUpdate) -> Result<Printed> {
     };
     let answers = declared(ctx, &client, &loaded, &reads)?;
     let source = loaded.names_source();
-    check_merged_secrets(
-        &answers.app,
-        answers.validated.as_ref(),
-        loaded.secrets.as_ref(),
-        loaded.vm_id,
-        &source,
-    )?;
+    let app_is_owner = view_of::<compute::App>(&answers.app)
+        .secrets_source
+        .as_deref()
+        == Some("owner");
+    let validated_is_owner = answers.validated.as_ref().is_some_and(|v| {
+        view_of::<compute::Validated>(v).secrets_source.as_deref() == Some("owner")
+    });
+    loaded.owner_secrets =
+        local_owner || validated_is_owner || (loaded.compose.is_none() && app_is_owner);
+    if loaded.owner_secrets {
+        if args.secrets_file.is_some() {
+            return Err(owner_secrets_file_refusal(
+                &source,
+                "apps update",
+                Some(loaded.vm_id),
+            ));
+        }
+    } else {
+        check_merged_secrets(
+            &answers.app,
+            answers.validated.as_ref(),
+            loaded.secrets.as_ref(),
+            loaded.vm_id,
+            &source,
+        )?;
+    }
     let confirmed = ctx.confirm_write(checked, &action, Some(change.consequence()))?;
     finish(ctx, &client, &mut loaded, &action, &confirmed)
 }
@@ -196,6 +229,16 @@ pub(super) fn update(ctx: &Context<'_>, args: &AppUpdate) -> Result<Printed> {
 /// compose either, that is a usage error before any request, a dry run included.
 fn load(args: &AppUpdate) -> Result<Loaded<'_>> {
     let compose = args.compose_file.as_deref().map(read_compose).transpose()?;
+    if let Some(c) = &compose
+        && compose_sets_owner_secrets(&c.text)
+        && args.secrets_file.is_some()
+    {
+        return Err(owner_secrets_file_refusal(
+            &c.name,
+            "apps update",
+            Some(args.target.vm_id.as_str()),
+        ));
+    }
     let secrets = args
         .secrets_file
         .as_deref()
@@ -219,6 +262,7 @@ fn load(args: &AppUpdate) -> Result<Loaded<'_>> {
         compose,
         secrets,
         change,
+        owner_secrets: false,
     })
 }
 
@@ -379,16 +423,18 @@ fn finish(
     action: &str,
     confirmed: &Confirmed,
 ) -> Result<Printed> {
+    let owner_secrets = loaded.owner_secrets;
     let secrets = loaded.secrets.take();
     let redactions = secrets.as_ref().map(AppSecrets::redactions);
     let texts: &[String] = redactions.as_ref().map_or(&[], |texts| texts.as_slice());
+    let empty_secrets = json!({});
     let values = secrets.as_ref().map(AppSecrets::body);
-    let request = put(
-        loaded.vm_id,
-        loaded.compose.as_ref(),
-        values.as_ref().map(SecretValue::as_value),
-        action,
-    );
+    let sent_secrets = if owner_secrets {
+        Some(&empty_secrets)
+    } else {
+        values.as_ref().map(SecretValue::as_value)
+    };
+    let request = put(loaded.vm_id, loaded.compose.as_ref(), sent_secrets, action);
     drop(values);
     drop(secrets);
     let response = ctx
@@ -402,7 +448,11 @@ fn finish(
     {
         return Err(wrong_hash(&response, compose, action, texts, &updated));
     }
-    Ok(Printed::Document(printable(&updated, texts)))
+    Ok(Printed::Document(finalize_app_doc(
+        ctx,
+        printable(&updated, texts),
+        owner_secrets,
+    )))
 }
 
 /// Whether `answer`'s `compose_sha256`, when it names one, is `expected`. Missing and null
@@ -561,6 +611,7 @@ mod tests {
             }),
             secrets: None,
             change: Change::Compose,
+            owner_secrets: false,
         };
         let shown = format!("{loaded:?}");
         assert!(shown.contains("vm-1a2b"), "{shown}");

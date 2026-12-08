@@ -110,9 +110,11 @@ fn every_row_is_reached_by_its_own_path() {
             found.template,
             endpoint.template
         );
-        // Slashless, as a server or a proxy that adds the slash delivers it.
-        let slashless = path.strip_suffix('/').expect("a template ends with `/`");
+        // Slashless and slashed forms reach the same row.
+        let slashless = path.strip_suffix('/').unwrap_or(&path);
         assert_eq!(row(endpoint.method, slashless), Some(found), "{slashless}");
+        let slashed = with_trailing_slash(&path);
+        assert_eq!(row(endpoint.method, &slashed), Some(found), "{slashed}");
     }
 }
 
@@ -224,7 +226,11 @@ fn a_template_counts_only_whole_segment_placeholders() {
     assert_eq!(placeholders("/api/a{id}/"), usize::MAX);
     assert_eq!(placeholders("/api/{id}x/"), usize::MAX);
     assert_eq!(placeholders("/api/{id}"), usize::MAX);
+    assert_eq!(placeholders_in("/api/{id}", false), 1);
+    assert_eq!(placeholders_in("/api/{id", false), usize::MAX);
     assert!(starts_with_base("/api/a/"));
+    assert!(starts_with_base_slashless("/api/a"));
+    assert!(!starts_with_base_slashless("/api/a/"));
     for template in ["/api/", "/apix/", "/api/a", "/ap/a/", "api/a/", "/xpi/a/"] {
         assert!(!starts_with_base(template), "{template}");
     }
@@ -236,6 +242,8 @@ fn a_template_counts_only_whole_segment_placeholders() {
 #[test]
 fn each_builder_method_sets_its_part_of_the_policy() {
     let plain = Route::<0>::get("/api/a/").own_account().declared();
+    let slashless = Route::<1>::get_slashless("/api/a/{id}").scoped().project();
+    assert_eq!(slashless.path([&"x"]), "/api/a/x");
     let endpoint = plain.endpoint();
     assert_eq!(endpoint.account, Some(RouteClass::OwnAccount));
     assert_eq!(
@@ -560,6 +568,12 @@ const WRITTEN_OUT: &[(&str, &str)] = &[
     ("POST", "/api/compute/app-engine/validate/"),
     ("POST", "/api/compute/app-engine/fix/"),
     ("PUT", "/api/compute/app-engine/apps/{vm_id}/compose/"),
+    ("GET", "/api/compute/app-engine/manifests/{name}"),
+    (
+        "GET",
+        "/api/compute/app-engine/manifests/artefacts/{sha256}",
+    ),
+    ("GET", "/api/compute/app-engine/kds/{path..}"),
     // databases
     ("GET", "/api/databases/"),
     ("POST", "/api/databases/"),

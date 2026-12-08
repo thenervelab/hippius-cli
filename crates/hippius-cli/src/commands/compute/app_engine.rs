@@ -22,7 +22,16 @@
 
 pub(super) mod create;
 pub(super) mod guest;
+pub(super) mod logs;
+pub(super) mod push_secrets;
+pub(super) mod relay;
+#[cfg(test)]
+pub(super) mod test_support;
+pub(super) mod trust;
+pub(super) mod trust_io;
 pub(super) mod update;
+pub(super) mod verdict;
+pub(super) mod verify;
 
 use std::path::Path;
 
@@ -60,6 +69,8 @@ pub(crate) fn run(ctx: &Context<'_>, command: &AppEngine) -> Result<Printed> {
             compose,
             output_file,
         } => fix(ctx, &compose.path, output_file.as_deref()),
+        AppEngine::Verify(args) => verify::verify_cmd(ctx, args),
+        AppEngine::VerifyQuote(args) => verify::verify_quote_cmd(ctx, args),
         // Swagger types the list as a bare array with no page parameters, so it is read whole
         // and printed as the list envelope, as the VM list is.
         AppEngine::Apps(AppEngineApps::List) => {
@@ -105,6 +116,9 @@ pub(crate) fn run(ctx: &Context<'_>, command: &AppEngine) -> Result<Printed> {
                 Ok(runtime)
             })
         }
+        AppEngine::Apps(AppEngineApps::Verify(args)) => verify::apps_verify_cmd(ctx, args),
+        AppEngine::Apps(AppEngineApps::Logs(args)) => logs::logs(ctx, args),
+        AppEngine::Apps(AppEngineApps::PushSecrets(args)) => push_secrets::push_secrets(ctx, args),
         AppEngine::GuestComponents(GuestComponents::Get(AppTarget { vm_id })) => {
             let request = Request::to(&compute::APP_ENGINE_GUEST_COMPONENTS, [vm_id])
                 .about(format!("get the guest components of the app `{vm_id}`"))

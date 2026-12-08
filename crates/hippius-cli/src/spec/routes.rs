@@ -316,6 +316,19 @@ fn of_compute_app_engine(path: &[&str]) -> Vec<&'static Endpoint> {
             compute::APP_ENGINE_APP
         ],
         ["apps", "runtime"] => sends![compute::APP_ENGINE_RUNTIME],
+        ["apps", "verify" | "logs"] => sends![
+            compute::APP_ENGINE_APP,
+            compute::APP_ENGINE_MANIFEST,
+            compute::APP_ENGINE_MANIFEST_ARTEFACT,
+            compute::APP_ENGINE_KDS
+        ],
+        ["apps", "push-secrets"] => sends![
+            compute::APP_ENGINE_APP,
+            compute::APP_ENGINE_RUNTIME,
+            compute::APP_ENGINE_MANIFEST,
+            compute::APP_ENGINE_MANIFEST_ARTEFACT,
+            compute::APP_ENGINE_KDS
+        ],
         ["guest-components", "get"] => sends![compute::APP_ENGINE_GUEST_COMPONENTS],
         ["guest-components", "update"] => sends![
             compute::APP_ENGINE_GUEST_UPGRADE_CREATE,

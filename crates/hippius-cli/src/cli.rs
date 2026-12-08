@@ -40,9 +40,12 @@ mod support;
 pub(crate) mod values;
 mod waf;
 
+#[cfg(test)]
+pub(crate) use crate::cli::app_engine::ComposeFile;
 pub(crate) use crate::cli::app_engine::{
-    AppCreate, AppEngine, AppEngineApps, AppUpdate, GuestComponents, GuestUpdate,
-    MAX_COMPOSE_BYTES, NotBefore,
+    AppCreate, AppEngine, AppEngineApps, AppLiveVerify, AppLogs, AppPushSecrets, AppUpdate,
+    AppVerify, AppVerifyQuote, GuestComponents, GuestUpdate, MAX_COMPOSE_BYTES, NotBefore,
+    TrustFlags,
 };
 pub(crate) use crate::cli::hub_keys::{HubKeys, KeyCreate};
 pub(crate) use crate::cli::hub_models::{HubEvents, HubModels};

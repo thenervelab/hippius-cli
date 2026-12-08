@@ -23,7 +23,7 @@ use crate::cli::api::rules::{self, Voice};
 /// The verb shelf of tenet 2: every word a leaf may end in as a verb, in the order tenet 2
 /// lists them. A test holds every leaf to it.
 #[cfg(test)]
-const VERBS: [&str; 41] = [
+const VERBS: [&str; 43] = [
     "list",
     "get",
     "create",
@@ -65,6 +65,8 @@ const VERBS: [&str; 41] = [
     "validate",
     "fix",
     "attach",
+    "verify-quote",
+    "push-secrets",
 ];
 
 /// `schema_version` in the `hipc schema` document. Bump it when a field of a document `hipc`
@@ -838,7 +840,7 @@ mod tests {
     /// The leaves that end in a noun: each reads the thing it names and changes nothing
     /// (tenet 2), or is one of the top-level commands that are not resources. Two can write,
     /// as tenet 2 says: `api` and `kubeconfig`.
-    const NOUN_LEAVES: [&str; 46] = [
+    const NOUN_LEAVES: [&str; 47] = [
         "api",
         "schema",
         "version",
@@ -863,6 +865,7 @@ mod tests {
         "images",
         "jobs",
         "kubeconfig",
+        "logs",
         "metrics",
         "native-quote",
         "options",
@@ -1563,7 +1566,47 @@ mod tests {
             .filter(|c| c["required_groups"] != json!([]))
             .map(|c| (c["path"].to_string(), c["required_groups"].clone()))
             .collect();
-        // One group of `names`, of which `multiple` may be given together.
+        assert_eq!(groups, expected_required_groups());
+    }
+
+    const NOTIFICATIONS: [&str; 6] = [
+        "--email-enabled",
+        "--low-credit-alerts",
+        "--zero-balance-alerts",
+        "--file-status-updates",
+        "--marketing-emails",
+        "--provider-advice-emails",
+    ];
+    const QUOTA: [&str; 8] = [
+        "--vms",
+        "--databases",
+        "--clusters",
+        "--vcpus",
+        "--memory",
+        "--disk",
+        "--public-ips",
+        "--runners",
+    ];
+    const PROFILE: [&str; 9] = [
+        "--company-name",
+        "--address-line1",
+        "--address-line2",
+        "--city",
+        "--postal-code",
+        "--region",
+        "--country",
+        "--tax-id",
+        "--billing-email",
+    ];
+    const RUNNERS: [&str; 5] = [
+        "--enabled",
+        "--max-concurrent",
+        "--allowed-size",
+        "--default-region",
+        "--allow-public-repos",
+    ];
+
+    fn expected_required_groups() -> Vec<(String, Value)> {
         let group = |path: &[&str], names: &[&str], multiple: bool| {
             (
                 json!(path).to_string(),
@@ -1571,87 +1614,69 @@ mod tests {
             )
         };
         let change = ["--plan", "--pay-from", "--storage-cap"];
-        let notifications = [
-            "--email-enabled",
-            "--low-credit-alerts",
-            "--zero-balance-alerts",
-            "--file-status-updates",
-            "--marketing-emails",
-            "--provider-advice-emails",
-        ];
-        let quota = [
-            "--vms",
-            "--databases",
-            "--clusters",
-            "--vcpus",
-            "--memory",
-            "--disk",
-            "--public-ips",
-            "--runners",
-        ];
-        let profile = [
-            "--company-name",
-            "--address-line1",
-            "--address-line2",
-            "--city",
-            "--postal-code",
-            "--region",
-            "--country",
-            "--tax-id",
-            "--billing-email",
-        ];
-        let runners = [
-            "--enabled",
-            "--max-concurrent",
-            "--allowed-size",
-            "--default-region",
-            "--allow-public-repos",
-        ];
-        assert_eq!(
-            groups,
-            [
-                group(
-                    &["account", "notifications", "update"],
-                    &notifications,
-                    true
-                ),
-                group(&["account", "projects", "quota", "update"], &quota, true),
-                group(
-                    &["billing", "auto-reload", "update"],
-                    &["--enabled", "--threshold", "--target", "--monthly-cap"],
-                    true
-                ),
-                group(&["billing", "profile", "update"], &profile, true),
-                group(&["drive", "subscription", "change"], &change, false),
-                group(&["s3", "subscription", "change"], &change, false),
-                group(
-                    &["s3", "configure"],
-                    &["--from-token-file", "--access-key-id"],
-                    false
-                ),
-                group(
-                    &["compute", "vms", "create"],
-                    &["--ssh-key-id", "--ssh-public-key-file"],
-                    true
-                ),
-                group(
-                    &["compute", "runners", "settings", "update"],
-                    &runners,
-                    true
-                ),
-                group(
-                    &["cdn", "purges", "create"],
-                    &["--everything", "--path", "--prefix"],
-                    false
-                ),
-                group(&["network", "policies", "update"], &POLICY_FIELDS, true),
-                group(
-                    &["network", "vpcs", "resources", "update"],
-                    &["--name", "--address", "--kind", "--group"],
-                    true
-                ),
-            ]
-        );
+        vec![
+            group(
+                &["account", "notifications", "update"],
+                &NOTIFICATIONS,
+                true,
+            ),
+            group(&["account", "projects", "quota", "update"], &QUOTA, true),
+            group(
+                &["billing", "auto-reload", "update"],
+                &["--enabled", "--threshold", "--target", "--monthly-cap"],
+                true,
+            ),
+            group(&["billing", "profile", "update"], &PROFILE, true),
+            group(&["drive", "subscription", "change"], &change, false),
+            group(&["s3", "subscription", "change"], &change, false),
+            group(
+                &["s3", "configure"],
+                &["--from-token-file", "--access-key-id"],
+                false,
+            ),
+            group(
+                &["compute", "app-engine", "verify"],
+                &[
+                    "--compose-file",
+                    "--compose-sha256",
+                    "--compose-from-evidence",
+                ],
+                false,
+            ),
+            (
+                json!(["compute", "app-engine", "verify-quote"]).to_string(),
+                json!([
+                    { "names": ["--service", "--any-service"], "multiple": false },
+                    { "names": ["--user-data", "--any-user-data"], "multiple": false },
+                ]),
+            ),
+            group(
+                &["compute", "app-engine", "apps", "verify"],
+                &["--compose-file", "--compose-sha256", "--trust-api-compose"],
+                false,
+            ),
+            group(
+                &["compute", "vms", "create"],
+                &["--ssh-key-id", "--ssh-public-key-file"],
+                true,
+            ),
+            group(
+                &["compute", "runners", "settings", "update"],
+                &RUNNERS,
+                true,
+            ),
+            group(
+                &["cdn", "purges", "create"],
+                &["--everything", "--path", "--prefix"],
+                false,
+            ),
+            group(&["network", "policies", "update"], &POLICY_FIELDS, true),
+            group(
+                &["network", "vpcs", "resources", "update"],
+                &["--name", "--address", "--kind", "--group"],
+                true,
+            ),
+        ]
     }
 
     /// The schema lists the arguments of the leaves only, so no group may take one of its

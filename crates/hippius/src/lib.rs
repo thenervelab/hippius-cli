@@ -18,6 +18,7 @@ macro_rules! skip_if_root {
 
 mod account;
 mod app_secrets;
+pub mod app_verify;
 mod aws;
 mod client;
 mod config;

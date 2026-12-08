@@ -45,6 +45,13 @@ impl Machine {
         }
         let uname = format!("case \"$1\" in -s) echo {os} ;; -m) echo {arch} ;; esac");
         script(&bin, "uname", &uname);
+        // Signature verification is required by default: equip standard test machines with a
+        // cosign 3 stub; tests of missing/older/failing cosign remove or replace it explicitly.
+        script(
+            &bin,
+            "cosign",
+            "case \"$1\" in version) printf 'GitVersion:    v3.0.6\\nGitCommit: 0\\n'; exit 0 ;; esac\nexit 0",
+        );
         Self { home, bin }
     }
 
@@ -150,7 +157,8 @@ fn pack(dir: &Path, hipc: &Path) -> (Vec<u8>, String) {
     (bytes, sha256(&path))
 }
 
-/// The routes of release `tag` for `target`: its tarball and `sums` as its SHA256SUMS.
+/// The routes of release `tag` for `target`: its tarball, `sums` as its SHA256SUMS, and its
+/// Sigstore bundle.
 fn release(tag: &str, target: &str, tarball: &[u8], sums: &str) -> Vec<(String, Answer)> {
     vec![
         (
@@ -160,6 +168,10 @@ fn release(tag: &str, target: &str, tarball: &[u8], sums: &str) -> Vec<(String, 
         (
             format!("/download/{tag}/SHA256SUMS"),
             Answer::File(sums.as_bytes().to_vec()),
+        ),
+        (
+            format!("/download/{tag}/SHA256SUMS.sigstore.json"),
+            Answer::File(b"sigstore bundle".to_vec()),
         ),
     ]
 }
@@ -229,7 +241,7 @@ fn the_latest_release_installs_to_local_bin_and_prints_the_path_line() {
         "{stderr}"
     );
     assert!(
-        stderr.contains("note: signature not checked: cosign is not on PATH"),
+        stderr.contains("SHA256SUMS signature verified."),
         "{stderr}"
     );
     assert!(stderr.contains("is not on PATH; add this line"), "{stderr}");
@@ -675,10 +687,11 @@ fn signed(version: &str, status: u8, bundle: Option<&str>) -> (Machine, Output) 
          echo 'cosign: certificate does not match' >&2\nexit {status}",
         log = log.display()
     );
-    machine.fake("cosign", &body);
+    machine.replace("cosign", &body);
     let target = "x86_64-unknown-linux-musl";
     let (tarball, sum) = hipc_tarball();
     let mut routes = release("v1.0.0", target, &tarball, &sums(&sum, target));
+    routes.retain(|(p, _)| !p.ends_with("SHA256SUMS.sigstore.json"));
     if let Some(bundle) = bundle {
         let path = "/download/v1.0.0/SHA256SUMS.sigstore.json".to_owned();
         routes.push((path, Answer::File(bundle.as_bytes().to_vec())));
@@ -686,7 +699,6 @@ fn signed(version: &str, status: u8, bundle: Option<&str>) -> (Machine, Output) 
 
     let out = machine
         .installer(&serve(routes), &["1.0.0"])
-        .env("HIPC_INSTALL_REQUIRE_SIGNATURE", "1")
         .output()
         .expect("run the installer");
     (machine, out)
@@ -737,40 +749,78 @@ fn a_cosign_banner_without_a_version_is_left_to_verify_blob() {
 }
 
 #[test]
-fn a_required_signature_fails_the_install_without_cosign() {
+fn a_missing_cosign_fails_the_install_by_default_unless_explicitly_skipped() {
     let machine = Machine::new("Linux", "x86_64", &["curl", "sha256sum"]);
+    std::fs::remove_file(machine.bin.join("cosign")).expect("remove cosign from PATH");
     let target = "x86_64-unknown-linux-musl";
     let (tarball, sum) = hipc_tarball();
     let base = serve(release("v1.0.0", target, &tarball, &sums(&sum, target)));
 
+    // Default (no env var): fail-closed, nothing installed.
     let out = machine
         .installer(&base, &["1.0.0"])
-        .env("HIPC_INSTALL_REQUIRE_SIGNATURE", "1")
         .output()
         .expect("run the installer");
 
     let stderr = text(&out.stderr);
     assert_eq!(out.status.code(), Some(1), "{stderr}");
     assert!(
-        stderr.contains(
-            "cosign is not on PATH and HIPC_INSTALL_REQUIRE_SIGNATURE=1 is set; \
-             nothing was installed"
-        ),
+        stderr.contains("cosign is not on PATH") && stderr.contains("nothing was installed"),
         "{stderr}"
     );
     assert!(!stderr.contains("note: signature not checked"), "{stderr}");
     assert!(!machine.install_dir().exists());
 
-    // Only the value 1 requires it.
+    // Non-`1` skip value still fails closed.
     let out = machine
         .installer(&base, &["1.0.0"])
-        .env("HIPC_INSTALL_REQUIRE_SIGNATURE", "yes")
+        .env("HIPC_INSTALL_SKIP_SIGNATURE", "yes")
         .output()
         .expect("run the installer");
+    assert_eq!(out.status.code(), Some(1));
+    assert!(!machine.install_dir().exists());
 
+    // HIPC_INSTALL_REQUIRE_SIGNATURE=1 overrides HIPC_INSTALL_SKIP_SIGNATURE=1.
+    let out = machine
+        .installer(&base, &["1.0.0"])
+        .env("HIPC_INSTALL_SKIP_SIGNATURE", "1")
+        .env("HIPC_INSTALL_REQUIRE_SIGNATURE", "1")
+        .output()
+        .expect("run the installer");
+    assert_eq!(out.status.code(), Some(1));
+    assert!(!machine.install_dir().exists());
+
+    // Explicit HIPC_INSTALL_SKIP_SIGNATURE=1 opts out with a clear note, even if an older or
+    // broken cosign is on PATH; HIPC_INSTALL_REQUIRE_SIGNATURE=1 still overrides it.
+    let out = machine
+        .installer(&base, &["1.0.0"])
+        .env("HIPC_INSTALL_SKIP_SIGNATURE", "1")
+        .output()
+        .expect("run the installer");
     let stderr = text(&out.stderr);
     assert!(out.status.success(), "{stderr}");
-    assert!(stderr.contains("note: signature not checked"), "{stderr}");
+    assert!(
+        stderr.contains("note: signature not checked: HIPC_INSTALL_SKIP_SIGNATURE=1 is set"),
+        "{stderr}"
+    );
+
+    machine.fake(
+        "cosign",
+        "case \"$1\" in version) printf 'GitVersion:    v2.4.1\\n'; exit 0 ;; esac\nexit 1",
+    );
+    let out = machine
+        .installer(&base, &["1.0.0"])
+        .env("HIPC_INSTALL_SKIP_SIGNATURE", "1")
+        .env("HIPC_INSTALL_REQUIRE_SIGNATURE", "1")
+        .output()
+        .expect("run the installer");
+    assert_eq!(out.status.code(), Some(1));
+    let out = machine
+        .installer(&base, &["1.0.0"])
+        .env("HIPC_INSTALL_SKIP_SIGNATURE", "1")
+        .output()
+        .expect("run the installer");
+    assert!(out.status.success(), "{}", text(&out.stderr));
 }
 
 #[test]
@@ -936,7 +986,7 @@ fn help_exits_zero_and_home_is_needed_only_without_hip_install_dir() {
     let usage = text(&help.stderr);
     assert!(usage.starts_with("usage: install.sh [VERSION]"), "{usage}");
     assert!(
-        usage.contains("HIPC_INSTALL_REQUIRE_SIGNATURE=1 fails the install"),
+        usage.contains("Requires cosign 3.0 or later on PATH"),
         "{usage}"
     );
     assert!(

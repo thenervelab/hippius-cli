@@ -231,6 +231,23 @@ routes! {
                 hint: "run `hipc compute app-engine apps update --secrets-file`, which reads \
                        the values from a private file and keeps them out of every output",
             });
+
+    /// An app image manifest (`<sha256>.json`), `index.json`, `index-head.json`, or
+    /// `index-<sha256>.json`.
+    APP_ENGINE_MANIFEST: 1 = Route::get_slashless("/api/compute/app-engine/manifests/{name}")
+        .scoped()
+        .project();
+
+    /// A boot artefact (such as OVMF) listed by an app image manifest, by SHA-256.
+    APP_ENGINE_MANIFEST_ARTEFACT: 1 =
+        Route::get_slashless("/api/compute/app-engine/manifests/artefacts/{sha256}")
+            .scoped()
+            .project();
+
+    /// An AMD KDS certificate relayed by the API.
+    APP_ENGINE_KDS: 1 = Route::get_slashless("/api/compute/app-engine/kds/{path..}")
+        .scoped()
+        .project();
 }
 
 /// The body of [`VM_CREATE`]: exactly the flags given, nothing defaulted.
@@ -523,6 +540,10 @@ pub struct Vm {
     /// The boot phase of an App Engine app.
     #[serde(default, deserialize_with = "field")]
     pub boot_phase: Option<BootPhase>,
+    /// The runner's reported evidence state on an App Engine app (`awaiting-secrets`,
+    /// `running`, ...), when present.
+    #[serde(default, deserialize_with = "field")]
+    pub evidence_state: Option<String>,
     /// The SHA-256 of the compose an App Engine app launched with: a decision tells an answer
     /// that names none from one that names another.
     #[serde(default)]
@@ -548,6 +569,8 @@ vocabulary! {
     BootPhase {
         /// The compose runs.
         Running = "running",
+        /// Waiting for owner-pushed secrets over RA-TLS (`:9443`).
+        AwaitingSecrets = "awaiting-secrets",
         /// The boot failed.
         Failed = "failed",
     }
@@ -613,12 +636,32 @@ pub struct AppEngineInfo {
     pub reason: Option<String>,
 }
 
-/// An app of [`APP_ENGINE_APP`], as far as its warning decides on it.
+/// An app of [`APP_ENGINE_APP`], as far as its warning and verification commands decide on it.
 #[derive(Debug, Default, Deserialize)]
 pub struct App {
+    /// The app VM's public IPv4 address.
+    #[serde(default, deserialize_with = "field")]
+    pub public_ip: Option<String>,
+    /// The exact compose text stored for the app.
+    #[serde(default, deserialize_with = "field")]
+    pub compose: Option<String>,
+    /// Where the app's secrets come from (`bundle` or `owner`).
+    #[serde(default, deserialize_with = "field")]
+    pub secrets_source: Option<String>,
+    /// The app's `x-hippius.tls` configuration, when enabled.
+    #[serde(default, deserialize_with = "nested")]
+    pub tls: Option<AppTls>,
     /// What proves what the app runs.
     #[serde(default, deserialize_with = "nested")]
     pub evidence: Option<Evidence>,
+}
+
+/// The `tls` field of an [`App`].
+#[derive(Debug, Default, Deserialize)]
+pub struct AppTls {
+    /// The published TLS port terminated by the runner.
+    #[serde(default, deserialize_with = "field")]
+    pub port: Option<u16>,
 }
 
 /// The `evidence` of an [`App`].
@@ -670,12 +713,15 @@ pub struct GuestUpgrade {
     pub job: Slot<Value>,
 }
 
-/// The answer of [`APP_ENGINE_VALIDATE`], as far as a launch decides on it.
+/// The answer of [`APP_ENGINE_VALIDATE`], as far as a launch or an update decides on it.
 #[derive(Debug, Default, Deserialize)]
 pub struct Validated {
     /// The secrets the compose declares, by name.
     #[serde(default)]
     pub secret_names: Slot<Vec<String>>,
+    /// Where the compose's secrets come from (`bundle` or `owner`).
+    #[serde(default, deserialize_with = "field")]
+    pub secrets_source: Option<String>,
 }
 
 /// The answer of [`APP_ENGINE_FIX`], as far as its file and its warnings decide on it.
@@ -723,6 +769,7 @@ mod tests {
     fn a_status_the_server_adds_is_other() {
         for status in [
             "running",
+            "awaiting-secrets",
             "failed",
             "decommissioning",
             "decommissioned",
@@ -731,8 +778,11 @@ mod tests {
             let read: Vm = view_of(&json!({ "status": status, "boot_phase": status }));
             let (read, phase) = (read.status.unwrap(), read.boot_phase.unwrap());
             assert_eq!((read.as_str(), phase.as_str()), (status, status));
-            assert_eq!(matches!(read, VmStatus::Other(_)), status == "pending");
-            let known = matches!(status, "running" | "failed");
+            assert_eq!(
+                matches!(read, VmStatus::Other(_)),
+                matches!(status, "pending" | "awaiting-secrets")
+            );
+            let known = matches!(status, "running" | "awaiting-secrets" | "failed");
             assert_eq!(matches!(phase, BootPhase::Other(_)), !known);
         }
     }
