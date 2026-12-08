@@ -803,9 +803,10 @@ impl ApiMock {
                 }
                 sock.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
                 let (method, target, head, _) = read_http_req(&mut sock).unwrap();
-                let drf_406 = head
-                    .lines()
-                    .any(|l| l.trim().eq_ignore_ascii_case("accept: application/octet-stream"));
+                let drf_406 = head.lines().any(|l| {
+                    l.trim()
+                        .eq_ignore_ascii_case("accept: application/octet-stream")
+                });
                 let (status, ctype, body) = if drf_406 {
                     (
                         406,
@@ -930,7 +931,7 @@ impl TlsMock {
                 let h = Arc::clone(&handler);
                 std::thread::spawn(move || {
                     sock.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
-                    while let Some((method, target, body)) = read_http_req(&mut sock) {
+                    while let Some((method, target, _, body)) = read_http_req(&mut sock) {
                         let Some((status, resp)) = h(idx, &method, &target, &body) else {
                             break;
                         };
