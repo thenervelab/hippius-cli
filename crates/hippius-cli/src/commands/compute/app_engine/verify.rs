@@ -3,10 +3,11 @@
 use std::time::Instant;
 
 use hippius::app_verify::{
-    CertExtension, Channel, Evidence, ExpectedCompose, Level, NonceSource, RaTlsChannel,
-    SpkiSource, TrustRoots, Verdict, VerifyInput, WorkloadQuote, WorkloadQuoteVerifyInput,
-    builtin_kernel_table, draw_nonce, fetch_http_evidence, fetch_ratls_evidence, grammar,
-    parse_http_url, parse_tls_url, quote, verify, verify_workload_quote, verity_root_from_cmdline,
+    CertExtension, Channel, Evidence, ExpectedCompose, IO_TIMED_OUT, Level, NonceSource,
+    RaTlsChannel, SpkiSource, TrustRoots, Verdict, VerifyInput, WorkloadQuote,
+    WorkloadQuoteVerifyInput, builtin_kernel_table, draw_nonce, fetch_http_evidence,
+    fetch_ratls_evidence, grammar, parse_http_url, parse_tls_url, quote, verify,
+    verify_workload_quote, verity_root_from_cmdline,
 };
 use hippius::routes::compute;
 use hippius::{Error, Failure, Result, phrase, view_of};
@@ -45,7 +46,11 @@ fn parse_verify_url(url: &str) -> Result<TargetEndpoint> {
 }
 
 pub(super) fn transport_err(action: &str, why: &str) -> Error {
-    let kind = if why.contains("RA-TLS:")
+    // A timeout goes first: every request over a kept session is labelled `over RA-TLS:`,
+    // which the validation test below would otherwise match.
+    let kind = if why.ends_with(IO_TIMED_OUT) {
+        Failure::Timeout
+    } else if why.contains("RA-TLS:")
         || why.contains("server certificate")
         || why.contains("not TLS 1.3")
         || why.contains("not a full TLS 1.3 handshake")
@@ -530,6 +535,8 @@ mod tests {
     #[test]
     fn verify_cmd_and_verify_quote_cover_transport_offline_live_tls_and_dry_run() {
         assert_eq!(transport_err("x", "RA-TLS: bad").code(), Code::Validation);
+        let stalled = format!("GET /e over RA-TLS: {IO_TIMED_OUT}");
+        assert_eq!(transport_err("x", &stalled).code(), Code::Timeout);
         assert_eq!(transport_err("x", "deadline hit").code(), Code::Timeout);
         assert_eq!(transport_err("x", "reset").code(), Code::Unavailable);
         assert!(parse_verify_url("tls://bad").is_err());
