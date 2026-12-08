@@ -396,6 +396,12 @@ fn start_device_flow(
         .about("start the browser sign-in")
         .changes_nothing();
     let response = ctx.send(client, &request)?;
+    if response.status() != 200 {
+        return Err(response.refused(&format!(
+            "the API answered `{}`, not `200`",
+            response.status()
+        )));
+    }
     let secret_doc = SecretValue::new(response.document()?);
     let answer: routes::auth::DeviceStartAnswer = view_of(secret_doc.as_value());
     let allow_loopback_http = client.origin_str().starts_with("http://");
@@ -591,20 +597,7 @@ fn poll_for_token(
         }
         match ctx.send(client, &request) {
             Ok(response) => {
-                let doc = match response.document() {
-                    Ok(doc) => doc,
-                    Err(error) => return Err(error.redacted_all(&code_redactions)),
-                };
-                let secret_doc = SecretValue::new(doc);
-                let answer: routes::auth::DevicePollAnswer = view_of(secret_doc.as_value());
-                return match validate_approved(answer, requested_scopes) {
-                    Ok(approved) => Ok(approved),
-                    Err((Some(orphan), err)) => {
-                        let _best_effort = revoke_orphaned_pat(ctx, origin, orphan);
-                        Err(err.with_side_effects(SideEffects::Partial))
-                    }
-                    Err((None, err)) => Err(err),
-                };
+                return handle_poll_2xx(ctx, origin, &response, requested_scopes, &code_redactions);
             }
             Err(error) if error.http_status() == Some(400) => {
                 let poll_err: routes::auth::DevicePollError = match error.details() {
@@ -680,38 +673,106 @@ fn rerun_web_hint(ctx: &Context<'_>) -> String {
     commands::run_hint(ctx, "auth login --web", "to start a new browser sign-in")
 }
 
-fn parse_pat_token(raw: Option<&str>) -> Result<Token> {
+fn handle_poll_2xx(
+    ctx: &Context<'_>,
+    origin: &Given,
+    response: &hippius::Response,
+    requested_scopes: &[String],
+    code_redactions: &[String],
+) -> Result<ApprovedToken> {
+    if response.status() != 200 {
+        let err = response
+            .refused(&format!(
+                "the API answered `{}`, not `200`",
+                response.status()
+            ))
+            .redacted_all(code_redactions);
+        if let Ok(doc) = response.json() {
+            let secret_doc = SecretValue::new(doc);
+            let answer: routes::auth::DevicePollAnswer = view_of(secret_doc.as_value());
+            if let Some(raw) = answer.access_token.as_deref()
+                && let Some(orphan) = header_safe_bearer(raw)
+            {
+                return Err(revoke_and_annotate(ctx, origin, orphan, err));
+            }
+        }
+        return Err(err);
+    }
+    let doc = match response.document() {
+        Ok(doc) => doc,
+        Err(error) => return Err(error.redacted_all(code_redactions)),
+    };
+    let secret_doc = SecretValue::new(doc);
+    let answer: routes::auth::DevicePollAnswer = view_of(secret_doc.as_value());
+    match validate_approved(answer, requested_scopes) {
+        Ok(approved) => Ok(approved),
+        Err((Some(orphan), err)) => Err(revoke_and_annotate(ctx, origin, orphan, err)),
+        Err((None, err)) => Err(err),
+    }
+}
+
+fn revoke_and_annotate(ctx: &Context<'_>, origin: &Given, orphan: Token, err: Error) -> Error {
+    ctx.mark_written();
+    let revoked = revoke_orphaned_pat(ctx, origin, orphan);
+    let suffix = if revoked {
+        "the issued token was revoked on the server"
+    } else {
+        "could not revoke the issued token on the server"
+    };
+    let msg = format!("{}; {suffix}", err.message());
+    err.with_message(msg)
+        .with_side_effects(SideEffects::Partial)
+}
+
+/// Builds a [`Token`] only when `text` is already non-empty visible ASCII without leading or
+/// trailing whitespace (never trimming `text`), so any header-safe bearer credential can be
+/// self-revoked while whitespace-padded strings are rejected as malformed.
+fn header_safe_bearer(text: &str) -> Option<Token> {
+    if text.is_empty() || !text.bytes().all(|b| b.is_ascii_graphic()) {
+        return None;
+    }
+    Some(Token::new(text, &Source::Default).expect("non-empty graphic ASCII is a valid Token"))
+}
+
+fn parse_pat_token(raw: Option<&str>) -> std::result::Result<Token, (Option<Token>, Error)> {
     let Some(raw_token) = raw else {
-        return Err(Error::internal(
-            "cannot complete the browser sign-in: the API answered without `access_token`",
+        return Err((
+            None,
+            Error::internal(
+                "cannot complete the browser sign-in: the API answered without `access_token`",
+            ),
         ));
     };
-    let Ok(token) = Token::new(raw_token, &Source::Default) else {
-        return Err(Error::internal(
-            "cannot complete the browser sign-in: the API answered with a malformed `access_token`",
+    let Some(token) = header_safe_bearer(raw_token) else {
+        return Err((
+            None,
+            Error::internal(
+                "cannot complete the browser sign-in: the API answered with a malformed \
+                 `access_token`",
+            ),
         ));
     };
-    if !is_valid_pat_token(raw_token.trim()) {
-        return Err(Error::internal(
-            "cannot complete the browser sign-in: the API answered with an `access_token` that is \
-             not a `hipc_pat_` personal access token",
+    if !is_valid_pat_token(raw_token) {
+        return Err((
+            Some(token),
+            Error::internal(
+                "cannot complete the browser sign-in: the API answered with an `access_token` \
+                 that is not a `hipc_pat_` personal access token",
+            ),
         ));
     }
     Ok(token)
 }
 
 /// Validates the `200` device-poll approval body strictly against the backend contract.
-/// When `access_token` is a valid `hipc_pat_...` token and a later metadata field fails
-/// validation, returns `Some(token)` alongside the error so the caller can immediately
-/// self-revoke the unstored PAT.
+/// When `access_token` is a header-safe bearer credential and the `hipc_pat_` prefix or a
+/// later metadata field fails validation, returns `Some(token)` alongside the error so the
+/// caller can immediately self-revoke the unstored credential.
 fn validate_approved(
     answer: routes::auth::DevicePollAnswer,
     requested_scopes: &[String],
 ) -> std::result::Result<ApprovedToken, (Option<Token>, Error)> {
-    let token = match parse_pat_token(answer.access_token.as_deref().map(String::as_str)) {
-        Ok(tok) => tok,
-        Err(err) => return Err((None, err)),
-    };
+    let token = parse_pat_token(answer.access_token.as_deref().map(String::as_str))?;
     let Some(token_id) = answer.token_id else {
         return Err((
             Some(token),
@@ -1139,16 +1200,32 @@ mod tests {
         .unwrap();
         assert_eq!(with_exp.expires_at.as_deref(), Some("2027-01-01T00:00:00Z"));
 
-        // Invalid `access_token` shapes return `(None, Error)` (no PAT to revoke).
-        for no_pat in [
+        // Missing, empty, or whitespace-containing `access_token` values return `(None, Error)`.
+        for not_header_safe in [
             routes::auth::DevicePollAnswer {
                 access_token: None,
+                ..valid_approved()
+            },
+            routes::auth::DevicePollAnswer {
+                access_token: Some(Zeroizing::new(String::new())),
                 ..valid_approved()
             },
             routes::auth::DevicePollAnswer {
                 access_token: Some(Zeroizing::new("bad token".to_owned())),
                 ..valid_approved()
             },
+            routes::auth::DevicePollAnswer {
+                access_token: Some(Zeroizing::new(" hipc_pat_0123456789abcdef ".to_owned())),
+                ..valid_approved()
+            },
+        ] {
+            let (orphan, _) = validate_approved(not_header_safe, &requested).unwrap_err();
+            assert!(orphan.is_none());
+        }
+
+        // Header-safe `access_token` values failing `hipc_pat_` validation still yield `Some(tok)`
+        // for immediate self-revocation.
+        for wrong_pat in [
             routes::auth::DevicePollAnswer {
                 access_token: Some(Zeroizing::new("not_pat_0123456789abcdef".to_owned())),
                 ..valid_approved()
@@ -1158,8 +1235,8 @@ mod tests {
                 ..valid_approved()
             },
         ] {
-            let (orphan, _) = validate_approved(no_pat, &requested).unwrap_err();
-            assert!(orphan.is_none());
+            let (orphan, _) = validate_approved(wrong_pat, &requested).unwrap_err();
+            assert!(orphan.is_some());
         }
 
         let no_details = poll_terminal_error(Error::internal("x"), None, &[]);

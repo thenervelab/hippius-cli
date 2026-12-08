@@ -393,7 +393,7 @@ fn web_login_rejects_malformed_poll_bodies_without_leaking_device_code() {
     for (reply, expected_code) in [
         (Reply::bytes(200, "text/plain", b"not json"), "internal"),
         (
-            Reply::json(200, r#"{"access_token":"not_a_pat_token_12345"}"#),
+            Reply::json(200, r#"{"access_token":" hipc_pat_0123456789abcdef "}"#),
             "internal",
         ),
         (Reply::json(400, r#"{"error":"weird_error"}"#), "validation"),
@@ -416,9 +416,128 @@ fn web_login_rejects_malformed_poll_bodies_without_leaking_device_code() {
         ]);
         let run =
             Hipc::tokenless(&home, &srv).run(&["auth", "login", "--web", "--no-browser", "--yes"]);
-        run.fails_with_notes(1, expected_code);
+        let err = run.fails_with_notes(1, expected_code);
+        assert_eq!(err["side_effects"], "none");
         assert!(!run.stderr().contains(DEV_CODE));
     }
+}
+
+#[test]
+fn web_login_requires_exact_200_and_revokes_non_pat_bearers() {
+    let home = Home::new();
+
+    // 1. `device/start` returning `201` is rejected before printing any code or polling.
+    let start_201 = Server::start(vec![route_of(
+        &auth::DEVICE_START,
+        [],
+        Reply::json(
+            201,
+            &start_json("https://console.hippius.com/auth/device", 600, 5),
+        ),
+    )]);
+    let err_start = Hipc::tokenless(&home, &start_201)
+        .run(&["auth", "login", "--web", "--no-browser", "--yes"])
+        .fails(1, "internal");
+    assert!(
+        err_start["message"]
+            .as_str()
+            .unwrap()
+            .contains("the API answered `201`, not `200`")
+    );
+
+    // 2. `device/poll` returning `201` with a bearer token revokes it and fails `internal`.
+    let poll_201_tok = Server::start(vec![
+        route_of(
+            &auth::DEVICE_START,
+            [],
+            Reply::json(
+                200,
+                &start_json("https://console.hippius.com/auth/device", 600, 5),
+            ),
+        ),
+        route_of(
+            &auth::DEVICE_POLL,
+            [],
+            Reply::json(201, &approved_json("desktop", &["compute"])),
+        ),
+        route_of(
+            &auth::TOKEN_REVOKE_SELF,
+            [],
+            Reply::bytes(204, "application/json", b""),
+        ),
+    ]);
+    let err_201 = Hipc::tokenless(&home, &poll_201_tok)
+        .run(&["auth", "login", "--web", "--no-browser", "--yes"])
+        .fails_with_notes(1, "internal");
+    assert_eq!(err_201["side_effects"], "partial");
+    assert!(
+        err_201["message"]
+            .as_str()
+            .unwrap()
+            .contains("the issued token was revoked on the server")
+    );
+    assert_eq!(poll_201_tok.requests().len(), 3);
+
+    // 3. `device/poll` returning `202` without a bearer token fails `internal` with `none`.
+    for reply in [
+        Reply::json(202, r#"{"status":"queued"}"#),
+        Reply::bytes(202, "text/plain", b"queued"),
+    ] {
+        let poll_202 = Server::start(vec![
+            route_of(
+                &auth::DEVICE_START,
+                [],
+                Reply::json(
+                    200,
+                    &start_json("https://console.hippius.com/auth/device", 600, 5),
+                ),
+            ),
+            route_of(&auth::DEVICE_POLL, [], reply),
+        ]);
+        let err_202 = Hipc::tokenless(&home, &poll_202)
+            .run(&["auth", "login", "--web", "--no-browser", "--yes"])
+            .fails_with_notes(1, "internal");
+        assert_eq!(err_202["side_effects"], "none");
+    }
+}
+
+#[test]
+fn web_login_revokes_wrong_prefix_bearer_and_notes_failed_cleanup() {
+    let home = Home::new();
+    let non_pat_srv = Server::start(vec![
+        route_of(
+            &auth::DEVICE_START,
+            [],
+            Reply::json(
+                200,
+                &start_json("https://console.hippius.com/auth/device", 600, 5),
+            ),
+        ),
+        route_of(
+            &auth::DEVICE_POLL,
+            [],
+            Reply::json(200, r#"{"access_token":"not_a_pat_token_12345"}"#),
+        ),
+        route_of(
+            &auth::TOKEN_REVOKE_SELF,
+            [],
+            Reply::json(500, r#"{"detail":"down"}"#),
+        ),
+    ]);
+    let err_non_pat = Hipc::tokenless(&home, &non_pat_srv)
+        .run(&["auth", "login", "--web", "--no-browser", "--yes"])
+        .fails_with_notes(1, "internal");
+    assert_eq!(err_non_pat["side_effects"], "partial");
+    assert!(
+        err_non_pat["message"]
+            .as_str()
+            .unwrap()
+            .contains("could not revoke the issued token on the server")
+    );
+    assert_eq!(
+        non_pat_srv.requests()[2].header("authorization"),
+        Some("Token not_a_pat_token_12345")
+    );
 }
 
 #[test]
@@ -866,4 +985,68 @@ fn logout_handles_concurrent_config_changes_and_local_only_fallback() {
         json!({"profile": "default", "token_stored": false, "server_revoked": false})
     );
     assert!(!home.config_text().contains(PAT_TOKEN));
+}
+
+#[test]
+fn logout_distinguishes_revoked_vs_unrevoked_local_write_failures() {
+    // 1. After `200` server revocation, a local config permission/TOML error exits 1 (never 2)
+    // with `side_effects: "partial"`.
+    let chmod_home = Home::new();
+    let chmod_cfg = chmod_home.config();
+    let srv_200 = Server::start(vec![route_of(
+        &auth::TOKEN_REVOKE_SELF,
+        [],
+        Reply::json(200, r#"{"revoked":true}"#).before(move || {
+            std::fs::set_permissions(&chmod_cfg, std::fs::Permissions::from_mode(0o644)).unwrap();
+        }),
+    )]);
+    chmod_home.write_config(&format!(
+        "[profiles.default]\ntoken = \"{PAT_TOKEN}\"\ntoken_origin = \"{}\"\n",
+        srv_200.url()
+    ));
+    let chmod_err = Hipc::tokenless(&chmod_home, &srv_200)
+        .run(&["auth", "logout", "--yes"])
+        .fails(1, "internal");
+    assert_eq!(chmod_err["side_effects"], "partial");
+    assert!(
+        chmod_err["message"]
+            .as_str()
+            .unwrap()
+            .contains("was revoked on the server, and removing it locally failed")
+    );
+    assert!(chmod_err["hint"].as_str().unwrap().contains("chmod 600"));
+
+    // 2. After `409 legacy_token_not_self_revocable` (`server_revoked == false`), a concurrent
+    // CAS swap reports `side_effects: "none"`, never claims the token was revoked, and emits no
+    // premature warning claiming the token was removed locally.
+    let legacy_home = Home::new();
+    let legacy_cfg = legacy_home.config();
+    let srv_legacy = Server::start(vec![route_of(
+        &auth::TOKEN_REVOKE_SELF,
+        [],
+        Reply::json(409, r#"{"error":"legacy_token_not_self_revocable"}"#).before(move || {
+            std::fs::write(
+                &legacy_cfg,
+                "[profiles.default]\ntoken = \"swapped-after-legacy-409\"\n",
+            )
+            .unwrap();
+            std::fs::set_permissions(&legacy_cfg, std::fs::Permissions::from_mode(0o600)).unwrap();
+        }),
+    )]);
+    legacy_home.write_config(&format!(
+        "[profiles.default]\ntoken = \"0123456789abcdef0123456789abcdef01234567\"\n\
+         token_origin = \"{}\"\n",
+        srv_legacy.url()
+    ));
+    let run =
+        Hipc::tokenless(&legacy_home, &srv_legacy).run(&["--json", "auth", "logout", "--yes"]);
+    let err = run.fails(2, "usage");
+    assert_eq!(err["side_effects"], "none");
+    assert!(!run.stderr().contains("was revoked on the server"));
+    assert!(!run.stderr().contains("was removed locally only"));
+    assert!(
+        legacy_home
+            .config_text()
+            .contains("swapped-after-legacy-409")
+    );
 }

@@ -1015,9 +1015,9 @@ impl Expected {
             AuthMode::Unauthenticated => {
                 if request.path() == "/api/auth/tokens/revoke-self/" {
                     let sent =
-                        authorization.unwrap_or_else(|| panic!("{what} has no orphan PAT token"));
+                        authorization.unwrap_or_else(|| panic!("{what} has no orphan bearer"));
                     assert!(
-                        sent.starts_with("Token hipc_pat_"),
+                        sent.starts_with("Token ") && sent != format!("Token {TOKEN}"),
                         "{what} sent unexpected token on orphan revoke"
                     );
                 } else {
