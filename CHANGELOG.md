@@ -12,6 +12,10 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the versio
 - `hipc auth logout [--local-only] --yes` revokes the profile's stored token on the server via `POST /api/auth/tokens/revoke-self/` against its bound `token_origin` (never revoking `HIPPIUS_TOKEN` from the environment), handles already-revoked (`401`) and legacy account-wide tokens (`409` `legacy_token_not_self_revocable`) cleanly, fails closed without deleting the local token on network or `5xx` errors unless `--local-only` is passed, and reports `"server_revoked"` in its output. (#10)
 - Redaction scrubs self-identifying `hipc_pat_...` personal access tokens and `hipc_dev_...` device codes (both literal and percent-encoded, plus `device_code` fields) from upstream error responses, zeroizes raw HTTP response bodies on drop, and refuses command lines carrying them. (#10)
 
+### Fixed
+
+- `hipc compute app-engine verify`, `apps verify`, `apps logs`, and `apps push-secrets` report a VM that stops answering as `timeout`. A read or write that ran out of time on a connection to the VM was reported as `validation`, as if attestation had failed, or as `unavailable`: the system's text for it, `Resource temporarily unavailable`, was not recognized, and an RA-TLS request's errors were all taken for validation failures. The message now says `timed out waiting for the peer`. A script that branched on `validation` or `unavailable` for a slow VM now sees `timeout`. (#128)
+
 ## [0.19.2] - 2026-12-08
 
 ### Fixed

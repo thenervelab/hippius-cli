@@ -47,10 +47,10 @@ pub use self::quote::{
     verify_workload_quote,
 };
 pub use self::ratls::{
-    DEFAULT_EVIDENCE_PORT, DEFAULT_HTTP_PORT, EVIDENCE_ALPN, EVIDENCE_PATH, IpGate, KeptSession,
-    OwnerHttpError, RaTlsEvidenceFetch, RaTlsVerifier, VerifiedLeaf, app_client_config,
-    connect_ra_tls, decode_cmw_extension, encode_cmw_extension, evidence_client_config,
-    evidence_request_target, fetch_http_evidence, fetch_ratls_evidence, fetch_ratls_evidence_gated,
-    http_get, inspect_leaf, parse_http_url, parse_tls_url, spki_sha256,
+    DEFAULT_EVIDENCE_PORT, DEFAULT_HTTP_PORT, EVIDENCE_ALPN, EVIDENCE_PATH, IO_TIMED_OUT, IpGate,
+    KeptSession, OwnerHttpError, RaTlsEvidenceFetch, RaTlsVerifier, VerifiedLeaf,
+    app_client_config, connect_ra_tls, decode_cmw_extension, encode_cmw_extension,
+    evidence_client_config, evidence_request_target, fetch_http_evidence, fetch_ratls_evidence,
+    fetch_ratls_evidence_gated, http_get, inspect_leaf, parse_http_url, parse_tls_url, spki_sha256,
 };
 pub use self::report_data::VmId;

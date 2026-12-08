@@ -510,6 +510,11 @@ mod tests {
     use crate::output::Mode;
     use crate::spec::Asks;
 
+    // A push must reach the stalled answer before its deadline, or it fails with another
+    // error, so the wait leaves a slow runner room and the stall outlasts it.
+    const SHORT_WAIT: Duration = Duration::from_millis(2500);
+    const STALL: Duration = Duration::from_millis(3000);
+
     fn make_args(
         fx: &AttestedEnv,
         vm: &str,
@@ -781,11 +786,11 @@ mod tests {
                     (0, 3) => None,
                     (0 | 1, _) => Some((200, fx_h.ratls_evidence(&nonce, "running", true))),
                     (2, _) => {
-                        std::thread::sleep(Duration::from_millis(750));
+                        std::thread::sleep(STALL);
                         None
                     }
                     _ => {
-                        std::thread::sleep(Duration::from_millis(750));
+                        std::thread::sleep(STALL);
                         Some((200, fx_h.ratls_evidence(&nonce, "awaiting-secrets", true)))
                     }
                 }
@@ -818,10 +823,64 @@ mod tests {
             for sc in [2_usize, 3] {
                 scenario.store(sc, Ordering::Relaxed);
                 step.store(0, Ordering::Relaxed);
-                let e_to =
-                    push_secrets_with(ctx, &args, &cfg, Duration::from_millis(700)).unwrap_err();
-                assert_eq!(e_to.code(), Code::Timeout);
+                let e_to = push_secrets_with(ctx, &args, &cfg, SHORT_WAIT).unwrap_err();
+                assert_eq!(e_to.code(), Code::Timeout, "{sc}: {}", e_to.message());
             }
+        });
+    }
+
+    // A VM that stops answering is a timeout, not a failed attestation or an unreachable host.
+    #[test]
+    fn push_secrets_reports_a_stalled_vm_as_a_timeout() {
+        let fx = Arc::new(AttestedEnv::new("push-stall"));
+        let yes_cli = parse_cli(&["hipc", "--yes", "version"]);
+        let api = super::super::test_support::start_relay_api(
+            &fx,
+            Arc::new(|| {
+                br#"{"vm_id":"vm-1a2b","status":"running","public_ip":"127.0.0.1"}"#.to_vec()
+            }),
+        );
+        let scenario = Arc::new(AtomicUsize::new(0));
+        let step = Arc::new(AtomicUsize::new(0));
+        let sc_bg = Arc::clone(&scenario);
+        let st_bg = Arc::clone(&step);
+        let fx_tls = Arc::clone(&fx);
+        let tls = TlsMock::start(
+            &fx.ratls_cert_pem,
+            &fx.ratls_key_pem,
+            Arc::new(move |_, method, target, _| {
+                if target.ends_with("/nonce") {
+                    return Some((
+                        200,
+                        serde_json::to_vec(&json!({"nonce": "77".repeat(32)})).unwrap(),
+                    ));
+                }
+                let sc = sc_bg.load(Ordering::Relaxed);
+                if method == "POST" {
+                    std::thread::sleep(STALL);
+                    return None;
+                }
+                let nonce = extract_nonce(target);
+                if sc == 0 && st_bg.fetch_add(1, Ordering::Relaxed) == 1 {
+                    std::thread::sleep(STALL);
+                    return None;
+                }
+                Some((200, fx_tls.ratls_evidence(&nonce, "awaiting-secrets", true)))
+            }),
+        );
+        let cfg = fx.relay_cfg(&api.url(), tls.port());
+        let args = make_args(&fx, "vm-1a2b", &fx.compose_path, true);
+
+        with_ctx(&yes_cli.global, Mode::Json, Asks::Always, |ctx| {
+            // The session that would carry the secrets stalls: nothing was sent.
+            let e_open = push_secrets_with(ctx, &args, &cfg, SHORT_WAIT).unwrap_err();
+            assert_eq!(e_open.code(), Code::Timeout, "{}", e_open.message());
+            assert!(matches!(e_open.side_effects(), SideEffects::None));
+            // The POST of the secrets stalls: they may have arrived.
+            scenario.store(1, Ordering::Relaxed);
+            let e_post = push_secrets_with(ctx, &args, &cfg, SHORT_WAIT).unwrap_err();
+            assert_eq!(e_post.code(), Code::Timeout, "{}", e_post.message());
+            assert!(matches!(e_post.side_effects(), SideEffects::Partial));
         });
     }
 
@@ -858,7 +917,7 @@ mod tests {
                 (200, "application/octet-stream", fx_api.ovmf.clone())
             }
             t if t.contains("/app-engine/kds/") => {
-                std::thread::sleep(Duration::from_millis(1300));
+                std::thread::sleep(STALL);
                 (200, "application/octet-stream", fx_api.vcek_der.clone())
             }
             _ => (
@@ -912,14 +971,14 @@ mod tests {
             for (sc, ms, code) in [
                 (0_usize, 3000_u64, Code::Validation),
                 (1, 3000, Code::Validation),
-                (2, 1100, Code::Timeout),
-                (3, 1200, Code::Timeout),
+                (2, 2500, Code::Timeout),
+                (3, 2500, Code::Timeout),
             ] {
                 scenario.store(sc, Ordering::Relaxed);
                 step.store(0, Ordering::Relaxed);
                 let err =
                     push_secrets_with(ctx, &args, &cfg, Duration::from_millis(ms)).unwrap_err();
-                assert_eq!(err.code(), code);
+                assert_eq!(err.code(), code, "{sc}: {}", err.message());
             }
         });
     }

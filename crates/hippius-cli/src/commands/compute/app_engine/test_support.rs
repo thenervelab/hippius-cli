@@ -772,9 +772,17 @@ fn read_http_req(sock: &mut TcpStream) -> Option<(String, String, String, Vec<u8
     Some((method, target, head, body))
 }
 
-fn write_http_resp(sock: &mut TcpStream, status: u16, content_type: &str, body: &[u8]) {
+/// `connection` is the `Connection` header. A mock that closes the socket after one answer
+/// must say `close`, or the client may reuse the connection before it sees it closed.
+fn write_http_resp(
+    sock: &mut TcpStream,
+    status: u16,
+    content_type: &str,
+    body: &[u8],
+    connection: &str,
+) {
     let head = format!(
-        "HTTP/1.1 {status} OK\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\n\r\n",
+        "HTTP/1.1 {status} OK\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: {connection}\r\n\r\n",
         body.len()
     );
     drop(sock.write_all(head.as_bytes()));
@@ -816,7 +824,7 @@ impl ApiMock {
                 } else {
                     handler(&method, &target)
                 };
-                write_http_resp(&mut sock, status, ctype, &body);
+                write_http_resp(&mut sock, status, ctype, &body, "close");
             }
         });
         Self {
@@ -935,7 +943,7 @@ impl TlsMock {
                         let Some((status, resp)) = h(idx, &method, &target, &body) else {
                             break;
                         };
-                        write_http_resp(&mut sock, status, "application/json", &resp);
+                        write_http_resp(&mut sock, status, "application/json", &resp, "keep-alive");
                     }
                 });
             }
