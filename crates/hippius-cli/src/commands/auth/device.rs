@@ -59,14 +59,14 @@ pub(super) fn login_web(ctx: &Context<'_>, args: &LoginArgs) -> Result<Printed> 
     if replaces {
         login.confirm_replace(ctx, "a different one")?;
     }
-    let start = start_device_flow(ctx, &client, &label, &scopes)?;
+    let (start, received) = start_device_flow(ctx, &client, &label, &scopes)?;
     Context::device_notice(&format!(
         "open `{}` in a browser and enter the code `{}`",
         start.verification_uri, start.user_code
     ));
     let opener = browser_opener_program(cfg!(target_os = "macos"));
     maybe_open_browser(&start.verification_uri, opens_browser, opener);
-    let approved = poll_for_token(ctx, &client, &login.target, &start, &scopes)?;
+    let approved = poll_for_token(ctx, &client, &login.target, (&start, received), &scopes)?;
     ctx.mark_written();
     let metadata = TokenMetadata {
         token_id: Some(approved.token_id.clone()),
@@ -138,9 +138,29 @@ fn revoke_orphaned_pat(ctx: &Context<'_>, origin: &Given, token: Token) -> bool 
         .about("revoke the unstored browser token")
         .changes_nothing();
     match ctx.send(&revoke_client, &request) {
-        Ok(_) => true,
+        Ok(response) => says_revoked(&response),
         Err(err) => err.http_status() == Some(401),
     }
+}
+
+/// Whether an answer of the self-revocation says the token is revoked: `200` with `revoked`
+/// true, as the API answers. Any other success, such as a `204` from something in between,
+/// proves nothing about the token.
+pub(super) fn says_revoked(response: &hippius::Response) -> bool {
+    response.status() == 200
+        && response
+            .json()
+            .is_ok_and(|answer| answer.get("revoked") == Some(&Value::Bool(true)))
+}
+
+/// `err`, for a `200` of the poll that cannot be read as an approval: the API may have issued
+/// a token nobody holds, so the failure is `partial`, and the hint names where to remove it.
+fn unread_approval(ctx: &Context<'_>, err: Error) -> Error {
+    ctx.mark_written();
+    err.with_side_effects(SideEffects::Partial).with_hint(
+        "remove the token this sign-in may have created in the console at \
+         `https://console.hippius.com/dashboard/settings`, then sign in again",
+    )
 }
 
 fn unstored_pat_error(
@@ -279,7 +299,12 @@ fn is_valid_cli_label(value: &str) -> bool {
 /// non-empty once trimmed) if edited in the Console approval page.
 fn is_valid_server_label(value: &str) -> bool {
     let trimmed = value.trim();
-    !trimmed.is_empty() && value.len() <= 64 && value.bytes().all(|b| is_label_byte(b) || b == b' ')
+    // A label is printed and stored in the clear, so one that holds a token or a device code is
+    // refused as malformed, and the token it came with is revoked.
+    !trimmed.is_empty()
+        && value.len() <= 64
+        && value.bytes().all(|b| is_label_byte(b) || b == b' ')
+        && !has_prefixed_token(value)
 }
 
 /// Sanitizes raw hostname bytes to `[A-Za-z0-9._-]{1,64}` with leading and trailing
@@ -390,12 +415,14 @@ fn start_device_flow(
     client: &Client,
     label: &str,
     scopes: &[String],
-) -> Result<ValidatedStart> {
+) -> Result<(ValidatedStart, Instant)> {
     let request = Request::to(&routes::auth::DEVICE_START, [])
         .json(&routes::auth::DeviceStartBody { label, scopes })
         .about("start the browser sign-in")
         .changes_nothing();
     let response = ctx.send(client, &request)?;
+    // The code lives `expires_in` seconds from this answer, whatever opening the browser takes.
+    let received = Instant::now();
     if response.status() != 200 {
         return Err(response.refused(&format!(
             "the API answered `{}`, not `200`",
@@ -405,7 +432,7 @@ fn start_device_flow(
     let secret_doc = SecretValue::new(response.document()?);
     let answer: routes::auth::DeviceStartAnswer = view_of(secret_doc.as_value());
     let allow_loopback_http = client.origin_str().starts_with("http://");
-    validate_start(answer, allow_loopback_http)
+    Ok((validate_start(answer, allow_loopback_http)?, received))
 }
 
 fn validate_start(
@@ -570,7 +597,7 @@ fn poll_for_token(
     ctx: &Context<'_>,
     client: &Client,
     origin: &Given,
-    start: &ValidatedStart,
+    (start, received): (&ValidatedStart, Instant),
     requested_scopes: &[String],
 ) -> Result<ApprovedToken> {
     let device_code = start.device_code.as_str();
@@ -579,7 +606,7 @@ fn poll_for_token(
         .json(&routes::auth::DevicePollBody { device_code })
         .about("poll the browser sign-in")
         .changes_nothing();
-    let deadline = Instant::now() + Duration::from_secs(start.expires_in);
+    let deadline = received + Duration::from_secs(start.expires_in);
     let mut interval_secs = start.interval;
     let mut failures = 0_u32;
     let mut retry_pause: Option<(Duration, bool)> = None;
@@ -700,14 +727,14 @@ fn handle_poll_2xx(
     }
     let doc = match response.document() {
         Ok(doc) => doc,
-        Err(error) => return Err(error.redacted_all(code_redactions)),
+        Err(error) => return Err(unread_approval(ctx, error.redacted_all(code_redactions))),
     };
     let secret_doc = SecretValue::new(doc);
     let answer: routes::auth::DevicePollAnswer = view_of(secret_doc.as_value());
     match validate_approved(answer, requested_scopes) {
         Ok(approved) => Ok(approved),
         Err((Some(orphan), err)) => Err(revoke_and_annotate(ctx, origin, orphan, err)),
-        Err((None, err)) => Err(err),
+        Err((None, err)) => Err(unread_approval(ctx, err)),
     }
 }
 
@@ -773,6 +800,17 @@ fn validate_approved(
     requested_scopes: &[String],
 ) -> std::result::Result<ApprovedToken, (Option<Token>, Error)> {
     let token = parse_pat_token(answer.access_token.as_deref().map(String::as_str))?;
+    // `hipc` sends every token as `Authorization: Token`, so one issued for another scheme
+    // would be stored and then refused on every request.
+    if answer.token_type.as_deref() != Some("Token") {
+        return Err((
+            Some(token),
+            Error::internal(
+                "cannot complete the browser sign-in: the API answered with a `token_type` \
+                 other than `Token`",
+            ),
+        ));
+    }
     let Some(token_id) = answer.token_id else {
         return Err((
             Some(token),
@@ -980,6 +1018,10 @@ mod tests {
         }
         assert!(is_valid_server_label("MacBook Pro"));
         assert!(!is_valid_server_label("   "));
+        // A token or a device code is never a label.
+        assert!(!is_valid_server_label(
+            "hipc_dev_a1b2c3d4e5f6g7h8i9j0k1l2m3n4o5p6q7r8s9t0u1v"
+        ));
 
         assert_eq!(sanitize_hostname(b""), "hipc");
         assert_eq!(sanitize_hostname(b"...---___"), "hipc");
@@ -1178,6 +1220,7 @@ mod tests {
         let requested = vec!["compute".to_owned(), "storage".to_owned()];
         let valid_approved = || routes::auth::DevicePollAnswer {
             access_token: Some(Zeroizing::new("hipc_pat_0123456789abcdef".to_owned())),
+            token_type: Some("Token".to_owned()),
             token_id: Some("tok_a1b2c3d4e5f60718293a".to_owned()),
             label: Some("MacBook Pro".to_owned()),
             scopes: Some(vec!["s3".to_owned()]),
@@ -1248,6 +1291,7 @@ mod tests {
         let requested = vec!["compute".to_owned(), "storage".to_owned()];
         let valid_approved = || routes::auth::DevicePollAnswer {
             access_token: Some(Zeroizing::new("hipc_pat_0123456789abcdef".to_owned())),
+            token_type: Some("Token".to_owned()),
             token_id: Some("tok_a1b2c3d4e5f60718293a".to_owned()),
             label: Some("devbox".to_owned()),
             scopes: Some(vec!["compute".to_owned()]),
@@ -1256,6 +1300,18 @@ mod tests {
         };
         let too_many_scopes: Vec<String> = (0..17).map(|_| "compute".to_owned()).collect();
         for bad in [
+            routes::auth::DevicePollAnswer {
+                token_type: None,
+                ..valid_approved()
+            },
+            routes::auth::DevicePollAnswer {
+                token_type: Some("Bearer".to_owned()),
+                ..valid_approved()
+            },
+            routes::auth::DevicePollAnswer {
+                label: Some("hipc_pat_0123456789abcdefghijklmnopqrstuvwxyzABCDEF".to_owned()),
+                ..valid_approved()
+            },
             routes::auth::DevicePollAnswer {
                 token_id: None,
                 ..valid_approved()

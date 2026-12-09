@@ -15,6 +15,8 @@ use crate::common::{
 
 const DEV_CODE: &str = "hipc_dev_a1b2c3d4e5f6g7h8i9j0k1l2m3n4o5p6q7r8s9t0u1v";
 const PAT_TOKEN: &str = "hipc_pat_0123456789abcdefghijklmnopqrstuvwxyzABCDEF";
+/// What the self-revocation answers once the token is revoked.
+const REVOKED: &str = r#"{"revoked":true,"token_id":"tok_a1b2c3d4e5f60718293a"}"#;
 
 fn start_json(verification_uri: &str, expires_in: u64, interval: u64) -> String {
     json!({
@@ -390,18 +392,30 @@ fn web_login_recovers_from_transient_503_and_scrubs_upstream_leaks() {
 #[test]
 fn web_login_rejects_malformed_poll_bodies_without_leaking_device_code() {
     let home = Home::new();
-    for (reply, expected_code) in [
-        (Reply::bytes(200, "text/plain", b"not json"), "internal"),
+    // A `200` that cannot be read may have issued a token nobody holds, so it is `partial`
+    // and names the console; an answer that is not an approval changed nothing.
+    for (reply, expected_code, side_effects) in [
+        (
+            Reply::bytes(200, "text/plain", b"not json"),
+            "internal",
+            "partial",
+        ),
         (
             Reply::json(200, r#"{"access_token":" hipc_pat_0123456789abcdef "}"#),
             "internal",
+            "partial",
         ),
-        (Reply::json(400, r#"{"error":"weird_error"}"#), "validation"),
+        (
+            Reply::json(400, r#"{"error":"weird_error"}"#),
+            "validation",
+            "none",
+        ),
         (
             Reply::bytes(400, "text/plain", b"bad request"),
             "validation",
+            "none",
         ),
-        (Reply::json(500, r#"{"detail":"boom"}"#), "internal"),
+        (Reply::json(500, r#"{"detail":"boom"}"#), "internal", "none"),
     ] {
         let srv = Server::start(vec![
             route_of(
@@ -417,7 +431,13 @@ fn web_login_rejects_malformed_poll_bodies_without_leaking_device_code() {
         let run =
             Hipc::tokenless(&home, &srv).run(&["auth", "login", "--web", "--no-browser", "--yes"]);
         let err = run.fails_with_notes(1, expected_code);
-        assert_eq!(err["side_effects"], "none");
+        assert_eq!(err["side_effects"], side_effects);
+        assert_eq!(
+            err["hint"]
+                .as_str()
+                .is_some_and(|hint| hint.contains("https://console.hippius.com/dashboard/settings")),
+            side_effects == "partial"
+        );
         assert!(!run.stderr().contains(DEV_CODE));
     }
 }
@@ -460,11 +480,7 @@ fn web_login_requires_exact_200_and_revokes_non_pat_bearers() {
             [],
             Reply::json(201, &approved_json("desktop", &["compute"])),
         ),
-        route_of(
-            &auth::TOKEN_REVOKE_SELF,
-            [],
-            Reply::bytes(204, "application/json", b""),
-        ),
+        route_of(&auth::TOKEN_REVOKE_SELF, [], Reply::json(200, REVOKED)),
     ]);
     let err_201 = Hipc::tokenless(&home, &poll_201_tok)
         .run(&["auth", "login", "--web", "--no-browser", "--yes"])
@@ -623,11 +639,12 @@ fn web_login_in_a_pty_spawns_or_skips_browser_opener() {
     );
 
     std::fs::remove_file(&opened_log).unwrap();
-    for headless_env in [
-        &[("SSH_CONNECTION", "10.0.0.1 1234 10.0.0.2 22")][..],
-        #[cfg(target_os = "linux")]
-        &[("DISPLAY", ""), ("WAYLAND_DISPLAY", "   ")][..],
-    ] {
+    let mut headless: Vec<&[(&str, &str)]> =
+        vec![&[("SSH_CONNECTION", "10.0.0.1 1234 10.0.0.2 22")]];
+    if cfg!(target_os = "linux") {
+        headless.push(&[("DISPLAY", ""), ("WAYLAND_DISPLAY", "   ")]);
+    }
+    for headless_env in headless {
         let srv = make_server();
         let (code, _) = run_pty(&home, srv.url(), headless_env);
         assert_eq!(code, Some(0));
@@ -778,11 +795,7 @@ fn web_login_revokes_orphaned_pat_on_cas_race_or_contract_mismatch() {
                     .unwrap();
             }),
         ),
-        route_of(
-            &auth::TOKEN_REVOKE_SELF,
-            [],
-            Reply::bytes(204, "application/json", b""),
-        ),
+        route_of(&auth::TOKEN_REVOKE_SELF, [], Reply::json(200, REVOKED)),
     ]);
     let cas_err = Hipc::tokenless(&cas_home, &cas_srv)
         .run(&["auth", "login", "--web", "--no-browser", "--yes"])
@@ -915,7 +928,7 @@ fn logout_revokes_stored_token_and_handles_204_401_and_409_legacy() {
     let bound_srv = Server::start(vec![route_of(
         &auth::TOKEN_REVOKE_SELF,
         [],
-        Reply::bytes(204, "application/json", b""),
+        Reply::json(200, REVOKED),
     )]);
     let other_srv = Server::start(vec![]);
     let home = Home::new();
@@ -982,6 +995,38 @@ fn logout_revokes_stored_token_and_handles_204_401_and_409_legacy() {
             .contains("warning: the stored token was a legacy account-wide token")
     );
     assert!(!home.config_text().contains("0123456789abcdef"));
+}
+
+/// A success of the self-revocation that does not say the token is revoked, such as a `204` or
+/// `revoked` false, proves nothing: the logout fails and the stored token stays.
+#[test]
+fn logout_keeps_the_token_when_the_revocation_is_not_confirmed() {
+    for (status, body) in [
+        (204, ""),
+        (200, r#"{"revoked":false}"#),
+        (200, "not json"),
+        (201, REVOKED),
+    ] {
+        let server = Server::start(vec![route_of(
+            &auth::TOKEN_REVOKE_SELF,
+            [],
+            Reply::bytes(status, "application/json", body.as_bytes()),
+        )]);
+        let home = Home::new();
+        home.write_config(&format!(
+            "[profiles.default]\ntoken = \"{PAT_TOKEN}\"\ntoken_origin = \"{}\"\n",
+            server.url()
+        ));
+        let run = Hipc::against(&home, &server).run(&["auth", "logout", "--yes"]);
+        assert_eq!(run.code(), Some(1), "{status} {body}: {}", run.stderr());
+        assert!(
+            run.stderr()
+                .contains("did not confirm that the token is revoked"),
+            "{status} {body}: {}",
+            run.stderr()
+        );
+        assert!(home.config_text().contains(PAT_TOKEN), "{status} {body}");
+    }
 }
 
 #[test]

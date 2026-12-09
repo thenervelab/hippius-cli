@@ -81,6 +81,9 @@ pub struct DevicePollAnswer {
     /// The issued personal access token (`hipc_pat_...`).
     #[serde(default, deserialize_with = "secret_field")]
     pub access_token: Option<Zeroizing<String>>,
+    /// The scheme the token is sent with: `Token`, the one `hipc` sends.
+    #[serde(default, deserialize_with = "field")]
+    pub token_type: Option<String>,
     /// The non-secret token identifier (`tok_...`).
     #[serde(default, deserialize_with = "field")]
     pub token_id: Option<String>,
@@ -102,6 +105,7 @@ impl fmt::Debug for DevicePollAnswer {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("DevicePollAnswer")
             .field("has_access_token", &self.access_token.is_some())
+            .field("token_type", &self.token_type)
             .field("token_id", &self.token_id)
             .field("label", &self.label)
             .field("scopes", &self.scopes)

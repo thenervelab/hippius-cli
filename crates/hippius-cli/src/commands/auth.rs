@@ -487,7 +487,12 @@ fn revoke_on_server(
     profile_override: Option<&Given>,
 ) -> Result<ServerRevoke> {
     match ctx.send_confirmed(client, request, confirmed) {
-        Ok(_response) => Ok(ServerRevoke::Revoked),
+        Ok(response) if device::says_revoked(&response) => Ok(ServerRevoke::Revoked),
+        // A success that does not say the token is revoked proves nothing, so the stored token
+        // stays, as after a failed call.
+        Ok(response) => Err(response
+            .refused("the API did not confirm that the token is revoked")
+            .with_hint(revoke_failure_hint(profile_override))),
         Err(error) if error.http_status() == Some(401) => Ok(ServerRevoke::AlreadyInvalid),
         Err(error) if is_legacy_not_self_revocable(&error) => Ok(ServerRevoke::LegacyUnrevoked),
         Err(error) => Err(error.with_hint(revoke_failure_hint(profile_override))),
