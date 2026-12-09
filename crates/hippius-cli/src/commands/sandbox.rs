@@ -319,8 +319,11 @@ fn exec(ctx: &Context<'_>, args: &SandboxExec) -> Result<Printed> {
     }
     let stdout = parsed.stdout.clone().unwrap_or_default();
     if let Some(failure) = exec_failure(id, &parsed, &doc) {
-        output::flush_text_stdout_before_failure(ctx.mode(), &stdout);
-        return Err(failure);
+        return Err(output::flush_text_stdout_before_failure(
+            ctx.mode(),
+            &stdout,
+            failure,
+        ));
     }
     Ok(match ctx.mode() {
         output::Mode::Json => Printed::Document(doc),

@@ -245,7 +245,11 @@ fn send_chunk_checked(
         match map_result(ctx, ctx.send(client, request)) {
             Ok(response) => return Ok(response),
             Err(err) if err.code() == Code::RateLimited => {
-                let Some(pause) = chunk_429_pause(attempt, err.retry_after_ms()) else {
+                let Some(pause) = chunk_429_pause(
+                    attempt,
+                    err.retry_after_ms(),
+                    err.retry_after_exceeds_limit(),
+                ) else {
                     return Err(after_chunks(err, chunks_sent));
                 };
                 attempt += 1;
@@ -256,7 +260,14 @@ fn send_chunk_checked(
     }
 }
 
-fn chunk_429_pause(attempt: u32, retry_after_ms: Option<u64>) -> Option<Duration> {
+fn chunk_429_pause(
+    attempt: u32,
+    retry_after_ms: Option<u64>,
+    exceeds_limit: bool,
+) -> Option<Duration> {
+    if exceeds_limit {
+        return None;
+    }
     let idx = usize::try_from(attempt).ok()?;
     let fallback_secs = *CHUNK_RATE_LIMIT_BACKOFF_SECS.get(idx)?;
     match retry_after_ms {
@@ -608,9 +619,10 @@ mod tests {
         assert_eq!(after_first.code(), Code::Internal);
         assert!(matches!(after_first.side_effects(), SideEffects::Partial));
 
-        assert!(chunk_429_pause(0, None).is_some());
-        assert!(chunk_429_pause(0, Some(2_000)).is_some());
-        assert!(chunk_429_pause(0, Some(MAX_CHUNK_RETRY_AFTER_MS + 1)).is_none());
-        assert!(chunk_429_pause(8, None).is_none());
+        assert!(chunk_429_pause(0, None, false).is_some());
+        assert!(chunk_429_pause(0, Some(2_000), false).is_some());
+        assert!(chunk_429_pause(0, None, true).is_none());
+        assert!(chunk_429_pause(0, Some(MAX_CHUNK_RETRY_AFTER_MS + 1), false).is_none());
+        assert!(chunk_429_pause(8, None, false).is_none());
     }
 }

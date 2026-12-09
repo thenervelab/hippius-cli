@@ -1847,11 +1847,7 @@ fn status_error(answer: &StatusAnswer<'_>) -> Error {
         }
     };
     let code = error.code();
-    let scope_hint = if status == 403 {
-        insufficient_scope_hint(answer.attempt, details.as_ref())
-    } else {
-        None
-    };
+    let scope_hint = insufficient_scope_hint(status, answer.attempt, details.as_ref());
     let mut error = error.with_http(status, answer.request_id.clone());
     if let Some(details) = details {
         error = error.with_details(details);
@@ -1871,6 +1867,9 @@ fn status_error(answer: &StatusAnswer<'_>) -> Error {
         answer.write && (answer.status >= 500 || (300..400).contains(&answer.status)) && !not_done;
     if matches!(code, Code::Unavailable | Code::RateLimited) && !maybe_done {
         error = error.retryable(answer.retry_after.and_then(retry_after_ms));
+        if answer.retry_after.is_some_and(retry_after_exceeds_limit) {
+            error = error.with_retry_after_over_limit();
+        }
     }
     if maybe_done {
         error = error.with_side_effects(SideEffects::Partial);
@@ -2087,8 +2086,12 @@ fn valid_scope_slug(raw: &str) -> Option<&str> {
     ok.then_some(raw)
 }
 
-fn insufficient_scope_hint(attempt: &Attempt<'_>, details: Option<&Value>) -> Option<String> {
-    if !is_insufficient_token_scope(details) {
+fn insufficient_scope_hint(
+    status: u16,
+    attempt: &Attempt<'_>,
+    details: Option<&Value>,
+) -> Option<String> {
+    if status != 403 || !is_insufficient_token_scope(details) {
         return None;
     }
     if let Some(sandbox_scope) = sandbox_route_scope(attempt.method, attempt.api_path) {
@@ -2363,6 +2366,17 @@ fn retry_after_ms(value: &str) -> Option<u64> {
 
 /// The longest `Retry-After` taken, in seconds: a day.
 const MAX_RETRY_AFTER_SECS: u64 = 24 * 60 * 60;
+
+/// Whether `value` is a positive integer delay-seconds `Retry-After` exceeding
+/// [`MAX_RETRY_AFTER_SECS`] (including integers past `u64::MAX`), so short-window retry loops do
+/// not mistake the omitted [`retry_after_ms`] for a missing header.
+fn retry_after_exceeds_limit(value: &str) -> bool {
+    let trimmed = value.trim();
+    let digits = trimmed.strip_prefix('+').unwrap_or(trimmed);
+    !digits.is_empty()
+        && digits.bytes().all(|b| b.is_ascii_digit())
+        && retry_after_ms(trimmed).is_none()
+}
 
 /// The error for a request that got no complete answer.
 ///

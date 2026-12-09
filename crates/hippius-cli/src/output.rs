@@ -230,12 +230,31 @@ pub(crate) fn body(terminal: &Terminal, mode: Mode, bytes: &[u8], done: SideEffe
 
 /// Writes captured command `stdout` in text mode before printing a non-zero `hipc sandbox exec`
 /// failure on stderr; does nothing in JSON mode, where `stdout` stays empty on failure and
-/// `error.details` carries the full exec document.
-pub(crate) fn flush_text_stdout_before_failure(mode: Mode, text: &str) {
-    if matches!(mode, Mode::Text) && !text.is_empty() {
-        drop(write_stdout(
-            escape_body(Mode::Text, text.as_bytes()).as_bytes(),
-        ));
+/// `error.details` carries the full exec document. When writing stdout fails for any reason other
+/// than a closed pipe, replaces `failure` with an `internal` error naming both the write failure
+/// and `failure`, matching [`failure_warned`].
+pub(crate) fn flush_text_stdout_before_failure(mode: Mode, text: &str, failure: Error) -> Error {
+    flush_text_before_failure_with(mode, text, failure, write_stdout)
+}
+
+fn flush_text_before_failure_with(
+    mode: Mode,
+    text: &str,
+    failure: Error,
+    writer: impl FnOnce(&[u8]) -> io::Result<()>,
+) -> Error {
+    if !matches!(mode, Mode::Text) || text.is_empty() {
+        return failure;
+    }
+    match writer(escape_body(Mode::Text, text.as_bytes()).as_bytes()) {
+        Ok(()) => failure,
+        Err(lost) if lost.kind() == io::ErrorKind::BrokenPipe => failure,
+        Err(lost) => Error::internal(format!(
+            "cannot write to stdout the record of what was done: {}; the command had failed: {}",
+            phrase::io_reason(&lost),
+            failure.message()
+        ))
+        .with_side_effects(failure.side_effects()),
     }
 }
 
@@ -1652,5 +1671,41 @@ mod tests {
         );
         let doc = json!({"é": 1, "ab": 2});
         assert_eq!(text::render(&doc, Layout::Document), "é   1\nab  2\n");
+    }
+
+    #[test]
+    fn flush_text_before_failure_preserves_broken_pipe_and_reports_write_errors() {
+        let base = || {
+            Error::new(Failure::Validation, "command exited with code `3`")
+                .with_side_effects(SideEffects::Partial)
+        };
+        let json_skip = flush_text_before_failure_with(Mode::Json, "out\n", base(), |_| {
+            Err(io::Error::other("unreachable in JSON mode"))
+        });
+        assert_eq!(json_skip.code(), Code::Validation);
+
+        let empty_skip = flush_text_before_failure_with(Mode::Text, "", base(), |_| {
+            Err(io::Error::other("unreachable when empty"))
+        });
+        assert_eq!(empty_skip.code(), Code::Validation);
+
+        let ok_out = flush_text_before_failure_with(Mode::Text, "out\n", base(), |_| Ok(()));
+        assert_eq!(ok_out.code(), Code::Validation);
+
+        let broken_pipe = flush_text_before_failure_with(Mode::Text, "out\n", base(), |_| {
+            Err(io::Error::new(io::ErrorKind::BrokenPipe, "closed"))
+        });
+        assert_eq!(broken_pipe.code(), Code::Validation);
+
+        let full = flush_text_before_failure_with(Mode::Text, "out\n", base(), |_| {
+            Err(io::Error::new(io::ErrorKind::StorageFull, "full"))
+        });
+        assert_eq!(full.code(), Code::Internal);
+        assert!(matches!(full.side_effects(), SideEffects::Partial));
+        assert!(
+            full.message()
+                .contains("cannot write to stdout the record of what was done:")
+        );
+        assert!(full.message().contains("command exited with code `3`"));
     }
 }

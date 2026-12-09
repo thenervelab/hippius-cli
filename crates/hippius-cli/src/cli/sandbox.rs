@@ -76,11 +76,11 @@ pub(crate) enum Sandbox {
     /// append=false on the first chunk and append=true on subsequent chunks, with mkdirs=true and
     /// optional --mode.
     ///
-    /// Download (sandbox SRC to local DST): streams raw bytes from GET
-    /// /api/compute/sandboxes/<sandbox_id>/files/ into a new local file of mode 0600, refusing to
-    /// overwrite an existing file or follow a symbolic link. Both upload and download access the
-    /// guest filesystem, so scoped personal access tokens require the sandbox scope (not
-    /// sandbox:read, compute, or read).
+    /// Download (sandbox SRC to local DST): fetches raw bytes (up to the API's 4 MiB single-file
+    /// download limit) from GET /api/compute/sandboxes/<sandbox_id>/files/ into a new local file
+    /// of mode 0600, refusing to overwrite an existing file or follow a symbolic link. Both upload
+    /// and download access the guest filesystem, so scoped personal access tokens require the
+    /// sandbox scope (not sandbox:read, compute, or read).
     #[command(after_help = examples(&[
         "hipc sandbox cp message.txt sbx_0123456789abcdef01234567:/workspace/message.txt",
         "hipc sandbox cp message.txt sbx_0123456789abcdef01234567:/workspace/run.sh --mode 0755",

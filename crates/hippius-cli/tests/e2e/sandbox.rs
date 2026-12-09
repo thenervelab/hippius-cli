@@ -1031,7 +1031,8 @@ fn cp_retries_429_across_chunks_normalizes_guest_paths_and_hints_opt_in_scopes()
             .contains("?path=%2Fworkspace%2Fsub%2Frate.bin&append=false")
     );
 
-    // A 429 asking for > 65s fails at once, reporting `partial` when a chunk was already written.
+    // A 429 asking for > 65s (including > 86400s, where JSON `retry_after_ms` is null) fails at
+    // once without retrying, reporting `partial` when a chunk was already written.
     let long_429_srv = Server::start(vec![route_each_of(
         &sandboxes::SANDBOX_FILE_WRITE,
         [&SBX],
@@ -1039,6 +1040,8 @@ fn cp_retries_429_across_chunks_normalizes_guest_paths_and_hints_opt_in_scopes()
             Reply::json(200, r#"{"ok":true,"size":1572864,"append":false}"#),
             Reply::json(429, r#"{"code":"rate_limited","error":"window full"}"#)
                 .header("Retry-After", "120"),
+            Reply::json(429, r#"{"code":"rate_limited","error":"multi-day limit"}"#)
+                .header("Retry-After", "90000"),
         ],
     )]);
     let rl_err = Hipc::against(&home, &long_429_srv)
@@ -1050,6 +1053,50 @@ fn cp_retries_429_across_chunks_normalizes_guest_paths_and_hints_opt_in_scopes()
         ])
         .fails(1, "rate_limited");
     assert_eq!(rl_err["side_effects"], "partial");
+
+    let huge_rl_err = Hipc::against(&home, &long_429_srv)
+        .run(&[
+            "sandbox",
+            "cp",
+            two_chunk_src.to_str().unwrap(),
+            &format!("{SBX}:/workspace/rate.bin"),
+        ])
+        .fails(1, "rate_limited");
+    assert_eq!(huge_rl_err["side_effects"], "none");
+    assert_eq!(huge_rl_err["retry_after_ms"], Value::Null);
+    assert_eq!(long_429_srv.requests().len(), 3);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn exec_text_mode_full_stdout_on_nonzero_exit_reports_internal_error() {
+    let home = Home::new();
+    let srv = Server::start(vec![route_of(
+        &sandboxes::SANDBOX_EXEC,
+        [&SBX],
+        Reply::json(200, &exec_reply(Some(3), false, "partial out\n", "")),
+    )]);
+    let full = std::fs::OpenOptions::new()
+        .write(true)
+        .open("/dev/full")
+        .unwrap();
+    let run = Hipc::against(&home, &srv)
+        .stdout_to(full)
+        .run(&["--output", "text", "sandbox", "exec", SBX, "--", "false"]);
+    assert_eq!(run.code(), Some(1));
+    assert!(
+        run.stderr()
+            .contains("error: cannot write to stdout the record of what was done:"),
+        "{}",
+        run.stderr()
+    );
+    assert!(
+        run.stderr().contains(&format!(
+            "the command in the sandbox `{SBX}` exited with code `3`"
+        )),
+        "{}",
+        run.stderr()
+    );
 }
 
 #[test]

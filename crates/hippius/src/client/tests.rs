@@ -1893,6 +1893,12 @@ fn retry_after_takes_seconds_only() {
     assert_eq!(retry_after_ms("86400"), Some(86_400_000));
     assert_eq!(retry_after_ms("86401"), None);
     assert_eq!(retry_after_ms("18446744073709551"), None);
+    assert!(!retry_after_exceeds_limit("86400"));
+    assert!(retry_after_exceeds_limit("86401"));
+    assert!(retry_after_exceeds_limit("+90000"));
+    assert!(retry_after_exceeds_limit("999999999999999999999999999"));
+    assert!(!retry_after_exceeds_limit("Wed, 21 Oct 2015 07:28:00 GMT"));
+    assert!(!retry_after_exceeds_limit("-1"));
 }
 
 /// The cut falls on a character boundary, counts the characters left, and never cuts a
