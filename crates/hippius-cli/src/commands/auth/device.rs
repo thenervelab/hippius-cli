@@ -137,10 +137,10 @@ fn revoke_orphaned_pat(ctx: &Context<'_>, origin: &Given, token: Token) -> bool 
         .json(&routes::EmptyBody {})
         .about("revoke the unstored browser token")
         .changes_nothing();
-    match ctx.send(&revoke_client, &request) {
-        Ok(response) => says_revoked(&response),
-        Err(err) => err.http_status() == Some(401),
-    }
+    // Only the API saying so counts: a `401` on a token issued a moment ago proves nothing
+    // about it, so it is reported as not revoked, with the console named.
+    ctx.send(&revoke_client, &request)
+        .is_ok_and(|response| says_revoked(&response))
 }
 
 /// Whether an answer of the self-revocation says the token is revoked: `200` with `revoked`

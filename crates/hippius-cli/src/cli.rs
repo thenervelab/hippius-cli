@@ -1751,10 +1751,11 @@ mod tests {
         // Without a flag, a terminal gets the browser sign-in, and a run nobody can answer is
         // refused (`auth::signs_in_through_browser`).
         let cli = Cli::try_parse_from(["hipc", "auth", "login"]).unwrap();
-        let Command::Auth(Auth::Login(bare)) = cli.command else {
-            panic!("`hipc auth login` parses as the login");
-        };
-        assert!(bare.token_file.is_none() && !bare.paste && !bare.asks_for_browser());
+        assert!(matches!(
+            &cli.command,
+            Command::Auth(Auth::Login(bare))
+                if bare.token_file.is_none() && !bare.paste && !bare.asks_for_browser()
+        ));
         // `--token-file` and `--paste` each store a token the caller holds, so they take
         // neither each other nor a flag of the browser sign-in.
         for invalid in [
@@ -1802,10 +1803,10 @@ mod tests {
             &["hipc", "auth", "login", "--name", "dev"],
         ] {
             let cli = Cli::try_parse_from(browser).unwrap();
-            let Command::Auth(Auth::Login(args)) = cli.command else {
-                panic!("{browser:?} parses as the login");
-            };
-            assert!(args.asks_for_browser(), "{browser:?}");
+            assert!(
+                matches!(&cli.command, Command::Auth(Auth::Login(args)) if args.asks_for_browser()),
+                "{browser:?}"
+            );
         }
         let paste = Cli::try_parse_from(["hipc", "auth", "login", "--paste"]).unwrap();
         assert!(matches!(
