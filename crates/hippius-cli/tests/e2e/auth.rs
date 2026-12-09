@@ -668,18 +668,44 @@ fn logout_on_a_pipe_needs_yes_and_keeps_the_token() {
 
 #[test]
 fn logout_with_yes_removes_the_token_and_repeats_cleanly() {
+    let server = Server::start(vec![route_of(
+        &hippius::routes::auth::TOKEN_REVOKE_SELF,
+        [],
+        Reply::json(200, r#"{"revoked":true,"token_id":"tok_1"}"#),
+    )]);
     let home = Home::new();
-    logged_in(&home);
-    let doc = Hipc::new(&home).run(&["auth", "logout", "--yes"]).ok();
-    assert_eq!(
-        doc,
-        serde_json::json!({"profile": "default", "token_stored": false})
-    );
-    assert!(!home.config_text().contains(TOKEN));
-    Hipc::new(&home).run(&["auth", "logout", "--yes"]).ok();
-    Hipc::new(&Home::new())
+    let token_file = home.file("token", TOKEN.as_bytes());
+    Hipc::tokenless(&home, &server)
+        .run(&[
+            "auth",
+            "login",
+            "--yes",
+            "--token-file",
+            token_file.to_str().expect("a UTF-8 temp path"),
+        ])
+        .ok();
+    let doc = Hipc::tokenless(&home, &server)
         .run(&["auth", "logout", "--yes"])
         .ok();
+    assert_eq!(
+        doc,
+        serde_json::json!({"profile": "default", "token_stored": false, "server_revoked": true})
+    );
+    assert!(!home.config_text().contains(TOKEN));
+    assert_eq!(server.requests().len(), 1);
+    assert_eq!(
+        Hipc::tokenless(&home, &server)
+            .run(&["auth", "logout", "--yes"])
+            .ok(),
+        serde_json::json!({"profile": "default", "token_stored": false, "server_revoked": false})
+    );
+    assert_eq!(server.requests().len(), 1);
+    assert_eq!(
+        Hipc::new(&Home::new())
+            .run(&["auth", "logout", "--yes"])
+            .ok(),
+        serde_json::json!({"profile": "default", "token_stored": false, "server_revoked": false})
+    );
 }
 
 /// A logout from a config file with another hard link warns that the other link still holds
@@ -692,7 +718,14 @@ fn logout_from_a_hard_linked_config_warns_that_the_other_link_keeps_the_token() 
     logged_in(&home);
     let other = home.path().join("dotfiles-config.toml");
     std::fs::hard_link(home.config(), &other).unwrap();
-    let run = Hipc::new(&home).run(&["--output", "text", "auth", "logout", "--yes"]);
+    let run = Hipc::new(&home).run(&[
+        "--output",
+        "text",
+        "auth",
+        "logout",
+        "--local-only",
+        "--yes",
+    ]);
     assert_eq!(run.code(), Some(0), "{}", run.stderr());
     assert_eq!(
         run.stderr(),
@@ -706,13 +739,20 @@ fn logout_from_a_hard_linked_config_warns_that_the_other_link_keeps_the_token() 
     assert!(std::fs::read_to_string(&other).unwrap().contains(TOKEN));
     // The link is split now, so a second write has nothing to warn about.
     logged_in(&home);
-    let run = Hipc::new(&home).run(&["--output", "text", "auth", "logout", "--yes"]);
+    let run = Hipc::new(&home).run(&[
+        "--output",
+        "text",
+        "auth",
+        "logout",
+        "--local-only",
+        "--yes",
+    ]);
     assert_eq!(run.stderr(), "");
     // JSON mode keeps stderr empty on success (tenet 3), and says it in the document.
     logged_in(&home);
     std::fs::remove_file(&other).unwrap();
     std::fs::hard_link(home.config(), &other).unwrap();
-    let run = Hipc::new(&home).run(&["--json", "auth", "logout", "--yes"]);
+    let run = Hipc::new(&home).run(&["--json", "auth", "logout", "--local-only", "--yes"]);
     assert_eq!(run.code(), Some(0));
     assert_eq!(run.stderr(), "");
     assert_eq!(
@@ -720,6 +760,7 @@ fn logout_from_a_hard_linked_config_warns_that_the_other_link_keeps_the_token() 
         serde_json::json!({
             "profile": "default",
             "token_stored": false,
+            "server_revoked": false,
             "warnings": [format!(
                 "the config file `{}` had another hard link, which still holds its old \
                  contents, tokens included; only this name was changed",
@@ -730,7 +771,7 @@ fn logout_from_a_hard_linked_config_warns_that_the_other_link_keeps_the_token() 
     // With no other link, no `warnings` field.
     logged_in(&home);
     let doc = Hipc::new(&home)
-        .run(&["--json", "auth", "logout", "--yes"])
+        .run(&["--json", "auth", "logout", "--local-only", "--yes"])
         .ok();
     assert!(doc.get("warnings").is_none(), "{doc}");
 }
@@ -739,16 +780,25 @@ fn logout_from_a_hard_linked_config_warns_that_the_other_link_keeps_the_token() 
 fn logout_dry_run_keeps_the_token() {
     let home = Home::new();
     logged_in(&home);
-    let doc = Hipc::new(&home).run(&["auth", "logout", "--dry-run"]).ok();
-    // One shape for every local dry run, `dry_run` first, then the document a real run
-    // prints.
+    let local_doc = Hipc::new(&home)
+        .run(&["auth", "logout", "--local-only", "--dry-run"])
+        .ok();
     assert_eq!(
-        doc.to_string(),
+        local_doc.to_string(),
         concat!(
             r#"{"dry_run":true,"action":"remove_token","#,
-            r#""profile":"default","token_stored":false}"#
+            r#""profile":"default","token_stored":false,"server_revoked":false}"#
         )
     );
+    let server_doc = Hipc::new(&home).run(&["auth", "logout", "--dry-run"]).ok();
+    assert_eq!(server_doc["dry_run"], true);
+    assert_eq!(server_doc["confirmation"], true);
+    assert_eq!(server_doc["requests"][0]["method"], "POST");
+    assert_eq!(
+        server_doc["requests"][0]["url"],
+        "https://api.hippius.com/api/auth/tokens/revoke-self/"
+    );
+    assert_eq!(server_doc["requests"][0]["body"], serde_json::json!({}));
     assert!(home.config_text().contains(TOKEN));
 }
 

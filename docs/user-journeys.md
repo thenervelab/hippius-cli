@@ -146,7 +146,7 @@ scenario first-run: install, read the version and help, log in, check, log out
   [read] hipc --output text auth status
   [read] hipc --output text account list
   [read] hipc --output text status
-  [local] hipc --output text auth logout --yes
+  [local] hipc --output text auth logout --local-only --yes
   [check] the config file no longer holds the token
   [error] hipc --json auth status
 ```
@@ -191,7 +191,7 @@ scenario account-billing: read the account, its members, the balance and the bil
   [dry-run] hipc --output text billing top-up --amount 10 --method card --dry-run
   [read] hipc --output text billing native-quote
   [dry-run] hipc --output text billing top-up --method halpha --alpha 1 --dry-run
-  [local] hipc --output text auth logout --yes
+  [local] hipc --output text auth logout --local-only --yes
   [check] the config file no longer holds the token
 ```
 
@@ -212,7 +212,7 @@ scenario drive: read the Drive plans and subscription; plan changes are dry runs
   [dry-run] hipc --output text drive subscription subscribe --plan solo --dry-run
   [dry-run] hipc --output text drive subscription change --plan duo --dry-run
   [dry-run] hipc --output text drive subscription cancel --dry-run
-  [local] hipc --output text auth logout --yes
+  [local] hipc --output text auth logout --local-only --yes
   [check] the config file no longer holds the token
 ```
 
@@ -260,7 +260,7 @@ scenario s3: buckets, tokens and an AWS profile; the write tier creates and dele
   [undo] hipc --output text s3 buckets delete <bucket> --yes
   [read] hipc --json s3 buckets list
   [check] the list no longer shows the bucket
-  [local] hipc --output text auth logout --yes
+  [local] hipc --output text auth logout --local-only --yes
   [check] the config file no longer holds the token
 ```
 
@@ -310,7 +310,7 @@ scenario hub: read the registry; the write tier creates and deletes a CI key
   [undo] hipc --output text hub keys delete <hub-key-id> --yes
   [read] hipc --json hub keys list
   [check] the list no longer shows the key
-  [local] hipc --output text auth logout --yes
+  [local] hipc --output text auth logout --local-only --yes
   [check] the config file no longer holds the token
 ```
 
@@ -420,7 +420,7 @@ scenario compute: prices and capacity, VMs, databases, runners and SSH keys; a l
   [dry-run] hipc --json compute app-engine apps create --flavor small --compose-file ~/compose.yml --secrets-file ~/app-secrets.json --name hipc-manual --dry-run
   [check] the dry run shows a placeholder for the secret
   [check] the dry run does not show the secret
-  [local] hipc --output text auth logout --yes
+  [local] hipc --output text auth logout --local-only --yes
   [check] the config file no longer holds the token
 ```
 
@@ -482,7 +482,7 @@ scenario cdn: prices, an estimate, zones, hostnames and WAF; a zone is created o
   [undo] hipc --output text cdn lists delete <waf-list> --yes
   [read] hipc --json cdn lists list
   [check] the list no longer shows the WAF list
-  [local] hipc --output text auth logout --yes
+  [local] hipc --output text auth logout --local-only --yes
   [check] the config file no longer holds the token
 ```
 
@@ -529,7 +529,7 @@ scenario network-kubernetes: the private network and Kubernetes; the network sum
   [dry-run] hipc --output text compute kubernetes clusters delete <cluster> --yes --dry-run
   [dry-run] hipc --output text compute kubernetes clusters kubeconfig <cluster> --cluster-key-file ~/hippius-cluster-manual.key --output-file ~/kubeconfig --dry-run
   [check] the dry run wrote no kubeconfig
-  [local] hipc --output text auth logout --yes
+  [local] hipc --output text auth logout --local-only --yes
   [check] the config file no longer holds the token
 ```
 
@@ -583,7 +583,7 @@ scenario team: members, invites, projects and billing accounts; pick one, then r
   [local] hipc --output text account billing-accounts use <billing-account>
   [local] hipc --output text account billing-accounts use default
   [local] hipc --output text account use self
-  [local] hipc --output text auth logout --yes
+  [local] hipc --output text auth logout --local-only --yes
   [check] the config file no longer holds the token
 ```
 
@@ -603,7 +603,7 @@ scenario support: read the tickets and their messages; opening or closing one is
   [dry-run] hipc --output text support tickets create --subject 'hipc manual test' --body-file ~/ticket.txt --dry-run
   [dry-run] hipc --output text support tickets update <ticket> --status closed --dry-run
   [dry-run] hipc --output text support tickets reply <ticket> --body-file ~/ticket.txt --dry-run
-  [local] hipc --output text auth logout --yes
+  [local] hipc --output text auth logout --local-only --yes
   [check] the config file no longer holds the token
 ```
 
@@ -631,7 +631,7 @@ scenario agent: JSON output, the schema, --all paging and the error codes
   [error] hipc --json s3 tokens create --kind sub --bucket <bucket> --yes
   [error] hipc --json compute vms list --bogus
   [dry-run] hipc --json s3 buckets create <bucket> --dry-run
-  [local] hipc --output text auth logout --yes
+  [local] hipc --output text auth logout --local-only --yes
   [check] the config file no longer holds the token
 ```
 
@@ -650,7 +650,7 @@ scenario token-hygiene: where the token goes, and where it never goes
   [check] stdout and stderr do not hold the token
   [read] hipc --debug --output text account list
   [check] stdout and stderr do not hold the token
-  [local] hipc --output text auth logout --yes
+  [local] hipc --output text auth logout --local-only --yes
   [check] the config file no longer holds the token
   [error] HIPPIUS_TOKEN=hipc-manual-test-bad-token hipc --json account list
   [check] the config file does not hold the bad token
@@ -689,7 +689,7 @@ scenario teardown: work off the ledger, snapshot again, diff, log out, scan the 
   [read] hipc --json compute public-ip get <vm> (for each VM)
   [check] the account is as it was found
   [check] the balance is unchanged
-  [local] hipc --output text auth logout --yes
+  [local] hipc --output text auth logout --local-only --yes
   [check] the config file no longer holds the token
   [check] the log holds neither the token nor a revealed secret
   [check] no step output holds the cluster key file's secrets

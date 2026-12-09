@@ -160,6 +160,18 @@ pub struct Overrides {
     pub token_origin: Option<Given>,
 }
 
+/// Optional non-secret metadata stored beside a profile's token when issued by
+/// `hipc auth login --web`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TokenMetadata {
+    /// The server's token identifier, such as `tok_...`.
+    pub token_id: Option<String>,
+    /// The per-machine label associated with the token.
+    pub label: Option<String>,
+    /// The scopes granted to the token.
+    pub scopes: Option<Vec<String>>,
+}
+
 /// What one invocation runs with.
 #[derive(Debug)]
 #[expect(
@@ -176,6 +188,8 @@ pub struct Settings {
     pub api_url_source: Source,
     /// The token this invocation may send, or why there is none.
     pub(crate) credential: Credential,
+    /// Non-secret metadata of the stored token when the credential comes from the profile.
+    pub token_metadata: TokenMetadata,
     /// The account commands act in.
     pub account: Selection,
     /// The project commands act in, `None` for the Default project.
@@ -300,6 +314,15 @@ struct Profile {
     /// for its own `api_url`, else the default origin.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     token_origin: Option<String>,
+    /// The non-secret token id (`tok_...`), when issued by `hipc auth login --web`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    token_id: Option<String>,
+    /// The machine label of the token, when issued by `hipc auth login --web`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    token_label: Option<String>,
+    /// The scopes granted to the token, when issued by `hipc auth login --web`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    token_scopes: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     account: Option<String>,
     /// The selected project, an id of the selected account.
@@ -316,12 +339,25 @@ struct Profile {
     unknown: Unknown,
 }
 
+impl Profile {
+    fn metadata(&self) -> TokenMetadata {
+        TokenMetadata {
+            token_id: self.token_id.clone(),
+            label: self.token_label.clone(),
+            scopes: self.token_scopes.clone(),
+        }
+    }
+}
+
 impl fmt::Debug for Profile {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Profile")
             .field("api_url", &self.api_url)
             .field("has_token", &self.token.is_some())
             .field("token_origin", &self.token_origin)
+            .field("token_id", &self.token_id)
+            .field("token_label", &self.token_label)
+            .field("token_scopes", &self.token_scopes)
             .field("account", &self.account)
             .field("project", &self.project)
             .field("billing", &self.billing)
@@ -789,11 +825,16 @@ impl ConfigFile {
             Some(given) => BillingId::parse(&given.value, &given.source)?,
             None => None,
         };
+        let token_metadata = match (&credential, stored) {
+            (Credential::Stored(_), Some(p)) => p.metadata(),
+            _ => TokenMetadata::default(),
+        };
         Ok(Settings {
             profile,
             api_url: api_url.value,
             api_url_source: api_url.source,
             credential,
+            token_metadata,
             account,
             project,
             billing,
@@ -805,17 +846,98 @@ impl ConfigFile {
         self.stored_token(profile).is_some()
     }
 
-    /// Stores `token` in `profile`, for the API origin `api_url`: it will be sent only
-    /// there. Returns the origin as stored, normalized.
+    /// Whether `profile` stores a token that is not blank whitespace.
+    pub fn has_non_empty_token(&self, profile: &str) -> bool {
+        self.stored_token(profile)
+            .is_some_and(|stored| !stored.trim().is_empty())
+    }
+
+    /// The stored profile token and the API origin it is bound to, ignoring `HIPPIUS_TOKEN`
+    /// and `--api-url` / `HIPPIUS_API_URL`: for `hipc auth logout`, which revokes only the
+    /// stored token, strictly against the origin it was stored for.
+    ///
+    /// Returns `Ok(None)` when the profile stores no token (or only whitespace).
+    ///
+    /// # Errors
+    ///
+    /// `usage` when the stored token is not one word of visible ASCII, or when its stored
+    /// `token_origin` (or fallback `api_url`) is not a valid API origin.
+    pub fn stored_credential(&self, profile: &str) -> Result<Option<(Token, Given)>> {
+        let Some(stored) = self.document.profiles.get(profile) else {
+            return Ok(None);
+        };
+        let Some(raw) = stored.token.as_deref() else {
+            return Ok(None);
+        };
+        if raw.trim().is_empty() {
+            return Ok(None);
+        }
+        let local_hint =
+            "run `hipc auth logout --local-only --yes` to remove the broken token locally";
+        let token = match Token::new(raw, &self.source("token", profile)) {
+            Ok(token) => token,
+            Err(error) => return Err(error.with_hint(local_hint)),
+        };
+        let given = if let Some(origin) = stored.token_origin.as_deref() {
+            Given {
+                value: origin.to_owned(),
+                source: self.source("token_origin", profile),
+            }
+        } else if let Some(origin) = stored.api_url.as_deref() {
+            Given {
+                value: origin.to_owned(),
+                source: self.source("api_url", profile),
+            }
+        } else {
+            Given {
+                value: DEFAULT_API_URL.to_owned(),
+                source: Source::Default,
+            }
+        };
+        let parsed = match Origin::parse_from(&given.value, &given.source) {
+            Ok(origin) => origin,
+            Err(error) => return Err(error.with_hint(local_hint)),
+        };
+        Ok(Some((
+            token,
+            Given {
+                value: parsed.into_string(),
+                source: given.source,
+            },
+        )))
+    }
+
+    /// Stores `token` in `profile`, for the API origin `api_url`, clearing any earlier
+    /// device-flow token metadata: it will be sent only there. Returns the origin as stored,
+    /// normalized.
     ///
     /// # Errors
     ///
     /// `usage` when `api_url` is not a valid API origin.
     pub fn set_token(&mut self, profile: &str, token: &Token, api_url: &str) -> Result<String> {
+        self.set_token_with_metadata(profile, token, api_url, &TokenMetadata::default())
+    }
+
+    /// Stores `token` and its non-secret `metadata` in `profile`, for the API origin
+    /// `api_url`: it will be sent only there. Returns the origin as stored, normalized.
+    ///
+    /// # Errors
+    ///
+    /// `usage` when `api_url` is not a valid API origin.
+    pub fn set_token_with_metadata(
+        &mut self,
+        profile: &str,
+        token: &Token,
+        api_url: &str,
+        metadata: &TokenMetadata,
+    ) -> Result<String> {
         let origin = Origin::parse(api_url)?.as_str().to_owned();
         let stored = self.profile_mut(profile);
         stored.token = Some(Zeroizing::new(token.expose().to_owned()));
         stored.token_origin = Some(origin.clone());
+        stored.token_id.clone_from(&metadata.token_id);
+        stored.token_label.clone_from(&metadata.label);
+        stored.token_scopes.clone_from(&metadata.scopes);
         Ok(origin)
     }
 
@@ -854,11 +976,14 @@ impl ConfigFile {
             .and_then(|p| p.token.as_deref().map(String::as_str))
     }
 
-    /// Removes the token from `profile`. Other fields stay.
+    /// Removes the token and its metadata from `profile`. Other fields stay.
     pub fn clear_token(&mut self, profile: &str) {
         if let Some(stored) = self.document.profiles.get_mut(profile) {
             stored.token = None;
             stored.token_origin = None;
+            stored.token_id = None;
+            stored.token_label = None;
+            stored.token_scopes = None;
         }
     }
 

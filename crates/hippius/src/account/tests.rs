@@ -522,6 +522,8 @@ fn a_secret_route_matches_its_own_method_and_no_other() {
         ),
         (Method::Get, "/api/chat/conversations/7/attachments/3/"),
         (Method::Get, "/api/support/chat/tickets/7/attachments/3/"),
+        (Method::Post, "/api/auth/device/start/"),
+        (Method::Post, "/api/auth/device/poll/"),
         (Method::Post, "/api/auth/sso/ticket/"),
         (Method::Post, "/api/auth/session/"),
         (Method::Post, "/api/auth/sign-in-methods/step-up/verify/"),

@@ -1,0 +1,212 @@
+//! Device-code browser sign-in and self-revocation of console API tokens.
+
+use std::fmt;
+
+use serde::{Deserialize, Serialize};
+use zeroize::Zeroizing;
+
+use crate::routes::Route;
+use crate::view::{Slot, field};
+
+routes! {
+    /// Starts an OAuth 2.0 device-authorization browser sign-in flow.
+    DEVICE_START: 0 = Route::post("/api/auth/device/start/").personal().reveals();
+
+    /// Polls a pending device-authorization flow for approval and the issued token.
+    DEVICE_POLL: 0 = Route::post("/api/auth/device/poll/").personal().reveals();
+
+    /// Revokes the bearer token authenticating this request.
+    TOKEN_REVOKE_SELF: 0 = Route::post("/api/auth/tokens/revoke-self/").personal();
+}
+
+/// The body of [`DEVICE_START`].
+#[derive(Debug, Serialize)]
+pub struct DeviceStartBody<'a> {
+    /// The per-machine label shown in Console Settings.
+    pub label: &'a str,
+    /// The scopes requested for the new personal access token.
+    pub scopes: &'a [String],
+}
+
+/// The body of [`DEVICE_POLL`]. `Debug` never shows `device_code`, a bearer grant secret.
+#[derive(Serialize)]
+pub struct DevicePollBody<'a> {
+    /// The opaque device code from [`DEVICE_START`].
+    pub device_code: &'a str,
+}
+
+impl fmt::Debug for DevicePollBody<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("DevicePollBody").finish_non_exhaustive()
+    }
+}
+
+/// What [`DEVICE_START`] answers, as far as `hipc` decides on it. `Debug` never shows
+/// `device_code`, and `device_code` clears its bytes when dropped.
+#[derive(Default, Deserialize)]
+pub struct DeviceStartAnswer {
+    /// The opaque device code sent to [`DEVICE_POLL`].
+    #[serde(default, deserialize_with = "secret_field")]
+    pub device_code: Option<Zeroizing<String>>,
+    /// The short code the user enters in the browser.
+    #[serde(default, deserialize_with = "field")]
+    pub user_code: Option<String>,
+    /// The browser verification URL.
+    #[serde(default, deserialize_with = "field")]
+    pub verification_uri: Option<String>,
+    /// Seconds until the device code expires.
+    #[serde(default, deserialize_with = "field")]
+    pub expires_in: Option<u64>,
+    /// Minimum seconds between polls.
+    #[serde(default, deserialize_with = "field")]
+    pub interval: Option<u64>,
+}
+
+impl fmt::Debug for DeviceStartAnswer {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("DeviceStartAnswer")
+            .field("has_device_code", &self.device_code.is_some())
+            .field("user_code", &self.user_code)
+            .field("verification_uri", &self.verification_uri)
+            .field("expires_in", &self.expires_in)
+            .field("interval", &self.interval)
+            .finish()
+    }
+}
+
+/// What [`DEVICE_POLL`] answers on `200` once approved. `Debug` never shows `access_token`,
+/// and `access_token` clears its bytes when dropped.
+#[derive(Default, Deserialize)]
+pub struct DevicePollAnswer {
+    /// The issued personal access token (`hipc_pat_...`).
+    #[serde(default, deserialize_with = "secret_field")]
+    pub access_token: Option<Zeroizing<String>>,
+    /// The scheme the token is sent with: `Token`, the one `hipc` sends.
+    #[serde(default, deserialize_with = "field")]
+    pub token_type: Option<String>,
+    /// The non-secret token identifier (`tok_...`).
+    #[serde(default, deserialize_with = "field")]
+    pub token_id: Option<String>,
+    /// The label stored on the server.
+    #[serde(default, deserialize_with = "field")]
+    pub label: Option<String>,
+    /// The scopes granted to the token.
+    #[serde(default, deserialize_with = "field")]
+    pub scopes: Option<Vec<String>>,
+    /// When the token was created (RFC 3339).
+    #[serde(default, deserialize_with = "field")]
+    pub created_at: Option<String>,
+    /// When the token expires (RFC 3339), or `null` if it does not expire.
+    #[serde(default)]
+    pub expires_at: Slot<String>,
+}
+
+impl fmt::Debug for DevicePollAnswer {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("DevicePollAnswer")
+            .field("has_access_token", &self.access_token.is_some())
+            .field("token_type", &self.token_type)
+            .field("token_id", &self.token_id)
+            .field("label", &self.label)
+            .field("scopes", &self.scopes)
+            .field("created_at", &self.created_at)
+            .field("expires_at", &self.expires_at)
+            .finish()
+    }
+}
+
+/// What a `400` answer of [`DEVICE_POLL`] says: the RFC 8628 `error` code and optional
+/// updated `interval`.
+#[derive(Debug, Default, Deserialize)]
+pub struct DevicePollError {
+    /// `authorization_pending`, `slow_down`, `access_denied`, `expired_token`, or
+    /// `invalid_grant`.
+    #[serde(default, deserialize_with = "field")]
+    pub error: Option<String>,
+    /// An updated poll interval in seconds, if the server sent one.
+    #[serde(default, deserialize_with = "field")]
+    pub interval: Option<u64>,
+}
+
+/// What a `409` answer of [`TOKEN_REVOKE_SELF`] says when a legacy account-wide token cannot
+/// revoke itself.
+#[derive(Debug, Default, Deserialize)]
+pub struct RevokeSelfError {
+    /// `legacy_token_not_self_revocable` when under `error`.
+    #[serde(default, deserialize_with = "field")]
+    pub error: Option<String>,
+    /// `legacy_token_not_self_revocable` when under `code`.
+    #[serde(default, deserialize_with = "field")]
+    pub code: Option<String>,
+}
+
+/// Reads an optional string field directly into [`Zeroizing`] so a secret in a view clears its
+/// memory when dropped.
+fn secret_field<'de, D>(deserializer: D) -> Result<Option<Zeroizing<String>>, D::Error>
+where
+    D: serde::de::Deserializer<'de>,
+{
+    Ok(field::<D, String>(deserializer)?.map(Zeroizing::new))
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+    use crate::view_of;
+
+    #[test]
+    fn device_bodies_and_answers_keep_secrets_out_of_debug() {
+        let scopes = vec!["compute".to_owned(), "storage".to_owned()];
+        let start_body = DeviceStartBody {
+            label: "macbook",
+            scopes: &scopes,
+        };
+        assert_eq!(
+            serde_json::to_value(&start_body).unwrap(),
+            json!({"label": "macbook", "scopes": ["compute", "storage"]})
+        );
+
+        let poll_body = DevicePollBody {
+            device_code: "hipc_dev_secret_code_123",
+        };
+        assert_eq!(
+            serde_json::to_value(&poll_body).unwrap(),
+            json!({"device_code": "hipc_dev_secret_code_123"})
+        );
+        assert!(!format!("{poll_body:?}").contains("hipc_dev_secret_code_123"));
+
+        let start: DeviceStartAnswer = view_of(&json!({
+            "device_code": "hipc_dev_secret_code_123",
+            "user_code": "WDJB-MJHT",
+            "verification_uri": "https://console.hippius.com/auth/device",
+            "expires_in": 600,
+            "interval": 5,
+        }));
+        assert!(!format!("{start:?}").contains("hipc_dev_secret_code_123"));
+        assert_eq!(start.user_code.as_deref(), Some("WDJB-MJHT"));
+
+        let approved: DevicePollAnswer = view_of(&json!({
+            "access_token": "hipc_pat_secret_token_456",
+            "token_id": "tok_123",
+            "label": "macbook",
+            "scopes": ["compute"],
+            "created_at": "2026-12-08T10:01:12Z",
+            "expires_at": null,
+        }));
+        assert!(!format!("{approved:?}").contains("hipc_pat_secret_token_456"));
+        assert_eq!(approved.token_id.as_deref(), Some("tok_123"));
+        assert_eq!(approved.expires_at, Slot::Null);
+
+        let err: DevicePollError = view_of(&json!({"error": "slow_down", "interval": 10}));
+        assert_eq!(err.error.as_deref(), Some("slow_down"));
+        assert_eq!(err.interval, Some(10));
+
+        let legacy: RevokeSelfError = view_of(&json!({"error": "legacy_token_not_self_revocable"}));
+        assert_eq!(
+            legacy.error.as_deref(),
+            Some("legacy_token_not_self_revocable")
+        );
+    }
+}

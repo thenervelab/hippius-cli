@@ -95,6 +95,16 @@ impl Terminal {
         self.automation || !self.stdout_tty
     }
 
+    /// Whether `CI` or an active `AI_AGENT` variable marks the caller as automation.
+    pub(crate) fn is_automation(&self) -> bool {
+        self.automation
+    }
+
+    /// Whether stderr is attached to a terminal.
+    pub(crate) fn stderr_is_terminal(&self) -> bool {
+        self.stderr_tty
+    }
+
     /// The mode for the parsed global flags.
     pub(crate) fn resolve(&self, global: &Global) -> Mode {
         self.mode(if global.json {
@@ -376,7 +386,7 @@ pub(crate) fn clap_error(mode: Mode, error: &clap::Error, args: &[OsString]) -> 
         // the word may be a value the command takes, whose form its help gives.
         let auth = path == "hipc auth" || path.starts_with("hipc auth ");
         let hint = if auth {
-            "pass the token with `hipc auth login --token-file <path>` or at its prompt, never \
+            "pass the token with `hipc auth login --token-file <path>` or `--paste`, never \
              on the command line"
                 .to_owned()
         } else {

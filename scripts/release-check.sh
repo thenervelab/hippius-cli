@@ -274,7 +274,15 @@ local_write() {
   shift 2
   path="$(command_path "$@")"
   case "$path" in
-  "auth logout" | "s3 configure") ;;
+  "s3 configure") ;;
+  "auth logout")
+    if [[ " $* " != *" --local-only "* ]]; then
+      n=$((n + 1))
+      : >"$OUT/$n.out" && : >"$OUT/$n.err"
+      result FAIL "$name" "not run: \`auth logout\` without \`--local-only\` revokes the token on the server"
+      return
+    fi
+    ;;
   "billing invoices get")
     # It runs with the real token on the real origin, so it is held to the read-only guard
     # by what it sends, not by its name: its dry run, writing to a path that does not exist,
@@ -1785,6 +1793,12 @@ dry_run_checks() {
     '.url | endswith("/default/costs/?from=2026-09-01&to=2026-09-30&group=project%2Cday")'
   offline "auth login --dry-run" 0 --dry-run auth login --token-file "$dir/invite"
   expect "login dry-run stores nothing" '.dry_run == true and (has("target") | not)'
+  offline "auth login --web --dry-run" 0 --dry-run auth login --web --label devbox
+  expect "web login dry-run stores nothing" \
+    '.dry_run == true and .label == "devbox" and (.scopes | length) == 5'
+  expect_requests "web login dry-run lists start and poll" \
+    "POST $(route_ending "auth login" POST /start/)" \
+    "POST $(route_ending "auth login" POST /poll/)"
   offline "hub subscribe --replace --dry-run" 0 --dry-run hub subscription subscribe --plan 1 --replace
   expect "replace may cancel first" '.may_cancel_first.method == "DELETE"'
   expect "replace lists every request" \
@@ -2215,10 +2229,10 @@ s3_configure_checks() {
     "$HIPC" s3 configure --access-key-id hip_RELEASECHECK --secret-key-file "$secret" --yes
   expect_code "an unexpanded AWS path is usage" usage
   check "nothing at the unexpanded path" "" test ! -e "$literal"
-  local_write "logout without --yes" 2 auth logout
+  local_write "logout without --yes" 2 auth logout --local-only
   expect_code "logout needs confirmation" confirmation_required
-  local_write "logout --yes" 0 auth logout --yes
-  expect "logged out" '.token_stored == false'
+  local_write "logout --local-only --yes" 0 auth logout --local-only --yes
+  expect "logged out" '.token_stored == false and .server_revoked == false'
 }
 
 # The project and billing account selectors: sent where the route takes them,

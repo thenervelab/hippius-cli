@@ -63,7 +63,7 @@ When a failed command still printed a document on stdout, keep it: it is what wa
 
 ## Safety rules
 
-- **The user signs in, not you.** `hipc auth login` asks for an API token at a hidden prompt, in the user's own terminal. Never ask for the token, a 12-word access key, a seed phrase, or a password in the chat, and never put one on a command line, where it lands in the shell history. `hipc` refuses a seed phrase, and a token it already holds, on its command line; don't rely on that. In CI, the token is the runner's `HIPPIUS_TOKEN` secret.
+- **The user signs in, not you.** `hipc auth login`, in the user's own terminal, signs in through their browser with a device code, and `hipc auth login --paste` asks for an API token at a hidden prompt. Never ask for the token, a 12-word access key, a seed phrase, or a password in the chat, and never put one on a command line, where it lands in the shell history. `hipc` refuses a seed phrase, and a token it already holds, on its command line; don't rely on that. In CI, the token is the runner's `HIPPIUS_TOKEN` secret.
 - **Second flags name a second risk.** `--yes` doesn't imply them:
   - `--reveal` prints a one-time secret;
   - `--public` may make a bucket or a namespace readable by anyone;

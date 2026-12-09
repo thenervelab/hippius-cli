@@ -35,14 +35,15 @@ hipc version
 
 ## Log in
 
-Sign in at https://console.hippius.com with Google, GitHub, or Apple and create an API token in [Settings](https://console.hippius.com/dashboard/settings). If you sign in with a 12-word access key, get your token from the access-key sign-in described at https://docs.hippius.com/use/wallet-login. `hipc` signs in with that token only; it never asks for your 12 words. Then:
+Sign in through your browser with a device code, or paste a token created at https://console.hippius.com/dashboard/settings (or from the 12-word access-key sign-in at https://docs.hippius.com/use/wallet-login; `hipc` never asks for your 12 words):
 
 ```sh
-hipc auth login                     # paste the token at the prompt; it is not shown
+hipc auth login                     # approve in the browser; --no-browser on headless/SSH hosts
+hipc auth login --paste             # or paste a token at the hidden prompt
 hipc auth status
 ```
 
-The token never goes on the command line. For a single run, set `HIPPIUS_TOKEN` instead.
+The token never goes on the command line. `hipc auth logout --yes` revokes the stored token on the server and removes it locally (`hipc auth logout --local-only --yes` removes it locally without revoking it). For a single run, set `HIPPIUS_TOKEN` instead.
 
 ## First commands
 

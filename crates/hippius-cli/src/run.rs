@@ -161,6 +161,9 @@ fn secret_in_argv(args: &[OsString]) -> Option<hippius::Error> {
 /// this `hipc` does not know) is left to a command that reads the file itself, and `hipc
 /// version`, `schema`, and `completions` give none.
 fn holds_a_known_token(line: &str) -> bool {
+    if hippius::has_prefixed_token(line) {
+        return true;
+    }
     let variable = crate::context::env_os("HIPPIUS_TOKEN")
         .and_then(|value| value.into_string().ok())
         .and_then(|value| {
@@ -180,7 +183,7 @@ fn token_in_argv() -> hippius::Error {
     hippius::Error::usage(
         "the command line holds an API token, so it is not repeated here; treat the token as \
          exposed to anyone who can read this machine's process list or shell history",
-        "pass a token with `hipc auth login --token-file <path>` or at its prompt, never on the \
+        "pass a token with `hipc auth login --token-file <path>` or `--paste`, never on the \
          command line, and replace an exposed one in the console settings",
     )
 }

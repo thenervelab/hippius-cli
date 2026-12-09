@@ -77,7 +77,9 @@ pub(crate) use crate::cli::account::{
     MarketingConsent, MemberUpdate, Members, Notifications, Projects, Referrals,
 };
 pub(crate) use crate::cli::api::Api;
-pub(crate) use crate::cli::auth::Auth;
+#[cfg(test)]
+use crate::cli::auth::LogoutArgs;
+pub(crate) use crate::cli::auth::{Auth, LoginArgs};
 pub(crate) use crate::cli::backups::{
     BackupPolicy, BackupPolicyUpdate, BackupRestore, Backups, FailoverMode, backup_interval,
 };
@@ -488,6 +490,7 @@ const TOP_EXAMPLES: &[&str] = &[
     "hipc api GET /accounts/",
 ];
 const AUTH_EXAMPLES: &[&str] = &[
+    "hipc auth login --web",
     "hipc auth login --token-file token.txt",
     "hipc auth status",
     "hipc auth logout --yes",
@@ -1742,14 +1745,115 @@ mod tests {
         assert_eq!(cli.global.request_timeout, 3600);
     }
 
+    /// The ways into `hipc auth login`: the browser sign-in, `--paste`, and `--token-file`.
+    #[test]
+    fn a_login_takes_one_way_in() {
+        // Without a flag, a terminal gets the browser sign-in, and a run nobody can answer is
+        // refused (`auth::signs_in_through_browser`).
+        let cli = Cli::try_parse_from(["hipc", "auth", "login"]).unwrap();
+        assert!(matches!(
+            &cli.command,
+            Command::Auth(Auth::Login(bare))
+                if bare.token_file.is_none() && !bare.paste && !bare.asks_for_browser()
+        ));
+        // `--token-file` and `--paste` each store a token the caller holds, so they take
+        // neither each other nor a flag of the browser sign-in.
+        for invalid in [
+            ["hipc", "auth", "login", "--web", "--token-file", "t.txt"].as_slice(),
+            &["hipc", "auth", "login", "--web", "--paste"],
+            &["hipc", "auth", "login", "--paste", "--token-file", "t.txt"],
+            &["hipc", "auth", "login", "--paste", "--no-browser"],
+            &["hipc", "auth", "login", "--paste", "--scopes", "compute"],
+            &["hipc", "auth", "login", "--paste", "--label", "dev"],
+            &[
+                "hipc",
+                "auth",
+                "login",
+                "--token-file",
+                "t.txt",
+                "--no-browser",
+            ],
+            &[
+                "hipc",
+                "auth",
+                "login",
+                "--token-file",
+                "t.txt",
+                "--scopes",
+                "compute",
+            ],
+            &[
+                "hipc",
+                "auth",
+                "login",
+                "--token-file",
+                "t.txt",
+                "--name",
+                "dev",
+            ],
+        ] {
+            assert!(Cli::try_parse_from(invalid).is_err(), "{invalid:?}");
+        }
+        // Each flag only the browser sign-in takes asks for it, with or without `--web`.
+        for browser in [
+            ["hipc", "auth", "login", "--web"].as_slice(),
+            &["hipc", "auth", "login", "--no-browser"],
+            &["hipc", "auth", "login", "--scopes", "compute"],
+            &["hipc", "auth", "login", "--label", "dev"],
+            &["hipc", "auth", "login", "--name", "dev"],
+        ] {
+            let cli = Cli::try_parse_from(browser).unwrap();
+            assert!(
+                matches!(&cli.command, Command::Auth(Auth::Login(args)) if args.asks_for_browser()),
+                "{browser:?}"
+            );
+        }
+        let paste = Cli::try_parse_from(["hipc", "auth", "login", "--paste"]).unwrap();
+        assert!(matches!(
+            paste.command,
+            Command::Auth(Auth::Login(LoginArgs {
+                token_file: None,
+                paste: true,
+                web: false,
+                no_browser: false,
+                scopes: None,
+                label: None,
+            }))
+        ));
+        let web = Cli::try_parse_from([
+            "hipc",
+            "auth",
+            "login",
+            "--web",
+            "--no-browser",
+            "--scopes",
+            "compute,s3",
+            "--scopes",
+            "billing",
+            "--label",
+            "devbox",
+        ])
+        .unwrap();
+        assert!(matches!(
+            web.command,
+            Command::Auth(Auth::Login(LoginArgs {
+                token_file: None,
+                paste: false,
+                web: true,
+                no_browser: true,
+                scopes: Some(_),
+                label: Some(_),
+            }))
+        ));
+    }
+
     #[test]
     fn there_is_no_token_flag() {
         assert!(Cli::try_parse_from(["hipc", "auth", "login", "--token", "x"]).is_err());
-        // Without `--token-file`, a terminal is asked for the token (`auth::login`).
-        let cli = Cli::try_parse_from(["hipc", "auth", "login"]).unwrap();
+        let logout = Cli::try_parse_from(["hipc", "auth", "logout", "--local-only"]).unwrap();
         assert!(matches!(
-            cli.command,
-            Command::Auth(Auth::Login { token_file: None })
+            logout.command,
+            Command::Auth(Auth::Logout(LogoutArgs { local_only: true }))
         ));
         // Nor a flag that takes a seed phrase: the access-key login is gone, so each of its
         // flags is an unknown argument.
