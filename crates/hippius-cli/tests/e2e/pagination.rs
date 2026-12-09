@@ -207,6 +207,10 @@ const NOT_READ_WHOLE: &[(&str, &str)] = &[
         "compute kubernetes backups list",
         "the server's object printed as sent, so a `next` link reaches stdout",
     ),
+    (
+        "sandbox list",
+        "bounded newest-first slice (`?limit=`, no cursor or page token); prints the list envelope",
+    ),
 ];
 
 /// The lists swagger pages, and so the only ones that take the page flags: by `page` and

@@ -7,7 +7,7 @@
 
 use hippius::routes::{
     Endpoint, Route, account, auth, billing, cdn, compute, databases, drive, hub, kubernetes,
-    network, operator, runners, s3, support,
+    network, operator, runners, s3, sandboxes, support,
 };
 
 /// The endpoints of the route constants given, as `routes` returns them.
@@ -48,6 +48,7 @@ pub(super) fn routes(path: &[&str]) -> Vec<&'static Endpoint> {
         ["cdn", rest @ ..] => of_cdn(rest),
         ["support", rest @ ..] => of_support(rest),
         ["network", rest @ ..] => of_network(rest),
+        ["sandbox", rest @ ..] => of_sandbox(rest),
         _ => Vec::new(),
     }
 }
@@ -516,6 +517,21 @@ fn of_network(path: &[&str]) -> Vec<&'static Endpoint> {
         // The group list first, which shows the network exists, so the topology read, whose
         // first one for an account creates the network, creates nothing.
         ["topology"] => sends![network::GROUPS, network::TOPOLOGY],
+        _ => Vec::new(),
+    }
+}
+
+/// The routes of `hipc sandbox ...`, by the rest of the path.
+fn of_sandbox(path: &[&str]) -> Vec<&'static Endpoint> {
+    match path {
+        ["list"] => sends![sandboxes::SANDBOXES],
+        ["get"] => sends![sandboxes::SANDBOX],
+        ["create"] => sends![sandboxes::SANDBOX_CREATE, sandboxes::SANDBOX],
+        ["exec"] => sends![sandboxes::SANDBOX_EXEC],
+        ["cp"] => sends![sandboxes::SANDBOX_FILES, sandboxes::SANDBOX_FILE_WRITE],
+        ["ls"] => sends![sandboxes::SANDBOX_FILES_LIST],
+        ["extend"] => sends![sandboxes::SANDBOX_EXTEND],
+        ["kill"] => sends![sandboxes::SANDBOX_DELETE],
         _ => Vec::new(),
     }
 }

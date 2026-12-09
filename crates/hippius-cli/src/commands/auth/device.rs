@@ -21,15 +21,18 @@ use crate::commands::{self, Printed, object, poll};
 use crate::context::Context;
 
 /// Default scopes requested when `--scopes` is omitted: every product scope except `account`.
-const DEFAULT_SCOPES: [&str; 5] = ["billing", "compute", "read", "registry", "storage"];
+const DEFAULT_SCOPES: [&str; 6] = [
+    "billing", "compute", "read", "registry", "sandbox", "storage",
+];
 
 /// Maximum number of scope items accepted on `--scopes` or from the server.
 const MAX_SCOPES: usize = 16;
 
 /// Hint listing all canonical scopes and the `s3` / `s3:read` aliases.
 const VALID_SCOPES_HINT: &str = "pass one or more of `account`, `account:read`, `billing`, \
-    `billing:read`, `compute`, `compute:read`, `read`, `registry`, `registry:read`, `storage`, \
-    or `storage:read` (`s3` and `s3:read` alias `storage` and `storage:read`)";
+    `billing:read`, `compute`, `compute:read`, `read`, `registry`, `registry:read`, `sandbox`, \
+    `sandbox:read`, `storage`, or `storage:read` (`s3` and `s3:read` alias `storage` and \
+    `storage:read`)";
 
 /// Hint for an invalid `--label`.
 const VALID_LABEL_HINT: &str = "pass `--label` 1 to 64 characters of `A-Z`, `a-z`, `0-9`, `.`, \
@@ -262,6 +265,8 @@ fn canonical_scope(value: &str) -> Option<&'static str> {
         "read" => "read",
         "registry" => "registry",
         "registry:read" => "registry:read",
+        "sandbox" => "sandbox",
+        "sandbox:read" => "sandbox:read",
         "storage" | "s3" => "storage",
         "storage:read" | "s3:read" => "storage:read",
         _ => return None,
@@ -944,7 +949,9 @@ mod tests {
     fn scopes_default_normalize_deduplicate_and_reject_invalid() {
         assert_eq!(
             resolve_scopes(None).unwrap(),
-            ["billing", "compute", "read", "registry", "storage"]
+            [
+                "billing", "compute", "read", "registry", "sandbox", "storage"
+            ]
         );
         let input = [
             "s3".to_owned(),
@@ -959,6 +966,8 @@ mod tests {
             "read".to_owned(),
             "registry".to_owned(),
             "registry:read".to_owned(),
+            "sandbox".to_owned(),
+            "sandbox:read".to_owned(),
         ];
         assert_eq!(
             resolve_scopes(Some(&input)).unwrap(),
@@ -972,6 +981,8 @@ mod tests {
                 "read",
                 "registry",
                 "registry:read",
+                "sandbox",
+                "sandbox:read",
                 "storage",
                 "storage:read",
             ]

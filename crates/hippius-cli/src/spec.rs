@@ -23,7 +23,7 @@ use crate::cli::api::rules::{self, Voice};
 /// The verb shelf of tenet 2: every word a leaf may end in as a verb, in the order tenet 2
 /// lists them. A test holds every leaf to it.
 #[cfg(test)]
-const VERBS: [&str; 43] = [
+const VERBS: [&str; 48] = [
     "list",
     "get",
     "create",
@@ -67,6 +67,11 @@ const VERBS: [&str; 43] = [
     "attach",
     "verify-quote",
     "push-secrets",
+    "exec",
+    "cp",
+    "ls",
+    "extend",
+    "kill",
 ];
 
 /// `schema_version` in the `hipc schema` document. Bump it when a field of a document `hipc`
@@ -362,6 +367,7 @@ fn spec(path: &[&str]) -> Option<Spec> {
         ["cdn", rest @ ..] => rows::of_cdn(rest),
         ["support", rest @ ..] => rows::of_support(rest),
         ["network", rest @ ..] => rows::of_network(rest),
+        ["sandbox", rest @ ..] => rows::of_sandbox(rest),
         ["api"] => Some(rows::of_api()),
         top => rows::of_top(top),
     }
@@ -1753,7 +1759,7 @@ mod tests {
     /// row lookup splits by.
     #[test]
     fn a_path_that_names_no_command_has_no_row() {
-        let groups: [&[&str]; 15] = [
+        let groups: [&[&str]; 16] = [
             &[],
             &["auth"],
             &["account"],
@@ -1768,6 +1774,7 @@ mod tests {
             &["compute", "runners"],
             &["cdn"],
             &["network"],
+            &["sandbox"],
             &["support"],
         ];
         for group in groups {
@@ -2020,7 +2027,7 @@ mod tests {
     /// the route lookup splits by.
     #[test]
     fn a_path_that_names_no_command_lists_no_route() {
-        let groups: [&[&str]; 14] = [
+        let groups: [&[&str]; 15] = [
             &["auth"],
             &["account"],
             &["billing"],
@@ -2034,6 +2041,7 @@ mod tests {
             &["compute", "runners"],
             &["cdn"],
             &["network"],
+            &["sandbox"],
             &["support"],
         ];
         for group in groups {

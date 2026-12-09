@@ -20,6 +20,7 @@ pub(crate) mod projects;
 pub(crate) mod referrals;
 pub(crate) mod replace;
 pub(crate) mod s3;
+pub(crate) mod sandbox;
 pub(crate) mod spend_cap;
 pub(crate) mod support;
 
@@ -191,8 +192,16 @@ impl Input<'_> {
             self.refuse_secret_store(opened.and_then(|file| file.metadata().ok()).as_ref())?;
             return Ok(Opened::Stdin);
         }
-        // `-` is named because `/dev/stdin` and `<(...)` are refused too: on Linux the path
-        // is a symlink into `/proc`, on macOS a pipe.
+        self.open_file(path, dash).map(Opened::File)
+    }
+
+    /// Opens a regular local file (never following a symlink, and refusing the hipc config
+    /// file and AWS CLI files), without accepting `-` for stdin.
+    pub(crate) fn open_regular_file(&self) -> Result<std::fs::File> {
+        self.open_file(self.path, Dash::File)
+    }
+
+    fn open_file(&self, path: &Path, dash: Dash) -> Result<std::fs::File> {
         let hint = || match dash {
             Dash::Stdin => format!("pass a regular file to `{}`, or `-` for stdin", self.flag),
             Dash::File => format!("pass a regular file to `{}`", self.flag),
@@ -211,7 +220,7 @@ impl Input<'_> {
             hippius::OpenRegularError::Io(e) => self.unreadable(&e),
         })?;
         self.refuse_secret_store(file.metadata().ok().as_ref())?;
-        Ok(Opened::File(file))
+        Ok(file)
     }
 
     /// Refuses the file whose metadata is `opened` when it is the hipc config file, which holds the
@@ -276,7 +285,7 @@ impl Input<'_> {
         Ok(())
     }
 
-    fn too_large(&self, limit: u64) -> Error {
+    pub(crate) fn too_large(&self, limit: u64) -> Error {
         Error::usage(
             format!(
                 "{} is larger than {limit} bytes, the most hipc reads for the {}",
@@ -290,7 +299,7 @@ impl Input<'_> {
         )
     }
 
-    fn unreadable(&self, error: &std::io::Error) -> Error {
+    pub(crate) fn unreadable(&self, error: &std::io::Error) -> Error {
         Error::usage(
             format!(
                 "cannot read the {} from {}: {}",

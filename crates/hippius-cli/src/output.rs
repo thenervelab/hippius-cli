@@ -228,6 +228,17 @@ pub(crate) fn body(terminal: &Terminal, mode: Mode, bytes: &[u8], done: SideEffe
     stdout(mode, escape_body(mode, bytes).as_bytes(), done)
 }
 
+/// Writes captured command `stdout` in text mode before printing a non-zero `hipc sandbox exec`
+/// failure on stderr; does nothing in JSON mode, where `stdout` stays empty on failure and
+/// `error.details` carries the full exec document.
+pub(crate) fn flush_text_stdout_before_failure(mode: Mode, text: &str) {
+    if matches!(mode, Mode::Text) && !text.is_empty() {
+        drop(write_stdout(
+            escape_body(Mode::Text, text.as_bytes()).as_bytes(),
+        ));
+    }
+}
+
 /// A server body as a person may read it, ending in a line break unless it is empty. Text
 /// mode writes Rust escapes (`\u{1b}`), as every text-mode value does. JSON mode writes
 /// `\uXXXX`, the escape a JSON string accepts: inside a string it reads back as the same

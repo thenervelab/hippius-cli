@@ -743,6 +743,16 @@ const WRITTEN_OUT: &[(&str, &str)] = &[
     ("POST", "/api/objectstore/sub-tokens/"),
     ("POST", "/api/objectstore/sub-tokens/{token_id}/rotate/"),
     ("POST", "/api/objectstore/sub-tokens/{token_id}/revoke/"),
+    // sandboxes
+    ("GET", "/api/compute/sandboxes/"),
+    ("POST", "/api/compute/sandboxes/"),
+    ("GET", "/api/compute/sandboxes/{sandbox_id}/"),
+    ("DELETE", "/api/compute/sandboxes/{sandbox_id}/"),
+    ("POST", "/api/compute/sandboxes/{sandbox_id}/exec/"),
+    ("GET", "/api/compute/sandboxes/{sandbox_id}/files/"),
+    ("PUT", "/api/compute/sandboxes/{sandbox_id}/files/"),
+    ("GET", "/api/compute/sandboxes/{sandbox_id}/files/list/"),
+    ("POST", "/api/compute/sandboxes/{sandbox_id}/extend/"),
     // support
     ("GET", "/api/support/tickets/"),
     ("POST", "/api/support/tickets/"),

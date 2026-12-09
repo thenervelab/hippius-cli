@@ -263,6 +263,18 @@ impl Request {
         self
     }
 
+    /// Sets a raw `application/octet-stream` body, such as one chunk of a sandbox file upload.
+    /// A dry run prints `shown` (such as the file's name, byte offset, and chunk size) in place
+    /// of `bytes`, with `content_type` set to `application/octet-stream`.
+    #[must_use]
+    pub fn octet_stream(mut self, bytes: Vec<u8>, shown: Value) -> Self {
+        self.body = Some(Payload::Bytes {
+            bytes: Zeroizing::new(bytes),
+            shown,
+        });
+        self
+    }
+
     /// Marks a POST that changes nothing on the server, such as an estimate: a failure is
     /// then a read's, with no side effects and safe to retry, as `hipc schema` calls the
     /// command `read_only`.
@@ -312,6 +324,12 @@ enum Payload {
     /// secret in it: `hipc support tickets messages attach` refuses a file that holds the
     /// token or an access key before it builds the form.
     Form(FileForm),
+    /// Raw bytes sent as `application/octet-stream`, cleared when dropped, with `shown` printed
+    /// in place of the bytes under `--dry-run`.
+    Bytes {
+        bytes: Zeroizing<Vec<u8>>,
+        shown: Value,
+    },
 }
 
 impl fmt::Debug for Payload {
@@ -319,6 +337,9 @@ impl fmt::Debug for Payload {
         match self {
             Self::Json(bytes) => f.debug_struct("Json").field("len", &bytes.len()).finish(),
             Self::Form(form) => f.debug_tuple("Form").field(form).finish(),
+            Self::Bytes { bytes, .. } => {
+                f.debug_struct("Bytes").field("len", &bytes.len()).finish()
+            }
         }
     }
 }
@@ -327,17 +348,17 @@ impl Payload {
     /// The bytes sent.
     fn bytes(&self) -> &[u8] {
         match self {
-            Self::Json(bytes) => bytes,
+            Self::Json(bytes) | Self::Bytes { bytes, .. } => bytes,
             Self::Form(form) => form.body(),
         }
     }
 
     /// The bytes of a JSON body, which a route rule and the redaction of an error read; a
-    /// form is no JSON, and sets no key a rule reads.
+    /// form or binary stream is no JSON, and sets no key a rule reads.
     fn json(&self) -> Option<&[u8]> {
         match self {
             Self::Json(bytes) => Some(bytes),
-            Self::Form(_) => None,
+            Self::Form(_) | Self::Bytes { .. } => None,
         }
     }
 }
@@ -1200,6 +1221,7 @@ impl Client {
             None => Value::Null,
             Some(Payload::Json(bytes)) => parse_json(bytes).unwrap_or(Value::Null),
             Some(Payload::Form(form)) => form.shown(),
+            Some(Payload::Bytes { shown, .. }) => shown.clone(),
         };
         let mut doc = serde_json::json!({
             "dry_run": true,
@@ -1223,8 +1245,10 @@ impl Client {
         }
         // Every other body is JSON; a file upload says it is not, and its `body` shows the
         // file in place of its bytes.
-        if let Some(Payload::Form(_)) = &request.body {
-            doc["content_type"] = "multipart/form-data".into();
+        match &request.body {
+            Some(Payload::Form(_)) => doc["content_type"] = "multipart/form-data".into(),
+            Some(Payload::Bytes { .. }) => doc["content_type"] = "application/octet-stream".into(),
+            None | Some(Payload::Json(_)) => {}
         }
         Ok(doc)
     }
@@ -1285,6 +1309,9 @@ impl Client {
         let body: Option<(&[u8], String)> = match &request.body {
             Some(Payload::Json(bytes)) => Some((bytes, json())),
             Some(Payload::Form(form)) => Some((form.body(), form.content_type())),
+            Some(Payload::Bytes { bytes, .. }) => {
+                Some((bytes, "application/octet-stream".to_owned()))
+            }
             None if request.method.always_has_body() => Some((&[], json())),
             None => None,
         };

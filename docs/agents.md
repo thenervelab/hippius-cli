@@ -1,6 +1,6 @@
 # hipc for agents
 
-`hipc` runs the Hippius control plane from a shell: accounts and projects, billing, S3 buckets and tokens, Drive plans, Hub, compute (VMs, App Engine, Kubernetes, databases, runners), CDN, the private network, and support. It moves no data: S3 objects go through the AWS CLI or rclone with the profile `hipc s3 configure` writes, and Hub images go through `docker` or `hippius-hub`.
+`hipc` runs the Hippius control plane from a shell: accounts and projects, billing, S3 buckets and tokens, Drive plans, Hub, compute (VMs, App Engine, Kubernetes, databases, runners), confidential sandboxes (`hipc sandbox --help`), CDN, the private network, and support. Apart from sandbox files (`hipc sandbox cp`) and support attachments, it moves no storage data: S3 objects go through the AWS CLI or rclone with the profile `hipc s3 configure` writes, and Hub images go through `docker` or `hippius-hub`.
 
 This page is the whole of what an agent needs to read. Everything about a single command (its flags, arguments, effect, confirmation, and examples) comes from the installed binary, which is always the right version. Look it up there; don't recall it from memory or from a web page.
 

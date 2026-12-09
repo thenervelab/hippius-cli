@@ -276,6 +276,43 @@ pub(crate) struct DatabaseTarget {
     pub(crate) database_id: u64,
 }
 
+/// A confidential sandbox id (`sbx_...`), which goes into the URL path: 1 to 64 letters, digits,
+/// `-`, and `_`, so no `/` or `?` can change the route.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(transparent)]
+pub(crate) struct SandboxId(String);
+
+impl SandboxId {
+    pub(crate) fn parse(value: &str) -> Result<Self, String> {
+        word(
+            value,
+            1..=64,
+            Charset::Slug,
+            Dash::Taken,
+            "a sandbox id is 1 to 64 letters, digits, `-`, and `_`, from `hipc sandbox list`",
+        )
+        .map(Self)
+    }
+
+    pub(crate) fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Display for SandboxId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+/// The confidential sandbox a command acts on.
+#[derive(Debug, Args)]
+pub(crate) struct SandboxTarget {
+    /// The sandbox_id from hipc sandbox list
+    #[arg(value_parser = SandboxId::parse)]
+    pub(crate) sandbox_id: SandboxId,
+}
+
 /// The project a command acts on, by its id: the Default project has none.
 #[derive(Debug, Args)]
 pub(crate) struct ProjectTarget {
@@ -416,5 +453,22 @@ mod tests {
             Some(billing.as_str())
         );
         assert!(BillingAccount::parse("bill_x").is_err());
+    }
+
+    #[test]
+    fn a_sandbox_id_is_a_slug_of_1_to_64_and_prints_as_given() {
+        let id = SandboxId::parse("sbx_0123456789abcdef01234567").unwrap();
+        assert_eq!(id.as_str(), "sbx_0123456789abcdef01234567");
+        assert_eq!(id.to_string(), "sbx_0123456789abcdef01234567");
+        for bad in ["", "sbx/1", "sbx?1", "sbx.1", &"a".repeat(65)] {
+            assert_eq!(
+                SandboxId::parse(bad).err().as_deref(),
+                Some(
+                    "a sandbox id is 1 to 64 letters, digits, `-`, and `_`, from `hipc sandbox \
+                     list`"
+                ),
+                "{bad}"
+            );
+        }
     }
 }

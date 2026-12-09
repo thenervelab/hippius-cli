@@ -43,6 +43,7 @@ mod vms;
 
 pub(crate) use backups::BACKUPS_KEPT;
 pub(crate) use exposures::EXPOSURE_DELETED;
+pub(crate) use launch::balance_hint;
 pub(crate) use public_ip::IP_DETACHED;
 pub(crate) use ssh_keys::SSH_KEY_KEPT;
 pub(crate) use vms::VM_LEFT_BILLED;

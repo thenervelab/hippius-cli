@@ -2302,3 +2302,38 @@ fn response_json_keeps_large_numbers_and_rejects_non_json() {
         "{debug}"
     );
 }
+
+#[test]
+fn octet_stream_payload_describes_summary_and_withholds_raw_bytes() {
+    let c = client(Selection::Own);
+    let payload = Payload::Bytes {
+        bytes: Zeroizing::new(b"secret-binary-payload".to_vec()),
+        shown: json!({"filename": "data.bin", "offset": 0, "bytes": 21}),
+    };
+    let payload_dbg = format!("{payload:?}");
+    assert!(
+        payload_dbg.contains("len: 21") && !payload_dbg.contains("secret-binary"),
+        "{payload_dbg}"
+    );
+    assert_eq!(payload.bytes().len(), 21);
+    assert!(payload.json().is_none());
+
+    let req = Request::new(Method::Put, "/compute/sandboxes/sbx_1/files/")
+        .query("path", "/workspace/data.bin")
+        .octet_stream(
+            b"secret-binary-payload".to_vec(),
+            json!({"filename": "data.bin", "offset": 0, "bytes": 21}),
+        );
+    let req_dbg = format!("{req:?}");
+    assert!(
+        req_dbg.contains("body_len: Some(21)") && !req_dbg.contains("secret-binary"),
+        "{req_dbg}"
+    );
+    let described = c.describe(&req).unwrap();
+    assert_eq!(described["content_type"], "application/octet-stream");
+    assert_eq!(
+        described["body"],
+        json!({"filename": "data.bin", "offset": 0, "bytes": 21})
+    );
+    assert!(!described.to_string().contains("secret-binary"));
+}
