@@ -10,7 +10,7 @@ macOS (Apple silicon and Intel) and Linux (x86_64 and aarch64). If Homebrew has 
 curl -q --proto '=https' --tlsv1.2 -fsSL https://github.com/thenervelab/hippius-cli/releases/latest/download/install.sh | sh
 ```
 
-- The script installs to `~/.local/bin` (or `$HIPC_INSTALL_DIR`) with no root, verifies the release's `cosign` signature by default (requiring `cosign` 3.0 or later on `PATH` unless `HIPC_INSTALL_SKIP_SIGNATURE=1` opts out), and checks `SHA256SUMS`. End the pipe with `sh -s -- 0.19.2` to pin a version.
+- The script installs to `~/.local/bin` (or `$HIPC_INSTALL_DIR`) with no root, verifies the release's `cosign` signature by default (requiring `cosign` 3.0 or later on `PATH` unless `HIPC_INSTALL_SKIP_SIGNATURE=1` opts out), and checks `SHA256SUMS`. End the pipe with `sh -s -- 0.20.0` to pin a version.
 - Homebrew: trust the tap, then install by the full name:
 
   ```sh
@@ -36,7 +36,7 @@ If you tested a pre-release build, the command was `hip`. Remove `~/.local/bin/h
 Each release has a tarball per target, `hipc-<target>.tar.gz`, and a `SHA256SUMS` signed by the release workflow. The macOS binaries are not notarized: after a browser download, run `xattr -d com.apple.quarantine ./hipc`. Check a download with [cosign](https://docs.sigstore.dev/cosign/system_config/installation/) 3.0 or later (each release's notes print these lines filled in):
 
 ```sh
-version=0.19.2                         # the release you downloaded, without the v
+version=0.20.0                         # the release you downloaded, without the v
 file=hipc-aarch64-apple-darwin.tar.gz  # the tarball you downloaded, or install.sh
 cosign verify-blob SHA256SUMS --bundle SHA256SUMS.sigstore.json \
   --certificate-identity "https://github.com/thenervelab/hippius-cli/.github/workflows/release.yml@refs/tags/v$version" \
@@ -51,13 +51,13 @@ Expect `Verified OK` and `: OK` (`sha256sum -c -` works on Linux too). Anything 
 Sign in through your browser with a device code (which mints a scoped personal access token for this machine), or create an API token in [Settings](https://console.hippius.com/dashboard/settings) after signing in at https://console.hippius.com (or via https://docs.hippius.com/use/wallet-login for a 12-word access key; `hipc` never asks for your 12 words):
 
 ```sh
-hipc auth login --web               # approve in the browser; prints URL + code on stderr
-hipc auth login                     # or paste an existing token at the hidden prompt
+hipc auth login                     # approve in the browser; prints URL + code on stderr
+hipc auth login --paste             # or paste an existing token at the hidden prompt
 hipc auth status
 ```
 
-- `hipc auth login --web` requests every scope except `account` by default (`--scopes compute,storage` requests specific scopes, and `--label devbox` sets the machine label; over SSH or with `--no-browser` it prints the URL and code on stderr without opening a browser).
-- With manual token login, the token comes from the prompt, stdin, or a file, never the command line. The prompt appears only at a terminal; a script passes `--token-file <path>`, or `--token-file -` for stdin. On macOS, `pbpaste | hipc auth login --token-file -` works too.
+- At a terminal, `hipc auth login` starts the browser sign-in (`--web` starts it anywhere else, such as in a script that prints the code for a person). It requests every scope except `account` by default (`--scopes compute,storage` requests specific scopes, and `--label devbox` sets the machine label; over SSH or with `--no-browser` it prints the URL and code on stderr without opening a browser).
+- With manual token login, the token comes from the prompt of `--paste`, stdin, or a file, never the command line. The prompt appears only at a terminal; a script passes `--token-file <path>`, or `--token-file -` for stdin. On macOS, `pbpaste | hipc auth login --token-file -` works too.
 - It is stored in `~/.hippius/config.toml` (mode `0600`) and sent only to the API it was stored for. `hipc auth status` shows its last four characters and any stored `token_id`, `token_label`, and `scopes`, never the token.
 - `hipc auth logout --yes` revokes the stored token on the server and removes it from `config.toml`; pass `hipc auth logout --local-only --yes` to remove it locally without revoking it on the server.
 - For one run or a pipeline, set `HIPPIUS_TOKEN` instead; it is stored nowhere, and it is sent only to `https://api.hippius.com` unless `HIPPIUS_TOKEN_ORIGIN` names another origin.

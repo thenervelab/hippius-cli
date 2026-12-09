@@ -38,8 +38,8 @@ hipc version
 Sign in through your browser with a device code, or paste a token created at https://console.hippius.com/dashboard/settings (or from the 12-word access-key sign-in at https://docs.hippius.com/use/wallet-login; `hipc` never asks for your 12 words):
 
 ```sh
-hipc auth login --web               # approve in the browser; --no-browser on headless/SSH hosts
-hipc auth login                     # or paste a token at the hidden prompt
+hipc auth login                     # approve in the browser; --no-browser on headless/SSH hosts
+hipc auth login --paste             # or paste a token at the hidden prompt
 hipc auth status
 ```
 

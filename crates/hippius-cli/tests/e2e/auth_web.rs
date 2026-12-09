@@ -198,7 +198,7 @@ fn web_login_dry_run_and_preflight_guards_send_nothing() {
         dry["requests"][1]["url"],
         "https://api.hippius.com/api/auth/device/poll/"
     );
-    assert_eq!(dry["action"], "store_token");
+    assert!(dry.get("action").is_none());
     assert_eq!(dry["profile"], "default");
     assert_eq!(dry["token_stored"], true);
     assert_eq!(dry["replaces_token"], false);
@@ -633,6 +633,119 @@ fn web_login_in_a_pty_spawns_or_skips_browser_opener() {
         assert_eq!(code, Some(0));
         assert!(!opened_log.exists(), "opener must not run when headless");
     }
+}
+
+/// A login with no flag at a terminal is the browser sign-in: it shows the address and the
+/// code, polls, and stores the token, and never asks for a pasted one. Its dry run names the
+/// two requests of that sign-in. Over SSH no browser is opened.
+#[test]
+fn a_bare_login_at_a_terminal_signs_in_through_the_browser() {
+    let run_pty = |home: &Home, url: &str, flags: &[&str]| -> (Option<i32>, String) {
+        let (master, terminal) = pty();
+        let side = || Stdio::from(terminal.try_clone().unwrap());
+        let mut cmd = common::command(home);
+        cmd.env("HIPPIUS_API_URL", url)
+            .env("SSH_CONNECTION", "10.0.0.1 1234 10.0.0.2 22")
+            .args(["--output", "text"])
+            .args(flags)
+            .args(["auth", "login"])
+            .stdin(side())
+            .stdout(side())
+            .stderr(side());
+        let child = cmd.spawn().unwrap();
+        drop(cmd);
+        let keyboard = std::fs::File::from(master);
+        let screen = Screen::read(&keyboard);
+        let status = common::finish(child, None, &["auth", "login"]).status;
+        let shown = screen.close();
+        drop(terminal);
+        (status.code(), shown)
+    };
+    let home = Home::new();
+    let server = Server::start(vec![
+        route_of(
+            &auth::DEVICE_START,
+            [],
+            Reply::json(
+                200,
+                &start_json("https://console.hippius.com/auth/device", 600, 5),
+            ),
+        ),
+        route_of(
+            &auth::DEVICE_POLL,
+            [],
+            Reply::json(200, &approved_json("desktop", &["compute"])),
+        ),
+    ]);
+
+    let (code, shown) = run_pty(&home, server.url(), &["--dry-run"]);
+    assert_eq!(code, Some(0), "{shown}");
+    assert!(shown.contains("/api/auth/device/start/"), "{shown}");
+    assert!(shown.contains("/api/auth/device/poll/"), "{shown}");
+    assert!(server.requests().is_empty());
+    assert!(!home.config().exists());
+
+    let (code, shown) = run_pty(&home, server.url(), &["--yes"]);
+    assert_eq!(code, Some(0), "{shown}");
+    assert!(
+        shown.contains(
+            "open `https://console.hippius.com/auth/device` in a browser and enter the code \
+             `WDJB-MJHT`"
+        ),
+        "{shown}"
+    );
+    assert!(!shown.contains("paste the token"), "{shown}");
+    assert!(!shown.contains(PAT_TOKEN), "{shown}");
+    assert!(home.config_text().contains(PAT_TOKEN));
+    let requests = server.requests();
+    assert_eq!(requests.len(), 2);
+    assert_eq!(requests[0].header("authorization"), None);
+    assert_eq!(requests[1].json(), json!({"device_code": DEV_CODE}));
+}
+
+/// A flag only the browser sign-in takes starts it without `--web`, also where nobody can be
+/// asked, and `--name` is `--label`. `--paste` asks for a token at a terminal only.
+#[test]
+fn a_browser_flag_starts_the_sign_in_and_paste_needs_a_terminal() {
+    for flags in [
+        &["--no-browser"][..],
+        &["--scopes", "compute"],
+        &["--name", "devbox"],
+    ] {
+        let home = Home::new();
+        let server = Server::start(vec![
+            route_of(
+                &auth::DEVICE_START,
+                [],
+                Reply::json(
+                    200,
+                    &start_json("https://console.hippius.com/auth/device", 600, 5),
+                ),
+            ),
+            route_of(
+                &auth::DEVICE_POLL,
+                [],
+                Reply::json(200, &approved_json("devbox", &["compute"])),
+            ),
+        ]);
+        let args = [&["auth", "login"][..], flags, &["--yes"]].concat();
+        Hipc::tokenless(&home, &server).run(&args).ok_with_notes();
+        let requests = server.requests();
+        assert_eq!(requests.len(), 2, "{flags:?}");
+        if flags.contains(&"--name") {
+            assert_eq!(requests[0].json()["label"], "devbox");
+        }
+        assert!(home.config_text().contains(PAT_TOKEN), "{flags:?}");
+    }
+    let home = Home::new();
+    let error = Hipc::without_api_url(&home)
+        .run(&["auth", "login", "--paste"])
+        .fails(2, "usage");
+    assert_eq!(
+        error["message"],
+        "`--token-file` is required when nobody at a terminal can be asked for the token"
+    );
+    assert!(!home.config().exists());
 }
 
 #[test]

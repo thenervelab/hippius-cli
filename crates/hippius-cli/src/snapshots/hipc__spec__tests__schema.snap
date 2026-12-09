@@ -236,7 +236,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
         "auth",
         "login"
       ],
-      "about": "Sign in through the browser or store a console API token in the profile; needs --yes at another API origin or to replace a stored token",
+      "about": "Sign in through the browser, or store a console API token, in the profile; needs --yes at another API origin or to replace a stored token",
       "effect": "non_idempotent",
       "confirmation": true,
       "reveal": false,
@@ -254,7 +254,16 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The file holding the token, or - for stdin; without it or --web, a terminal is asked"
+          "help": "The file holding the token, or - for stdin"
+        },
+        {
+          "name": "--paste",
+          "value_name": null,
+          "required": false,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "Paste a console API token at a hidden terminal prompt instead of signing in through the browser"
         },
         {
           "name": "--web",
@@ -263,7 +272,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "Sign in through the browser with a device code and store a scoped personal access token"
+          "help": "Sign in through the browser with a device code and store a scoped personal access token, also where nobody at a terminal can be asked"
         },
         {
           "name": "--no-browser",
@@ -272,7 +281,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "Print the verification URL and code on stderr without opening a browser; requires --web"
+          "help": "Print the verification URL and code on stderr without opening a browser; starts the browser sign-in"
         },
         {
           "name": "--scopes",
@@ -281,7 +290,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": true,
           "possible_values": [],
           "default": null,
-          "help": "Scopes to request for the browser token, repeatable or comma-separated; requires --web"
+          "help": "Scopes to request for the browser token, repeatable or comma-separated; starts the browser sign-in"
         },
         {
           "name": "--label",
@@ -290,7 +299,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "Machine label for the browser token (1 to 64 ASCII letters, digits, hyphens, underscores, or dots); requires --web"
+          "help": "Machine label for the browser token (1 to 64 ASCII letters, digits, hyphens, underscores, or dots); starts the browser sign-in"
         }
       ],
       "required_groups": [],

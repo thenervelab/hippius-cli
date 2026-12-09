@@ -59,8 +59,7 @@ const MAX_QUOTED_CHARS: usize = 512;
 
 /// The hint when no token is configured for `profile`: one imperative (tenet 15). An agent
 /// cannot sign in, so it names who can and how: the user, at their own terminal, where
-/// `hipc auth login` asks without echo, for the same profile, with a token created in the
-/// console's settings.
+/// `hipc auth login` signs in through their browser, for the same profile.
 fn no_token_hint(profile: &str) -> String {
     let login = if profile == crate::config::DEFAULT_PROFILE {
         "hipc auth login".to_owned()
@@ -68,8 +67,7 @@ fn no_token_hint(profile: &str) -> String {
         format!("hipc auth login --profile {profile}")
     };
     format!(
-        "ask the user to run {} in their own terminal, with a token created at \
-         `https://console.hippius.com/dashboard/settings`",
+        "ask the user to run {} in their own terminal, which signs in through their browser",
         quote(&login)
     )
 }

@@ -938,14 +938,16 @@ impl Hipc {
                 client,
             })
         };
-        let auth_mode =
-            if args.contains(&"auth") && args.contains(&"login") && args.contains(&"--web") {
-                AuthMode::Unauthenticated
-            } else if args.contains(&"auth") && args.contains(&"logout") {
-                AuthMode::StoredProfileOnly
-            } else {
-                AuthMode::Standard
-            };
+        // The browser sign-in: `--web`, or a flag only that sign-in takes.
+        let browser = ["--web", "--no-browser", "--scopes", "--label", "--name"];
+        let signs_in = browser.iter().any(|flag| args.contains(flag));
+        let auth_mode = if args.contains(&"auth") && args.contains(&"login") && signs_in {
+            AuthMode::Unauthenticated
+        } else if args.contains(&"auth") && args.contains(&"logout") {
+            AuthMode::StoredProfileOnly
+        } else {
+            AuthMode::Standard
+        };
         Expected(resolved(), auth_mode)
     }
 
@@ -978,7 +980,7 @@ fn flag_value(args: &[&str], flag: &str) -> Option<String> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum AuthMode {
     Standard,
-    /// `hipc auth login --web`: never sends `Authorization`, even when `HIPPIUS_TOKEN` or a
+    /// The browser sign-in of `hipc auth login`: never sends `Authorization`, even when `HIPPIUS_TOKEN` or a
     /// stored token exists.
     Unauthenticated,
     /// `hipc auth logout`: sends the profile's stored token to its bound `token_origin`, never

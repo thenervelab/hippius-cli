@@ -116,8 +116,8 @@ fn dry_run_web(
         Request::to(&routes::auth::DEVICE_POLL, []).json(&routes::auth::DevicePollBody {
             device_code: "<the device_code the start returns>",
         });
-    let mut extra = object([("action", "store_token".into())]);
-    extra.extend(login.dry_run(&super::placeholder_token(), replaces)?);
+    // No `action`: that names a dry run of a local change, which lists no requests.
+    let mut extra = login.dry_run(&super::placeholder_token(), replaces)?;
     extra.extend(object([
         ("scopes", json!(scopes)),
         ("label", label.into()),

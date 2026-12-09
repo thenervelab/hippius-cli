@@ -1745,9 +1745,9 @@ mod tests {
         assert_eq!(cli.global.request_timeout, 3600);
     }
 
+    /// The ways into `hipc auth login`: the browser sign-in, `--paste`, and `--token-file`.
     #[test]
-    fn there_is_no_token_flag() {
-        assert!(Cli::try_parse_from(["hipc", "auth", "login", "--token", "x"]).is_err());
+    fn a_login_takes_one_way_in() {
         // Without a flag, a terminal gets the browser sign-in, and a run nobody can answer is
         // refused (`auth::signs_in_through_browser`).
         let cli = Cli::try_parse_from(["hipc", "auth", "login"]).unwrap();
@@ -1844,6 +1844,11 @@ mod tests {
                 label: Some(_),
             }))
         ));
+    }
+
+    #[test]
+    fn there_is_no_token_flag() {
+        assert!(Cli::try_parse_from(["hipc", "auth", "login", "--token", "x"]).is_err());
         let logout = Cli::try_parse_from(["hipc", "auth", "logout", "--local-only"]).unwrap();
         assert!(matches!(
             logout.command,

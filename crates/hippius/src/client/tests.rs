@@ -79,9 +79,7 @@ fn no_token_names_the_profile_and_file_and_who_signs_in() {
     let hint = error.hint().unwrap();
     assert_eq!(hint, no_token_hint("default"));
     assert!(hint.starts_with("ask the user to run `hipc auth login` in their own terminal"));
-    assert!(
-        hint.ends_with("with a token created at `https://console.hippius.com/dashboard/settings`")
-    );
+    assert!(hint.ends_with("which signs in through their browser"));
     assert!(!hint.contains("access"), "{hint}");
     // Another profile is named, so the login stores the token where the run looks.
     assert!(

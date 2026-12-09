@@ -604,7 +604,10 @@ fn assert_one_dry_run_shape(doc: &Value, example: &str, path: &str, confirmation
         path,
         "compute vms create" | "compute app-engine apps create"
     ) && example.contains("--backup-interval");
+    // The browser sign-in starts the device flow, then polls it.
+    let signs_in = path == "auth login" && doc.get("opens_browser").is_some();
     let several = MORE_THAN_ONE_REQUEST.contains(&path)
+        || signs_in
         || reads_the_intervals
         || reads_the_profile
         || opens_ports

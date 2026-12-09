@@ -40,9 +40,8 @@ pub(crate) enum Auth {
     /// stores a different token, since every later command then acts as the new token's owner;
     /// --dry-run sends nothing, opens no browser, and writes no file.
     #[command(after_help = examples(&[
-        "hipc auth login",
+        "hipc auth login --web",
         "hipc auth login --no-browser --scopes compute,storage --label devbox",
-        "hipc auth login --paste",
         "hipc auth login --token-file token.txt",
     ]))]
     Login(LoginArgs),
@@ -112,7 +111,7 @@ pub(crate) struct LoginArgs {
     /// underscores, and hyphens, or hipc if unavailable. Also spelled --name.
     #[arg(
         long,
-        visible_alias = "name",
+        alias = "name",
         value_name = "LABEL",
         conflicts_with_all = ["token_file", "paste"]
     )]

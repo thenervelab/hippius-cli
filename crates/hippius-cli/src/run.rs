@@ -183,7 +183,7 @@ fn token_in_argv() -> hippius::Error {
     hippius::Error::usage(
         "the command line holds an API token, so it is not repeated here; treat the token as \
          exposed to anyone who can read this machine's process list or shell history",
-        "pass a token with `hipc auth login --token-file <path>` or at its prompt, never on the \
+        "pass a token with `hipc auth login --token-file <path>` or `--paste`, never on the \
          command line, and replace an exposed one in the console settings",
     )
 }
