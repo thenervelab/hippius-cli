@@ -597,7 +597,9 @@ impl Home {
             &std::collections::hash_map::RandomState::new(),
             NEXT.load(Ordering::Relaxed),
         );
-        let path = std::env::temp_dir().join(format!(
+        let temp_base =
+            std::fs::canonicalize(std::env::temp_dir()).expect("system temp_dir exists");
+        let path = temp_base.join(format!(
             "hipc-e2e-{}-{}-{random:016x}",
             std::process::id(),
             NEXT.fetch_add(1, Ordering::Relaxed)

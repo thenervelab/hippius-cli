@@ -71,7 +71,7 @@ fn list(ctx: &Context<'_>, args: &SandboxList) -> Result<Printed> {
             ("limit", limit.as_deref()),
         ],
     );
-    print_keyed_list(ctx, &client, &request, "sandboxes")
+    map_result(ctx, print_keyed_list(ctx, &client, &request, "sandboxes"))
 }
 
 fn get(ctx: &Context<'_>, target: &SandboxTarget) -> Result<Printed> {
@@ -80,7 +80,7 @@ fn get(ctx: &Context<'_>, target: &SandboxTarget) -> Result<Printed> {
     let request = Request::to(&sandboxes::SANDBOX, [&id])
         .listed_by(SANDBOX_LIST_COMMAND)
         .about(format!("get the sandbox `{id}`"));
-    print_body(ctx, &client, &request, Gate::Open)
+    map_result(ctx, print_body(ctx, &client, &request, Gate::Open))
 }
 
 fn create(ctx: &Context<'_>, args: &SandboxCreate) -> Result<Printed> {
@@ -300,10 +300,23 @@ fn exec(ctx: &Context<'_>, args: &SandboxExec) -> Result<Printed> {
         Step::DryRun(doc) => return Ok(doc.into()),
         Step::Sent(response) => response,
     };
+    if response.status() != 200 {
+        return Err(response.refused(&format!(
+            "the API answered `{}`, not synchronous `200`",
+            response.status()
+        )));
+    }
     let mut doc = response.document()?;
     commands::drop_next_step(&mut doc);
     let parsed: SandboxExecAnswer = view_of(&doc);
     note_guest_stderr(ctx, parsed.stderr.as_deref().unwrap_or(""));
+    if parsed.truncated == Some(true) {
+        ctx.run_warning(&format!(
+            "the command output from the sandbox `{id}` exceeded the capture limit and was \
+             truncated; redirect large output to a file inside the sandbox and download it with \
+             `hipc sandbox cp`"
+        ));
+    }
     let stdout = parsed.stdout.clone().unwrap_or_default();
     if let Some(failure) = exec_failure(id, &parsed, &doc) {
         output::flush_text_stdout_before_failure(ctx.mode(), &stdout);
@@ -365,7 +378,7 @@ fn kill(ctx: &Context<'_>, target: &SandboxTarget) -> Result<Printed> {
     let gate = Gate::Confirm {
         consequence: Some("the VM is stopped at once and everything on its disk is lost"),
     };
-    print_body(ctx, &client, &request, gate)
+    map_result(ctx, print_body(ctx, &client, &request, gate))
 }
 
 /// Builds an authenticated [`Client`] whose timeout is at least `min_timeout`, so a long

@@ -56,7 +56,7 @@ hipc auth login --paste             # or paste an existing token at the hidden p
 hipc auth status
 ```
 
-- At a terminal, `hipc auth login` starts the browser sign-in (`--web` starts it anywhere else, such as in a script that prints the code for a person). It requests every scope except `account` by default (`--scopes compute,storage` requests specific scopes, and `--label devbox` sets the machine label; over SSH or with `--no-browser` it prints the URL and code on stderr without opening a browser).
+- At a terminal, `hipc auth login` starts the browser sign-in (`--web` starts it anywhere else, such as in a script that prints the code for a person). It requests every scope except `account` and `sandbox` by default (`--scopes compute,storage` requests specific scopes, and `--label devbox` sets the machine label; over SSH or with `--no-browser` it prints the URL and code on stderr without opening a browser).
 - With manual token login, the token comes from the prompt of `--paste`, stdin, or a file, never the command line. The prompt appears only at a terminal; a script passes `--token-file <path>`, or `--token-file -` for stdin. On macOS, `pbpaste | hipc auth login --token-file -` works too.
 - It is stored in `~/.hippius/config.toml` (mode `0600`) and sent only to the API it was stored for. `hipc auth status` shows its last four characters and any stored `token_id`, `token_label`, and `scopes`, never the token.
 - `hipc auth logout --yes` revokes the stored token on the server and removes it from `config.toml`; pass `hipc auth logout --local-only --yes` to remove it locally without revoking it on the server.

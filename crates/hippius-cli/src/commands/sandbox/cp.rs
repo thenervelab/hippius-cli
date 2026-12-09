@@ -4,16 +4,17 @@
 
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use hippius::routes::sandboxes;
-use hippius::{Client, Error, Request, Result, SideEffects, phrase};
+use hippius::{Client, Code, Error, Request, Result, SideEffects, phrase};
 use serde_json::json;
 
 use super::{SANDBOX_LIST_COMMAND, map_result};
 use crate::cli::sandbox::guest_path;
 use crate::cli::{SandboxCp, SandboxId};
 use crate::commands::files::{self, NewFileError};
-use crate::commands::{Input, Printed, with_query};
+use crate::commands::{Input, Printed, poll, with_query};
 use crate::context::{Context, Gate, Step};
 
 /// Maximum bytes sent per `PUT .../files/` request (`1.5 MiB` = `1_572_864` bytes), safely
@@ -22,6 +23,14 @@ pub(super) const UPLOAD_CHUNK_BYTES: usize = 1_572_864;
 
 /// Maximum total local file size accepted by `hipc sandbox cp` (`512 MiB`).
 const MAX_UPLOAD_BYTES: u64 = 512 * 1024 * 1024;
+
+/// Maximum `Retry-After` delay accepted per chunk on a `429` before failing immediately (`65s`).
+const MAX_CHUNK_RETRY_AFTER_MS: u64 = 65_000;
+
+/// Bounded per-chunk backoff schedule (seconds) when a `429` arrives without `Retry-After`; totals
+/// `75s`, spanning the sandbox API's 60-second rate-limit window (`180` RPCs/min, so uploads over
+/// `270 MiB` cross at least one window).
+const CHUNK_RATE_LIMIT_BACKOFF_SECS: [u64; 8] = [1, 2, 4, 8, 15, 15, 15, 15];
 
 #[derive(Debug, PartialEq, Eq)]
 enum Endpoint {
@@ -111,6 +120,8 @@ fn upload(
         what: "file to upload",
     };
     let mut file = input.open_regular_file()?;
+    let initial_len = file.metadata().map_or(0, |m| m.len());
+    check_upload_size(&input, initial_len, 0, MAX_UPLOAD_BYTES)?;
     let filename = local_src
         .file_name()
         .unwrap_or_default()
@@ -174,7 +185,8 @@ fn send_upload_chunks(
     let mut offset = 0_u64;
     let mut chunks = 0_u64;
     loop {
-        let chunk = read_chunk(input, reader, UPLOAD_CHUNK_BYTES)?;
+        let chunk = read_chunk(input, reader, UPLOAD_CHUNK_BYTES)
+            .map_err(|err| after_chunks(err, chunks))?;
         if chunks > 0 && chunk.is_empty() {
             break;
         }
@@ -218,15 +230,39 @@ fn check_upload_size(
     Err(after_chunks(input.too_large(max_bytes), chunks_sent))
 }
 
+/// Sends one `PUT .../files/` chunk, retrying `429 Too Many Requests` across the sandbox RPC rate
+/// window. Retrying a `429` is safe even on `append=true` because the rate limiter rejects the
+/// request before reading the body or forwarding the chunk to the sandbox agent; `5xx` and
+/// transport errors are never retried.
 fn send_chunk_checked(
     ctx: &Context<'_>,
     client: &Client,
     request: &Request,
     chunks_sent: u64,
 ) -> Result<hippius::Response> {
-    match map_result(ctx, ctx.send(client, request)) {
-        Ok(response) => Ok(response),
-        Err(err) => Err(after_chunks(err, chunks_sent)),
+    let mut attempt = 0_u32;
+    loop {
+        match map_result(ctx, ctx.send(client, request)) {
+            Ok(response) => return Ok(response),
+            Err(err) if err.code() == Code::RateLimited => {
+                let Some(pause) = chunk_429_pause(attempt, err.retry_after_ms()) else {
+                    return Err(after_chunks(err, chunks_sent));
+                };
+                attempt += 1;
+                std::thread::sleep(pause);
+            }
+            Err(err) => return Err(after_chunks(err, chunks_sent)),
+        }
+    }
+}
+
+fn chunk_429_pause(attempt: u32, retry_after_ms: Option<u64>) -> Option<Duration> {
+    let idx = usize::try_from(attempt).ok()?;
+    let fallback_secs = *CHUNK_RATE_LIMIT_BACKOFF_SECS.get(idx)?;
+    match retry_after_ms {
+        Some(ms) if ms > MAX_CHUNK_RETRY_AFTER_MS => None,
+        Some(ms) => Some(poll::paced(Duration::from_millis(ms.max(1)))),
+        None => Some(poll::paced(Duration::from_secs(fallback_secs))),
     }
 }
 
@@ -385,11 +421,99 @@ fn map_download_write_error(error: NewFileError) -> Error {
 mod tests {
     use std::io;
 
-    use hippius::{Code, Failure};
+    use hippius::Failure;
 
     use super::*;
 
     struct BrokenReader;
+
+    struct FailOnSecondChunkReader {
+        remaining_first: usize,
+    }
+
+    impl Read for FailOnSecondChunkReader {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            if self.remaining_first == 0 {
+                return Err(io::Error::other("mid-upload disk read error"));
+            }
+            let take = buf.len().min(self.remaining_first);
+            buf[..take].fill(0x41);
+            self.remaining_first -= take;
+            Ok(take)
+        }
+    }
+
+    #[test]
+    fn mid_upload_local_read_failure_reports_partial_side_effects() {
+        use clap::Parser as _;
+        use std::io::Write as _;
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let handle = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut received = Vec::with_capacity(UPLOAD_CHUNK_BYTES + 1024);
+            let mut req_buf = [0_u8; 16 * 1024];
+            let mut target_total = None;
+            while target_total.is_none_or(|want| received.len() < want) {
+                let n = stream.read(&mut req_buf).unwrap();
+                received.extend_from_slice(&req_buf[..n]);
+                if target_total.is_none()
+                    && let Some(pos) = received.windows(4).position(|w| w == b"\r\n\r\n")
+                {
+                    target_total = Some(pos + 4 + UPLOAD_CHUNK_BYTES);
+                }
+            }
+            let body = r#"{"ok":true,"size":1572864,"append":false}"#;
+            write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            )
+            .unwrap();
+        });
+
+        let api_url = format!("http://{addr}");
+        let cli =
+            crate::cli::Cli::try_parse_from(["hipc", "--api-url", &api_url, "version"]).unwrap();
+        let terminal = crate::output::Terminal::detect();
+        let words = Vec::new();
+        let ctx = Context::new(
+            &cli.global,
+            &terminal,
+            crate::output::Mode::Json,
+            &words,
+            crate::spec::Asks::Never,
+        );
+        let origin = hippius::Given {
+            value: api_url,
+            source: hippius::Source::Flag("--api-url"),
+        };
+        let tok = hippius::Token::new("tok_test_mid_read", &hippius::Source::Default).unwrap();
+        let client = Client::for_stored_token(tok, &origin, Duration::from_secs(10)).unwrap();
+
+        let input = Input {
+            path: Path::new("flaky.bin"),
+            flag: "<SRC>",
+            what: "file to upload",
+        };
+        let mut reader = FailOnSecondChunkReader {
+            remaining_first: UPLOAD_CHUNK_BYTES,
+        };
+        let sbx = SandboxId::parse("sbx_123").unwrap();
+        let err = send_upload_chunks(
+            &ctx,
+            &client,
+            (&input, &mut reader, "flaky.bin"),
+            (&sbx, "/workspace/flaky.bin", None),
+        )
+        .unwrap_err();
+        handle.join().unwrap();
+
+        assert_eq!(err.code(), Code::Internal);
+        assert!(matches!(err.side_effects(), SideEffects::Partial));
+        assert!(err.message().contains("mid-upload disk read error"));
+    }
 
     impl Read for BrokenReader {
         fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
@@ -420,14 +544,20 @@ mod tests {
             Endpoint::Local(PathBuf::from("dir/sub:file.txt"))
         );
 
-        let remote = parse_endpoint("sbx_123:/workspace/app.py", "`<DST>`").unwrap();
+        let remote = parse_endpoint("sbx_123:///workspace/./app.py", "`<DST>`").unwrap();
         assert!(matches!(
             &remote,
             Endpoint::Remote { sandbox_id, path }
                 if sandbox_id.as_str() == "sbx_123" && path == "/workspace/app.py"
         ));
 
-        for bad in ["", "sbx.bad:/workspace/a", "sbx_123:relative/path"] {
+        for bad in [
+            "",
+            "sbx.bad:/workspace/a",
+            "sbx_123:relative/path",
+            "sbx_123: /workspace/a",
+            "sbx_123:/workspace/../etc/passwd",
+        ] {
             assert_eq!(
                 parse_endpoint(bad, "`<SRC>`").unwrap_err().code(),
                 Code::Usage,
@@ -446,6 +576,12 @@ mod tests {
         let err = read_chunk(&input, &mut BrokenReader, 128).unwrap_err();
         assert_eq!(err.code(), Code::Usage);
         assert!(err.message().contains("disk read error"));
+
+        // Once at least one chunk has been sent, a local read failure becomes `internal` with
+        // `side_effects: partial` via `after_chunks`, never exit 2 `usage`.
+        let mid_read = after_chunks(read_chunk(&input, &mut BrokenReader, 128).unwrap_err(), 1);
+        assert_eq!(mid_read.code(), Code::Internal);
+        assert!(matches!(mid_read.side_effects(), SideEffects::Partial));
 
         let first = after_chunks(Error::new(Failure::Unavailable, "down"), 0);
         assert!(matches!(first.side_effects(), SideEffects::None));
@@ -471,5 +607,10 @@ mod tests {
         let after_first = check_upload_size(&input, 101, 1, 100).unwrap_err();
         assert_eq!(after_first.code(), Code::Internal);
         assert!(matches!(after_first.side_effects(), SideEffects::Partial));
+
+        assert!(chunk_429_pause(0, None).is_some());
+        assert!(chunk_429_pause(0, Some(2_000)).is_some());
+        assert!(chunk_429_pause(0, Some(MAX_CHUNK_RETRY_AFTER_MS + 1)).is_none());
+        assert!(chunk_429_pause(8, None).is_none());
     }
 }

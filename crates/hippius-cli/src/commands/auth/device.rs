@@ -20,10 +20,9 @@ use crate::cli::LoginArgs;
 use crate::commands::{self, Printed, object, poll};
 use crate::context::Context;
 
-/// Default scopes requested when `--scopes` is omitted: every product scope except `account`.
-const DEFAULT_SCOPES: [&str; 6] = [
-    "billing", "compute", "read", "registry", "sandbox", "storage",
-];
+/// Default scopes requested when `--scopes` is omitted: every product scope except the opt-in
+/// `account` and `sandbox` scopes.
+const DEFAULT_SCOPES: [&str; 5] = ["billing", "compute", "read", "registry", "storage"];
 
 /// Maximum number of scope items accepted on `--scopes` or from the server.
 const MAX_SCOPES: usize = 16;
@@ -949,9 +948,7 @@ mod tests {
     fn scopes_default_normalize_deduplicate_and_reject_invalid() {
         assert_eq!(
             resolve_scopes(None).unwrap(),
-            [
-                "billing", "compute", "read", "registry", "sandbox", "storage"
-            ]
+            ["billing", "compute", "read", "registry", "storage"]
         );
         let input = [
             "s3".to_owned(),

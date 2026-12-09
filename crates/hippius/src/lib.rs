@@ -67,7 +67,7 @@ pub use crate::redact::{
     has_prefixed_token, holds_secret, insert_unique, redact_all, redact_name, redact_value,
     redact_value_all, redactions, without_field, without_fields,
 };
-pub use crate::regular::{OpenRegularError, open_regular};
+pub use crate::regular::{OpenRegularError, open_regular, open_regular_no_symlinks};
 pub use crate::routes::RouteFlag;
 pub use crate::secret::SecretValue;
 pub use crate::selector::{AccountId, BillingId, DEFAULT, ProjectId, Selection};

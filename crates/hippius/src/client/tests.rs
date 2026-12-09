@@ -1436,6 +1436,8 @@ fn debug_of_a_client_hides_the_token() {
 fn attempt() -> Attempt<'static> {
     Attempt {
         action: "get the VM `vm_1`".to_owned(),
+        method: Method::Get,
+        api_path: "/api/compute/vms/vm_1/",
         host: "api.hippius.com",
         member: false,
         project: false,
@@ -2336,4 +2338,139 @@ fn octet_stream_payload_describes_summary_and_withholds_raw_bytes() {
         json!({"filename": "data.bin", "offset": 0, "bytes": 21})
     );
     assert!(!described.to_string().contains("secret-binary"));
+}
+
+#[test]
+fn sandbox_route_scope_hints_point_strictly_to_sandbox_and_sandbox_read() {
+    assert_eq!(
+        sandbox_route_scope(Method::Get, "/api/compute/sandboxes/"),
+        Some("sandbox:read")
+    );
+    assert_eq!(
+        sandbox_route_scope(Method::Head, "/api/compute/sandboxes/sbx_1/"),
+        Some("sandbox:read")
+    );
+    assert_eq!(
+        sandbox_route_scope(Method::Get, "/api/compute/sandboxes/sbx_1/files/"),
+        Some("sandbox")
+    );
+    assert_eq!(
+        sandbox_route_scope(Method::Get, "/api/compute/sandboxes/sbx_1/files/list/"),
+        Some("sandbox")
+    );
+    assert_eq!(
+        sandbox_route_scope(Method::Post, "/api/compute/sandboxes/"),
+        Some("sandbox")
+    );
+    assert_eq!(
+        sandbox_route_scope(Method::Post, "/api/compute/sandboxes/sbx_1/exec/"),
+        Some("sandbox")
+    );
+    assert_eq!(
+        sandbox_route_scope(Method::Put, "/api/compute/sandboxes/sbx_1/files/"),
+        Some("sandbox")
+    );
+    assert_eq!(
+        sandbox_route_scope(Method::Delete, "/api/compute/sandboxes/sbx_1/"),
+        Some("sandbox")
+    );
+    assert_eq!(sandbox_route_scope(Method::Get, "/api/compute/vms/"), None);
+
+    // Even if an upstream payload carried a stale `required_scope`, sandbox routes strictly hint
+    // `sandbox:read` (for metadata GET/HEAD) or `sandbox` (for writes and guest filesystem reads).
+    let body = r#"{"error":"insufficient_token_scope","detail":"missing scope","required_scope":"compute"}"#;
+    for (method, api_path, token, expected) in [
+        (
+            Method::Get,
+            "/api/compute/sandboxes/",
+            TokenFrom::Stored,
+            "sandbox:read",
+        ),
+        (
+            Method::Get,
+            "/api/compute/sandboxes/",
+            TokenFrom::Variable,
+            "sandbox:read",
+        ),
+        (
+            Method::Get,
+            "/api/compute/sandboxes/sbx_1/files/",
+            TokenFrom::Stored,
+            ",sandbox`",
+        ),
+        (
+            Method::Post,
+            "/api/compute/sandboxes/sbx_1/exec/",
+            TokenFrom::Variable,
+            "`sandbox` scope",
+        ),
+    ] {
+        let att = Attempt {
+            method,
+            api_path,
+            token,
+            ..attempt()
+        };
+        let err = status_error(&StatusAnswer {
+            attempt: &att,
+            write: !method.is_read(),
+            not_done_on_503: false,
+            status: 403,
+            body: body.as_bytes(),
+            body_unread: None,
+            retry_after: None,
+            request_id: None,
+            location: None,
+            token_spellings: &[],
+            sent_secrets: &[],
+        });
+        assert_eq!(err.code(), Code::Permission);
+        let hint = err.hint().unwrap();
+        assert!(hint.contains(expected), "{hint}");
+        assert!(!hint.contains("`compute`"), "{hint}");
+        assert!(!hint.contains("`read`"), "{hint}");
+    }
+}
+
+#[test]
+fn non_sandbox_insufficient_scope_hints_validate_required_scope_slug() {
+    let acct_body = r#"{"code":"insufficient_token_scope","required_scope":"account"}"#;
+    for token in [TokenFrom::Stored, TokenFrom::Variable] {
+        let att = Attempt {
+            api_path: "/api/ssh-keys/",
+            token,
+            ..attempt()
+        };
+        let err = status_error(&StatusAnswer {
+            attempt: &att,
+            write: false,
+            not_done_on_503: false,
+            status: 403,
+            body: acct_body.as_bytes(),
+            body_unread: None,
+            retry_after: None,
+            request_id: None,
+            location: None,
+            token_spellings: &[],
+            sent_secrets: &[],
+        });
+        assert!(err.hint().unwrap().contains("`account`"));
+    }
+
+    // Malformed `required_scope` on a non-sandbox route is never echoed into a hint.
+    let bad_scope_body = r#"{"error":"insufficient_token_scope","required_scope":"BAD SCOPE!"}"#;
+    let err = status_error(&StatusAnswer {
+        attempt: &attempt(),
+        write: false,
+        not_done_on_503: false,
+        status: 403,
+        body: bad_scope_body.as_bytes(),
+        body_unread: None,
+        retry_after: None,
+        request_id: None,
+        location: None,
+        token_spellings: &[],
+        sent_secrets: &[],
+    });
+    assert!(err.hint().is_none());
 }

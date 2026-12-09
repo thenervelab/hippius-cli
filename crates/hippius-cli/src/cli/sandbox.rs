@@ -69,17 +69,18 @@ pub(crate) enum Sandbox {
     ///
     /// Exactly one of SRC or DST must be <sandbox_id>:/abs/path and the other a local file path.
     ///
-    /// Upload (local SRC to sandbox DST): reads a regular local file (never following a symbolic
-    /// link, and refusing the hipc config file and AWS CLI files) and uploads it to PUT
-    /// /api/compute/sandboxes/<sandbox_id>/files/ as raw application/octet-stream chunks of at
-    /// most 1.5 MiB (1572864 bytes), sending append=false on the first chunk and append=true on
-    /// subsequent chunks, with mkdirs=true and optional --mode.
+    /// Upload (local SRC to sandbox DST): reads a regular local file of at most 512 MiB (never
+    /// following a symbolic link, including in parent directories, and refusing the hipc config
+    /// file and AWS CLI files) and uploads it to PUT /api/compute/sandboxes/<sandbox_id>/files/ as
+    /// raw application/octet-stream chunks of at most 1.5 MiB (1572864 bytes), sending
+    /// append=false on the first chunk and append=true on subsequent chunks, with mkdirs=true and
+    /// optional --mode.
     ///
     /// Download (sandbox SRC to local DST): streams raw bytes from GET
     /// /api/compute/sandboxes/<sandbox_id>/files/ into a new local file of mode 0600, refusing to
     /// overwrite an existing file or follow a symbolic link. Both upload and download access the
-    /// guest filesystem, so scoped personal access tokens require the full sandbox (or compute)
-    /// scope, not sandbox:read or read.
+    /// guest filesystem, so scoped personal access tokens require the sandbox scope (not
+    /// sandbox:read, compute, or read).
     #[command(after_help = examples(&[
         "hipc sandbox cp message.txt sbx_0123456789abcdef01234567:/workspace/message.txt",
         "hipc sandbox cp message.txt sbx_0123456789abcdef01234567:/workspace/run.sh --mode 0755",
@@ -90,8 +91,8 @@ pub(crate) enum Sandbox {
     ///
     /// GET /api/compute/sandboxes/<sandbox_id>/files/list/?path=<path> (default /workspace):
     /// returns the directory entries (name, type, size, mode, mtime) in the list envelope with
-    /// path beside items and next_page_token null. Listing the guest filesystem requires the full
-    /// sandbox (or compute) scope on scoped personal access tokens, not sandbox:read or read.
+    /// path beside items and next_page_token null. Listing the guest filesystem requires the
+    /// sandbox scope on scoped personal access tokens (not sandbox:read, compute, or read).
     #[command(after_help = examples(&[
         "hipc sandbox ls sbx_0123456789abcdef01234567",
         "hipc sandbox ls sbx_0123456789abcdef01234567 /workspace/src",
@@ -302,9 +303,18 @@ fn is_env_key(key: &str) -> bool {
         && bytes.all(|b| b.is_ascii_alphanumeric() || b == b'_')
 }
 
-/// Validates an absolute POSIX path inside a sandbox (`1..=1024` characters, starting with `/`,
-/// with no NUL or control characters).
+/// Validates and POSIX-normalizes an absolute path inside a sandbox (`1..=1024` characters,
+/// starting with `/`, with no leading or trailing whitespace, no `..` traversal segments, and no
+/// NUL or control characters), collapsing `.` and redundant `/` segments identically to the
+/// sandbox REST API.
 pub(crate) fn guest_path(raw: &str) -> Result<String, String> {
+    if raw != raw.trim() {
+        return Err(
+            "a sandbox path cannot have leading or trailing whitespace; write an absolute POSIX \
+             path such as `/workspace`"
+                .to_owned(),
+        );
+    }
     let count = raw.chars().count();
     if !raw.starts_with('/') || !(1..=1024).contains(&count) || raw.chars().any(char::is_control) {
         return Err(
@@ -313,7 +323,22 @@ pub(crate) fn guest_path(raw: &str) -> Result<String, String> {
                 .to_owned(),
         );
     }
-    Ok(raw.to_owned())
+    if raw.split('/').any(|seg| seg == "..") {
+        return Err(
+            "a sandbox path cannot contain `..` traversal segments; write the normalized absolute \
+             path such as `/workspace/file.txt`"
+                .to_owned(),
+        );
+    }
+    let segments: Vec<&str> = raw
+        .split('/')
+        .filter(|seg| !seg.is_empty() && *seg != ".")
+        .collect();
+    if segments.is_empty() {
+        Ok("/".to_owned())
+    } else {
+        Ok(format!("/{}", segments.join("/")))
+    }
 }
 
 /// Validates an octal file permission (`0000` to `7777`, with or without a leading `0` or `0o`),
@@ -364,15 +389,28 @@ mod tests {
 
     #[test]
     fn guest_path_and_octal_mode_enforce_sandbox_wire_rules() {
+        assert_eq!(guest_path("/").unwrap(), "/");
+        assert_eq!(guest_path("//").unwrap(), "/");
+        assert_eq!(guest_path("/./.").unwrap(), "/");
         assert_eq!(guest_path("/workspace").unwrap(), "/workspace");
         assert_eq!(
-            guest_path("/workspace/a b/c.txt").unwrap(),
-            "/workspace/a b/c.txt"
+            guest_path("///workspace//app/./main.py/").unwrap(),
+            "/workspace/app/main.py"
+        );
+        assert_eq!(
+            guest_path("/workspace/.hidden/..dots/a b/c.txt").unwrap(),
+            "/workspace/.hidden/..dots/a b/c.txt"
         );
         for bad in [
             "",
+            " /workspace",
+            "/workspace ",
+            "\t/workspace",
             "workspace",
             "relative/path",
+            "/..",
+            "/workspace/..",
+            "/workspace/../etc/passwd",
             "/bad\npath",
             "/bad\0path",
             &format!("/{}", "a".repeat(1024)),
@@ -390,7 +428,7 @@ mod tests {
         }
 
         for variant in SandboxStatusFilter::value_variants() {
-            assert!(!variant.code().is_empty());
+            assert_ne!(variant.code(), "");
         }
     }
 }

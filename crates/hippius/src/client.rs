@@ -1320,6 +1320,8 @@ impl Client {
             .expect("a resolved URL is an origin and a path");
         let attempt = Attempt {
             action: request.action(),
+            method: request.method,
+            api_path: resolved.target.api_path(),
             host: host.split_once("://").map_or(host.as_str(), |(_, h)| h),
             member: resolved.account_header.is_some(),
             project: resolved.project_header.is_some(),
@@ -1845,6 +1847,11 @@ fn status_error(answer: &StatusAnswer<'_>) -> Error {
         }
     };
     let code = error.code();
+    let scope_hint = if status == 403 {
+        insufficient_scope_hint(answer.attempt, details.as_ref())
+    } else {
+        None
+    };
     let mut error = error.with_http(status, answer.request_id.clone());
     if let Some(details) = details {
         error = error.with_details(details);
@@ -1867,6 +1874,9 @@ fn status_error(answer: &StatusAnswer<'_>) -> Error {
     }
     if maybe_done {
         error = error.with_side_effects(SideEffects::Partial);
+    }
+    if let Some(hint) = scope_hint {
+        return error.with_hint(hint);
     }
     // The route this `hipc` sends is gone from the API (tenet 15); a newer release sends the
     // one it serves now.
@@ -2010,6 +2020,10 @@ fn unscoped_refusal_hint(selector: Selector) -> String {
 struct Attempt<'a> {
     /// [`Request::action`].
     action: String,
+    /// HTTP method sent.
+    method: Method,
+    /// Path on the API origin, without query string.
+    api_path: &'a str,
     /// The host the request went to, such as `api.hippius.com`.
     host: &'a str,
     /// The request carries `X-Hippius-Account`, so a refusal may be about that account's
@@ -2023,6 +2037,98 @@ struct Attempt<'a> {
     listed_by: Option<&'a str>,
     /// Where the token came from, so a 401 names the fix that applies.
     token: TokenFrom,
+}
+
+/// Safe metadata reads on `/api/compute/sandboxes/` that accept `sandbox:read` (or `sandbox`).
+/// Every other sandbox route (`POST`, `PUT`, `DELETE`, `PATCH`, and guest filesystem reads on
+/// `.../files/` and `.../files/list/`) requires `sandbox` — never `compute` or `read`.
+const SANDBOX_METADATA_READ_SCOPES: &[(Method, &str, &str)] = &[
+    (Method::Get, "/api/compute/sandboxes/", "sandbox:read"),
+    (Method::Head, "/api/compute/sandboxes/", "sandbox:read"),
+    (
+        Method::Get,
+        "/api/compute/sandboxes/{sandbox_id}/",
+        "sandbox:read",
+    ),
+    (
+        Method::Head,
+        "/api/compute/sandboxes/{sandbox_id}/",
+        "sandbox:read",
+    ),
+];
+
+/// Required PAT scope for `/api/compute/sandboxes/*`, or `None` when `api_path` is not a sandbox
+/// route. Points strictly to `"sandbox"` or `"sandbox:read"`, never `"compute"` or `"read"`.
+pub(crate) fn sandbox_route_scope(method: Method, api_path: &str) -> Option<&'static str> {
+    if let Some(&scope) = account::first_listed(SANDBOX_METADATA_READ_SCOPES, method, api_path) {
+        return Some(scope);
+    }
+    let any_sandbox = [
+        (method, "/api/compute/sandboxes/", "sandbox"),
+        (method, "/api/compute/sandboxes/{..}/", "sandbox"),
+    ];
+    account::first_listed(&any_sandbox, method, api_path).copied()
+}
+
+fn is_insufficient_token_scope(details: Option<&Value>) -> bool {
+    let Some(obj) = details.and_then(Value::as_object) else {
+        return false;
+    };
+    obj.get("error").and_then(Value::as_str) == Some("insufficient_token_scope")
+        || obj.get("code").and_then(Value::as_str) == Some("insufficient_token_scope")
+}
+
+fn valid_scope_slug(raw: &str) -> Option<&str> {
+    let ok = !raw.is_empty()
+        && raw.len() <= 64
+        && raw.bytes().all(|b| {
+            b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b':' | b'_' | b'-')
+        });
+    ok.then_some(raw)
+}
+
+fn insufficient_scope_hint(attempt: &Attempt<'_>, details: Option<&Value>) -> Option<String> {
+    if !is_insufficient_token_scope(details) {
+        return None;
+    }
+    if let Some(sandbox_scope) = sandbox_route_scope(attempt.method, attempt.api_path) {
+        return Some(match (sandbox_scope, &attempt.token) {
+            ("sandbox:read", TokenFrom::Variable) => {
+                "set `HIPPIUS_TOKEN` to a token with the `sandbox:read` or `sandbox` scope, or \
+                 unset `HIPPIUS_TOKEN` and run `hipc auth login --web --scopes \
+                 billing,compute,read,registry,storage,sandbox:read`"
+                    .to_owned()
+            }
+            ("sandbox:read", TokenFrom::Stored) => "run `hipc auth login --web --scopes \
+                 billing,compute,read,registry,storage,sandbox:read` (or `...,sandbox` for full \
+                 sandbox access) to sign in with the opt-in `sandbox:read` scope"
+                .to_owned(),
+            (_, TokenFrom::Variable) => {
+                "set `HIPPIUS_TOKEN` to a token with the `sandbox` scope, or unset \
+                 `HIPPIUS_TOKEN` and run `hipc auth login --web --scopes \
+                 billing,compute,read,registry,storage,sandbox`"
+                    .to_owned()
+            }
+            (_, TokenFrom::Stored) => "run `hipc auth login --web --scopes \
+                 billing,compute,read,registry,storage,sandbox` to sign in with the opt-in \
+                 `sandbox` scope"
+                .to_owned(),
+        });
+    }
+    let req = details?
+        .get("required_scope")
+        .and_then(Value::as_str)
+        .and_then(valid_scope_slug)?;
+    Some(match attempt.token {
+        TokenFrom::Variable => format!(
+            "set `HIPPIUS_TOKEN` to a token that includes the `{req}` scope, or unset \
+             `HIPPIUS_TOKEN` and run `hipc auth login --web --scopes {req}`"
+        ),
+        TokenFrom::Stored => format!(
+            "run `hipc auth login --web --scopes {req}` to sign in with a token that includes \
+             the `{req}` scope"
+        ),
+    })
 }
 
 /// Where the token a request carried came from: `HIPPIUS_TOKEN`, which wins over a stored

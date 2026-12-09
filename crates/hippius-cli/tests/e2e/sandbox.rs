@@ -55,11 +55,21 @@ fn sandbox_json(id: &str, status: &str, verified: bool, error: &str) -> String {
 }
 
 fn exec_reply(exit_code: Option<i64>, timed_out: bool, out: &str, err: &str) -> String {
+    exec_reply_with_truncated(exit_code, timed_out, false, out, err)
+}
+
+fn exec_reply_with_truncated(
+    exit_code: Option<i64>,
+    timed_out: bool,
+    truncated: bool,
+    out: &str,
+    err: &str,
+) -> String {
     json!({
         "exit_code": exit_code,
         "signal": null,
         "timed_out": timed_out,
-        "truncated": false,
+        "truncated": truncated,
         "stdout": out,
         "stderr": err,
         "stdout_b64": "",
@@ -302,7 +312,7 @@ fn create_preserves_sandbox_document_on_poll_500_and_malformed_answers() {
         let srv = Server::start(routes);
         let run = Hipc::against(&home, &srv).run(&["sandbox", "create", "--yes"]);
         assert_eq!(run.code(), Some(1));
-        assert!(!run.stdout().is_empty());
+        assert_ne!(run.stdout(), "");
         let err: Value = serde_json::from_str(run.stderr()).unwrap();
         assert_eq!(err["error"]["code"], "internal");
     }
@@ -835,4 +845,245 @@ fn cp_refuses_symlinks_secret_stores_invalid_endpoints_and_unsafe_destinations()
     }
 
     assert!(srv.requests().is_empty());
+}
+
+#[test]
+fn exec_warns_on_truncated_output_and_rejects_unexpected_202() {
+    let home = Home::new();
+    let srv = Server::start(vec![route_each_of(
+        &sandboxes::SANDBOX_EXEC,
+        [&SBX],
+        vec![
+            Reply::json(
+                200,
+                &exec_reply_with_truncated(Some(0), false, true, "cut-out\n", ""),
+            ),
+            Reply::json(
+                200,
+                &exec_reply_with_truncated(Some(0), false, true, "cut-text\n", ""),
+            ),
+            Reply::json(202, r#"{"exec_id":"ex_1","status":"running"}"#),
+        ],
+    )]);
+
+    let json_trunc = Hipc::against(&home, &srv)
+        .run(&["sandbox", "exec", SBX, "--", "cat", "big.log"])
+        .ok();
+    assert_eq!(json_trunc["truncated"], true);
+    let warnings = json_trunc["warnings"].as_array().unwrap();
+    assert_eq!(warnings.len(), 1);
+    assert!(warnings[0].as_str().unwrap().contains("truncated"));
+
+    let text_trunc = Hipc::against(&home, &srv).run(&[
+        "--output", "text", "sandbox", "exec", SBX, "--", "cat", "big.log",
+    ]);
+    assert_eq!(text_trunc.code(), Some(0));
+    assert_eq!(text_trunc.stdout(), "cut-text\n");
+    assert!(
+        text_trunc.stderr().contains("warning:") && text_trunc.stderr().contains("truncated"),
+        "{}",
+        text_trunc.stderr()
+    );
+
+    let async_unexpected = Hipc::against(&home, &srv)
+        .run(&["sandbox", "exec", SBX, "--", "uname"])
+        .fails(1, "internal");
+    assert!(
+        async_unexpected["message"]
+            .as_str()
+            .unwrap()
+            .contains("not synchronous `200`")
+    );
+}
+
+#[test]
+fn cp_refuses_ancestor_symlinks_oversized_512mib_files_and_bad_guest_paths() {
+    let home = Home::new();
+    let real_dir = home.path().join("real-sub");
+    std::fs::create_dir(&real_dir).unwrap();
+    let inside = real_dir.join("payload.txt");
+    std::fs::write(&inside, b"secret-through-dir-link").unwrap();
+    let linked_dir = home.path().join("linked-sub");
+    std::os::unix::fs::symlink(&real_dir, &linked_dir).unwrap();
+    let via_dir_link = linked_dir.join("payload.txt");
+
+    // Sparse 512 MiB + 1 byte regular file: fstat preflight rejects before reading or sending.
+    let oversized = home.file("oversized.bin", b"");
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(&oversized)
+        .unwrap()
+        .set_len(512 * 1024 * 1024 + 1)
+        .unwrap();
+
+    let srv = Server::start(vec![]);
+
+    let link_err = Hipc::against(&home, &srv)
+        .run(&[
+            "sandbox",
+            "cp",
+            via_dir_link.to_str().unwrap(),
+            &format!("{SBX}:/workspace/payload.txt"),
+        ])
+        .fails(2, "usage");
+    assert_eq!(link_err["side_effects"], "none");
+    assert!(
+        link_err["message"]
+            .as_str()
+            .unwrap()
+            .contains("is a symlink")
+    );
+
+    for prefix in [&[][..], &["--dry-run"][..]] {
+        let mut argv: Vec<&str> = prefix.to_vec();
+        let dst = format!("{SBX}:/workspace/oversized.bin");
+        argv.extend(["sandbox", "cp", oversized.to_str().unwrap(), &dst]);
+        let big_err = Hipc::against(&home, &srv).run(&argv).fails(2, "usage");
+        assert_eq!(big_err["side_effects"], "none");
+        assert!(
+            big_err["message"]
+                .as_str()
+                .unwrap()
+                .contains("536870912 bytes")
+        );
+    }
+
+    let ok_src = home.file("ok.txt", b"ok");
+    for bad_dst in [
+        format!("{SBX}:/workspace/../etc/passwd"),
+        format!("{SBX}: /workspace/ok.txt"),
+        format!("{SBX}:/workspace/ok.txt "),
+    ] {
+        Hipc::against(&home, &srv)
+            .run(&["sandbox", "cp", ok_src.to_str().unwrap(), &bad_dst])
+            .fails(2, "usage");
+    }
+
+    assert!(srv.requests().is_empty());
+}
+
+#[test]
+fn cp_retries_429_across_chunks_normalizes_guest_paths_and_hints_opt_in_scopes() {
+    let home = Home::new();
+    let two_chunk_bytes: Vec<u8> = (0..2_000_000)
+        .map(|i| u8::try_from(i % 251).unwrap())
+        .collect();
+    let two_chunk_src = home.file("rate.bin", &two_chunk_bytes);
+
+    let stored = Arc::new(Mutex::new(Vec::<u8>::new()));
+    let stored_put = Arc::clone(&stored);
+    let calls = Arc::new(Mutex::new(0_u32));
+    let calls_put = Arc::clone(&calls);
+
+    let srv = Server::start(vec![route_of(
+        &sandboxes::SANDBOX_FILE_WRITE,
+        [&SBX],
+        Reply::from_fn(move |req| {
+            let mut n = calls_put.lock().unwrap();
+            *n += 1;
+            let call_no = *n;
+            drop(n);
+            // Simulate 429 rate-limit hits before chunk 1 (no Retry-After) and before chunk 2
+            // (with Retry-After: 1), verifying that `append=true` retries cleanly without
+            // duplicating bytes.
+            if call_no == 1 {
+                return Reply::json(429, r#"{"code":"rate_limited","error":"slow down"}"#);
+            }
+            if call_no == 3 {
+                return Reply::json(429, r#"{"code":"rate_limited","error":"slow down"}"#)
+                    .header("Retry-After", "1");
+            }
+            let mut buf = stored_put.lock().unwrap();
+            let is_append = req.target.contains("append=true");
+            if !is_append {
+                buf.clear();
+            }
+            buf.extend_from_slice(&req.body);
+            Reply::json(
+                200,
+                &json!({
+                    "ok": true,
+                    "path": "/workspace/sub/rate.bin",
+                    "size": buf.len(),
+                    "append": is_append,
+                })
+                .to_string(),
+            )
+        }),
+    )]);
+
+    let doc = Hipc::against(&home, &srv)
+        .run(&[
+            "sandbox",
+            "cp",
+            two_chunk_src.to_str().unwrap(),
+            &format!("{SBX}:///workspace//sub/./rate.bin"),
+        ])
+        .ok();
+    assert_eq!(doc["remote_path"], "/workspace/sub/rate.bin");
+    assert_eq!(doc["bytes"], 2_000_000);
+    assert_eq!(doc["chunks"], 2);
+    assert_eq!(*calls.lock().unwrap(), 4);
+    assert_eq!(*stored.lock().unwrap(), two_chunk_bytes);
+    assert!(
+        srv.requests()[0]
+            .target
+            .contains("?path=%2Fworkspace%2Fsub%2Frate.bin&append=false")
+    );
+
+    // A 429 asking for > 65s fails at once, reporting `partial` when a chunk was already written.
+    let long_429_srv = Server::start(vec![route_each_of(
+        &sandboxes::SANDBOX_FILE_WRITE,
+        [&SBX],
+        vec![
+            Reply::json(200, r#"{"ok":true,"size":1572864,"append":false}"#),
+            Reply::json(429, r#"{"code":"rate_limited","error":"window full"}"#)
+                .header("Retry-After", "120"),
+        ],
+    )]);
+    let rl_err = Hipc::against(&home, &long_429_srv)
+        .run(&[
+            "sandbox",
+            "cp",
+            two_chunk_src.to_str().unwrap(),
+            &format!("{SBX}:/workspace/rate.bin"),
+        ])
+        .fails(1, "rate_limited");
+    assert_eq!(rl_err["side_effects"], "partial");
+}
+
+#[test]
+fn sandbox_403_insufficient_scope_hints_opt_in_sandbox_scopes_only() {
+    let home = Home::new();
+    let scope_srv = Server::start(vec![
+        route_of(
+            &sandboxes::SANDBOXES,
+            [],
+            Reply::json(
+                403,
+                r#"{"error":"insufficient_token_scope","detail":"missing sandbox:read"}"#,
+            ),
+        ),
+        route_of(
+            &sandboxes::SANDBOX_FILES_LIST,
+            [&SBX],
+            Reply::json(
+                403,
+                r#"{"error":"insufficient_token_scope","detail":"missing sandbox"}"#,
+            ),
+        ),
+    ]);
+    let list_403 = Hipc::against(&home, &scope_srv)
+        .run(&["sandbox", "list"])
+        .fails(1, "permission");
+    let list_hint = list_403["hint"].as_str().unwrap();
+    assert!(list_hint.contains("sandbox:read"), "{list_hint}");
+    assert!(!list_hint.contains("`compute`") && !list_hint.contains("`read`"));
+
+    let ls_403 = Hipc::against(&home, &scope_srv)
+        .run(&["sandbox", "ls", SBX])
+        .fails(1, "permission");
+    let ls_hint = ls_403["hint"].as_str().unwrap();
+    assert!(ls_hint.contains(",sandbox`"), "{ls_hint}");
+    assert!(!ls_hint.contains("sandbox:read"), "{ls_hint}");
 }

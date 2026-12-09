@@ -92,6 +92,7 @@ MISSING_KEY="999999999"
 MISSING_TICKET="999999999"
 
 WORK="$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/hipc-release-check.XXXXXX")"
+WORK="$(cd "$WORK" && pwd -P)"
 OUT="$WORK/out"
 export HOME="$WORK/home"
 mkdir -m 700 "$HOME" "$OUT"
@@ -1799,7 +1800,7 @@ dry_run_checks() {
   expect "login dry-run stores nothing" '.dry_run == true and (has("target") | not)'
   offline "auth login --web --dry-run" 0 --dry-run auth login --web --label devbox
   expect "web login dry-run stores nothing" \
-    '.dry_run == true and .label == "devbox" and (.scopes | length) == 6'
+    '.dry_run == true and .label == "devbox" and (.scopes | length) == 5'
   expect_requests "web login dry-run lists start and poll" \
     "POST $(route_ending "auth login" POST /start/)" \
     "POST $(route_ending "auth login" POST /poll/)"

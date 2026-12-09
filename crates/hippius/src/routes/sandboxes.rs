@@ -164,6 +164,10 @@ pub struct SandboxExecAnswer {
     /// Whether the command exceeded `timeout_s`.
     #[serde(default, deserialize_with = "field")]
     pub timed_out: Option<bool>,
+    /// Whether captured command output hit the server's `max_output_bytes` ceiling and was cut
+    /// short.
+    #[serde(default, deserialize_with = "field")]
+    pub truncated: Option<bool>,
     /// Decoded UTF-8 stdout text.
     #[serde(default, deserialize_with = "field")]
     pub stdout: Option<String>,
@@ -268,12 +272,14 @@ mod tests {
             "exit_code": 0,
             "signal": null,
             "timed_out": false,
+            "truncated": true,
             "stdout": "1\n",
             "stderr": "",
         }));
         assert_eq!(exec.exit_code, Some(0));
         assert_eq!(exec.signal, None);
         assert_eq!(exec.timed_out, Some(false));
+        assert_eq!(exec.truncated, Some(true));
         assert_eq!(exec.stdout.as_deref(), Some("1\n"));
         assert_eq!(exec.stderr.as_deref(), Some(""));
     }

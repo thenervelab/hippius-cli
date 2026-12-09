@@ -143,7 +143,7 @@ impl Input<'_> {
     /// symlink is not followed, since one to the config file would send its token, and a
     /// FIFO or a device is refused, since its read could wait for ever. The hipc config file
     /// and the AWS credentials file are refused whatever path or link names them, and so is
-    /// stdin when it is one of them ([`Input::refuse_secret_store`]).
+    /// stdin when it is one of them ([`Input::refuse_secret_store_with`]).
     pub(crate) fn read(&self, limit: u64) -> Result<Vec<u8>> {
         self.read_from(self.path, Dash::Stdin, limit)
     }
@@ -184,29 +184,47 @@ impl Input<'_> {
     fn open(&self, path: &Path, dash: Dash) -> Result<Opened> {
         if dash == Dash::Stdin && path == Path::new("-") {
             // A pipe or a terminal is never one of the two files; a redirect from one is.
+            let stores = secret_store_paths();
+            let pre_inodes = snapshot_store_inodes(&stores);
             let opened = std::io::stdin()
                 .as_fd()
                 .try_clone_to_owned()
                 .ok()
                 .map(std::fs::File::from);
-            self.refuse_secret_store(opened.and_then(|file| file.metadata().ok()).as_ref())?;
+            self.refuse_secret_store_with(
+                &stores,
+                &pre_inodes,
+                None,
+                opened.and_then(|file| file.metadata().ok()).as_ref(),
+            )?;
             return Ok(Opened::Stdin);
         }
-        self.open_file(path, dash).map(Opened::File)
+        self.open_file(path, dash, false).map(Opened::File)
     }
 
-    /// Opens a regular local file (never following a symlink, and refusing the hipc config
-    /// file and AWS CLI files), without accepting `-` for stdin.
+    /// Opens a regular local file without accepting `-` for stdin, never following a symlink in
+    /// any ancestor directory or in the final file name, and refusing the hipc config file and
+    /// AWS CLI files even across concurrent atomic renames.
     pub(crate) fn open_regular_file(&self) -> Result<std::fs::File> {
-        self.open_file(self.path, Dash::File)
+        self.open_file(self.path, Dash::File, true)
     }
 
-    fn open_file(&self, path: &Path, dash: Dash) -> Result<std::fs::File> {
+    fn open_file(&self, path: &Path, dash: Dash, strict_ancestors: bool) -> Result<std::fs::File> {
         let hint = || match dash {
             Dash::Stdin => format!("pass a regular file to `{}`, or `-` for stdin", self.flag),
             Dash::File => format!("pass a regular file to `{}`", self.flag),
         };
-        let file = hippius::open_regular(path).map_err(|e| match e {
+        // Snapshot secret-store `(dev, ino)` pairs BEFORE opening `path` so a concurrent atomic
+        // config rewrite between `open` and the post-open check cannot let a hard link to the
+        // replaced secret-bearing inode slip through.
+        let stores = secret_store_paths();
+        let pre_inodes = snapshot_store_inodes(&stores);
+        let opened = if strict_ancestors {
+            hippius::open_regular_no_symlinks(path)
+        } else {
+            hippius::open_regular(path)
+        };
+        let file = opened.map_err(|e| match e {
             hippius::OpenRegularError::Symlink => Error::usage(
                 format!(
                     "{} is a symlink, and a symlink is never followed",
@@ -219,58 +237,69 @@ impl Input<'_> {
             }
             hippius::OpenRegularError::Io(e) => self.unreadable(&e),
         })?;
-        self.refuse_secret_store(file.metadata().ok().as_ref())?;
+        self.refuse_secret_store_with(
+            &stores,
+            &pre_inodes,
+            Some(path),
+            file.metadata().ok().as_ref(),
+        )?;
         Ok(file)
     }
 
-    /// Refuses the file whose metadata is `opened` when it is the hipc config file, which holds the
-    /// token, or the AWS credentials or config file, which can hold S3 keys: a file flag sends what
-    /// it reads, to the API, to support staff, or into a published page. Each is matched by device
-    /// and inode, so a hard link or another spelling of its path is refused too. The files at the
-    /// default paths are refused as well as the ones the variables name, since either may hold a
-    /// secret. A file that cannot be inspected (`None`) is not refused: the read then fails, or
-    /// reads a file that is not one of them.
-    fn refuse_secret_store(&self, opened: Option<&std::fs::Metadata>) -> Result<()> {
-        let home = context::env_os("HOME").map(PathBuf::from);
-        let config = [
-            context::config_path().ok(),
-            hippius::config_path(None, home.clone()).ok(),
-        ];
-        let aws = home.as_ref().map(|home| home.join(".aws"));
-        let credentials = [
-            context::env_os("AWS_SHARED_CREDENTIALS_FILE").map(PathBuf::from),
-            aws.as_ref().map(|aws| aws.join("credentials")),
-            context::env_os("AWS_CONFIG_FILE").map(PathBuf::from),
-            aws.map(|aws| aws.join("config")),
-        ];
-        let stores = config
-            .into_iter()
-            .map(|path| (path, "the hipc config file, which holds the token"))
-            .chain(
-                credentials
-                    .into_iter()
-                    .map(|path| (path, "an AWS CLI file, which can hold S3 keys")),
-            );
-        for (path, store) in stores {
-            let same = opened.is_some_and(|opened| {
-                path.and_then(|path| std::fs::metadata(path).ok())
-                    .is_some_and(|m| m.dev() == opened.dev() && m.ino() == opened.ino())
+    /// Refuses the file at `checked_path` or whose metadata is `opened` when it is the hipc config
+    /// file, which holds the token, or the AWS credentials or config file, which can hold S3 keys.
+    ///
+    /// Matches by:
+    /// 1. lexical and parent-canonicalized path equality (catching concurrent multi-rename atomic
+    ///    rewrites of the secret store itself),
+    /// 2. `(dev, ino)` captured BEFORE opening `checked_path` (catching a hard link to the old
+    ///    inode when the store is atomically replaced during `open`), and
+    /// 3. `(dev, ino)` inspected AFTER opening `checked_path` (catching a store created or
+    ///    hard-linked right before `open`).
+    fn refuse_secret_store_with(
+        &self,
+        stores: &[(PathBuf, &'static str)],
+        pre_inodes: &[((u64, u64), &'static str)],
+        checked_path: Option<&Path>,
+        opened: Option<&std::fs::Metadata>,
+    ) -> Result<()> {
+        let cwd = std::env::current_dir().unwrap_or_default();
+        let checked_ident = checked_path.map(|p| normalized_path_pair(&cwd, p));
+        let opened_id = opened.map(|m| (m.dev(), m.ino()));
+
+        for &((dev, ino), store) in pre_inodes {
+            if opened_id == Some((dev, ino)) {
+                return Err(self.secret_store_error(store));
+            }
+        }
+
+        for (store_path, store) in stores {
+            let path_matches = checked_ident.as_ref().is_some_and(|(lex_in, canon_in)| {
+                let (lex_store, canon_store) = normalized_path_pair(&cwd, store_path);
+                *lex_in == lex_store || *canon_in == canon_store
             });
-            if same {
-                return Err(Error::usage(
-                    format!(
-                        "{} is {store}, and `{}` never reads it",
-                        self.name(),
-                        self.flag
-                    ),
-                    format!(
-                        "pass the file that holds the {} to `{}`",
-                        self.what, self.flag
-                    ),
-                ));
+            let post_inode_matches = opened_id.is_some_and(|id| {
+                std::fs::metadata(store_path).is_ok_and(|m| (m.dev(), m.ino()) == id)
+            });
+            if path_matches || post_inode_matches {
+                return Err(self.secret_store_error(store));
             }
         }
         Ok(())
+    }
+
+    fn secret_store_error(&self, store: &str) -> Error {
+        Error::usage(
+            format!(
+                "{} is {store}, and `{}` never reads it",
+                self.name(),
+                self.flag
+            ),
+            format!(
+                "pass the file that holds the {} to `{}`",
+                self.what, self.flag
+            ),
+        )
     }
 
     /// At most `limit` bytes of `reader`, read into `bytes`, refusing more.
@@ -414,6 +443,89 @@ impl Input<'_> {
             format!("pass a JSON file to `{}`", self.flag),
         )
     }
+}
+
+/// Candidate paths of the hipc config file and the AWS credentials/config files (both default and
+/// environment-overridden), paired with the refusal phrase for each.
+fn secret_store_paths() -> Vec<(PathBuf, &'static str)> {
+    let home = context::env_os("HOME").map(PathBuf::from);
+    let config = [
+        context::config_path().ok(),
+        hippius::config_path(None, home.clone()).ok(),
+    ];
+    let aws = home.as_ref().map(|home| home.join(".aws"));
+    let credentials = [
+        context::env_os("AWS_SHARED_CREDENTIALS_FILE").map(PathBuf::from),
+        aws.as_ref().map(|aws| aws.join("credentials")),
+        context::env_os("AWS_CONFIG_FILE").map(PathBuf::from),
+        aws.map(|aws| aws.join("config")),
+    ];
+    config
+        .into_iter()
+        .flatten()
+        .map(|path| (path, "the hipc config file, which holds the token"))
+        .chain(
+            credentials
+                .into_iter()
+                .flatten()
+                .map(|path| (path, "an AWS CLI file, which can hold S3 keys")),
+        )
+        .collect()
+}
+
+fn snapshot_store_inodes(stores: &[(PathBuf, &'static str)]) -> Vec<((u64, u64), &'static str)> {
+    stores
+        .iter()
+        .filter_map(|(path, store)| {
+            let meta = std::fs::metadata(path).ok()?;
+            Some(((meta.dev(), meta.ino()), *store))
+        })
+        .collect()
+}
+
+/// Lexically normalizes `path` against `cwd` (resolving `.`, `..`, and redundant `/` without
+/// following symlinks), and also computes the form whose parent directory is canonicalized while
+/// preserving the final file name unfollowed.
+fn normalized_path_pair(cwd: &Path, path: &Path) -> (PathBuf, PathBuf) {
+    let lex = normalize_lexical_path(cwd, path);
+    let canon_parent = match (lex.parent(), lex.file_name()) {
+        (Some(parent), Some(name)) => match std::fs::canonicalize(parent) {
+            Ok(p) => p.join(name),
+            Err(_) => lex.clone(),
+        },
+        _ => lex.clone(),
+    };
+    (lex, canon_parent)
+}
+
+fn normalize_lexical_path(cwd: &Path, path: &Path) -> PathBuf {
+    use std::ffi::{OsStr, OsString};
+    use std::os::unix::ffi::OsStrExt as _;
+
+    let raw = path.as_os_str().as_bytes();
+    let mut parts: Vec<OsString> = Vec::new();
+    if !raw.starts_with(b"/") {
+        for seg in cwd.as_os_str().as_bytes().split(|&b| b == b'/') {
+            if !seg.is_empty() && seg != b"." {
+                parts.push(OsStr::from_bytes(seg).to_os_string());
+            }
+        }
+    }
+    for seg in raw.split(|&b| b == b'/') {
+        if seg.is_empty() || seg == b"." {
+            continue;
+        }
+        if seg == b".." {
+            parts.pop();
+        } else {
+            parts.push(OsStr::from_bytes(seg).to_os_string());
+        }
+    }
+    let mut out = PathBuf::from("/");
+    for part in parts {
+        out.push(part);
+    }
+    out
 }
 
 /// Refuses a write that may publish a private bucket unless `--public` was given: `exposure`
@@ -1003,5 +1115,91 @@ mod tests {
             request.action(),
             "charge each renewal of the S3 plan to the card saved at Stripe"
         );
+    }
+
+    #[test]
+    fn secret_store_refusal_resists_concurrent_atomic_renames_and_hard_links() {
+        let base =
+            std::fs::canonicalize(std::env::temp_dir()).unwrap_or_else(|_| std::env::temp_dir());
+        let dir = base.join(format!("hipc-toctou-{}", std::process::id()));
+        drop(std::fs::remove_dir_all(&dir));
+        std::fs::create_dir_all(&dir).unwrap();
+
+        assert_eq!(
+            normalize_lexical_path(Path::new("/a/b"), Path::new("c/./../d")),
+            PathBuf::from("/a/b/d")
+        );
+        assert_eq!(
+            normalize_lexical_path(Path::new("/a/b"), Path::new("/../../")),
+            PathBuf::from("/")
+        );
+        let (_, root_canon) = normalized_path_pair(Path::new("/"), Path::new("/"));
+        assert_eq!(root_canon, PathBuf::from("/"));
+        let (_, missing_parent_canon) =
+            normalized_path_pair(&dir, Path::new("no_such_subdir/config.toml"));
+        assert_eq!(
+            missing_parent_canon,
+            dir.join("no_such_subdir").join("config.toml")
+        );
+
+        let config_path = dir.join("config.toml");
+        std::fs::write(&config_path, b"token = \"old_secret\"\n").unwrap();
+        let hard_link = dir.join("sneaky.txt");
+        std::fs::hard_link(&config_path, &hard_link).unwrap();
+
+        let stores = vec![(
+            config_path.clone(),
+            "the hipc config file, which holds the token",
+        )];
+        let pre_inodes = snapshot_store_inodes(&stores);
+        let opened_old = std::fs::File::open(&hard_link).unwrap();
+
+        // Simulate a concurrent atomic rewrite (`rename`) replacing `config.toml` with a brand-new
+        // inode AFTER `pre_inodes` and AFTER `opened_old` opened the old inode via `hard_link`.
+        let tmp_next = dir.join("config.toml.tmp");
+        std::fs::write(&tmp_next, b"token = \"new_secret\"\n").unwrap();
+        std::fs::rename(&tmp_next, &config_path).unwrap();
+
+        let input_link = Input {
+            path: &hard_link,
+            flag: "<SRC>",
+            what: "file to upload",
+        };
+        let err = input_link
+            .refuse_secret_store_with(
+                &stores,
+                &pre_inodes,
+                Some(&hard_link),
+                Some(&opened_old.metadata().unwrap()),
+            )
+            .unwrap_err();
+        assert_eq!(err.code(), Code::Usage);
+        assert!(err.message().contains("the hipc config file"));
+
+        // Even if `pre_inodes` were empty and `config.toml` was renamed again (`I_1 -> I_2 -> I_3`)
+        // so neither pre-open nor post-open `(dev, ino)` matched `opened_mid`, lexical /
+        // parent-canonicalized path matching against `config.toml` still refuses it.
+        let mid_file = dir.join("mid.tmp");
+        std::fs::write(&mid_file, b"token = \"mid_secret\"\n").unwrap();
+        let opened_mid = std::fs::File::open(&mid_file).unwrap();
+        std::fs::remove_file(&mid_file).unwrap();
+        let dotted_cfg = dir.join("./sub/../config.toml");
+        let input_cfg = Input {
+            path: &dotted_cfg,
+            flag: "<SRC>",
+            what: "file to upload",
+        };
+        let err_lex = input_cfg
+            .refuse_secret_store_with(
+                &stores,
+                &[],
+                Some(&dotted_cfg),
+                Some(&opened_mid.metadata().unwrap()),
+            )
+            .unwrap_err();
+        assert_eq!(err_lex.code(), Code::Usage);
+        assert!(err_lex.message().contains("the hipc config file"));
+
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }
