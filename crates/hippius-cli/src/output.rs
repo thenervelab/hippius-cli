@@ -1679,15 +1679,18 @@ mod tests {
             Error::new(Failure::Validation, "command exited with code `3`")
                 .with_side_effects(SideEffects::Partial)
         };
-        let json_skip = flush_text_before_failure_with(Mode::Json, "out\n", base(), |_| {
-            Err(io::Error::other("unreachable in JSON mode"))
-        });
+        let calls = std::cell::Cell::new(0_usize);
+        let fail_full = |_: &[u8]| {
+            calls.set(calls.get() + 1);
+            Err(io::Error::new(io::ErrorKind::StorageFull, "full"))
+        };
+        let json_skip = flush_text_before_failure_with(Mode::Json, "out\n", base(), fail_full);
         assert_eq!(json_skip.code(), Code::Validation);
+        assert_eq!(calls.get(), 0);
 
-        let empty_skip = flush_text_before_failure_with(Mode::Text, "", base(), |_| {
-            Err(io::Error::other("unreachable when empty"))
-        });
+        let empty_skip = flush_text_before_failure_with(Mode::Text, "", base(), fail_full);
         assert_eq!(empty_skip.code(), Code::Validation);
+        assert_eq!(calls.get(), 0);
 
         let ok_out = flush_text_before_failure_with(Mode::Text, "out\n", base(), |_| Ok(()));
         assert_eq!(ok_out.code(), Code::Validation);
@@ -1697,9 +1700,8 @@ mod tests {
         });
         assert_eq!(broken_pipe.code(), Code::Validation);
 
-        let full = flush_text_before_failure_with(Mode::Text, "out\n", base(), |_| {
-            Err(io::Error::new(io::ErrorKind::StorageFull, "full"))
-        });
+        let full = flush_text_before_failure_with(Mode::Text, "out\n", base(), fail_full);
+        assert_eq!(calls.get(), 1);
         assert_eq!(full.code(), Code::Internal);
         assert!(matches!(full.side_effects(), SideEffects::Partial));
         assert!(
