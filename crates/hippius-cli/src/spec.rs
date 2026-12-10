@@ -730,7 +730,7 @@ pub(crate) fn schema(prefix: &[String]) -> hippius::Result<Value> {
     // every subcommand, and adds `--help`, only when it builds the command for a parse.
     let root = Cli::command();
     // A path into a group an extension serves names no command of `hipc`: the extension's
-    // commands are its own, and `extensions` names it.
+    // commands are its own, and `extensions` names it, with its commands when it is installed.
     let prefix = match crate::extensions::mounted(prefix) {
         Some(_) => prefix.to_vec(),
         None => resolve(&root, prefix)?,
@@ -789,7 +789,7 @@ pub(crate) fn schema(prefix: &[String]) -> hippius::Result<Value> {
         "commands": commands,
         "errors": errors,
         // The first-party extensions (tenet 1), whatever the path, as `errors` is.
-        "extensions": crate::extensions::schema(),
+        "extensions": crate::extensions::schema(&prefix),
     }))
 }
 

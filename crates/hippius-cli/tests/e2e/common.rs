@@ -715,7 +715,13 @@ pub(crate) const PROXY_VARIABLES: [&str; 8] = [
 /// polling each [`POLL_MS`] milliseconds. A test that runs `hipc` some other way than [`Hipc`] (a
 /// terminal, a closed stdout) starts here too, and ends with [`finished`] or [`finish`].
 pub(crate) fn command(home: &Home) -> Command {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_hipc"));
+    command_at(Path::new(env!("CARGO_BIN_EXE_hipc")), home)
+}
+
+/// [`command`] for the `hipc` at `program`, such as a link to the built one in a directory
+/// laid out as an install is.
+pub(crate) fn command_at(program: &Path, home: &Home) -> Command {
+    let mut command = Command::new(program);
     for name in [
         "CI",
         "AI_AGENT",
@@ -760,8 +766,13 @@ pub(crate) const POLL_MS: u64 = 50;
 
 impl Hipc {
     pub(crate) fn new(home: &Home) -> Self {
+        Self::at(Path::new(env!("CARGO_BIN_EXE_hipc")), home)
+    }
+
+    /// [`Hipc::new`] for the `hipc` at `program` ([`command_at`]).
+    pub(crate) fn at(program: &Path, home: &Home) -> Self {
         Self {
-            command: command(home),
+            command: command_at(program, home),
             stdin: None,
             stdout: None,
             server: None,

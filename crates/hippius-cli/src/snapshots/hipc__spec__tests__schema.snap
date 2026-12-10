@@ -14586,7 +14586,12 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
       ],
       "about": "Drive files, encrypted and signed on this machine, and the Drive keys",
       "install": "brew install thenervelab/tap/hipc-drive",
-      "guide": "https://github.com/thenervelab/hippius-cli/blob/main/docs/agents/drive.md"
+      "guide": "https://github.com/thenervelab/hippius-cli/blob/main/docs/agents/drive.md",
+      "installed": false,
+      "path": null,
+      "version": null,
+      "contract": null,
+      "commands": null
     }
   ]
 }
