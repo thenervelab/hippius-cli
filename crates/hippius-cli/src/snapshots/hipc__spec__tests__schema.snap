@@ -14471,7 +14471,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "Working directory inside the sandbox, an absolute path (server default /workspace)"
+          "help": "Working directory inside the sandbox, under /workspace, /home/sandbox, or /tmp (server default /workspace)"
         },
         {
           "name": "--env",
@@ -14506,6 +14506,10 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
         {
           "method": "POST",
           "path": "/api/compute/sandboxes/{sandbox_id}/exec/"
+        },
+        {
+          "method": "GET",
+          "path": "/api/compute/sandboxes/{sandbox_id}/exec/{exec_id}/"
         }
       ]
     },
@@ -14531,7 +14535,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "Source: local file path, or <sandbox_id>:/abs/path to download from the sandbox"
+          "help": "Source: local file path, or <sandbox_id>:/abs/path (under /workspace, /home/sandbox, or /tmp) to download from the sandbox"
         },
         {
           "name": "dst",
@@ -14540,7 +14544,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "Destination: <sandbox_id>:/abs/path to upload to the sandbox, or a new local file path"
+          "help": "Destination: <sandbox_id>:/abs/path (under /workspace, /home/sandbox, or /tmp) to upload to the sandbox, or a new local file path"
         }
       ],
       "flags": [
@@ -14597,7 +14601,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": "/workspace",
-          "help": "Absolute directory path inside the sandbox"
+          "help": "Absolute directory path inside the sandbox, under /workspace, /home/sandbox, or /tmp"
         }
       ],
       "flags": [],

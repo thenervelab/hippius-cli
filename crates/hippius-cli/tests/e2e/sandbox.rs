@@ -848,23 +848,70 @@ fn cp_refuses_symlinks_secret_stores_invalid_endpoints_and_unsafe_destinations()
 }
 
 #[test]
-fn exec_warns_on_truncated_output_and_rejects_unexpected_202() {
+fn exec_warns_on_truncated_output_polls_202_async_and_rejects_unexpected_status() {
     let home = Home::new();
-    let srv = Server::start(vec![route_each_of(
-        &sandboxes::SANDBOX_EXEC,
-        [&SBX],
-        vec![
-            Reply::json(
-                200,
-                &exec_reply_with_truncated(Some(0), false, true, "cut-out\n", ""),
-            ),
-            Reply::json(
-                200,
-                &exec_reply_with_truncated(Some(0), false, true, "cut-text\n", ""),
-            ),
-            Reply::json(202, r#"{"exec_id":"ex_1","status":"running"}"#),
-        ],
-    )]);
+    let exc = "exc_0123456789abcdef01234567";
+    let srv = Server::start(vec![
+        route_each_of(
+            &sandboxes::SANDBOX_EXEC,
+            [&SBX],
+            vec![
+                Reply::json(
+                    200,
+                    &exec_reply_with_truncated(Some(0), false, true, "cut-out\n", ""),
+                ),
+                Reply::json(
+                    200,
+                    &exec_reply_with_truncated(Some(0), false, true, "cut-text\n", ""),
+                ),
+                Reply::json(
+                    202,
+                    &json!({
+                        "exec_id": exc,
+                        "sandbox_id": SBX,
+                        "status": "running",
+                        "poll_url": format!("/api/compute/sandboxes/{SBX}/exec/{exc}/"),
+                    })
+                    .to_string(),
+                ),
+                Reply::json(202, r#"{"status":"running"}"#),
+                Reply::json(201, r#"{"unexpected":true}"#),
+            ],
+        ),
+        route_each_of(
+            &sandboxes::SANDBOX_EXEC_POLL,
+            [&SBX, &exc],
+            vec![
+                Reply::json(
+                    200,
+                    &json!({
+                        "exec_id": exc,
+                        "sandbox_id": SBX,
+                        "status": "running",
+                    })
+                    .to_string(),
+                ),
+                Reply::json(
+                    200,
+                    &json!({
+                        "exec_id": exc,
+                        "sandbox_id": SBX,
+                        "status": "completed",
+                        "exit_code": 0,
+                        "signal": null,
+                        "timed_out": false,
+                        "truncated": false,
+                        "stdout": "async done\n",
+                        "stderr": "progress\n",
+                        "stdout_b64": "YXN5bmMgZG9uZQo=",
+                        "stderr_b64": "cHJvZ3Jlc3MK",
+                        "duration_ms": 34200,
+                    })
+                    .to_string(),
+                ),
+            ],
+        ),
+    ]);
 
     let json_trunc = Hipc::against(&home, &srv)
         .run(&["sandbox", "exec", SBX, "--", "cat", "big.log"])
@@ -885,14 +932,40 @@ fn exec_warns_on_truncated_output_and_rejects_unexpected_202() {
         text_trunc.stderr()
     );
 
-    let async_unexpected = Hipc::against(&home, &srv)
+    let async_text = Hipc::against(&home, &srv).run(&[
+        "--output",
+        "text",
+        "sandbox",
+        "exec",
+        SBX,
+        "--timeout",
+        "60",
+        "--",
+        "pytest",
+    ]);
+    assert_eq!(async_text.code(), Some(0), "{}", async_text.stderr());
+    assert_eq!(async_text.stdout(), "async done\n");
+    assert_eq!(async_text.stderr(), "note: stderr: `progress`\n");
+
+    let missing_exec_id = Hipc::against(&home, &srv)
+        .run(&["sandbox", "exec", SBX, "--timeout", "60", "--", "pytest"])
+        .fails(1, "internal");
+    assert_eq!(missing_exec_id["side_effects"], "partial");
+    assert!(
+        missing_exec_id["message"]
+            .as_str()
+            .unwrap()
+            .contains("no valid `exec_id`")
+    );
+
+    let bad_status = Hipc::against(&home, &srv)
         .run(&["sandbox", "exec", SBX, "--", "uname"])
         .fails(1, "internal");
     assert!(
-        async_unexpected["message"]
+        bad_status["message"]
             .as_str()
             .unwrap()
-            .contains("not synchronous `200`")
+            .contains("not `200` or `202`")
     );
 }
 
@@ -1133,4 +1206,69 @@ fn sandbox_403_insufficient_scope_hints_opt_in_sandbox_scopes_only() {
     let ls_hint = ls_403["hint"].as_str().unwrap();
     assert!(ls_hint.contains(",sandbox`"), "{ls_hint}");
     assert!(!ls_hint.contains("sandbox:read"), "{ls_hint}");
+}
+
+#[test]
+fn guest_paths_confine_cp_ls_and_exec_cwd_to_workspace_home_sandbox_and_tmp() {
+    let home = Home::new();
+    let local_src = home.file("local.txt", b"hello\n");
+    let local_dst = home.path().join("out.bin");
+    let srv = Server::start(vec![]);
+
+    for argv in [
+        vec![
+            "sandbox",
+            "cp",
+            local_src.to_str().unwrap(),
+            &format!("{SBX}:/etc/cron.d/x"),
+        ],
+        vec![
+            "sandbox",
+            "cp",
+            local_src.to_str().unwrap(),
+            &format!("{SBX}:/etc/ld.so.preload"),
+        ],
+        vec![
+            "sandbox",
+            "cp",
+            &format!("{SBX}:/dev/sev-guest"),
+            local_dst.to_str().unwrap(),
+        ],
+        vec!["sandbox", "ls", SBX, "/etc"],
+        vec!["sandbox", "exec", SBX, "--cwd", "/etc", "--", "true"],
+    ] {
+        let err = Hipc::against(&home, &srv).run(&argv).fails(2, "usage");
+        assert_eq!(err["side_effects"], "none");
+        assert!(
+            err["message"].as_str().unwrap().contains("`/workspace`")
+                && err["message"].as_str().unwrap().contains("`/home/sandbox`")
+                && err["message"].as_str().unwrap().contains("`/tmp`")
+        );
+    }
+    assert!(!local_dst.exists());
+
+    // Confined roots `/home/sandbox` and `/tmp` (alongside `/workspace`) pass local parsing.
+    let home_ls = Hipc::against(&home, &srv)
+        .run(&["--dry-run", "sandbox", "ls", SBX, "/home/sandbox/app"])
+        .ok();
+    assert!(
+        draft(&home_ls)["url"]
+            .as_str()
+            .unwrap()
+            .ends_with("?path=%2Fhome%2Fsandbox%2Fapp")
+    );
+    let tmp_exec = Hipc::against(&home, &srv)
+        .run(&[
+            "--dry-run",
+            "sandbox",
+            "exec",
+            SBX,
+            "--cwd",
+            "/tmp/build",
+            "--",
+            "true",
+        ])
+        .ok();
+    assert_eq!(draft(&tmp_exec)["body"]["cwd"], "/tmp/build");
+    assert!(srv.requests().is_empty());
 }

@@ -32,6 +32,10 @@ pub(super) const SANDBOX_LIST_COMMAND: &str = "hipc sandbox list";
 /// Poll interval while waiting for a newly launched sandbox to reach `ready` (`1.5s`).
 const SANDBOX_POLL_INTERVAL: Duration = Duration::from_millis(1500);
 
+/// Poll interval while waiting for an asynchronous `202 Accepted` `sandbox exec` to reach
+/// `completed` (`1.0s`).
+const EXEC_POLL_INTERVAL: Duration = Duration::from_secs(1);
+
 /// Default `--wait-timeout` in seconds for `hipc sandbox create` (`180s`).
 const DEFAULT_WAIT_TIMEOUT_SECS: u64 = 180;
 
@@ -279,12 +283,12 @@ fn exec(ctx: &Context<'_>, args: &SandboxExec) -> Result<Printed> {
         validate_argv_cmd(&args.cmd)?;
         ExecCmd::Argv(&args.cmd)
     };
-    let min_http = Duration::from_secs(
+    let poll_window = Duration::from_secs(
         args.timeout
             .unwrap_or(DEFAULT_EXEC_TIMEOUT_SECS)
             .saturating_add(EXEC_HTTP_MARGIN_SECS),
     );
-    let client = client_with_min_timeout(ctx, min_http)?;
+    let client = client_with_min_timeout(ctx, poll_window)?;
     let id = &args.sandbox.sandbox_id;
     let body = SandboxExecBody {
         cmd,
@@ -300,13 +304,15 @@ fn exec(ctx: &Context<'_>, args: &SandboxExec) -> Result<Printed> {
         Step::DryRun(doc) => return Ok(doc.into()),
         Step::Sent(response) => response,
     };
-    if response.status() != 200 {
-        return Err(response.refused(&format!(
-            "the API answered `{}`, not synchronous `200`",
-            response.status()
-        )));
-    }
-    let mut doc = response.document()?;
+    let mut doc = match response.status() {
+        200 => response.document()?,
+        202 => poll_async_exec(ctx, &client, id, response.document()?, poll_window)?,
+        other => {
+            return Err(
+                response.refused(&format!("the API answered `{other}`, not `200` or `202`"))
+            );
+        }
+    };
     commands::drop_next_step(&mut doc);
     let parsed: SandboxExecAnswer = view_of(&doc);
     note_guest_stderr(ctx, parsed.stderr.as_deref().unwrap_or(""));
@@ -329,6 +335,110 @@ fn exec(ctx: &Context<'_>, args: &SandboxExec) -> Result<Printed> {
         output::Mode::Json => Printed::Document(doc),
         output::Mode::Text => Printed::Body(stdout.into_bytes()),
     })
+}
+
+fn is_valid_exec_id(raw: &str) -> bool {
+    !raw.is_empty()
+        && raw.len() <= 64
+        && raw
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+}
+
+fn poll_async_exec(
+    ctx: &Context<'_>,
+    client: &Client,
+    sandbox_id: &SandboxId,
+    accepted: Value,
+    timeout: Duration,
+) -> Result<Value> {
+    let parsed: SandboxExecAnswer = view_of(&accepted);
+    let Some(exec_id) = parsed
+        .exec_id
+        .as_deref()
+        .filter(|s| is_valid_exec_id(s))
+        .map(str::to_owned)
+    else {
+        return Err(Error::internal(format!(
+            "cannot execute a command in the sandbox `{sandbox_id}`: the `202` answer has no \
+             valid `exec_id`"
+        ))
+        .with_side_effects(SideEffects::Partial));
+    };
+    let request = Request::to(&sandboxes::SANDBOX_EXEC_POLL, [&sandbox_id, &exec_id])
+        .listed_by(SANDBOX_LIST_COMMAND)
+        .about(format!(
+            "poll the command `{exec_id}` in the sandbox `{sandbox_id}`"
+        ));
+    let schedule = Schedule {
+        first: EXEC_POLL_INTERVAL,
+        interval: EXEC_POLL_INTERVAL,
+        deadline: Instant::now() + timeout,
+    };
+    let wait = ExecWait {
+        doc: accepted,
+        sandbox_id,
+        exec_id: &exec_id,
+        timeout,
+    };
+    map_result(ctx, poll_until(ctx, client, &request, schedule, wait))
+}
+
+struct ExecWait<'a> {
+    doc: Value,
+    sandbox_id: &'a SandboxId,
+    exec_id: &'a str,
+    timeout: Duration,
+}
+
+impl Wait for ExecWait<'_> {
+    type Output = Value;
+
+    fn next(&mut self) -> Turn<Value> {
+        let parsed: SandboxExecAnswer = view_of(&self.doc);
+        match parsed.status.as_deref() {
+            Some("completed") => Turn::Stop(Ok(std::mem::take(&mut self.doc))),
+            Some("failed") => Turn::Stop(Err(Error::new(
+                Failure::Unavailable,
+                format!(
+                    "the command `{}` in the sandbox `{}` failed before completing",
+                    self.exec_id, self.sandbox_id
+                ),
+            )
+            .with_details(std::mem::take(&mut self.doc))
+            .with_side_effects(SideEffects::Partial))),
+            _ => Turn::Poll,
+        }
+    }
+
+    fn take(&mut self, answer: Value) -> Result<()> {
+        let parsed: SandboxExecAnswer = view_of(&answer);
+        if parsed.exec_id.as_deref() != Some(self.exec_id) {
+            return Err(Error::internal(format!(
+                "the poll of `{}` in the sandbox `{}` answered without matching `exec_id`",
+                self.exec_id, self.sandbox_id
+            ))
+            .with_side_effects(SideEffects::Partial));
+        }
+        self.doc = answer;
+        Ok(())
+    }
+
+    fn timed_out(self) -> Result<Value> {
+        let after = phrase::count(self.timeout.as_secs(), "second");
+        Err(Error::new(
+            Failure::Timeout,
+            format!(
+                "the command `{}` in the sandbox `{}` did not complete within {after}",
+                self.exec_id, self.sandbox_id
+            ),
+        )
+        .with_side_effects(SideEffects::Partial))
+    }
+
+    fn failed(self, error: Error) -> Error {
+        error.with_side_effects(SideEffects::Partial)
+    }
 }
 
 fn ls(ctx: &Context<'_>, args: &SandboxLs) -> Result<Printed> {
@@ -646,5 +756,64 @@ mod tests {
 
         let other = Error::new(Failure::NotFound, "missing");
         assert!(map_sandbox_error(&ctx, other).hint().is_none());
+    }
+
+    #[test]
+    fn async_exec_wait_validates_exec_id_and_handles_all_poll_outcomes() {
+        assert!(is_valid_exec_id("exc_0123456789abcdef01234567"));
+        assert!(!is_valid_exec_id(""));
+        assert!(!is_valid_exec_id("exc/evil"));
+        assert!(!is_valid_exec_id(&"a".repeat(65)));
+
+        let sbx = SandboxId::parse("sbx_123").unwrap();
+        let mut wait = ExecWait {
+            doc: json!({"exec_id": "exc_1", "status": "running"}),
+            sandbox_id: &sbx,
+            exec_id: "exc_1",
+            timeout: Duration::from_secs(75),
+        };
+        assert!(matches!(wait.next(), Turn::Poll));
+
+        let mismatch = wait
+            .take(json!({"exec_id": "exc_other", "status": "completed"}))
+            .unwrap_err();
+        assert_eq!(mismatch.code(), Code::Internal);
+        assert!(matches!(mismatch.side_effects(), SideEffects::Partial));
+
+        wait.take(json!({"exec_id": "exc_1", "status": "completed", "exit_code": 0}))
+            .unwrap();
+        assert!(matches!(wait.next(), Turn::Stop(Ok(_))));
+
+        let mut fail_wait = ExecWait {
+            doc: json!({"exec_id": "exc_1", "status": "failed", "error": "agent lost"}),
+            sandbox_id: &sbx,
+            exec_id: "exc_1",
+            timeout: Duration::from_secs(75),
+        };
+        assert!(matches!(
+            fail_wait.next(),
+            Turn::Stop(Err(err))
+                if err.code() == Code::Unavailable
+                    && matches!(err.side_effects(), SideEffects::Partial)
+        ));
+
+        let to_wait = ExecWait {
+            doc: json!({"exec_id": "exc_1", "status": "running"}),
+            sandbox_id: &sbx,
+            exec_id: "exc_1",
+            timeout: Duration::from_secs(75),
+        };
+        let to_err = to_wait.timed_out().unwrap_err();
+        assert_eq!(to_err.code(), Code::Timeout);
+        assert!(matches!(to_err.side_effects(), SideEffects::Partial));
+
+        let poll_err_wait = ExecWait {
+            doc: json!({"exec_id": "exc_1", "status": "running"}),
+            sandbox_id: &sbx,
+            exec_id: "exc_1",
+            timeout: Duration::from_secs(75),
+        };
+        let net_err = poll_err_wait.failed(Error::new(Failure::Unavailable, "502"));
+        assert!(matches!(net_err.side_effects(), SideEffects::Partial));
     }
 }

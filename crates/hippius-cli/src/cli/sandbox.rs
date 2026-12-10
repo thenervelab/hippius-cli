@@ -48,10 +48,12 @@ pub(crate) enum Sandbox {
     Get(SandboxTarget),
     /// Run a command inside a ready confidential sandbox
     ///
-    /// POST /api/compute/sandboxes/<sandbox_id>/exec/. By default the words after -- are sent as
-    /// an argv vector and run directly without a shell; with --shell they are joined by spaces and
-    /// executed under /bin/bash -lc. In v1, commands and their output transit the Hippius relay
-    /// (never visible to the compute miner).
+    /// POST /api/compute/sandboxes/<sandbox_id>/exec/ (and, when the server answers 202 Accepted
+    /// for commands with a timeout above 30 seconds, polls GET
+    /// /api/compute/sandboxes/<sandbox_id>/exec/<exec_id>/ every second until completion). By
+    /// default the words after -- are sent as an argv vector and run directly without a shell;
+    /// with --shell they are joined by spaces and executed under /bin/bash -lc. In v1, commands
+    /// and their output transit the Hippius relay (never visible to the compute miner).
     ///
     /// In JSON mode (--json, or on a pipe, in CI, or under AI_AGENT), a command that exits 0
     /// prints the exec document (exit_code, stdout, stderr, stdout_b64, stderr_b64, duration_ms)
@@ -67,7 +69,8 @@ pub(crate) enum Sandbox {
     Exec(SandboxExec),
     /// Copy a file between the local machine and a ready confidential sandbox
     ///
-    /// Exactly one of SRC or DST must be <sandbox_id>:/abs/path and the other a local file path.
+    /// Exactly one of SRC or DST must be <sandbox_id>:/abs/path (confined to /workspace,
+    /// /home/sandbox, or /tmp) and the other a local file path.
     ///
     /// Upload (local SRC to sandbox DST): reads a regular local file of at most 512 MiB (never
     /// following a symbolic link, including in parent directories, and refusing the hipc config
@@ -89,10 +92,11 @@ pub(crate) enum Sandbox {
     Cp(SandboxCp),
     /// List a directory inside a ready confidential sandbox
     ///
-    /// GET /api/compute/sandboxes/<sandbox_id>/files/list/?path=<path> (default /workspace):
-    /// returns the directory entries (name, type, size, mode, mtime) in the list envelope with
-    /// path beside items and next_page_token null. Listing the guest filesystem requires the
-    /// sandbox scope on scoped personal access tokens (not sandbox:read, compute, or read).
+    /// GET /api/compute/sandboxes/<sandbox_id>/files/list/?path=<path> (default /workspace,
+    /// confined to /workspace, /home/sandbox, or /tmp): returns the directory entries (name, type,
+    /// size, mode, mtime) in the list envelope with path beside items and next_page_token null.
+    /// Listing the guest filesystem requires the sandbox scope on scoped personal access tokens
+    /// (not sandbox:read, compute, or read).
     #[command(after_help = examples(&[
         "hipc sandbox ls sbx_0123456789abcdef01234567",
         "hipc sandbox ls sbx_0123456789abcdef01234567 /workspace/src",
@@ -213,7 +217,8 @@ impl SandboxStatusFilter {
 pub(crate) struct SandboxExec {
     #[command(flatten)]
     pub(crate) sandbox: SandboxTarget,
-    /// Working directory inside the sandbox, an absolute path (server default /workspace)
+    /// Working directory inside the sandbox, under /workspace, /home/sandbox, or /tmp (server
+    /// default /workspace)
     #[arg(long, value_name = "PATH", value_parser = guest_path)]
     pub(crate) cwd: Option<String>,
     /// Extra non-secret environment variable KEY=VALUE for this command, repeatable up to 64
@@ -238,10 +243,12 @@ pub(crate) struct SandboxExec {
 /// Arguments and flags of `hipc sandbox cp`.
 #[derive(Debug, Args)]
 pub(crate) struct SandboxCp {
-    /// Source: local file path, or <sandbox_id>:/abs/path to download from the sandbox
+    /// Source: local file path, or <sandbox_id>:/abs/path (under /workspace, /home/sandbox, or
+    /// /tmp) to download from the sandbox
     #[arg(value_name = "SRC")]
     pub(crate) src: String,
-    /// Destination: <sandbox_id>:/abs/path to upload to the sandbox, or a new local file path
+    /// Destination: <sandbox_id>:/abs/path (under /workspace, /home/sandbox, or /tmp) to upload to
+    /// the sandbox, or a new local file path
     #[arg(value_name = "DST")]
     pub(crate) dst: String,
     /// File permissions in octal (0000 to 7777, such as 0644 or 0755) when uploading to a sandbox
@@ -254,7 +261,7 @@ pub(crate) struct SandboxCp {
 pub(crate) struct SandboxLs {
     #[command(flatten)]
     pub(crate) sandbox: SandboxTarget,
-    /// Absolute directory path inside the sandbox
+    /// Absolute directory path inside the sandbox, under /workspace, /home/sandbox, or /tmp
     #[arg(default_value = "/workspace", value_name = "PATH", value_parser = guest_path)]
     pub(crate) path: String,
 }
@@ -306,12 +313,13 @@ fn is_env_key(key: &str) -> bool {
 /// Validates and POSIX-normalizes an absolute path inside a sandbox (`1..=1024` characters,
 /// starting with `/`, with no leading or trailing whitespace, no `..` traversal segments, and no
 /// NUL or control characters), collapsing `.` and redundant `/` segments identically to the
-/// sandbox REST API.
+/// sandbox REST API and confining the normalized path strictly to `/workspace`, `/home/sandbox`,
+/// or `/tmp`.
 pub(crate) fn guest_path(raw: &str) -> Result<String, String> {
     if raw != raw.trim() {
         return Err(
             "a sandbox path cannot have leading or trailing whitespace; write an absolute POSIX \
-             path such as `/workspace`"
+             path under `/workspace`, `/home/sandbox`, or `/tmp`"
                 .to_owned(),
         );
     }
@@ -319,7 +327,7 @@ pub(crate) fn guest_path(raw: &str) -> Result<String, String> {
     if !raw.starts_with('/') || !(1..=1024).contains(&count) || raw.chars().any(char::is_control) {
         return Err(
             "a sandbox path is an absolute POSIX path of 1 to 1024 characters starting with `/`, \
-             such as `/workspace`"
+             under `/workspace`, `/home/sandbox`, or `/tmp`"
                 .to_owned(),
         );
     }
@@ -334,11 +342,26 @@ pub(crate) fn guest_path(raw: &str) -> Result<String, String> {
         .split('/')
         .filter(|seg| !seg.is_empty() && *seg != ".")
         .collect();
-    if segments.is_empty() {
-        Ok("/".to_owned())
+    let normalized = if segments.is_empty() {
+        "/".to_owned()
     } else {
-        Ok(format!("/{}", segments.join("/")))
+        format!("/{}", segments.join("/"))
+    };
+    if !is_confined_guest_path(&normalized) {
+        return Err(
+            "a sandbox path must be `/workspace`, `/home/sandbox`, or `/tmp` (or a path inside \
+             one of them)"
+                .to_owned(),
+        );
     }
+    Ok(normalized)
+}
+
+fn is_confined_guest_path(normalized: &str) -> bool {
+    matches!(normalized, "/workspace" | "/home/sandbox" | "/tmp")
+        || normalized.starts_with("/workspace/")
+        || normalized.starts_with("/home/sandbox/")
+        || normalized.starts_with("/tmp/")
 }
 
 /// Validates an octal file permission (`0000` to `7777`, with or without a leading `0` or `0o`),
@@ -389,13 +412,20 @@ mod tests {
 
     #[test]
     fn guest_path_and_octal_mode_enforce_sandbox_wire_rules() {
-        assert_eq!(guest_path("/").unwrap(), "/");
-        assert_eq!(guest_path("//").unwrap(), "/");
-        assert_eq!(guest_path("/./.").unwrap(), "/");
         assert_eq!(guest_path("/workspace").unwrap(), "/workspace");
+        assert_eq!(guest_path("/home/sandbox").unwrap(), "/home/sandbox");
+        assert_eq!(guest_path("/tmp").unwrap(), "/tmp");
         assert_eq!(
             guest_path("///workspace//app/./main.py/").unwrap(),
             "/workspace/app/main.py"
+        );
+        assert_eq!(
+            guest_path("/home/sandbox/./project/run.sh").unwrap(),
+            "/home/sandbox/project/run.sh"
+        );
+        assert_eq!(
+            guest_path("/tmp//scratch/./out.bin").unwrap(),
+            "/tmp/scratch/out.bin"
         );
         assert_eq!(
             guest_path("/workspace/.hidden/..dots/a b/c.txt").unwrap(),
@@ -403,6 +433,9 @@ mod tests {
         );
         for bad in [
             "",
+            "/",
+            "//",
+            "/./.",
             " /workspace",
             "/workspace ",
             "\t/workspace",
@@ -411,11 +444,20 @@ mod tests {
             "/..",
             "/workspace/..",
             "/workspace/../etc/passwd",
+            "/etc",
+            "/etc/cron.d/x",
+            "/etc/ld.so.preload",
+            "/dev/sev-guest",
+            "/home",
+            "/home/other",
+            "/workspace2/a",
+            "/tmp2/a",
+            "/home/sandbox2/a",
             "/bad\npath",
             "/bad\0path",
-            &format!("/{}", "a".repeat(1024)),
+            &format!("/workspace/{}", "a".repeat(1015)),
         ] {
-            assert!(guest_path(bad).is_err(), "{bad:?}");
+            assert!(guest_path(bad).is_err());
         }
 
         assert_eq!(octal_mode("644").unwrap(), "0644");
@@ -424,7 +466,7 @@ mod tests {
         assert_eq!(octal_mode("0O4755").unwrap(), "4755");
         assert_eq!(octal_mode("0").unwrap(), "0000");
         for bad in ["", "888", "0999", "077777", "-644", "rwxr-xr-x", "0o"] {
-            assert!(octal_mode(bad).is_err(), "{bad:?}");
+            assert!(octal_mode(bad).is_err());
         }
 
         for variant in SandboxStatusFilter::value_variants() {

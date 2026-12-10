@@ -26,6 +26,11 @@ routes! {
         .scoped()
         .project();
 
+    /// Polls an asynchronous command execution inside a sandbox.
+    SANDBOX_EXEC_POLL: 2 = Route::get("/api/compute/sandboxes/{sandbox_id}/exec/{exec_id}/")
+        .scoped()
+        .project();
+
     /// Downloads a file from a ready sandbox.
     SANDBOX_FILES: 1 = Route::get("/api/compute/sandboxes/{sandbox_id}/files/")
         .scoped()
@@ -151,10 +156,16 @@ impl SandboxView {
     }
 }
 
-/// The answer of [`SANDBOX_EXEC`], as far as `hipc sandbox exec` decides its output and exit
-/// code.
+/// The answer of [`SANDBOX_EXEC`] (synchronous `200` or asynchronous `202`) and
+/// [`SANDBOX_EXEC_POLL`], as far as `hipc sandbox exec` decides polling, output, and exit code.
 #[derive(Debug, Default, Deserialize)]
 pub struct SandboxExecAnswer {
+    /// Asynchronous execution identifier (`exc_...`) returned on `202` and poll answers.
+    #[serde(default, deserialize_with = "field")]
+    pub exec_id: Option<String>,
+    /// Asynchronous execution lifecycle state (`running`, `completed`, `failed`).
+    #[serde(default, deserialize_with = "field")]
+    pub status: Option<String>,
     /// Process exit status (`0` on success; `None` when killed by a signal or timed out).
     #[serde(default, deserialize_with = "field")]
     pub exit_code: Option<i64>,
@@ -269,6 +280,8 @@ mod tests {
         assert_eq!(missing.resolved_id(), None);
 
         let exec: SandboxExecAnswer = view_of(&json!({
+            "exec_id": "exc_0123456789abcdef01234567",
+            "status": "completed",
             "exit_code": 0,
             "signal": null,
             "timed_out": false,
@@ -276,6 +289,11 @@ mod tests {
             "stdout": "1\n",
             "stderr": "",
         }));
+        assert_eq!(
+            exec.exec_id.as_deref(),
+            Some("exc_0123456789abcdef01234567")
+        );
+        assert_eq!(exec.status.as_deref(), Some("completed"));
         assert_eq!(exec.exit_code, Some(0));
         assert_eq!(exec.signal, None);
         assert_eq!(exec.timed_out, Some(false));
