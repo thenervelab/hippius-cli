@@ -36,7 +36,7 @@ if [ "$1" = __hipc ]; then
 fi
 {
   for word in "$@"; do printf 'arg %s\n' "$word"; done
-  env | grep -E '^(HIPPIUS|HIPC)_' | sort | sed 's/^/env /'
+  env | grep -E '^(HIPPIUS|HIPC)_' | sed 's/^/env /'
   printf 'cmdline %s\n' "$(ps -ww -o args= -p $$)"
 } > "$FAKE_DRIVE_RECORD"
 exit "${FAKE_DRIVE_EXIT:-0}"
@@ -155,9 +155,12 @@ impl Install {
                 .map(str::to_owned)
                 .collect()
         };
+        // Sorted here: `sort` orders `_` against `=` by the locale, which differs on macOS.
+        let mut env = tagged("env ");
+        env.sort();
         Some(Recorded {
             args: tagged("arg "),
-            env: tagged("env "),
+            env,
             cmdline: tagged("cmdline ").concat(),
         })
     }
