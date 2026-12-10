@@ -158,7 +158,12 @@ fn checked(
     }
     let euid = rustix::process::geteuid().as_raw();
     let dir = program.parent().map(Path::to_path_buf).unwrap_or_default();
-    let place_dir = canonical_if_present(place.parent().unwrap_or_else(|| Path::new("/")))?;
+    // A place always has a parent: it is a directory joined with the program's name.
+    let place_dir = place
+        .parent()
+        .map(canonical_if_present)
+        .transpose()?
+        .flatten();
     // The build's code, which the program loads after it starts: as much the program as the
     // file itself. Canonical, so a symlink to it is checked where it points.
     let internal = canonical_if_present(&dir.join("_internal"))?;

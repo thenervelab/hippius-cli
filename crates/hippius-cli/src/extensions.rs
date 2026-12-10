@@ -358,9 +358,11 @@ mod tests {
                 let mut argv = vec!["hipc"];
                 argv.extend(extension.parent);
                 argv.extend([*group, "list", "--help", "-x", "--overwrite"]);
+                // `expect`, not a closure that formats the error: a closure no run calls is an
+                // uncovered function for the coverage gate.
                 let matches = parser
                     .try_get_matches_from_mut(&argv)
-                    .unwrap_or_else(|error| panic!("{argv:?}: {error}"));
+                    .expect("the stub takes any words");
                 let mut at = &matches;
                 let mut path = Vec::new();
                 while let Some((name, sub)) = at.subcommand() {
