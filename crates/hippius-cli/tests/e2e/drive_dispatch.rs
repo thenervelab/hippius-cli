@@ -37,7 +37,7 @@ fi
 {
   for word in "$@"; do printf 'arg %s\n' "$word"; done
   env | grep -E '^(HIPPIUS|HIPC)_' | sort | sed 's/^/env /'
-  printf 'cmdline %s\n' "$(tr '\000' ' ' < /proc/$$/cmdline)"
+  printf 'cmdline %s\n' "$(ps -ww -o args= -p $$)"
 } > "$FAKE_DRIVE_RECORD"
 exit "${FAKE_DRIVE_EXIT:-0}"
 "#;
