@@ -1140,7 +1140,12 @@ fn logout_handles_concurrent_config_changes_and_local_only_fallback() {
         .ok();
     assert_eq!(
         local_ok,
-        json!({"profile": "default", "token_stored": false, "server_revoked": false})
+        json!({
+            "profile": "default",
+            "token_stored": false,
+            "server_revoked": false,
+            "extensions": [],
+        })
     );
     assert!(!home.config_text().contains(PAT_TOKEN));
 }

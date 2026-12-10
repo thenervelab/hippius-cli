@@ -144,6 +144,7 @@ scenario first-run: install, read the version and help, log in, check, log out
   [error] hipc --json auth status
   [local] hipc --output text auth login --token-file - < (the token, on stdin)
   [read] hipc --output text auth status
+  [local] hipc --output text auth tokens list
   [read] hipc --output text account list
   [read] hipc --output text status
   [local] hipc --output text auth logout --local-only --yes
@@ -152,7 +153,7 @@ scenario first-run: install, read the version and help, log in, check, log out
 ```
 
 - Reads: `auth status`, `account list`, `status`. Writes: none on the server. Login and logout change only the config file in the temporary home.
-- The user sees the version and target, the help, an `auth` error with a hint that names `hipc auth login --token-file <path>` before the login, the token's account and preview after it, the state of each product, and the same `auth` error after the logout.
+- The user sees the version and target, the help, an `auth` error with a hint that names `hipc auth login --token-file <path>` before the login, the token's account and preview after it, where the token is stored, the state of each product, and the same `auth` error after the logout.
 
 ### 2. Account and billing
 

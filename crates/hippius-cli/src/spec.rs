@@ -841,12 +841,14 @@ mod tests {
         // `support` holds the `tickets` group, not one command. The others hold only `list`,
         // because a list is `<noun> list`, and fill when their writes land (`compute
         // kubernetes backups` holds `list` alone until the backup writes are added, `hub
-        // events` until the API has another events route); a group not named here that holds
-        // one command fails, so this list only shrinks.
+        // events` until the API has another events route, `auth tokens` until a token can be
+        // revoked by id); a group not named here that holds one command fails, so this list
+        // only shrinks.
         let one = |path: &str| (path.to_owned(), 1);
         assert_eq!(
             lonely,
             [
+                one("hipc auth tokens"),
                 one("hipc hub events"),
                 one("hipc compute kubernetes backups"),
                 one("hipc support"),
@@ -1087,8 +1089,8 @@ mod tests {
             [
                 (
                     "auth login".to_owned(),
-                    "the API origin is not `https://api.hippius.com`, or the profile stores a \
-                     different token"
+                    "the API origin is not `https://api.hippius.com`, or the profile, or with \
+                     `--extension` its slot, stores a different token"
                 ),
                 (
                     "account notifications update".to_owned(),

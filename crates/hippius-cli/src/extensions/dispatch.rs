@@ -11,7 +11,7 @@ use std::path::Path;
 use std::process::Command;
 
 use clap::Parser as _;
-use hippius::{ConfigFile, Error, Failure, Given, Result, Settings, Token};
+use hippius::{ConfigFile, Error, ExtensionToken, Failure, Given, Result, Settings};
 
 use super::Extension;
 use crate::cli::{Cli, Global};
@@ -66,8 +66,9 @@ fn command(
     let mut command = scrubbed_with_contract(program, &settings.profile);
     command.args(child_args(group, words, &global, mode));
     if let Some(token) = token {
-        token.hand_to(&mut command, "HIPPIUS_TOKEN");
-        command.env("HIPPIUS_TOKEN_ORIGIN", TOKEN_ORIGIN);
+        // Sets `HIPPIUS_TOKEN` and `HIPPIUS_TOKEN_ORIGIN`; `command` is never formatted after
+        // this, since its `Debug` lists the variables set on it.
+        token.hand_to(&mut command);
     }
     Ok(command)
 }
@@ -243,12 +244,14 @@ fn handed_token(
     config: &ConfigFile,
     settings: &Settings,
     extension: &Extension,
-) -> Result<Option<Token>> {
-    // TODO(3a): the one call to swap for the extension slot accessor of the credential change.
+) -> Result<Option<ExtensionToken>> {
+    // A slot that cannot be read (`usage`) blocks every command of the extension, `key` and
+    // `--dry-run` included: it is read before anything runs, and storing it again fixes it.
     let Some(slot) = config.extension_token(&settings.profile, extension.name)? else {
         return Ok(None);
     };
-    if !hippius::is_default_origin(&slot.origin)? {
+    // The origin is normalized, so the default one is spelled exactly so.
+    if slot.origin() != TOKEN_ORIGIN {
         return Err(Error::new(
             Failure::Auth,
             format!(
@@ -277,7 +280,7 @@ fn handed_token(
              profile without `api_url`"
         )));
     }
-    Ok(Some(slot.token))
+    Ok(Some(slot))
 }
 
 /// [`super::scrubbed`], with the variables of the contract: `HIPC_HANDOFF`, `HIPC_CONTRACT`,

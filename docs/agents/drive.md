@@ -17,11 +17,11 @@ brew install thenervelab/tap/hipc-drive
 
 ## What the user sets up, not you
 
-- **The Drive token is the user's to store**, in the profile's drive slot. `hipc` hands that token, never the profile's own, to the extension in its environment, and only for `https://api.hippius.com`. Without it, a command that reaches the server exits 1 `auth`, and the hint names the login the user runs.
 - **The recovery phrase is the only key to every drive.** It cannot be reset, and anyone holding it reads everything stored under it, past and future. Never ask for it in the chat and never put it in a file, a flag, or a variable.
 - **Keys are per drive.** The user runs `hipc-drive key import` in their own terminal: it asks for the phrase with hidden input, the user picks the drives an agent may use, and it stores one key per drive under `~/.hippius/drive/`, never the phrase. `key import` refuses to run where nobody can be asked (exit 2 `usage`), so you cannot run it. `key list` and `key status` show what is enrolled; `key delete --drive <label> --yes` removes a drive's key.
 - **The limit is real but partial.** A drive key lets you decrypt and sign for that drive only. The token can still list, delete, and unregister every drive of the account until Drive binds tokens to drives, so treat every delete as account-wide.
 - Several drives enrolled: pass `--drive <label>` on each files command; with one, it is the default.
+- **The extension has its own token.** The user runs `hipc auth login --extension drive --paste` in their own terminal and pastes a token from the console settings; it goes into the profile's drive slot, never the profile's own token, and `hipc` hands the extension only that one. `hipc auth tokens list` shows what is stored, never a value. `hipc auth logout --extension drive --yes` revokes and removes it; a plain `hipc auth logout` does too.
 
 ## Commands
 

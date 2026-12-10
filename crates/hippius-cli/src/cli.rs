@@ -79,7 +79,7 @@ pub(crate) use crate::cli::account::{
 pub(crate) use crate::cli::api::Api;
 #[cfg(test)]
 use crate::cli::auth::LogoutArgs;
-pub(crate) use crate::cli::auth::{Auth, LoginArgs};
+pub(crate) use crate::cli::auth::{Auth, AuthTokens, LoginArgs};
 pub(crate) use crate::cli::backups::{
     BackupPolicy, BackupPolicyUpdate, BackupRestore, Backups, FailoverMode, backup_interval,
 };
@@ -1825,6 +1825,7 @@ mod tests {
                 no_browser: false,
                 scopes: None,
                 label: None,
+                extension: None,
             }))
         ));
         let web = Cli::try_parse_from([
@@ -1850,6 +1851,7 @@ mod tests {
                 no_browser: true,
                 scopes: Some(_),
                 label: Some(_),
+                extension: None,
             }))
         ));
     }
@@ -1860,7 +1862,10 @@ mod tests {
         let logout = Cli::try_parse_from(["hipc", "auth", "logout", "--local-only"]).unwrap();
         assert!(matches!(
             logout.command,
-            Command::Auth(Auth::Logout(LogoutArgs { local_only: true }))
+            Command::Auth(Auth::Logout(LogoutArgs {
+                local_only: true,
+                extension: None
+            }))
         ));
         // Nor a flag that takes a seed phrase: the access-key login is gone, so each of its
         // flags is an unknown argument.

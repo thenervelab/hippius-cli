@@ -247,6 +247,7 @@ impl Selected {
             | Source::Flag(_)
             | Source::Variable(_)
             | Source::File { .. }
+            | Source::ExtensionSlot { .. }
             | Source::Default => String::new(),
         };
         self.selector.refusal(format!(
@@ -295,7 +296,7 @@ pub(crate) fn parse_id(
             format!("unset `{name}`, or set it to `{reset}` or an id from `{group} list`")
         }
         Source::Profile { .. } => format!("run `{group} use {reset}` to clear the stored {noun}"),
-        Source::Argument | Source::File { .. } | Source::Default => {
+        Source::Argument | Source::File { .. } | Source::ExtensionSlot { .. } | Source::Default => {
             format!("run `{group} list` to see the {noun} ids the token can act in")
         }
     };
