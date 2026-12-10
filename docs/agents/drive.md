@@ -13,7 +13,7 @@ brew trust thenervelab/tap
 brew install thenervelab/tap/hipc-drive
 ```
 
-`hipc drive files ...` and `hipc drive key ...` run the installed program with the same words; use that form. While it is not installed they exit 2 with code `extension_missing`, send nothing, and the hint names the install command: ask the user to install it and stop. `hipc schema drive files` shows whether it is installed (`extensions[0].installed`) and lists its commands. The program also runs on its own with the same grammar (`hipc-drive files list work`), but then `hipc` hands it no token.
+`hipc drive files ...` and `hipc drive key ...` run the installed program with the same words; use that form. While it is not installed they exit 2 with code `extension_missing`, send nothing, and the hint names the install command: ask the user to install it and stop. `hipc schema drive files` shows whether it is installed (`extensions[0].installed`) and lists its commands. When `installed` is false, read `extensions[0].problem`: null means the program is not there, so ask for the install; `"kind": "unsafe"` means it is there but `hipc` will not run it (`reason` says why: another owner, or writable by every user), and `"kind": "broken"` means it does not answer as the contract says. For both, ask the user to fix the install or `brew reinstall thenervelab/tap/hipc-drive`, not to install it. The program also runs on its own with the same grammar (`hipc-drive files list work`), but then `hipc` hands it no token.
 
 ## What the user sets up, not you
 
@@ -21,7 +21,7 @@ brew install thenervelab/tap/hipc-drive
 - **Keys are per drive.** The user runs `hipc-drive key import` in their own terminal: it asks for the phrase with hidden input, the user picks the drives an agent may use, and it stores one key per drive under `~/.hippius/drive/`, never the phrase. `key import` refuses to run where nobody can be asked (exit 2 `usage`), so you cannot run it. `key list` and `key status` show what is enrolled; `key delete --drive <label> --yes` removes a drive's key.
 - **The limit is real but partial.** A drive key lets you decrypt and sign for that drive only. The token can still list, delete, and unregister every drive of the account until Drive binds tokens to drives, so treat every delete as account-wide.
 - Several drives enrolled: pass `--drive <label>` on each files command; with one, it is the default.
-- **The extension has its own token.** The user runs `hipc auth login --extension drive --paste` in their own terminal and pastes a token from the console settings; it goes into the profile's drive slot, never the profile's own token, and `hipc` hands the extension only that one. `hipc auth tokens list` shows what is stored, never a value. `hipc auth logout --extension drive --yes` revokes and removes it; a plain `hipc auth logout` does too.
+- **The extension has its own token.** The user runs `hipc auth login --extension drive --paste` in their own terminal and pastes a token from the console settings; it goes into the profile's drive slot, never the profile's own token, and `hipc` hands the extension only that one. `hipc auth tokens list` shows what is stored, never a value. `hipc auth status` checks the profile's own token: with only the drive slot set it exits 1 `auth`, but its hint says the drive commands run without a login and its `details.extensions` shows the slot, so do not ask the user to sign in for Drive work. `hipc auth logout --extension drive --yes` revokes and removes it; a plain `hipc auth logout` does too.
 
 ## Commands
 

@@ -4,7 +4,7 @@
 //! Each is read from a child started with no input, the scrubbed environment and no token, a
 //! cap on what it may print, and a deadline after which it is killed: `hipc schema` touches no
 //! network and must not hang on a broken install. Anything unexpected leaves the extension's
-//! entry as the stub, as if it were not installed.
+//! entry as the stub, with a `problem` that says which document failed.
 
 use std::io::Read as _;
 use std::path::Path;
@@ -28,18 +28,32 @@ const MAX_BYTES: usize = 4 * 1024 * 1024;
 /// How often a child that closed its output is checked for its exit.
 const EXIT_POLL: Duration = Duration::from_millis(10);
 
+/// Why an installed extension's `__hipc metadata` gives no entry: it printed no JSON object
+/// by the deadline, exit 0, within the cap.
+const NO_METADATA: &str = "it did not print its `__hipc metadata` document: it failed, \
+     printed no JSON object, or took too long";
+
+/// Why an installed extension's metadata gives no entry: it is another extension's, another
+/// contract's, or names a group the extension does not serve.
+const OTHER_METADATA: &str =
+    "its `__hipc metadata` document does not describe this extension under contract v1";
+
+/// Why an installed extension's `__hipc schema` gives no entry.
+const NO_SCHEMA: &str = "it did not print a `__hipc schema` document whose commands \
+     are under its groups: it failed, printed something else, or took too long";
+
 /// The fields of an installed extension's `hipc schema` entry: `installed`, `path`,
 /// `version`, `contract`, and `commands`, the extension's commands under `within` (a path
-/// below its parent, such as `["files"]`; `None` reads no command), or `None` when it is not
-/// installed or does not answer as contract v1 says.
+/// below its parent, such as `["files"]`; `None` reads no command), or, when it does not
+/// answer as contract v1 says, why not.
 pub(crate) fn describe(
     extension: &Extension,
     program: &Path,
     within: Option<&[String]>,
-) -> Option<Map<String, Value>> {
+) -> Result<Map<String, Value>, &'static str> {
     // One deadline for both documents, so `hipc schema` waits at most that long in all.
     let until = Instant::now() + DEADLINE;
-    let metadata = document(program, "metadata", until)?;
+    let metadata = document(program, "metadata", until).ok_or(NO_METADATA)?;
     let groups: Vec<&str> = extension.groups.iter().map(|(group, _)| *group).collect();
     let speaks = metadata["name"] == extension.name
         && metadata["contract"] == super::CONTRACT
@@ -52,10 +66,12 @@ pub(crate) fn describe(
                 .all(|group| group.as_str().is_some_and(|group| groups.contains(&group)))
         });
     if !speaks {
-        return None;
+        return Err(OTHER_METADATA);
     }
     let commands = match within {
-        Some(within) => commands(&document(program, "schema", until)?, &groups, within)?,
+        Some(within) => document(program, "schema", until)
+            .and_then(|schema| commands(&schema, &groups, within))
+            .ok_or(NO_SCHEMA)?,
         None => Vec::new(),
     };
     let fields = json!({
@@ -65,7 +81,7 @@ pub(crate) fn describe(
         "contract": metadata["contract"],
         "commands": commands,
     });
-    fields.as_object().cloned()
+    Ok(fields.as_object().cloned().unwrap_or_default())
 }
 
 /// The commands of `schema`, an extension's `__hipc schema` document, whose path starts with

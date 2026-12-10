@@ -236,6 +236,22 @@ fn check_scope(settings: &Settings, extension: &Extension, group: &str) -> Resul
     Ok(())
 }
 
+/// Whether a command of `extension`, run with `settings`, would get past the refusals before
+/// it runs and be handed the slot's token: a profile name it takes, no account, project, or
+/// billing account other than the token's own, and a slot token stored for and run against
+/// the default origin.
+pub(super) fn hands_a_token(
+    config: &ConfigFile,
+    settings: &Settings,
+    extension: &Extension,
+) -> bool {
+    // The group only names the command in a refusal, which is dropped here; the scope check
+    // refuses every group alike.
+    check_profile_name(&settings.profile, extension).is_ok()
+        && check_scope(settings, extension, "").is_ok()
+        && matches!(handed_token(config, settings, extension), Ok(Some(_)))
+}
+
 /// The token `hipc` hands the extension, or `None` when the profile holds none for it: the
 /// extension then runs without one, and a command of it that needs one says so (contract v1,
 /// amendment A). Never the profile's own token, and only when both the token and this run

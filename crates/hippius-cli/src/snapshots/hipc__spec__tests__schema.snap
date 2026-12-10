@@ -14591,7 +14591,8 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
       "path": null,
       "version": null,
       "contract": null,
-      "commands": null
+      "commands": null,
+      "problem": null
     }
   ]
 }
