@@ -848,7 +848,56 @@ fn cp_refuses_symlinks_secret_stores_invalid_endpoints_and_unsafe_destinations()
 }
 
 #[test]
-fn exec_warns_on_truncated_output_polls_202_async_and_rejects_unexpected_status() {
+fn exec_warns_on_truncated_output_and_rejects_unexpected_status() {
+    let home = Home::new();
+    let srv = Server::start(vec![route_each_of(
+        &sandboxes::SANDBOX_EXEC,
+        [&SBX],
+        vec![
+            Reply::json(
+                200,
+                &exec_reply_with_truncated(Some(0), false, true, "cut-out\n", ""),
+            ),
+            Reply::json(
+                200,
+                &exec_reply_with_truncated(Some(0), false, true, "cut-text\n", ""),
+            ),
+            Reply::json(201, r#"{"unexpected":true}"#),
+        ],
+    )]);
+
+    let json_trunc = Hipc::against(&home, &srv)
+        .run(&["sandbox", "exec", SBX, "--", "cat", "big.log"])
+        .ok();
+    assert_eq!(json_trunc["truncated"], true);
+    let warnings = json_trunc["warnings"].as_array().unwrap();
+    assert_eq!(warnings.len(), 1);
+    assert!(warnings[0].as_str().unwrap().contains("truncated"));
+
+    let text_trunc = Hipc::against(&home, &srv).run(&[
+        "--output", "text", "sandbox", "exec", SBX, "--", "cat", "big.log",
+    ]);
+    assert_eq!(text_trunc.code(), Some(0));
+    assert_eq!(text_trunc.stdout(), "cut-text\n");
+    assert!(
+        text_trunc.stderr().contains("warning:") && text_trunc.stderr().contains("truncated"),
+        "{}",
+        text_trunc.stderr()
+    );
+
+    let bad_status = Hipc::against(&home, &srv)
+        .run(&["sandbox", "exec", SBX, "--", "uname"])
+        .fails(1, "internal");
+    assert!(
+        bad_status["message"]
+            .as_str()
+            .unwrap()
+            .contains("not `200` or `202`")
+    );
+}
+
+#[test]
+fn exec_polls_202_async_until_completed_and_validates_exec_id() {
     let home = Home::new();
     let exc = "exc_0123456789abcdef01234567";
     let srv = Server::start(vec![
@@ -856,14 +905,6 @@ fn exec_warns_on_truncated_output_polls_202_async_and_rejects_unexpected_status(
             &sandboxes::SANDBOX_EXEC,
             [&SBX],
             vec![
-                Reply::json(
-                    200,
-                    &exec_reply_with_truncated(Some(0), false, true, "cut-out\n", ""),
-                ),
-                Reply::json(
-                    200,
-                    &exec_reply_with_truncated(Some(0), false, true, "cut-text\n", ""),
-                ),
                 Reply::json(
                     202,
                     &json!({
@@ -875,7 +916,6 @@ fn exec_warns_on_truncated_output_polls_202_async_and_rejects_unexpected_status(
                     .to_string(),
                 ),
                 Reply::json(202, r#"{"status":"running"}"#),
-                Reply::json(201, r#"{"unexpected":true}"#),
             ],
         ),
         route_each_of(
@@ -884,12 +924,7 @@ fn exec_warns_on_truncated_output_polls_202_async_and_rejects_unexpected_status(
             vec![
                 Reply::json(
                     200,
-                    &json!({
-                        "exec_id": exc,
-                        "sandbox_id": SBX,
-                        "status": "running",
-                    })
-                    .to_string(),
+                    &json!({ "exec_id": exc, "sandbox_id": SBX, "status": "running" }).to_string(),
                 ),
                 Reply::json(
                     200,
@@ -912,25 +947,6 @@ fn exec_warns_on_truncated_output_polls_202_async_and_rejects_unexpected_status(
             ],
         ),
     ]);
-
-    let json_trunc = Hipc::against(&home, &srv)
-        .run(&["sandbox", "exec", SBX, "--", "cat", "big.log"])
-        .ok();
-    assert_eq!(json_trunc["truncated"], true);
-    let warnings = json_trunc["warnings"].as_array().unwrap();
-    assert_eq!(warnings.len(), 1);
-    assert!(warnings[0].as_str().unwrap().contains("truncated"));
-
-    let text_trunc = Hipc::against(&home, &srv).run(&[
-        "--output", "text", "sandbox", "exec", SBX, "--", "cat", "big.log",
-    ]);
-    assert_eq!(text_trunc.code(), Some(0));
-    assert_eq!(text_trunc.stdout(), "cut-text\n");
-    assert!(
-        text_trunc.stderr().contains("warning:") && text_trunc.stderr().contains("truncated"),
-        "{}",
-        text_trunc.stderr()
-    );
 
     let async_text = Hipc::against(&home, &srv).run(&[
         "--output",
@@ -956,16 +972,6 @@ fn exec_warns_on_truncated_output_polls_202_async_and_rejects_unexpected_status(
             .as_str()
             .unwrap()
             .contains("no valid `exec_id`")
-    );
-
-    let bad_status = Hipc::against(&home, &srv)
-        .run(&["sandbox", "exec", SBX, "--", "uname"])
-        .fails(1, "internal");
-    assert!(
-        bad_status["message"]
-            .as_str()
-            .unwrap()
-            .contains("not `200` or `202`")
     );
 }
 
