@@ -1010,6 +1010,8 @@ scenario_first_run() {
   login
   step read net "Check the login" "confirm the token works and see whose it is" \
     -- hipc --output text auth status
+  step local ok "List the stored tokens" "see where each token is stored, never its value" \
+    -- hipc --output text auth tokens list
   step read net "List the accounts" "see the own account and every shared one" \
     -- hipc --output text account list
   step read net "Read the product status" "see the state of Hub, Drive, S3 and compute" \

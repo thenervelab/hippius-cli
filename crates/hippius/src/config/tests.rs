@@ -1172,3 +1172,350 @@ fn token_metadata_and_stored_credential_round_trip_and_clear() {
     let bad_origin = parsed.stored_credential("bad_origin").unwrap_err();
     assert!(bad_origin.hint().unwrap().contains("--local-only"));
 }
+
+/// The profile as `hipc` 0.20.0 and earlier declare it, without `extensions`: what an older
+/// `hipc` deserializes a profile into, and writes back.
+#[derive(Serialize, Deserialize)]
+struct OldProfile {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    api_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    token: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    token_origin: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    account: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    hub_subscribe: Option<HubMarker>,
+    #[serde(flatten)]
+    unknown: Unknown,
+}
+
+/// The document as an older `hipc` declares it.
+#[derive(Serialize, Deserialize)]
+struct OldDocument {
+    #[serde(default)]
+    profiles: BTreeMap<String, OldProfile>,
+    #[serde(flatten)]
+    unknown: Unknown,
+}
+
+const SLOT_TOKEN: &str = "hipc_pat_slot0123456789abcdef";
+
+/// A slot `hipc` writes survives a rewrite by an older `hipc`, which keeps `extensions` as a
+/// key it does not know, and reads back the same here; a file without slots, as an older
+/// `hipc` writes it, gains one without losing a field.
+#[test]
+fn an_extension_slot_survives_an_older_hipc_and_an_old_file_takes_one() {
+    drop(take_unknown_keys_warning());
+    let old_text = "[profiles.default]\ntoken = \"profile-token-0123456789\"\naccount = \"a\"\n\n\
+                    [profiles.default.hub_subscribe]\nat = 1\nkey = \"k\"\n";
+    let mut config = ConfigFile::parse(
+        PathBuf::from("c.toml"),
+        Some(Zeroizing::new(old_text.into())),
+    )
+    .unwrap();
+    assert_eq!(take_unknown_keys_warning(), None);
+    assert!(
+        config
+            .extension_token("default", "drive")
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(config.extension_slots("default"), Vec::<String>::new());
+    let token = Token::new(SLOT_TOKEN, &Source::Argument).unwrap();
+    let origin = config
+        .set_extension_token("default", "drive", &token, "https://api.hippius.com/")
+        .unwrap();
+    assert_eq!(origin, DEFAULT_API_URL);
+    let new_text = toml::to_string(&config.document).unwrap();
+    // Every field the old file had is still there, and the profile token is untouched.
+    let mut without_slot: toml::Table = toml::from_str(&new_text).unwrap();
+    let mut profile = without_slot["profiles"]["default"]
+        .as_table()
+        .unwrap()
+        .clone();
+    assert_eq!(profile["token"].as_str(), Some("profile-token-0123456789"));
+    assert!(profile.remove("extensions").is_some());
+    without_slot["profiles"]["default"] = profile.into();
+    assert_eq!(
+        without_slot,
+        toml::from_str::<toml::Table>(old_text).unwrap()
+    );
+
+    // An older `hipc` reads it, keeps the slot as an unknown key, and writes it back whole.
+    let old: OldDocument = toml::from_str(&new_text).unwrap();
+    assert!(old.profiles["default"].unknown.0.contains_key("extensions"));
+    assert!(old.unknown.0.is_empty());
+    let rewritten = toml::to_string(&old).unwrap();
+    assert_eq!(
+        toml::from_str::<toml::Table>(&rewritten).unwrap(),
+        toml::from_str::<toml::Table>(&new_text).unwrap()
+    );
+    let back = ConfigFile::parse(
+        PathBuf::from("c.toml"),
+        Some(Zeroizing::new(rewritten.into())),
+    )
+    .unwrap();
+    let slot = back.extension_token("default", "drive").unwrap().unwrap();
+    assert!(slot.token().is_in(SLOT_TOKEN));
+    assert_eq!(slot.origin(), DEFAULT_API_URL);
+    assert_eq!(slot.metadata(), &TokenMetadata::default());
+    assert!(slot.token().is_personal());
+    assert_eq!(take_unknown_keys_warning(), None);
+}
+
+/// The slot is read, replaced, compared, and cleared on its own: the profile's token plays no
+/// part, a key a newer `hipc` put in the slot stays, and the value leaves only into a child's
+/// environment.
+#[test]
+fn an_extension_slot_is_read_compared_and_cleared_on_its_own() {
+    drop(take_unknown_keys_warning());
+    let text = format!(
+        "[profiles.default]\ntoken = \"{SLOT_TOKEN}\"\napi_url = \"http://127.0.0.1:9/\"\n\n\
+         [profiles.default.extensions.drive]\ntoken = \" {SLOT_TOKEN} \"\ntoken_id = \"tok_1\"\n\
+         token_label = \"box\"\ntoken_scopes = [\"read\"]\nfuture = \"s3cr3t\"\n\n\
+         [profiles.default.extensions.blank]\ntoken = \"  \"\n\n\
+         [profiles.other.extensions.drive]\ntoken = \"legacy-console-token-0123456789\"\n"
+    );
+    let earlier = ConfigFile::parse(
+        PathBuf::from("c.toml"),
+        Some(Zeroizing::new(text.clone().into())),
+    )
+    .unwrap();
+    assert_eq!(
+        take_unknown_keys_warning().as_deref(),
+        Some(
+            "the config file `c.toml` holds keys this hipc does not know, in the `drive` \
+             extension slot of the profile `default`; they are kept as they are, and a newer \
+             hipc may use them"
+        )
+    );
+    assert!(!format!("{earlier:?}").contains(SLOT_TOKEN));
+    assert!(!format!("{earlier:?}").contains("s3cr3t"));
+    assert_eq!(earlier.extension_slots("default"), ["drive"]);
+    assert_eq!(earlier.extension_slots("missing"), Vec::<String>::new());
+    assert!(
+        earlier
+            .extension_token("default", "blank")
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        earlier
+            .extension_token("default", "photos")
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        earlier
+            .extension_token("missing", "drive")
+            .unwrap()
+            .is_none()
+    );
+    let slot = earlier
+        .extension_token("default", "drive")
+        .unwrap()
+        .unwrap();
+    // No `token_origin`: the profile's `api_url`, as for the profile's own token.
+    assert_eq!(slot.origin(), "http://127.0.0.1:9");
+    assert_eq!(slot.metadata().token_id.as_deref(), Some("tok_1"));
+    assert!(!format!("{slot:?}").contains(SLOT_TOKEN));
+    let other_slot = earlier.extension_token("other", "drive").unwrap().unwrap();
+    assert_eq!(other_slot.origin(), DEFAULT_API_URL);
+    assert!(!other_slot.token().is_personal());
+
+    let same = Token::new(SLOT_TOKEN, &Source::Argument).unwrap();
+    let other = Token::new("another-token-0123456789", &Source::Argument).unwrap();
+    assert!(!earlier.stores_other_extension_token("default", "drive", &same));
+    assert!(earlier.stores_other_extension_token("default", "drive", &other));
+    assert!(!earlier.stores_other_extension_token("default", "blank", &other));
+    assert!(earlier.holds_a_stored_token("x legacy-console-token-0123456789 y"));
+    assert!(!earlier.holds_a_stored_token("nothing here"));
+
+    let mut config =
+        ConfigFile::parse(PathBuf::from("c.toml"), Some(Zeroizing::new(text.into()))).unwrap();
+    drop(take_unknown_keys_warning());
+    assert!(config.same_extension_token("default", "drive", &earlier));
+    config
+        .set_extension_token("default", "drive", &other, DEFAULT_API_URL)
+        .unwrap();
+    assert!(!config.same_extension_token("default", "drive", &earlier));
+    let replaced = config.extension_token("default", "drive").unwrap().unwrap();
+    assert_eq!(replaced.metadata(), &TokenMetadata::default());
+    assert!(config.stored_credential("default").unwrap().is_some());
+
+    // Cleared: a slot with a newer key keeps it, an empty one goes, a missing one is no-op.
+    config.clear_extension_token("default", "drive");
+    config.clear_extension_token("other", "drive");
+    config.clear_extension_token("other", "drive");
+    config.clear_extension_token("missing", "drive");
+    assert!(
+        config
+            .extension_token("default", "drive")
+            .unwrap()
+            .is_none()
+    );
+    let saved: toml::Table = toml::from_str(&toml::to_string(&config.document).unwrap()).unwrap();
+    assert_eq!(
+        saved["profiles"]["default"]["extensions"]["drive"],
+        toml::Value::Table(toml::from_str("future = \"s3cr3t\"").unwrap())
+    );
+    assert!(saved["profiles"]["other"].get("extensions").is_none());
+    assert_eq!(
+        saved["profiles"]["default"]["token"].as_str(),
+        Some(SLOT_TOKEN)
+    );
+}
+
+/// A broken slot token or origin is refused without quoting it, and the hint names the
+/// logout that removes it locally.
+#[test]
+fn a_broken_extension_slot_is_refused_with_its_local_logout() {
+    let text = "[profiles.bad_tok.extensions.drive]\ntoken = \"tok a\\nb-0123456789\"\n\
+                [profiles.bad_origin.extensions.drive]\ntoken = \"tok_ok_0123456789\"\n\
+                token_origin = \"not a url\"\n\
+                [profiles.bad_api]\napi_url = \"ftp://x\"\n\
+                [profiles.bad_api.extensions.drive]\ntoken = \"tok_ok_0123456789\"\n";
+    let parsed =
+        ConfigFile::parse(PathBuf::from("c.toml"), Some(Zeroizing::new(text.into()))).unwrap();
+    for profile in ["bad_tok", "bad_origin", "bad_api"] {
+        let error = parsed.extension_token(profile, "drive").unwrap_err();
+        assert_eq!(error.code(), crate::Code::Usage, "{profile}");
+        assert_eq!(
+            error.hint(),
+            Some(
+                "run `hipc auth logout --extension drive --local-only --yes` to remove the \
+                 broken token locally"
+            ),
+            "{profile}"
+        );
+        assert!(!error.message().contains("tok_"), "{profile}");
+    }
+    assert!(
+        parsed
+            .extension_token("bad_origin", "drive")
+            .unwrap_err()
+            .message()
+            .contains("the `token_origin` of the `drive` extension slot of the profile")
+    );
+    // The hint `Origin::parse_from` gives a slot's origin before the local one replaces it.
+    let hint = Origin::parse_from(
+        "not a url",
+        &Source::ExtensionSlot {
+            field: "token_origin",
+            extension: "drive".into(),
+            profile: "p".into(),
+            path: "c.toml".into(),
+        },
+    )
+    .unwrap_err();
+    assert_eq!(
+        hint.hint(),
+        Some("run `hipc auth login --extension drive --paste` to store the token again")
+    );
+}
+
+/// Every stored token, the profile's own and each slot's, is listed without its value.
+#[test]
+fn stored_tokens_lists_each_profile_and_slot_without_values() {
+    let text = format!(
+        "[profiles.a]\ntoken = \"{SLOT_TOKEN}\"\ntoken_id = \"tok_a\"\n\
+         [profiles.a.extensions.drive]\ntoken = \"legacy-0123456789\"\n\
+         token_origin = \"http://127.0.0.1:9\"\n\
+         [profiles.b]\napi_url = \"http://127.0.0.1:8\"\ntoken = \"  \"\n\
+         [profiles.b.extensions.drive]\ntoken = \"legacy-b-0123456789\"\n\
+         [profiles.c]\naccount = \"x\"\n\
+         [profiles.d]\ntoken = \"legacy-d-0123456789\"\ntoken_origin = \"HTTP://127.0.0.1:7/\"\n\
+         [profiles.d.extensions.drive]\ntoken = \"legacy-e-0123456789\"\n\
+         token_origin = \"not an origin\"\n"
+    );
+    let parsed =
+        ConfigFile::parse(PathBuf::from("c.toml"), Some(Zeroizing::new(text.into()))).unwrap();
+    let listed = parsed.stored_tokens();
+    assert_eq!(
+        listed,
+        [
+            StoredToken {
+                profile: "a".into(),
+                extension: None,
+                origin: DEFAULT_API_URL.into(),
+                metadata: TokenMetadata {
+                    token_id: Some("tok_a".into()),
+                    ..TokenMetadata::default()
+                },
+                personal: true,
+            },
+            StoredToken {
+                profile: "a".into(),
+                extension: Some("drive".into()),
+                origin: "http://127.0.0.1:9".into(),
+                metadata: TokenMetadata::default(),
+                personal: false,
+            },
+            StoredToken {
+                profile: "b".into(),
+                extension: Some("drive".into()),
+                origin: "http://127.0.0.1:8".into(),
+                metadata: TokenMetadata::default(),
+                personal: false,
+            },
+            StoredToken {
+                profile: "d".into(),
+                extension: None,
+                origin: "http://127.0.0.1:7".into(),
+                metadata: TokenMetadata::default(),
+                personal: false,
+            },
+            StoredToken {
+                profile: "d".into(),
+                extension: Some("drive".into()),
+                origin: "(not a valid origin)".into(),
+                metadata: TokenMetadata::default(),
+                personal: false,
+            },
+        ]
+    );
+    assert!(!format!("{listed:?}").contains("legacy"));
+}
+
+/// The slot's token leaves the library only into a child's environment, with its origin.
+#[test]
+fn a_slot_token_is_handed_to_a_child_through_its_environment() {
+    let text = format!(
+        "[profiles.default.extensions.drive]\ntoken = \"{SLOT_TOKEN}\"\n\
+         token_origin = \"http://127.0.0.1:9\"\n"
+    );
+    let config =
+        ConfigFile::parse(PathBuf::from("c.toml"), Some(Zeroizing::new(text.into()))).unwrap();
+    let slot = config.extension_token("default", "drive").unwrap().unwrap();
+    let mut child = std::process::Command::new("true");
+    slot.hand_to(&mut child);
+    let envs: Vec<_> = child.get_envs().collect();
+    assert_eq!(
+        envs,
+        [
+            (
+                std::ffi::OsStr::new("HIPPIUS_TOKEN"),
+                Some(std::ffi::OsStr::new(SLOT_TOKEN))
+            ),
+            (
+                std::ffi::OsStr::new("HIPPIUS_TOKEN_ORIGIN"),
+                Some(std::ffi::OsStr::new("http://127.0.0.1:9"))
+            ),
+        ]
+    );
+}
+
+/// Why `hand_to` warns against `{:?}` of the `Command` after it: std's `Debug` prints the
+/// variables set on it, the token among them.
+#[test]
+fn a_command_after_hand_to_prints_the_token_in_its_debug() {
+    let text = format!("[profiles.default.extensions.drive]\ntoken = \"{SLOT_TOKEN}\"\n");
+    let config =
+        ConfigFile::parse(PathBuf::from("c.toml"), Some(Zeroizing::new(text.into()))).unwrap();
+    let slot = config.extension_token("default", "drive").unwrap().unwrap();
+    let mut child = std::process::Command::new("true");
+    slot.hand_to(&mut child);
+    assert!(format!("{child:?}").contains(SLOT_TOKEN));
+}

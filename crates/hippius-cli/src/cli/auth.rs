@@ -39,10 +39,17 @@ pub(crate) enum Auth {
     /// so. Needs --yes when the API origin is not https://api.hippius.com, and when the profile
     /// stores a different token, since every later command then acts as the new token's owner;
     /// --dry-run sends nothing, opens no browser, and writes no file.
+    ///
+    /// With --extension drive, the token goes into the profile's slot for the drive extension
+    /// instead, [profiles.<profile>.extensions.drive], bound to the API origin the run targets; the
+    /// profile's own token is not touched. hipc hands only that token to the extension, never
+    /// the profile's own. It takes --token-file or --paste, never the browser sign-in, and
+    /// needs --yes to replace a different token stored in the slot.
     #[command(after_help = examples(&[
         "hipc auth login --web",
         "hipc auth login --no-browser --scopes compute,storage --label devbox",
         "hipc auth login --token-file token.txt",
+        "hipc auth login --extension drive --token-file token.txt",
     ]))]
     Login(LoginArgs),
     /// Check the token against the API (GET /api/accounts/), and name the signed-in user
@@ -62,11 +69,37 @@ pub(crate) enum Auth {
     /// local token is still removed. On a network error or a 5xx response, hipc fails closed
     /// without deleting the local token; pass --local-only to remove the local token without
     /// contacting the server.
+    ///
+    /// The profile's extension slots go first, each revoked with its own token: a scoped
+    /// personal access token (hipc_pat_...) through the same route, a legacy console token
+    /// removed locally with a warning, since it cannot revoke itself; a slot holding the
+    /// profile's own token is revoked once. A slot's failed revoke stops the logout before
+    /// anything is removed. The extensions array says, per slot, whether the server revoked
+    /// its token. With --extension drive, only that slot is revoked and removed.
     #[command(after_help = examples(&[
         "hipc auth logout --yes",
         "hipc auth logout --local-only --yes",
+        "hipc auth logout --extension drive --yes",
     ]))]
     Logout(LogoutArgs),
+    /// The tokens the config file stores, never their values
+    #[command(subcommand, after_help = examples(&["hipc auth tokens list"]))]
+    Tokens(AuthTokens),
+}
+
+/// `hipc auth tokens ...`.
+#[derive(Debug, Subcommand)]
+pub(crate) enum AuthTokens {
+    /// List every token the config file stores, each profile's own and each extension slot's,
+    /// never the value
+    ///
+    /// Reads only the config file and sends nothing. Each item has profile, slot (the
+    /// extension, or null for the profile's own token), origin, id, label, scopes, and kind:
+    /// pat for a scoped personal access token, legacy for an account-wide console token.
+    #[command(after_help = examples(&[
+        "hipc auth tokens list",
+    ]))]
+    List,
 }
 
 /// Flags of `hipc auth login`.
@@ -116,6 +149,14 @@ pub(crate) struct LoginArgs {
         conflicts_with_all = ["token_file", "paste"]
     )]
     pub(crate) label: Option<String>,
+    /// Store the token in this extension's slot of the profile, not the profile itself: drive;
+    /// takes --token-file or --paste
+    #[arg(
+        long,
+        value_name = "NAME",
+        conflicts_with_all = ["web", "no_browser", "scopes", "label"]
+    )]
+    pub(crate) extension: Option<String>,
 }
 
 impl LoginArgs {
@@ -132,4 +173,7 @@ pub(crate) struct LogoutArgs {
     /// Remove the stored token from the local profile without calling the server to revoke it
     #[arg(long)]
     pub(crate) local_only: bool,
+    /// Revoke and remove only the token in this extension's slot of the profile: drive
+    #[arg(long, value_name = "NAME")]
+    pub(crate) extension: Option<String>,
 }

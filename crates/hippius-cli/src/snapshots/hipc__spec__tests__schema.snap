@@ -241,7 +241,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
       "confirmation": true,
       "reveal": false,
       "pagination": false,
-      "confirmation_when": "the API origin is not `https://api.hippius.com`, or the profile stores a different token",
+      "confirmation_when": "the API origin is not `https://api.hippius.com`, or the profile, or with `--extension` its slot, stores a different token",
       "reveal_when": null,
       "refused_when": null,
       "guards": [],
@@ -300,6 +300,15 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "possible_values": [],
           "default": null,
           "help": "Machine label for the browser token (1 to 64 ASCII letters, digits, hyphens, underscores, or dots); starts the browser sign-in"
+        },
+        {
+          "name": "--extension",
+          "value_name": "NAME",
+          "required": false,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "Store the token in this extension's slot of the profile, not the profile itself: drive; takes --token-file or --paste"
         }
       ],
       "required_groups": [],
@@ -370,6 +379,15 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "possible_values": [],
           "default": null,
           "help": "Remove the stored token from the local profile without calling the server to revoke it"
+        },
+        {
+          "name": "--extension",
+          "value_name": "NAME",
+          "required": false,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "Revoke and remove only the token in this extension's slot of the profile: drive"
         }
       ],
       "required_groups": [],
@@ -379,6 +397,26 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "path": "/api/auth/tokens/revoke-self/"
         }
       ]
+    },
+    {
+      "path": [
+        "auth",
+        "tokens",
+        "list"
+      ],
+      "about": "List every token the config file stores, each profile's own and each extension slot's, never the value",
+      "effect": "read_only",
+      "confirmation": false,
+      "reveal": false,
+      "pagination": false,
+      "confirmation_when": null,
+      "reveal_when": null,
+      "refused_when": null,
+      "guards": [],
+      "args": [],
+      "flags": [],
+      "required_groups": [],
+      "routes": []
     },
     {
       "path": [
