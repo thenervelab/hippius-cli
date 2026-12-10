@@ -39,8 +39,8 @@ const EXEC_POLL_INTERVAL: Duration = Duration::from_secs(1);
 /// Default `--wait-timeout` in seconds for `hipc sandbox create` (`180s`).
 const DEFAULT_WAIT_TIMEOUT_SECS: u64 = 180;
 
-/// Default server `timeout_s` on `POST .../exec/` (`60s`).
-const DEFAULT_EXEC_TIMEOUT_SECS: u64 = 60;
+/// Default server `timeout_s` on `POST .../exec/` (`25s`).
+const DEFAULT_EXEC_TIMEOUT_SECS: u64 = 25;
 
 /// Extra margin added above a command's `timeout_s` so the HTTP client does not abandon the
 /// request before the server returns the timed-out exec envelope.
@@ -102,8 +102,8 @@ fn create(ctx: &Context<'_>, args: &SandboxCreate) -> Result<Printed> {
         .about(create_action(args));
     let gate = Gate::Confirm {
         consequence: Some(
-            "the sandbox VM is billed per second (minimum 60 seconds) until it expires or is \
-             destroyed",
+            "the sandbox VM is billed per second from attested ready (minimum 60 seconds once \
+             ready) until it expires or is destroyed",
         ),
     };
     let response = match map_result(ctx, ctx.call(&client, &request, gate))? {

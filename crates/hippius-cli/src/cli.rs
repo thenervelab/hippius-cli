@@ -478,8 +478,9 @@ pub(crate) enum Command {
     /// Single-use confidential AMD SEV-SNP agent sandboxes: launch, execute commands, copy and
     /// list files, extend lifetime, and destroy
     ///
-    /// Each sandbox is an isolated confidential VM booted for one client, billed per second (60s
-    /// minimum) until its TTL expires or hipc sandbox kill destroys it and erases its disk key.
+    /// Each sandbox is an isolated confidential VM booted for one client, billed per second from
+    /// attested ready (60s minimum once ready) until its TTL expires or hipc sandbox kill destroys
+    /// it and erases its disk key.
     /// In v1, commands and files transit the Hippius relay (never readable by the compute miner).
     #[command(subcommand)]
     #[command(after_help = examples_with_guide(SANDBOX_EXAMPLES, "/use/compute/sandboxes"))]
