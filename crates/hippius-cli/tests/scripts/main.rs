@@ -5,6 +5,7 @@
 //! PATH of chosen tools; nothing reaches the network.
 
 mod brew_formula;
+mod brew_formula_drive;
 #[path = "../shared/dead_port.rs"]
 mod dead_port;
 mod install;

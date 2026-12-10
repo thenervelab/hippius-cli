@@ -34,6 +34,12 @@ pub(crate) fn run(args: &[OsString]) -> ExitCode {
         Ok(parsed) => parsed,
         Err(error) => return output::clap_error(terminal.resolve_from_args(args), &error, args),
     };
+    // A group a first-party extension serves takes any words, which are the extension's, so
+    // the output mode is read from argv as for an argv error. `hipc` runs no extension yet: it
+    // names the one to install and sends nothing.
+    if let Some(refusal) = crate::extensions::refusal(&path) {
+        return output::failure(terminal.resolve_from_args(args), &refusal);
+    }
     let mode = terminal.resolve(&cli.global);
     // A command the parser ran with no schema row is a bug that `spec`'s walking test keeps
     // from shipping; should one ship, it runs nothing and ends in the `internal` error object

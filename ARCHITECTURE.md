@@ -29,6 +29,10 @@ crates/hippius-cli   the `hipc` binary: argv, the output mode, every byte of out
   spec.rs, spec/     what each command does to the server, for `hipc schema` (tenet 7): one
                      function of rows per command group (`spec/rows.rs`), and its routes
   output.rs          every byte written to stdout and stderr (tenets 3, 4 and 15)
+  extensions.rs      the closed list of first-party extensions (tenet 1): the groups each
+                     mounts, the `extensions` array of `hipc schema`, and the refusal of a
+                     group whose extension `hipc` does not run yet. `extensions/conformance/`
+                     at the root is the kit an extension's CI checks the extension with
   hidden.rs          a secret typed at the terminal, read without echo
 crates/hippius       the library: never prints, never reads argv
   client.rs          the HTTP client: origin, headers, limits, redirects, the answer

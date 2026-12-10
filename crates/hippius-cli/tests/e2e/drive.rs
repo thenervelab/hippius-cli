@@ -1,4 +1,5 @@
-//! `hipc drive plans` and `hipc drive subscription`.
+//! `hipc drive plans` and `hipc drive subscription`, and the drive extension's groups, which
+//! `hipc` names and does not run.
 
 use hippius::routes::drive;
 use serde_json::json;
@@ -577,4 +578,145 @@ fn checkout_shows_a_card_checkout_and_refuses_a_membership() {
             .fails(2, "usage");
     }
     assert_eq!(server.requests().len(), 1);
+}
+
+/// A command under `hipc drive files` or `hipc drive key`, with any words after it, `--help`
+/// included, is refused with `extension_missing` and its install command, sends nothing, and
+/// runs no program, not even a `hipc-drive` on `PATH` (tenet 1).
+#[test]
+fn an_extension_group_is_refused_and_runs_nothing() {
+    let home = Home::new();
+    let marker = home.path().join("ran");
+    let bin = home.path().join("bin");
+    std::fs::create_dir(&bin).unwrap();
+    let fake = bin.join("hipc-drive");
+    std::fs::write(&fake, format!("#!/bin/sh\ntouch '{}'\n", marker.display())).unwrap();
+    let executable = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+    std::fs::set_permissions(&fake, executable).unwrap();
+    let path = format!(
+        "{}:{}",
+        bin.display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    let server = Server::start(vec![]);
+    for (args, group) in [
+        (&["drive", "files"][..], "files"),
+        (&["drive", "files", "list", "work", "--all"], "files"),
+        (
+            &["drive", "files", "upload", "a", "b", "--overwrite", "--yes"],
+            "files",
+        ),
+        (&["drive", "files", "--help"], "files"),
+        (&["drive", "key", "status", "-x"], "key"),
+        (
+            &["--json", "drive", "key", "import", "--drive", "work"],
+            "key",
+        ),
+        // Words clap reads as `hipc`'s global flags, with values `hipc` refuses.
+        (&["drive", "files", "list", "--output", "bogus"], "files"),
+        (
+            &[
+                "drive", "files", "download", "a", "b", "--output", "out.pdf",
+            ],
+            "files",
+        ),
+        (&["drive", "files", "list", "--profile"], "files"),
+        // Before the first word of the extension, clap reads a global flag, and refuses its
+        // value: the refusal is still the extension's.
+        (&["drive", "files", "--output", "bogus", "list"], "files"),
+        (&["drive", "key", "--request-timeout", "0"], "key"),
+    ] {
+        let error = Hipc::against(&home, &server)
+            .env("PATH", &path)
+            .run(args)
+            .fails(2, "extension_missing");
+        assert_eq!(
+            error,
+            json!({
+                "code": "extension_missing",
+                "message": format!(
+                    "`hipc drive {group}` needs the drive extension, which is not installed"
+                ),
+                "request_id": null,
+                "hint": "ask the user to run `brew install thenervelab/tap/hipc-drive`",
+                "retryable": false,
+                "side_effects": "none",
+                "http_status": null,
+                "retry_after_ms": null,
+                "details": {
+                    "extension": "drive",
+                    "binary": "hipc-drive",
+                    "install": "brew install thenervelab/tap/hipc-drive",
+                },
+            }),
+            "{args:?}"
+        );
+    }
+    assert!(server.requests().is_empty());
+    assert!(!marker.exists(), "hipc ran the extension");
+}
+
+/// The refusal is for the extension's groups only: a core command's bad flag, and a group name
+/// near `files`, stay `usage`, with nothing sent.
+#[test]
+fn only_the_extension_groups_get_the_extension_refusal() {
+    let server = Server::start(vec![]);
+    for args in [
+        &["drive", "plans", "--bogus"][..],
+        &["drive", "filez"],
+        &["drive", "filez", "list"],
+        &["drive", "subscription", "get", "--output", "bogus"],
+    ] {
+        Hipc::against(&Home::new(), &server)
+            .run(args)
+            .fails(2, "usage");
+    }
+    assert!(server.requests().is_empty());
+}
+
+/// `--output text` after the group still picks text: the words are the extension's, so the
+/// mode is read from argv, as for an argv error.
+#[test]
+fn an_extension_refusal_in_text_mode_is_an_error_and_a_hint() {
+    let run = Hipc::new(&Home::new()).run(&["drive", "files", "list", "--output", "text"]);
+    assert_eq!(run.code(), Some(2));
+    assert_eq!(run.stdout(), "");
+    assert_eq!(
+        run.stderr(),
+        "error: `hipc drive files` needs the drive extension, which is not installed\n\
+         hint: ask the user to run `brew install thenervelab/tap/hipc-drive`\n"
+    );
+}
+
+/// `hipc drive --help` lists the extension's groups and how to install it, and `hipc --help`
+/// says Drive files are there.
+#[test]
+fn the_help_names_the_extension_groups() {
+    let help = Hipc::new(&Home::new()).run(&["drive", "--help"]);
+    assert_eq!(help.code(), Some(0));
+    let words = help
+        .stdout()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    for group in ["files", "key"] {
+        assert!(
+            help.stdout()
+                .lines()
+                .any(|line| line.trim_start().starts_with(&format!("{group} "))),
+            "no {group} line in:\n{}",
+            help.stdout()
+        );
+    }
+    assert!(
+        words.contains("(drive extension, not installed: brew install thenervelab/tap/hipc-drive)"),
+        "{words}"
+    );
+    let top = Hipc::new(&Home::new()).run(&["--help"]);
+    let line = top
+        .stdout()
+        .lines()
+        .find(|line| line.trim_start().starts_with("drive "))
+        .expect("a drive line");
+    assert!(line.contains("Drive files"), "{line}");
 }

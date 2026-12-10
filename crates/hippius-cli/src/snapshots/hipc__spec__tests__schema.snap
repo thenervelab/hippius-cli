@@ -14409,6 +14409,18 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
       "flag": "--change-isolation"
     },
     {
+      "code": "extension_missing",
+      "exit": 2,
+      "meaning": "the command belongs to a first-party extension that is not installed; the hint names the `brew install` that installs it",
+      "flag": null
+    },
+    {
+      "code": "extension_incompatible",
+      "exit": 2,
+      "meaning": "the installed extension and `hipc` do not speak the same contract version; the hint names the `brew upgrade` that fixes it",
+      "flag": null
+    },
+    {
       "code": "auth",
       "exit": 1,
       "meaning": "401, or no token is configured for the API origin",
@@ -14521,6 +14533,22 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
       "exit": 1,
       "meaning": "the member needs the Billing permission",
       "flag": null
+    }
+  ],
+  "extensions": [
+    {
+      "name": "drive",
+      "binary": "hipc-drive",
+      "parent": [
+        "drive"
+      ],
+      "groups": [
+        "files",
+        "key"
+      ],
+      "about": "Drive files, encrypted and signed on this machine, and the Drive keys",
+      "install": "brew install thenervelab/tap/hipc-drive",
+      "guide": "https://github.com/thenervelab/hippius-cli/blob/main/docs/agents/drive.md"
     }
   ]
 }

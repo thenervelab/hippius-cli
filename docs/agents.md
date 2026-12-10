@@ -1,6 +1,6 @@
 # hipc for agents
 
-`hipc` runs the Hippius control plane from a shell: accounts and projects, billing, S3 buckets and tokens, Drive plans, Hub, compute (VMs, App Engine, Kubernetes, databases, runners), CDN, the private network, and support. It moves no data: S3 objects go through the AWS CLI or rclone with the profile `hipc s3 configure` writes, and Hub images go through `docker` or `hippius-hub`.
+`hipc` runs the Hippius control plane from a shell: accounts and projects, billing, S3 buckets and tokens, Drive plans, Hub, compute (VMs, App Engine, Kubernetes, databases, runners), CDN, the private network, and support. It moves no data: S3 objects go through the AWS CLI or rclone with the profile `hipc s3 configure` writes, Hub images go through `docker` or `hippius-hub`, and Drive files through the drive extension, `hipc-drive` ([Drive files](agents/drive.md)).
 
 This page is the whole of what an agent needs to read. Everything about a single command (its flags, arguments, effect, confirmation, and examples) comes from the installed binary, which is always the right version. Look it up there; don't recall it from memory or from a web page.
 
@@ -103,6 +103,7 @@ hipc support tickets list
 - [Accounts, projects, and billing accounts](agents/accounts.md): acting in a shared account or a project, and the `*_scope_unsupported` refusals.
 - [Secrets](agents/secrets.md): S3 and Hub keys, database credentials, and DNS and App Engine secrets.
 - [Hub](agents/hub.md): how `hippius-hub registry` commands map to `hipc` commands.
+- [Drive files](agents/drive.md): Drive files and keys through the drive extension, `hipc-drive`, which `hipc drive files` names until `hipc` runs it, and who holds the recovery phrase.
 - [hipc api](agents/api.md): what it sends, what it refuses, and when to use it.
 
 ## For the user's own agent file

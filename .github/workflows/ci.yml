@@ -175,6 +175,9 @@ jobs:
       - run: shellcheck -s sh scripts/install.sh
       - run: shellcheck scripts/*.sh
       - run: shfmt -d -i 2 scripts
+      # The extension conformance kit, against its fake extension and each way to break it.
+      # The runner image's python3; the kit uses the standard library only.
+      - run: python3 -m unittest discover -s extensions/conformance/selftest
       # No arguments: actionlint finds every workflow under .github/workflows itself, a
       # .yaml one included. It runs shellcheck, installed above, on each `run:` block too.
       - run: actionlint

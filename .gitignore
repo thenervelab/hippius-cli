@@ -19,3 +19,6 @@ manual_test.log
 # cargo mutants output (local mutation runs)
 /mutants.out/
 /mutants.out.old/
+
+# Python bytecode of the extension conformance kit's self-test.
+__pycache__/
