@@ -689,7 +689,12 @@ fn logout_with_yes_removes_the_token_and_repeats_cleanly() {
         .ok();
     assert_eq!(
         doc,
-        serde_json::json!({"profile": "default", "token_stored": false, "server_revoked": true})
+        serde_json::json!({
+            "profile": "default",
+            "token_stored": false,
+            "server_revoked": true,
+            "extensions": [],
+        })
     );
     assert!(!home.config_text().contains(TOKEN));
     assert_eq!(server.requests().len(), 1);
@@ -697,14 +702,24 @@ fn logout_with_yes_removes_the_token_and_repeats_cleanly() {
         Hipc::tokenless(&home, &server)
             .run(&["auth", "logout", "--yes"])
             .ok(),
-        serde_json::json!({"profile": "default", "token_stored": false, "server_revoked": false})
+        serde_json::json!({
+            "profile": "default",
+            "token_stored": false,
+            "server_revoked": false,
+            "extensions": [],
+        })
     );
     assert_eq!(server.requests().len(), 1);
     assert_eq!(
         Hipc::new(&Home::new())
             .run(&["auth", "logout", "--yes"])
             .ok(),
-        serde_json::json!({"profile": "default", "token_stored": false, "server_revoked": false})
+        serde_json::json!({
+            "profile": "default",
+            "token_stored": false,
+            "server_revoked": false,
+            "extensions": [],
+        })
     );
 }
 
@@ -761,6 +776,7 @@ fn logout_from_a_hard_linked_config_warns_that_the_other_link_keeps_the_token() 
             "profile": "default",
             "token_stored": false,
             "server_revoked": false,
+            "extensions": [],
             "warnings": [format!(
                 "the config file `{}` had another hard link, which still holds its old \
                  contents, tokens included; only this name was changed",
@@ -787,7 +803,7 @@ fn logout_dry_run_keeps_the_token() {
         local_doc.to_string(),
         concat!(
             r#"{"dry_run":true,"action":"remove_token","#,
-            r#""profile":"default","token_stored":false,"server_revoked":false}"#
+            r#""profile":"default","token_stored":false,"server_revoked":false,"extensions":[]}"#
         )
     );
     let server_doc = Hipc::new(&home).run(&["auth", "logout", "--dry-run"]).ok();

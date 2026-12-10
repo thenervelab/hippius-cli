@@ -51,8 +51,8 @@ pub use crate::app_secrets::{AppSecrets, is_secret_name};
 pub use crate::aws::{AccessKeyId, AwsFiles, AwsProfile, SecretKey, configure};
 pub use crate::client::{Client, Request, Response, follow, is_default_origin};
 pub use crate::config::{
-    ConfigFile, HubMarker, Overrides, Settings, Token, TokenMetadata, config_path,
-    take_unknown_keys_warning,
+    ConfigFile, ExtensionToken, HubMarker, Overrides, Settings, StoredToken, Token, TokenMetadata,
+    config_path, take_unknown_keys_warning,
 };
 pub use crate::digest::sha256_hex;
 pub use crate::dns::{DnsCredentials, DnsProvider};

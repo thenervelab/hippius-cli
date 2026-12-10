@@ -39,7 +39,7 @@ const VALID_LABEL_HINT: &str = "pass `--label` 1 to 64 characters of `A-Z`, `a-z
 pub(super) fn login_web(ctx: &Context<'_>, args: &LoginArgs) -> Result<Printed> {
     let scopes = resolve_scopes(args.scopes.as_deref())?;
     let label = resolve_label(args.label.as_deref())?;
-    let login = Login::new(ctx)?;
+    let login = Login::new(ctx, None)?;
     let replaces = login.config.has_non_empty_token(&login.profile);
     let opens_browser = detect_should_open_browser(ctx, args.no_browser);
     let client = Client::unauthenticated(&login.target, ctx.request_timeout())?;

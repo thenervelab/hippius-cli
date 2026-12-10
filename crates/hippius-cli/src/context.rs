@@ -589,17 +589,44 @@ impl<'a> Context<'a> {
             requests.push(write);
             return Ok(Write::DryRun(DryRun::of(requests)));
         }
+        Self::checks(client, draft).map(Write::Checked)
+    }
+
+    /// The checks of [`Context::check_write`] outside a dry run: the draft's own refusals,
+    /// then the token.
+    fn checks(client: &Client, draft: &Request) -> Result<Checked> {
         let account = client.account_header(draft)?;
         let project = client.project_header(draft)?;
         let billing = client.billing_header(draft)?;
         let skipped_billing = client.skipped_billing(draft)?;
         client.check_token()?;
-        Ok(Write::Checked(Checked {
+        Ok(Checked {
             account,
             project,
             billing,
             skipped_billing,
-        }))
+        })
+    }
+
+    /// The checks of [`Context::check_write`] for each of `writes`, each with the client that
+    /// sends it, then one question for all of them: for a command that sends several writes
+    /// with several clients, such as `hipc auth logout`, which revokes each stored token with
+    /// itself. With no writes, the question alone, for a change the command then makes to a
+    /// local file. The question names the scope of the first write that carries one. Not for
+    /// a dry run, which [`Context::dry_run_each`] describes.
+    pub(crate) fn confirm_writes(
+        &self,
+        writes: &[(&Client, &Request)],
+        question: Question<'_>,
+    ) -> Result<Confirmed> {
+        let checked = writes
+            .iter()
+            .map(|(client, write)| Self::checks(client, write))
+            .collect::<Result<Vec<_>>>()?;
+        match checked.into_iter().next() {
+            Some(first) => self.confirm_write(first, question.action, question.consequence),
+            None => self.confirm(question).map(|()| Confirmed(())),
+        }
     }
 
     /// Asks the question of a write [`Context::check_write`] checked: `action` is what it
@@ -664,6 +691,16 @@ impl<'a> Context<'a> {
         let requests = requests
             .iter()
             .map(|request| self.describe(client, request))
+            .collect::<Result<Vec<_>>>()?;
+        Ok(DryRun::of(requests))
+    }
+
+    /// The `--dry-run` document of a command that sends each of `sends` with its own client,
+    /// in that order, as [`Context::dry_run_of`] describes one client's requests.
+    pub(crate) fn dry_run_each(&self, sends: &[(&Client, &Request)]) -> Result<DryRun> {
+        let requests = sends
+            .iter()
+            .map(|(client, request)| self.describe(client, request))
             .collect::<Result<Vec<_>>>()?;
         Ok(DryRun::of(requests))
     }

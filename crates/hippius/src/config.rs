@@ -49,6 +49,10 @@ use crate::url::Origin;
 /// The API origin when nothing else is configured.
 pub(crate) const DEFAULT_API_URL: &str = "https://api.hippius.com";
 
+/// The prefix of a scoped personal access token, which the device sign-in and the console
+/// issue and which can revoke itself.
+const PERSONAL_TOKEN_PREFIX: &str = "hipc_pat_";
+
 /// The profile used when neither a flag, `HIPPIUS_PROFILE`, nor `default_profile` names one.
 pub(crate) const DEFAULT_PROFILE: &str = "default";
 
@@ -58,7 +62,7 @@ const PREVIEW_MIN_CHARS: usize = 12;
 
 /// A console API token. `Debug` and `Display` never print it, and its memory is cleared when
 /// it is dropped, so a token no longer in use is not left behind in a later crash dump.
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Token(Zeroizing<String>);
 
 impl Token {
@@ -91,7 +95,11 @@ impl Token {
             Source::File { flag, .. } => {
                 format!("leave only the console token, one word, in the file `{flag}` names")
             }
-            Source::Profile { .. } | Source::Argument | Source::Flag(_) | Source::Default => {
+            Source::Profile { .. }
+            | Source::ExtensionSlot { .. }
+            | Source::Argument
+            | Source::Flag(_)
+            | Source::Default => {
                 "run `hipc auth login --token-file <path>` to store a valid token".to_owned()
             }
         };
@@ -109,6 +117,12 @@ impl Token {
 
     pub(crate) fn expose(&self) -> &str {
         &self.0
+    }
+
+    /// Whether this is a scoped personal access token (`hipc_pat_...`), which can revoke
+    /// itself, rather than a legacy account-wide console token, which cannot.
+    pub fn is_personal(&self) -> bool {
+        self.0.starts_with(PERSONAL_TOKEN_PREFIX)
     }
 
     /// Whether `text` holds this token in any spelling an error redacts it in: as it is,
@@ -284,13 +298,19 @@ impl Document {
         let top = (!self.unknown.0.is_empty()).then(|| "the top level".to_owned());
         let profiles = self.profiles.iter().flat_map(|(name, profile)| {
             let named = format!("the profile {}", quote(name));
-            let own = (!profile.unknown.0.is_empty()).then(|| named.clone());
             let marker = profile
                 .hub_subscribe
                 .as_ref()
                 .filter(|marker| !marker.unknown.0.is_empty())
                 .map(|_| format!("the `hub_subscribe` of {named}"));
-            own.into_iter().chain(marker)
+            let slots = profile
+                .extensions
+                .iter()
+                .filter(|(_, slot)| !slot.unknown.0.is_empty())
+                .map(|(extension, _)| format!("the {} extension slot of {named}", quote(extension)))
+                .collect::<Vec<_>>();
+            let own = (!profile.unknown.0.is_empty()).then_some(named);
+            own.into_iter().chain(marker).chain(slots)
         });
         top.into_iter().chain(profiles).collect()
     }
@@ -335,6 +355,11 @@ struct Profile {
     /// (tenet 11).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     hub_subscribe: Option<HubMarker>,
+    /// The token each extension is handed, by extension name:
+    /// `[profiles.<profile>.extensions.<name>]`. An older `hipc` keeps the table as a key it
+    /// does not know.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    extensions: BTreeMap<String, ExtensionSlot>,
     #[serde(flatten)]
     unknown: Unknown,
 }
@@ -362,9 +387,121 @@ impl fmt::Debug for Profile {
             .field("project", &self.project)
             .field("billing", &self.billing)
             .field("hub_subscribe", &self.hub_subscribe)
+            .field("extensions", &self.extensions)
             .field("unknown", &self.unknown)
             .finish()
     }
+}
+
+/// One extension's slot in a profile, `[profiles.<profile>.extensions.<name>]`: the token
+/// `hipc` hands that extension, never the profile's own, with the same fields as the
+/// profile's token.
+#[derive(Default, Serialize, Deserialize)]
+struct ExtensionSlot {
+    /// Cleared when dropped, as the profile's token is.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "stored_token"
+    )]
+    token: Option<Zeroizing<String>>,
+    /// The origin `token` was stored for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    token_origin: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    token_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    token_label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    token_scopes: Option<Vec<String>>,
+    #[serde(flatten)]
+    unknown: Unknown,
+}
+
+impl ExtensionSlot {
+    /// The stored token, when it is not blank.
+    fn token(&self) -> Option<&str> {
+        self.token
+            .as_deref()
+            .map(String::as_str)
+            .filter(|token| !token.trim().is_empty())
+    }
+
+    fn metadata(&self) -> TokenMetadata {
+        TokenMetadata {
+            token_id: self.token_id.clone(),
+            label: self.token_label.clone(),
+            scopes: self.token_scopes.clone(),
+        }
+    }
+}
+
+impl fmt::Debug for ExtensionSlot {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ExtensionSlot")
+            .field("has_token", &self.token.is_some())
+            .field("token_origin", &self.token_origin)
+            .field("token_id", &self.token_id)
+            .field("unknown", &self.unknown)
+            .finish_non_exhaustive()
+    }
+}
+
+/// The token a profile stores for an extension (`[profiles.<profile>.extensions.<name>]`),
+/// read by [`ConfigFile::extension_token`]. `Debug` never prints the token. The value leaves
+/// the library only through [`ExtensionToken::hand_to`], into a child's environment.
+#[derive(Debug, Clone)]
+pub struct ExtensionToken {
+    token: Token,
+    origin: String,
+    metadata: TokenMetadata,
+}
+
+impl ExtensionToken {
+    /// The token, for a [`crate::Client::for_stored_token`] that revokes it, or for
+    /// [`Token::is_in`].
+    pub fn token(&self) -> &Token {
+        &self.token
+    }
+
+    /// The API origin the token was stored for, normalized, without a trailing slash, such
+    /// as `https://api.hippius.com`.
+    pub fn origin(&self) -> &str {
+        &self.origin
+    }
+
+    /// The non-secret metadata stored beside the token.
+    pub fn metadata(&self) -> &TokenMetadata {
+        &self.metadata
+    }
+
+    /// Sets `HIPPIUS_TOKEN` to the token and `HIPPIUS_TOKEN_ORIGIN` to its origin in
+    /// `command`'s environment: the one way the value leaves the library, to the extension
+    /// `hipc` runs, never in argv (tenet 8). Removing every other `HIPPIUS_*` and `HIPC_*`
+    /// variable first is the caller's.
+    pub fn hand_to(&self, command: &mut std::process::Command) {
+        command
+            .env("HIPPIUS_TOKEN", self.token.expose())
+            .env("HIPPIUS_TOKEN_ORIGIN", &self.origin);
+    }
+}
+
+/// One token the config file stores, for `hipc auth tokens list`: where it is and what it
+/// is, never its value.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StoredToken {
+    /// The profile that stores it.
+    pub profile: String,
+    /// The extension slot it is in, or `None` for the profile's own token.
+    pub extension: Option<String>,
+    /// The origin it is sent to, as stored: its `token_origin`, else the profile's `api_url`,
+    /// else the default origin.
+    pub origin: String,
+    /// The non-secret metadata stored beside it.
+    pub metadata: TokenMetadata,
+    /// Whether it is a scoped personal access token (`hipc_pat_...`), which can revoke
+    /// itself, rather than a legacy account-wide console token.
+    pub personal: bool,
 }
 
 /// The serde form of [`Profile`]'s token: a plain TOML string, held in memory as
@@ -954,11 +1091,19 @@ impl ConfigFile {
 
     /// Whether `text` holds a token any profile of the file stores, in any spelling
     /// [`Token::is_in`] knows, whatever origin it is stored for.
+    /// The extension slots' tokens count too.
     pub fn holds_a_stored_token(&self, text: &str) -> bool {
         self.document
             .profiles
             .values()
-            .filter_map(|profile| profile.token.as_deref())
+            .flat_map(|profile| {
+                let slots = profile
+                    .extensions
+                    .values()
+                    .map(|slot| slot.token.as_deref());
+                [profile.token.as_deref()].into_iter().chain(slots)
+            })
+            .flatten()
             .any(|token| quoted_in(token, text))
     }
 
@@ -985,6 +1130,189 @@ impl ConfigFile {
             stored.token_label = None;
             stored.token_scopes = None;
         }
+    }
+
+    /// The token `profile` stores in the slot of the extension `extension`
+    /// (`[profiles.<profile>.extensions.<extension>]`) and the origin it is bound to: the token
+    /// `hipc` hands that extension. `HIPPIUS_TOKEN`, `--api-url`, and the profile's own token
+    /// play no part. A slot without `token_origin` holds a token for the profile's `api_url`,
+    /// else the default origin, as a profile's own token does.
+    ///
+    /// Returns `Ok(None)` when the slot is missing or its token is blank.
+    ///
+    /// # Errors
+    ///
+    /// `usage` when the stored token is not one word of visible ASCII, or its origin is not a
+    /// valid API origin; the hint names the logout that removes it locally. Neither the
+    /// message nor the hint quotes the token.
+    pub fn extension_token(
+        &self,
+        profile: &str,
+        extension: &str,
+    ) -> Result<Option<ExtensionToken>> {
+        let Some(stored) = self.document.profiles.get(profile) else {
+            return Ok(None);
+        };
+        let Some(slot) = stored.extensions.get(extension) else {
+            return Ok(None);
+        };
+        let Some(raw) = slot.token() else {
+            return Ok(None);
+        };
+        let source = |field| Source::ExtensionSlot {
+            field,
+            extension: extension.to_owned(),
+            profile: profile.to_owned(),
+            path: self.path.clone(),
+        };
+        let local_hint = format!(
+            "run `hipc auth logout --extension {extension} --local-only --yes` to remove the \
+             broken token locally"
+        );
+        let token = Token::new(raw, &source("token")).map_err(|e| e.with_hint(&local_hint))?;
+        let (origin, from) = match (slot.token_origin.as_deref(), stored.api_url.as_deref()) {
+            (Some(origin), _) => (origin, source("token_origin")),
+            (None, Some(origin)) => (origin, self.source("api_url", profile)),
+            (None, None) => (DEFAULT_API_URL, Source::Default),
+        };
+        let origin = Origin::parse_from(origin, &from).map_err(|e| e.with_hint(&local_hint))?;
+        Ok(Some(ExtensionToken {
+            token,
+            origin: origin.into_string(),
+            metadata: slot.metadata(),
+        }))
+    }
+
+    /// The extensions `profile` stores a token for, by name, in order: the slots
+    /// [`ConfigFile::extension_token`] reads a token from, broken ones included.
+    pub fn extension_slots(&self, profile: &str) -> Vec<String> {
+        self.document
+            .profiles
+            .get(profile)
+            .map(|stored| {
+                stored
+                    .extensions
+                    .iter()
+                    .filter(|(_, slot)| slot.token().is_some())
+                    .map(|(name, _)| name.clone())
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// Stores `token` in `profile`'s slot of the extension `extension`, for the API origin
+    /// `api_url`, replacing the slot's token and its metadata and keeping any other key of the
+    /// slot. The profile's own token is not touched. Returns the origin as stored, normalized.
+    ///
+    /// # Errors
+    ///
+    /// `usage` when `api_url` is not a valid API origin.
+    pub fn set_extension_token(
+        &mut self,
+        profile: &str,
+        extension: &str,
+        token: &Token,
+        api_url: &str,
+    ) -> Result<String> {
+        let origin = Origin::parse(api_url)?.as_str().to_owned();
+        let slot = self
+            .profile_mut(profile)
+            .extensions
+            .entry(extension.to_owned())
+            .or_default();
+        slot.token = Some(Zeroizing::new(token.expose().to_owned()));
+        slot.token_origin = Some(origin.clone());
+        slot.token_id = None;
+        slot.token_label = None;
+        slot.token_scopes = None;
+        Ok(origin)
+    }
+
+    /// Whether `profile`'s slot of `extension` stores a token other than `token`, compared
+    /// trimmed, as [`ConfigFile::stores_other_token`] compares the profile's.
+    pub fn stores_other_extension_token(
+        &self,
+        profile: &str,
+        extension: &str,
+        token: &Token,
+    ) -> bool {
+        self.slot_token(profile, extension)
+            .is_some_and(|stored| stored.trim() != token.expose())
+    }
+
+    /// Whether `profile`'s slot of `extension` stores the same token here as in `earlier`, or
+    /// none in both, as [`ConfigFile::same_token`] compares the profile's.
+    pub fn same_extension_token(&self, profile: &str, extension: &str, earlier: &Self) -> bool {
+        self.slot_token(profile, extension) == earlier.slot_token(profile, extension)
+    }
+
+    /// The slot's token, when it is not blank.
+    fn slot_token(&self, profile: &str, extension: &str) -> Option<&str> {
+        self.document
+            .profiles
+            .get(profile)?
+            .extensions
+            .get(extension)?
+            .token()
+    }
+
+    /// Removes the token and its metadata from `profile`'s slot of `extension`, and the slot
+    /// itself when no other key is left in it.
+    pub fn clear_extension_token(&mut self, profile: &str, extension: &str) {
+        let Some(stored) = self.document.profiles.get_mut(profile) else {
+            return;
+        };
+        let Some(slot) = stored.extensions.get_mut(extension) else {
+            return;
+        };
+        if slot.unknown.0.is_empty() {
+            stored.extensions.remove(extension);
+        } else {
+            *slot = ExtensionSlot {
+                unknown: std::mem::take(&mut slot.unknown),
+                ..ExtensionSlot::default()
+            };
+        }
+    }
+
+    /// Every token the file stores, without its value: each profile's own, then its
+    /// extension slots', by profile name and then slot name. A blank token is none.
+    pub fn stored_tokens(&self) -> Vec<StoredToken> {
+        let personal = |token: &str| token.trim().starts_with(PERSONAL_TOKEN_PREFIX);
+        let mut tokens = Vec::new();
+        for (name, profile) in &self.document.profiles {
+            let default_origin = profile.api_url.as_deref().unwrap_or(DEFAULT_API_URL);
+            let own = profile
+                .token
+                .as_deref()
+                .filter(|token| !token.trim().is_empty())
+                .map(|token| StoredToken {
+                    profile: name.clone(),
+                    extension: None,
+                    origin: profile
+                        .token_origin
+                        .as_deref()
+                        .unwrap_or(default_origin)
+                        .to_owned(),
+                    metadata: profile.metadata(),
+                    personal: personal(token),
+                });
+            let slots = profile.extensions.iter().filter_map(|(extension, slot)| {
+                slot.token().map(|token| StoredToken {
+                    profile: name.clone(),
+                    extension: Some(extension.clone()),
+                    origin: slot
+                        .token_origin
+                        .as_deref()
+                        .unwrap_or(default_origin)
+                        .to_owned(),
+                    metadata: slot.metadata(),
+                    personal: personal(token),
+                })
+            });
+            tokens.extend(own.into_iter().chain(slots));
+        }
+        tokens
     }
 
     /// The last Hub subscribe sent from `profile`.

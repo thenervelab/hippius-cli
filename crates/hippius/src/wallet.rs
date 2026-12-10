@@ -362,6 +362,7 @@ fn parse(text: &str, source: &Source) -> Result<Mnemonic> {
         | Source::Flag(_)
         | Source::Variable(_)
         | Source::Profile { .. }
+        | Source::ExtensionSlot { .. }
         | Source::Default => "pass the file that holds the hotkey's words".to_owned(),
     };
     Err(Error::usage(problem, hint))

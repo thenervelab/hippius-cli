@@ -69,6 +69,29 @@ pub(crate) fn mounted<S: AsRef<str>>(path: &[S]) -> Option<(&'static Extension, 
     })
 }
 
+/// The extension `--extension` names, which has a token slot in each profile.
+///
+/// # Errors
+///
+/// `usage` for a name not on [`EXTENSIONS`]. The name is not repeated, in case it is a secret
+/// given in its place (tenet 9).
+pub(crate) fn named(name: &str) -> hippius::Result<&'static Extension> {
+    EXTENSIONS
+        .iter()
+        .find(|extension| extension.name == name)
+        .ok_or_else(|| {
+            let flags: Vec<String> = EXTENSIONS
+                .iter()
+                .map(|extension| format!("`--extension {}`", extension.name))
+                .collect();
+            hippius::Error::usage(
+                "`--extension` names no extension hipc knows; the value is not repeated here, \
+                 in case it is a secret",
+                format!("pass {}", hippius::phrase::join(&flags, "or")),
+            )
+        })
+}
+
 /// The refusal of a command under `path` that an extension serves: `extension_missing`, which
 /// names the install command, or `None` for a core command.
 pub(crate) fn refusal<S: AsRef<str>>(path: &[S]) -> Option<hippius::Error> {
@@ -161,6 +184,16 @@ mod tests {
             "`hipc drive key` needs the drive extension, which is not installed"
         );
         assert!(refusal(&["drive", "plans"]).is_none());
+    }
+
+    /// `--extension` takes a name on the list, and refuses another without repeating it.
+    #[test]
+    fn an_extension_is_named_from_the_list() {
+        assert_eq!(named("drive").map(|e| e.binary).ok(), Some("hipc-drive"));
+        let error = named("hipc_pat_notanextension").unwrap_err();
+        assert_eq!(error.code(), hippius::Code::Usage);
+        assert!(!error.message().contains("hipc_pat_"));
+        assert_eq!(error.hint(), Some("pass `--extension drive`"));
     }
 
     #[test]
