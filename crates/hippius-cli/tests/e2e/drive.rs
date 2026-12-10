@@ -621,6 +621,10 @@ fn an_extension_group_is_refused_and_runs_nothing() {
             "files",
         ),
         (&["drive", "files", "list", "--profile"], "files"),
+        // Before the first word of the extension, clap reads a global flag, and refuses its
+        // value: the refusal is still the extension's.
+        (&["drive", "files", "--output", "bogus", "list"], "files"),
+        (&["drive", "key", "--request-timeout", "0"], "key"),
     ] {
         let error = Hipc::against(&home, &server)
             .env("PATH", &path)

@@ -1047,10 +1047,10 @@ mod tests {
                 "https://us-east-1-arion.hippius.com",
             ],
         });
+        let pretty = serde_json::to_string_pretty(&expected).expect("JSON");
         assert!(
             file == expected,
-            "extensions/conformance/contract-v1.json drifted; write this into it:\n{}",
-            serde_json::to_string_pretty(&expected).expect("JSON")
+            "extensions/conformance/contract-v1.json drifted; write this into it:\n{pretty}"
         );
     }
 

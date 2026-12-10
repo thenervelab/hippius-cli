@@ -908,11 +908,9 @@ mod tests {
                 (2, Some(flag)) => assert!(code.meaning().contains(flag), "{}", code.as_str()),
                 (2, None) if code == Code::Usage => {}
                 (2, None) => {
-                    assert!(
-                        matches!(code, Code::ExtensionMissing | Code::ExtensionIncompatible),
-                        "{}",
-                        code.as_str()
-                    );
+                    let extension =
+                        matches!(code, Code::ExtensionMissing | Code::ExtensionIncompatible);
+                    assert!(extension, "{}", code.as_str());
                     assert!(code.meaning().contains("`brew "), "{}", code.as_str());
                 }
                 (_, flag) => assert_eq!(flag, None, "{}", code.as_str()),

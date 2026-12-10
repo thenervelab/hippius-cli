@@ -37,8 +37,7 @@ pub(crate) fn run(ctx: &Context<'_>, command: &Drive) -> Result<Printed> {
 
 /// The refusal of the drive extension's `group` ([`crate::extensions::refusal`]).
 fn mounted(group: &str) -> hippius::Error {
-    crate::extensions::refusal(&["drive", group])
-        .unwrap_or_else(|| hippius::Error::internal(format!("no extension serves `drive {group}`")))
+    crate::extensions::refusal(&["drive", group]).expect("the drive extension serves the group")
 }
 
 fn subscription(
@@ -158,7 +157,40 @@ const LAST_DAY: i64 = 2_932_896;
 
 #[cfg(test)]
 mod tests {
+    use clap::{FromArgMatches as _, Parser as _, Subcommand as _};
     use serde_json::json;
+
+    use crate::cli::{Cli, Drive};
+    use crate::context::Context;
+    use crate::output::{Mode, Terminal};
+
+    /// `run` refuses an extension's group before this module sees it; should one reach it, it
+    /// is the same refusal, before the config is read.
+    #[test]
+    fn an_extension_group_is_refused_here_too() {
+        let cli = Cli::try_parse_from(["hipc", "version"]).unwrap();
+        let terminal = Terminal::detect();
+        let ctx = Context::new(
+            &cli.global,
+            &terminal,
+            Mode::Json,
+            &[],
+            crate::spec::Asks::Never,
+        );
+        for (words, group) in [
+            (&["drive", "files", "list"][..], "files"),
+            (&["drive", "key", "status"], "key"),
+        ] {
+            let parser = Drive::augment_subcommands(clap::Command::new("drive"));
+            let drive = Drive::from_arg_matches(&parser.get_matches_from(words)).unwrap();
+            let error = super::run(&ctx, &drive).expect_err("refused");
+            assert_eq!(error.code(), hippius::Code::ExtensionMissing);
+            assert_eq!(
+                error.message(),
+                format!("`hipc drive {group}` needs the drive extension, which is not installed")
+            );
+        }
+    }
 
     /// The date goes beside every integer day count, at any depth, and nothing else changes.
     #[test]
