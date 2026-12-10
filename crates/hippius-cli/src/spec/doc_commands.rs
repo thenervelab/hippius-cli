@@ -25,12 +25,13 @@ macro_rules! page {
 /// The pages that show `hipc` commands. The agent pages have a size: `docs/agents.md` is read
 /// first, whole, and each page under `docs/agents/` only when a task needs it. The user
 /// journeys show flags before the path, so they are not here.
-const PAGES: [(&str, &str, Option<usize>); 7] = [
+const PAGES: [(&str, &str, Option<usize>); 8] = [
     page!("README.md", None),
     page!("docs/getting-started.md", None),
     page!("docs/agents.md", Some(10 * 1024)),
     page!("docs/agents/accounts.md", Some(6 * 1024)),
     page!("docs/agents/api.md", Some(6 * 1024)),
+    page!("docs/agents/drive.md", Some(6 * 1024)),
     page!("docs/agents/hub.md", Some(6 * 1024)),
     page!("docs/agents/secrets.md", Some(6 * 1024)),
 ];
@@ -147,7 +148,9 @@ fn commands_in(text: &str) -> Vec<Vec<&str>> {
 /// `hipc` runs without reading a file or the network, and fails on a word the command
 /// does not take, such as the old `show` after `hipc billing stripe`. A stale word that the
 /// command takes as a positional argument still parses; only the path and the flags are
-/// checked. A page may not show a global flag before the path, or a placeholder in it.
+/// checked. A page may not show a global flag before the path, or a placeholder in it. A
+/// command under a group an extension serves, such as `hipc drive files list`, need only parse:
+/// the words after the group are the extension's.
 #[test]
 fn page_commands_start_with_a_schema_path_and_parse() {
     let paths = schema_paths();
@@ -158,6 +161,18 @@ fn page_commands_start_with_a_schema_path_and_parse() {
         for (source, args) in readme_commands(markdown) {
             let source = source.trim();
             let line = args.join(" ");
+            // A command under a group an extension serves is the extension's: `hipc` parses
+            // it as the group's words, and its own `--help` belongs to the extension.
+            if let Some((extension, group)) = crate::extensions::mounted(&args) {
+                let argv = [&["hipc"], args.as_slice()].concat();
+                assert!(
+                    parser.try_get_matches_from_mut(argv).is_ok(),
+                    "{page} `{source}`: `hipc {line}` does not parse"
+                );
+                let mounted = [extension.parent, &[group]].concat().join(" ");
+                found.insert((page, mounted));
+                continue;
+            }
             let path = shown_path(&args, &paths, &groups);
             assert!(
                 path.is_some(),
@@ -196,6 +211,8 @@ fn page_commands_start_with_a_schema_path_and_parse() {
         ("docs/agents.md", "s3 buckets"),
         ("docs/agents/accounts.md", "account use"),
         ("docs/agents/api.md", "api"),
+        ("docs/agents/drive.md", "drive files"),
+        ("docs/agents/drive.md", "drive key"),
         ("docs/agents/hub.md", "hub keys create"),
         ("docs/agents/secrets.md", "s3 configure"),
     ];

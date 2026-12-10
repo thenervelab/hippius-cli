@@ -1,0 +1,239 @@
+{
+  "contract": 1,
+  "generated_from": "thenervelab/hippius-cli: TENETS.md tenets 2 and 4, checked by spec::tests::the_conformance_contract_file_is_the_binarys_tables",
+  "errors": [
+    {
+      "code": "usage",
+      "exit": 2
+    },
+    {
+      "code": "confirmation_required",
+      "exit": 2
+    },
+    {
+      "code": "reveal_required",
+      "exit": 2
+    },
+    {
+      "code": "replace_required",
+      "exit": 2
+    },
+    {
+      "code": "remove_others_required",
+      "exit": 2
+    },
+    {
+      "code": "public_required",
+      "exit": 2
+    },
+    {
+      "code": "change_isolation_required",
+      "exit": 2
+    },
+    {
+      "code": "extension_missing",
+      "exit": 2
+    },
+    {
+      "code": "extension_incompatible",
+      "exit": 2
+    },
+    {
+      "code": "auth",
+      "exit": 1
+    },
+    {
+      "code": "permission",
+      "exit": 1
+    },
+    {
+      "code": "not_found",
+      "exit": 1
+    },
+    {
+      "code": "conflict",
+      "exit": 1
+    },
+    {
+      "code": "payment_required",
+      "exit": 1
+    },
+    {
+      "code": "validation",
+      "exit": 1
+    },
+    {
+      "code": "rate_limited",
+      "exit": 1
+    },
+    {
+      "code": "timeout",
+      "exit": 1
+    },
+    {
+      "code": "unavailable",
+      "exit": 1
+    },
+    {
+      "code": "partial_failure",
+      "exit": 1
+    },
+    {
+      "code": "internal",
+      "exit": 1
+    },
+    {
+      "code": "not_a_member",
+      "exit": 1
+    },
+    {
+      "code": "account_scope_unsupported",
+      "exit": 2
+    },
+    {
+      "code": "project_scope_unsupported",
+      "exit": 2
+    },
+    {
+      "code": "billing_scope_unsupported",
+      "exit": 2
+    },
+    {
+      "code": "owner_only",
+      "exit": 1
+    },
+    {
+      "code": "insufficient_grant",
+      "exit": 1
+    },
+    {
+      "code": "team_management_required",
+      "exit": 1
+    },
+    {
+      "code": "billing_required",
+      "exit": 1
+    }
+  ],
+  "error_fields": [
+    "code",
+    "message",
+    "request_id",
+    "hint",
+    "retryable",
+    "side_effects",
+    "http_status",
+    "retry_after_ms",
+    "details"
+  ],
+  "verbs": [
+    "list",
+    "get",
+    "create",
+    "update",
+    "delete",
+    "subscribe",
+    "change",
+    "cancel",
+    "start",
+    "stop",
+    "reboot",
+    "resize",
+    "restart",
+    "restore",
+    "resume",
+    "revoke",
+    "rotate",
+    "scale",
+    "replace",
+    "verify",
+    "connect",
+    "test",
+    "rollback",
+    "presign",
+    "dns-setup",
+    "domain-connect",
+    "use",
+    "login",
+    "logout",
+    "accept",
+    "reply",
+    "configure",
+    "card-setup",
+    "top-up",
+    "estimate",
+    "preview",
+    "transfer",
+    "decline",
+    "validate",
+    "fix",
+    "attach",
+    "verify-quote",
+    "push-secrets",
+    "upload",
+    "download",
+    "move",
+    "search",
+    "sync",
+    "import"
+  ],
+  "nouns": [
+    "api",
+    "schema",
+    "version",
+    "status",
+    "completions",
+    "account-ssh-keys",
+    "analytics",
+    "apps",
+    "attestation",
+    "audit-trail",
+    "availability",
+    "balance",
+    "charge-cap",
+    "checkout",
+    "costs",
+    "events",
+    "failovers",
+    "feasibility",
+    "flavors",
+    "formats",
+    "history",
+    "images",
+    "jobs",
+    "kubeconfig",
+    "logs",
+    "metrics",
+    "native-quote",
+    "options",
+    "placement-groups",
+    "plans",
+    "prices",
+    "public-prices",
+    "quota",
+    "refusals",
+    "regions",
+    "resize-options",
+    "resize-status",
+    "restore-status",
+    "runtime",
+    "stats",
+    "stripe",
+    "subscriptions",
+    "summary",
+    "top-up-status",
+    "topology",
+    "update-status",
+    "usage"
+  ],
+  "effects": [
+    "read",
+    "write",
+    "delete"
+  ],
+  "token_origin": "https://api.hippius.com",
+  "drive_hosts": [
+    "https://eu-central-1-arion.hippius.com",
+    "https://us-east-1-arion.hippius.com"
+  ]
+}

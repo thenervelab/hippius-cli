@@ -16,6 +16,7 @@
 mod cli;
 mod commands;
 mod context;
+mod extensions;
 mod hidden;
 mod output;
 mod run;

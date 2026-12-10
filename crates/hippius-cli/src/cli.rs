@@ -363,8 +363,10 @@ pub(crate) enum Command {
     ///
     /// With a path, such as compute app-engine, commands lists only the commands under it, and a
     /// whole command path, such as s3 buckets create, lists that command alone. schema_version,
-    /// global_flags, and errors are printed as without a path: the path filters commands and
-    /// changes nothing else. A name that is not a command at its place is a usage error, exit 2,
+    /// global_flags, errors, and extensions are printed as without a path: the path filters
+    /// commands and changes nothing else. extensions names each first-party extension, the
+    /// groups it serves, and the command that installs it; a path into one of those groups,
+    /// such as drive files, lists no commands, since they are the extension's. A name that is not a command at its place is a usage error, exit 2,
     /// that lists the commands there, and whose hint runs the nearest one. Each command's about
     /// is its short help, the line its -h opens with. Each command lists the routes it may
     /// send to in routes, each a method and a path template such as
@@ -403,9 +405,13 @@ pub(crate) enum Command {
     #[command(subcommand)]
     #[command(after_help = examples_with_guide(BILLING_EXAMPLES, "/use/console/billing"))]
     Billing(Billing),
-    /// Drive plans and the Drive subscription
+    /// Drive plans and the Drive subscription, and Drive files and the Drive keys through the
+    /// drive extension
     ///
-    /// Drive files stay in the Drive apps and SDK.
+    /// hipc moves no Drive file itself. The files and key groups belong to the drive extension,
+    /// hipc-drive, which encrypts and signs each file on this machine; until it is installed
+    /// (brew install thenervelab/tap/hipc-drive), they exit 2 with code extension_missing and
+    /// send nothing. It also runs on its own with the same grammar, as hipc-drive files list.
     #[command(subcommand)]
     #[command(after_help = examples_with_guide(DRIVE_EXAMPLES, "/use/drive"))]
     Drive(Drive),

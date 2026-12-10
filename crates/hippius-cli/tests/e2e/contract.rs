@@ -276,7 +276,7 @@ fn schema_lists_every_error_code_with_its_exit_code() {
         .iter()
         .map(|e| (e["code"].as_str().unwrap(), e["exit"].as_u64().unwrap()))
         .collect();
-    assert_eq!(codes.len(), 26);
+    assert_eq!(codes.len(), 28);
     assert_eq!(codes[0], ("usage", 2));
     assert!(codes.contains(&("replace_required", 2)), "{codes:?}");
     assert!(codes.contains(&("remove_others_required", 2)), "{codes:?}");
@@ -300,7 +300,10 @@ fn schema_lists_every_error_code_with_its_exit_code() {
             .collect();
         assert_eq!(fields, ["code", "exit", "meaning", "flag"]);
         let flagged = error["flag"].is_string();
-        let names_one = error["exit"] == 2 && error["code"] != "usage";
+        // `usage` and the extension codes, whose fix is a `brew` command, name no flag.
+        let names_one = error["exit"] == 2
+            && !["usage", "extension_missing", "extension_incompatible"]
+                .contains(&error["code"].as_str().unwrap());
         assert_eq!(flagged, names_one, "{error}");
     }
 }

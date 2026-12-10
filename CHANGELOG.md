@@ -6,6 +6,13 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the versio
 
 ## [Unreleased]
 
+### Added
+
+- `hipc` names its first first-party extension, `drive` (the program `hipc-drive`, installed with `brew install thenervelab/tap/hipc-drive`), which serves Drive files and keys. `hipc drive files ...` and `hipc drive key ...` exit 2 with the new code `extension_missing`, whose hint names the install command and whose `details` hold `extension`, `binary`, and `install`; they send nothing, and `hipc` looks for no program and runs none. `hipc drive --help` lists both groups, and `hipc schema` gains a top-level `extensions` array (`name`, `binary`, `parent`, `groups`, `about`, `install`, `guide`); `hipc schema drive files` prints it with no commands instead of a usage error. The error table gains `extension_incompatible` (exit 2), which the extension prints when it and `hipc` do not speak the same contract.
+- The verb shelf (tenet 2) gains `upload`, `download`, `move`, `search`, `sync`, and `import`, the extension's words; tenets 1, 4, 8, 9, 10, 13, and 14 say what an extension is and what it may do.
+- `extensions/conformance/`: `check.py`, which checks an extension program against extension contract v1, and `contract-v1.json`, which a test keeps equal to `hipc`'s error table and verb shelf. `scripts/brew-formula-drive.sh` and the manual `Drive formula` workflow write the `hipc-drive` Homebrew formula from a signed hippius-drive-sdk release, without pushing it to the tap.
+- `docs/agents/drive.md` covers Drive files through the extension.
+
 ## [0.20.0] - 2026-12-09
 
 ### Added

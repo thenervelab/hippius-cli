@@ -1,0 +1,51 @@
+# Drive files
+
+Read this when the user wants to put files into, or read files from, Hippius Drive, or mentions `hipc-drive` or `hipc drive files`.
+
+`hipc` manages the Drive plan (`hipc drive subscription get`) and moves no file itself. Files and keys belong to the drive extension, a separate program named `hipc-drive` that encrypts and signs each file on this machine; the server holds only ciphertext. Its two groups mount under the drive group: `hipc drive files` and `hipc drive key`. `hipc schema` names it in its `extensions` array, with its install command.
+
+## Installing it
+
+The user installs it, not you; ask them to run:
+
+```text
+brew trust thenervelab/tap
+brew install thenervelab/tap/hipc-drive
+```
+
+This `hipc` does not run the extension yet. `hipc drive files ...` and `hipc drive key ...` exit 2 with code `extension_missing`, send nothing, and the hint names the install command, whether or not it is installed. Run the installed program directly instead, with the same grammar: `hipc-drive files list work` is what `hipc drive files list work` will be. Check it is there with `hipc-drive --help`; if it is missing, ask the user to install it and stop. A later `hipc` runs it for you, and then the `hipc drive files` form is the one to use.
+
+## What the user sets up, not you
+
+- **The recovery phrase is the only key to every drive.** It cannot be reset, and anyone holding it reads everything stored under it, past and future. Never ask for it in the chat and never put it in a file, a flag, or a variable.
+- **Keys are per drive.** The user runs `hipc-drive key import` in their own terminal: it asks for the phrase with hidden input, the user picks the drives an agent may use, and it stores one key per drive under `~/.hippius/drive/`, never the phrase. `key import` refuses to run where nobody can be asked (exit 2 `usage`), so you cannot run it. `key list` and `key status` show what is enrolled; `key delete --drive <label> --yes` removes a drive's key.
+- **The limit is real but partial.** A drive key lets you decrypt and sign for that drive only. The token can still list, delete, and unregister every drive of the account until Drive binds tokens to drives, so treat every delete as account-wide.
+- Several drives enrolled: pass `--drive <label>` on each files command; with one, it is the default.
+
+## Commands
+
+The form below is the one `hipc` will run; today, run the same words through the program itself, as `hipc-drive files list work`. `--help` at every level, and `hipc-drive __hipc schema`, list the flags.
+
+| Task | Command |
+| --- | --- |
+| List a directory | `hipc drive files list work`, and `--all` for every page |
+| One file's metadata | `hipc drive files get work/report.pdf` |
+| Search every folder | `hipc drive files search invoice` |
+| Upload | `hipc drive files upload report.pdf work/report.pdf` |
+| Download | `hipc drive files download work/report.pdf out.pdf` |
+| A whole tree | `hipc drive files upload ./reports work/reports --recursive` |
+| Move | `hipc drive files move work/a.pdf archive/a.pdf` |
+| Delete | `hipc drive files delete work/a.pdf --yes` |
+| Enrolled keys | `hipc drive key list`, `hipc drive key status` |
+
+Paths are relative and use `/`, with no leading `/` and no `..`. The server sees paths, sizes, and times in plaintext, so a sensitive name belongs in the file, not its path.
+
+## Output, errors, and safety
+
+The extension speaks as `hipc` does: JSON on a pipe or with `CI` or `AI_AGENT` set, a list as `{"items":[...],"next_page_token":null}`, one JSON error object on stderr, exit codes 0, 1, and 2 only, and the error codes of `hipc schema`'s `errors` array.
+
+- `files delete` and `files upload --overwrite` need `--yes` (`confirmation_required`, exit 2). Ask the user before each: the server keeps no history, so a deleted or replaced file is gone.
+- An overwrite is compare-and-swap: if another writer changed the file meanwhile, it fails with `conflict` (exit 1). Look before you rerun.
+- `--dry-run` prints the plan, `{"dry_run":true,"plan":[...]}`, and sends nothing.
+- `extension_incompatible` (exit 2) means `hipc` and `hipc-drive` are out of step; its hint names the `brew upgrade` the user runs.
+- No output, error, or `--debug` line holds the token, the phrase, or a key. Sharing files needs the phrase, so the extension has no shares commands; the user shares from the Drive apps.

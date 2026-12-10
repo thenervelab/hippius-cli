@@ -33,7 +33,9 @@ codes! {
     /// What failed, as the `code` field of the JSON error object.
     ///
     /// Tenet 4 lists the full closed set. A variant joins this enum with the first code
-    /// path that produces it, so every variant here can happen today.
+    /// path that produces it, so every variant here can happen today; the one exception is
+    /// `extension_incompatible`, which a first-party extension prints today and `hipc` itself
+    /// will once it runs extensions.
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub enum Code {
         /// The invocation is wrong: a flag, an argument, a variable, or a local file it
@@ -57,6 +59,10 @@ codes! {
         /// A `hipc api` call would change which peers of the network can reach each
         /// other, and `--change-isolation` was not passed.
         ChangeIsolationRequired,
+        /// The command belongs to a first-party extension that is not installed.
+        ExtensionMissing,
+        /// The installed extension and `hipc` do not speak the same contract.
+        ExtensionIncompatible,
         /// 401, or no token is configured.
         Auth,
         /// 403 without an account code the contract names.
@@ -169,6 +175,18 @@ impl Code {
                 CHANGE_ISOLATION,
                 "the call changes which peers of the network can reach each other, and \
                  `--change-isolation` was not passed",
+            ),
+            Self::ExtensionMissing => row(
+                "extension_missing",
+                2,
+                "the command belongs to a first-party extension that is not installed; the hint \
+                 names the `brew install` that installs it",
+            ),
+            Self::ExtensionIncompatible => row(
+                "extension_incompatible",
+                2,
+                "the installed extension and `hipc` do not speak the same contract version; the \
+                 hint names the `brew upgrade` that fixes it",
             ),
             Self::Auth => row(
                 "auth",
@@ -556,6 +574,23 @@ impl Error {
             .with_hint(rerun_hint(CHANGE_ISOLATION, argv))
     }
 
+    /// The command `command`, such as `hipc drive files`, belongs to the first-party extension
+    /// `extension`, whose program is `binary`, and it is not installed (`extension_missing`,
+    /// exit 2). `install` is the command that installs it, which the hint and the details
+    /// name: installing software is the user's call, so the hint says to ask for it.
+    pub fn extension_missing(command: &str, extension: &str, binary: &str, install: &str) -> Self {
+        Self::without_hint(
+            Code::ExtensionMissing,
+            format!("`{command}` needs the {extension} extension, which is not installed"),
+        )
+        .with_hint(format!("ask the user to run `{install}`"))
+        .with_details(json!({
+            "extension": extension,
+            "binary": binary,
+            "install": install,
+        }))
+    }
+
     /// A failure inside `hipc` (`internal`, exit 1).
     pub fn internal(message: impl Into<String>) -> Self {
         Self::new(Failure::Internal, message)
@@ -863,14 +898,23 @@ mod tests {
         assert_eq!(rows, table);
     }
 
-    /// Each exit-2 code but `usage` names exactly one flag (tenet 4), and its meaning says
-    /// which; no exit-1 code names one.
+    /// Each exit-2 code but `usage` and the two extension codes names exactly one flag (tenet
+    /// 4), and its meaning says which; no exit-1 code names one. An extension code's fix is a
+    /// `brew` command, which its meaning names instead.
     #[test]
     fn exit_2_codes_other_than_usage_name_their_flag() {
         for code in Code::ALL {
             match (code.exit_code(), code.flag()) {
                 (2, Some(flag)) => assert!(code.meaning().contains(flag), "{}", code.as_str()),
-                (2, None) => assert_eq!(code, Code::Usage),
+                (2, None) if code == Code::Usage => {}
+                (2, None) => {
+                    assert!(
+                        matches!(code, Code::ExtensionMissing | Code::ExtensionIncompatible),
+                        "{}",
+                        code.as_str()
+                    );
+                    assert!(code.meaning().contains("`brew "), "{}", code.as_str());
+                }
                 (_, flag) => assert_eq!(flag, None, "{}", code.as_str()),
             }
         }
@@ -1158,6 +1202,29 @@ mod tests {
         assert_eq!(
             error.hint(),
             Some("run `hipc api POST /network/isolation/ --yes --change-isolation`")
+        );
+    }
+
+    /// A command of an extension that is not installed is refused with the command it needs,
+    /// a hint to ask the user to install it, and details a program reads, and nothing sent.
+    #[test]
+    fn extension_missing_names_the_install_command() {
+        let install = "brew install thenervelab/tap/hipc-drive";
+        let error = Error::extension_missing("hipc drive files", "drive", "hipc-drive", install);
+        assert_eq!(error.code().exit_code(), 2);
+        assert_eq!(
+            error.to_json(),
+            json!({"error": {
+                "code": "extension_missing",
+                "message": "`hipc drive files` needs the drive extension, which is not installed",
+                "request_id": null,
+                "hint": "ask the user to run `brew install thenervelab/tap/hipc-drive`",
+                "retryable": false,
+                "side_effects": "none",
+                "http_status": null,
+                "retry_after_ms": null,
+                "details": {"extension": "drive", "binary": "hipc-drive", "install": install},
+            }})
         );
     }
 }

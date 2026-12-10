@@ -69,6 +69,12 @@ const VERBS: [&str; 43] = [
     "push-secrets",
 ];
 
+/// The verbs tenet 2 lists after [`VERBS`]: the first-party extensions' words, on the shelf
+/// so an extension's leaves end in a shelf verb, though no `hipc` command uses them yet. The
+/// conformance kit (`extensions/conformance/contract-v1.json`) holds an extension to the shelf.
+#[cfg(test)]
+const EXTENSION_VERBS: [&str; 6] = ["upload", "download", "move", "search", "sync", "import"];
+
 /// `schema_version` in the `hipc schema` document. Bump it when a field of a document `hipc`
 /// prints is renamed, removed, or changes meaning (tenet 15). 2: `hipc api`'s route flags
 /// moved into `guards`, `--change-isolation` got its own code, and the dry runs and `auth
@@ -397,6 +403,10 @@ fn command_paths(command: &clap::Command) -> Vec<Vec<String>> {
         for sub in command.get_subcommands() {
             let mut path = prefix.to_vec();
             path.push(sub.get_name().to_owned());
+            // A group an extension serves is the extension's, not a command of `hipc`.
+            if crate::extensions::mounted(&path).is_some() {
+                continue;
+            }
             if sub.has_subcommands() {
                 walk(sub, &path, out);
             } else {
@@ -719,7 +729,12 @@ pub(crate) fn schema(prefix: &[String]) -> hippius::Result<Value> {
     // Unbuilt, so a command holds only its own arguments: clap copies the global flags into
     // every subcommand, and adds `--help`, only when it builds the command for a parse.
     let root = Cli::command();
-    let prefix = resolve(&root, prefix)?;
+    // A path into a group an extension serves names no command of `hipc`: the extension's
+    // commands are its own, and `extensions` names it.
+    let prefix = match crate::extensions::mounted(prefix) {
+        Some(_) => prefix.to_vec(),
+        None => resolve(&root, prefix)?,
+    };
     let commands: Vec<Value> = command_paths(&root)
         .iter()
         .filter(|path| path.starts_with(&prefix))
@@ -773,6 +788,8 @@ pub(crate) fn schema(prefix: &[String]) -> hippius::Result<Value> {
         "global_flags": arg_entries(&root, |_| true),
         "commands": commands,
         "errors": errors,
+        // The first-party extensions (tenet 1), whatever the path, as `errors` is.
+        "extensions": crate::extensions::schema(),
     }))
 }
 
@@ -903,7 +920,11 @@ mod tests {
                 [leaf.get_name()]
                     .into_iter()
                     .chain(leaf.get_all_aliases())
-                    .any(|name| !VERBS.contains(&name) && !NOUN_LEAVES.contains(&name))
+                    .any(|name| {
+                        !VERBS.contains(&name)
+                            && !EXTENSION_VERBS.contains(&name)
+                            && !NOUN_LEAVES.contains(&name)
+                    })
             })
             .map(|path| path.join(" "))
             .collect();
@@ -931,10 +952,18 @@ mod tests {
         assert!(unused.is_empty(), "no leaf ends in: {unused:?}");
         let both: Vec<&str> = VERBS
             .iter()
+            .chain(&EXTENSION_VERBS)
             .copied()
             .filter(|verb| NOUN_LEAVES.contains(verb))
             .collect();
         assert!(both.is_empty(), "both a verb and a noun: {both:?}");
+        // An extension's verb moves to the shelf proper when a `hipc` command first uses it.
+        let core: Vec<&str> = EXTENSION_VERBS
+            .iter()
+            .copied()
+            .filter(|verb| used.contains(*verb) || VERBS.contains(verb))
+            .collect();
+        assert!(core.is_empty(), "used by hipc, so on VERBS: {core:?}");
     }
 
     /// TENETS 2: a noun leaf changes nothing, but for the two the tenet names, so a new noun
@@ -979,7 +1008,50 @@ mod tests {
             .next()
             .expect("the shelf is the first sentence");
         let listed: Vec<&str> = shelf.split('`').skip(1).step_by(2).collect();
-        assert_eq!(listed, VERBS);
+        assert_eq!(listed, [VERBS.as_slice(), &EXTENSION_VERBS].concat());
+    }
+
+    /// The conformance kit's contract file, which an extension's CI checks the extension
+    /// against without building `hipc`, holds `hipc`'s own error table, error object fields,
+    /// verb shelf, and noun leaves, so the kit cannot drift from the binary. On a change, write
+    /// the document this test prints into `extensions/conformance/contract-v1.json`.
+    #[test]
+    fn the_conformance_contract_file_is_the_binarys_tables() {
+        let file: Value = serde_json::from_str(include_str!(
+            "../../../extensions/conformance/contract-v1.json"
+        ))
+        .expect("contract-v1.json is JSON");
+        let fields: Vec<String> = hippius::Error::usage("m", "h").to_json()["error"]
+            .as_object()
+            .expect("the error object")
+            .keys()
+            .cloned()
+            .collect();
+        let errors: Vec<Value> = Code::ALL
+            .iter()
+            .map(|code| json!({"code": code.as_str(), "exit": code.exit_code()}))
+            .collect();
+        let verbs = [VERBS.as_slice(), &EXTENSION_VERBS].concat();
+        let expected = json!({
+            "contract": 1,
+            "generated_from": "thenervelab/hippius-cli: TENETS.md tenets 2 and 4, checked by \
+                               spec::tests::the_conformance_contract_file_is_the_binarys_tables",
+            "errors": errors,
+            "error_fields": fields,
+            "verbs": verbs,
+            "nouns": NOUN_LEAVES.as_slice(),
+            "effects": ["read", "write", "delete"],
+            "token_origin": "https://api.hippius.com",
+            "drive_hosts": [
+                "https://eu-central-1-arion.hippius.com",
+                "https://us-east-1-arion.hippius.com",
+            ],
+        });
+        assert!(
+            file == expected,
+            "extensions/conformance/contract-v1.json drifted; write this into it:\n{}",
+            serde_json::to_string_pretty(&expected).expect("JSON")
+        );
     }
 
     #[test]
@@ -2094,7 +2166,13 @@ mod tests {
         let keys: Vec<&String> = doc.as_object().unwrap().keys().collect();
         assert_eq!(
             keys,
-            ["schema_version", "global_flags", "commands", "errors"]
+            [
+                "schema_version",
+                "global_flags",
+                "commands",
+                "errors",
+                "extensions"
+            ]
         );
         let create = doc["commands"]
             .as_array()
