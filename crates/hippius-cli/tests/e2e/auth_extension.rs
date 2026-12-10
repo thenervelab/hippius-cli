@@ -165,6 +165,16 @@ fn login_with_extension_binds_the_slot_to_the_profiles_origin() {
         .run(&args)
         .fails(2, "confirmation_required");
     let doc = Hipc::new(&home).run(&[&args[..], &["--yes"]].concat()).ok();
+    // The extension is handed only a token bound to the default origin, so this one warns.
+    assert_eq!(
+        doc["warnings"],
+        json!([format!(
+            "the token is bound to `{}`, and `hipc` hands the `drive` extension only a token \
+             bound to `https://api.hippius.com`, so it is not used until it is stored again from \
+             a run that targets that origin",
+            no_server()
+        )])
+    );
     assert_eq!(doc["token_origin"], no_server());
     assert!(!home.config_text().contains("[profiles.default]\ntoken"));
 }
@@ -401,6 +411,76 @@ fn logout_revokes_a_token_held_twice_once() {
     let empty = Hipc::new(&home).run(&["auth", "logout", "--dry-run"]).ok();
     assert_eq!(empty["extensions"], json!([]));
     assert_eq!(empty["action"], "remove_token");
+}
+
+/// `--extension` refuses a slot that holds the profile's own token, since revoking it would
+/// end the profile's too; `--local-only` removes the slot's copy alone.
+#[test]
+fn logout_with_extension_refuses_a_slot_holding_the_profiles_token() {
+    let server = Server::start(vec![]);
+    let home = Home::new();
+    home.write_config(&config(server.url(), Some(PROFILE_PAT), Some(PROFILE_PAT)));
+    for extra in [&[][..], &["--dry-run"]] {
+        let args = [
+            &["auth", "logout", "--extension", "drive", "--yes"][..],
+            extra,
+        ]
+        .concat();
+        let run = Hipc::new(&home).run(&args);
+        assert_no_slot_token(run.stdout());
+        assert_no_slot_token(run.stderr());
+        let error = run.fails(2, "usage");
+        assert_eq!(
+            error["message"],
+            "the `drive` extension slot of the profile `default` holds the same token as the \
+             profile `default`, so revoking it would also end the profile's"
+        );
+        assert_eq!(
+            error["hint"],
+            "run `hipc auth logout --yes` to revoke and remove both, or `hipc auth logout \
+             --extension drive --local-only --yes` to remove the slot's copy only"
+        );
+    }
+    assert!(server.requests().is_empty());
+    let text = home.config_text();
+    assert_eq!(text.matches(PROFILE_PAT).count(), 2, "{text}");
+
+    Hipc::new(&home)
+        .run(&[
+            "auth",
+            "logout",
+            "--extension",
+            "drive",
+            "--local-only",
+            "--yes",
+        ])
+        .ok();
+    let text = home.config_text();
+    assert_eq!(text.matches(PROFILE_PAT).count(), 1, "{text}");
+    assert!(!text.contains("extensions"), "{text}");
+    assert!(server.requests().is_empty());
+}
+
+/// A broken slot of an extension `hipc` does not list is refused with a hint `hipc` accepts,
+/// not `--extension` with its name.
+#[test]
+fn a_broken_slot_of_an_unlisted_extension_names_a_logout_hipc_takes() {
+    let home = Home::new();
+    home.write_config(
+        "[profiles.default]\n\n[profiles.default.extensions.photos]\ntoken = \"two words\"\n",
+    );
+    let error = Hipc::new(&home)
+        .run(&["auth", "logout", "--yes"])
+        .fails(2, "usage");
+    assert_eq!(
+        error["hint"],
+        "run `hipc auth logout --local-only --yes` to remove the profile's tokens and its broken \
+         slot locally"
+    );
+    Hipc::new(&home)
+        .run(&["auth", "logout", "--local-only", "--yes"])
+        .ok();
+    assert!(!home.config_text().contains("two words"));
 }
 
 /// A slot's failed revoke stops the logout before the profile's is sent, with nothing

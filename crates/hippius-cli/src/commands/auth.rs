@@ -133,7 +133,16 @@ fn login(
     let doc = login.store(ctx, &token)?;
     // The slot's token goes only to the extension, which `HIPPIUS_TOKEN` does not reach, and
     // no `hipc` command checks it.
-    if login.extension.is_some() {
+    if let Some(extension) = login.extension {
+        // `hipc` hands a slot's token only to an extension run against the default origin.
+        if !hippius::is_default_origin(&login.target)? {
+            ctx.run_warning(&format!(
+                "the token is bound to `{}`, and `hipc` hands the `{extension}` extension only a \
+                 token bound to `https://api.hippius.com`, so it is not used until it is stored \
+                 again from a run that targets that origin",
+                login.target.value
+            ));
+        }
         return Ok(Printed::Document(doc));
     }
     // `HIPPIUS_TOKEN` wins over the stored token, so later commands do not act as the token

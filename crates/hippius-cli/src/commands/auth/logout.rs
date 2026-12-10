@@ -81,7 +81,11 @@ impl Held {
     /// Whether the token was a legacy one that is removed locally only, which the logout warns
     /// about. A slot holding the profile's token is the profile's warning.
     fn legacy(&self) -> bool {
-        matches!(self.step, Step::Legacy) || self.outcome == Some(ServerRevoke::LegacyUnrevoked)
+        match self.step {
+            Step::Legacy => true,
+            Step::SameAsProfile => false,
+            _ => self.outcome == Some(ServerRevoke::LegacyUnrevoked),
+        }
     }
 }
 
@@ -112,6 +116,25 @@ pub(super) fn run(ctx: &Context<'_>, local_only: bool, extension: Option<&str>) 
             return Err(changed_while_asked(ctx, &place(&profile, one.extension())));
         }
     }
+    // A slot holding the profile's token counts on the profile's revoke: with the profile's
+    // token removed meanwhile, that revoke is not sent, so the slot's token is left in place.
+    let own_removed = held
+        .iter()
+        .any(|one| one.extension.is_none() && matches!(one.step, Step::Remove));
+    if own_removed
+        && let Some(one) = held
+            .iter()
+            .find(|one| matches!(one.step, Step::SameAsProfile))
+    {
+        return Err(
+            changed_while_asked(ctx, &place(&profile, None)).with_message(format!(
+                "the stored token of {} changed while the question waited, so the token of {} it \
+             also held was left in place",
+                place(&profile, None),
+                place(&profile, one.extension())
+            )),
+        );
+    }
     let retry = revoke_failure_hint(overrides.profile.as_ref(), extension);
     send(ctx, &mut held, &confirmed, &retry)?;
     clear(ctx, (&path, &config), &profile, &held)?;
@@ -136,8 +159,11 @@ fn plan(
     local_only: bool,
 ) -> Result<Vec<Held>> {
     let own = match extension {
-        None if !local_only => config.stored_credential(profile)?,
-        _ => None,
+        _ if local_only => None,
+        None => config.stored_credential(profile)?,
+        // The profile's token is only compared with the slot's here: one that cannot be read
+        // is not the slot's, and is left to a logout of the profile.
+        Some(_) => config.stored_credential(profile).ok().flatten(),
     };
     let slots = extension.map_or_else(
         || config.extension_slots(profile),
@@ -148,18 +174,28 @@ fn plan(
         let stored = if local_only {
             None
         } else {
-            config.extension_token(profile, &slot)?
+            config
+                .extension_token(profile, &slot)
+                .map_err(|error| unknown_slot_hint(error, &slot))?
         };
         let step = match stored {
             None => Step::Remove,
             Some(token) if own.as_ref().is_some_and(|(own, _)| own == token.token()) => {
+                if let Some(extension) = extension {
+                    return Err(shared_with_profile(profile, extension));
+                }
                 Step::SameAsProfile
             }
             Some(token) if !token.token().is_personal() => Step::Legacy,
             Some(token) => {
                 let origin = Given {
                     value: token.origin().to_owned(),
-                    source: Source::Default,
+                    source: Source::ExtensionSlot {
+                        field: "token_origin",
+                        extension: slot.clone(),
+                        profile: profile.to_owned(),
+                        path: config.path().to_owned(),
+                    },
                 };
                 revoke(ctx, token.token().clone(), &origin, profile, Some(&slot))?
             }
@@ -182,6 +218,34 @@ fn plan(
         });
     }
     Ok(held)
+}
+
+/// The refusal of `--extension` for a slot that holds the profile's own token: revoking it
+/// would leave the profile with a dead token.
+fn shared_with_profile(profile: &str, extension: &str) -> Error {
+    Error::usage(
+        format!(
+            "{} holds the same token as the profile `{profile}`, so revoking it would also end \
+             the profile's",
+            place(profile, Some(extension))
+        ),
+        format!(
+            "run `hipc auth logout --yes` to revoke and remove both, or `hipc auth logout \
+             --extension {extension} --local-only --yes` to remove the slot's copy only"
+        ),
+    )
+}
+
+/// A broken slot's refusal, with a hint `hipc` accepts: the library's names `--extension`
+/// with the slot's name, which `hipc` refuses for a name not on its list.
+fn unknown_slot_hint(error: Error, slot: &str) -> Error {
+    if crate::extensions::named(slot).is_ok() {
+        return error;
+    }
+    error.with_hint(
+        "run `hipc auth logout --local-only --yes` to remove the profile's tokens and its \
+         broken slot locally",
+    )
 }
 
 /// The revoke of `token`, sent with itself to `origin`.

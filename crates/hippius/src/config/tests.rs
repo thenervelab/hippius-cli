@@ -1425,7 +1425,10 @@ fn stored_tokens_lists_each_profile_and_slot_without_values() {
          token_origin = \"http://127.0.0.1:9\"\n\
          [profiles.b]\napi_url = \"http://127.0.0.1:8\"\ntoken = \"  \"\n\
          [profiles.b.extensions.drive]\ntoken = \"legacy-b-0123456789\"\n\
-         [profiles.c]\naccount = \"x\"\n"
+         [profiles.c]\naccount = \"x\"\n\
+         [profiles.d]\ntoken = \"legacy-d-0123456789\"\ntoken_origin = \"HTTP://127.0.0.1:7/\"\n\
+         [profiles.d.extensions.drive]\ntoken = \"legacy-e-0123456789\"\n\
+         token_origin = \"not an origin\"\n"
     );
     let parsed =
         ConfigFile::parse(PathBuf::from("c.toml"), Some(Zeroizing::new(text.into()))).unwrap();
@@ -1454,6 +1457,20 @@ fn stored_tokens_lists_each_profile_and_slot_without_values() {
                 profile: "b".into(),
                 extension: Some("drive".into()),
                 origin: "http://127.0.0.1:8".into(),
+                metadata: TokenMetadata::default(),
+                personal: false,
+            },
+            StoredToken {
+                profile: "d".into(),
+                extension: None,
+                origin: "http://127.0.0.1:7".into(),
+                metadata: TokenMetadata::default(),
+                personal: false,
+            },
+            StoredToken {
+                profile: "d".into(),
+                extension: Some("drive".into()),
+                origin: "(not a valid origin)".into(),
                 metadata: TokenMetadata::default(),
                 personal: false,
             },
@@ -1488,4 +1505,17 @@ fn a_slot_token_is_handed_to_a_child_through_its_environment() {
             ),
         ]
     );
+}
+
+/// Why `hand_to` warns against `{:?}` of the `Command` after it: std's `Debug` prints the
+/// variables set on it, the token among them.
+#[test]
+fn a_command_after_hand_to_prints_the_token_in_its_debug() {
+    let text = format!("[profiles.default.extensions.drive]\ntoken = \"{SLOT_TOKEN}\"\n");
+    let config =
+        ConfigFile::parse(PathBuf::from("c.toml"), Some(Zeroizing::new(text.into()))).unwrap();
+    let slot = config.extension_token("default", "drive").unwrap().unwrap();
+    let mut child = std::process::Command::new("true");
+    slot.hand_to(&mut child);
+    assert!(format!("{child:?}").contains(SLOT_TOKEN));
 }

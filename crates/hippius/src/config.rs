@@ -479,12 +479,19 @@ impl ExtensionToken {
     /// `command`'s environment: the one way the value leaves the library, to the extension
     /// `hipc` runs, never in argv (tenet 8). Removing every other `HIPPIUS_*` and `HIPC_*`
     /// variable first is the caller's.
+    ///
+    /// Never format `command` with `{:?}` afterwards, in a log line or an error: std's `Debug`
+    /// for a `Command` prints the variables set on it, the token among them.
     pub fn hand_to(&self, command: &mut std::process::Command) {
         command
             .env("HIPPIUS_TOKEN", self.token.expose())
             .env("HIPPIUS_TOKEN_ORIGIN", &self.origin);
     }
 }
+
+/// What [`StoredToken::origin`] says for a stored origin that is not a valid API origin, which
+/// is not quoted.
+const INVALID_ORIGIN: &str = "(not a valid origin)";
 
 /// One token the config file stores, for `hipc auth tokens list`: where it is and what it
 /// is, never its value.
@@ -494,8 +501,8 @@ pub struct StoredToken {
     pub profile: String,
     /// The extension slot it is in, or `None` for the profile's own token.
     pub extension: Option<String>,
-    /// The origin it is sent to, as stored: its `token_origin`, else the profile's `api_url`,
-    /// else the default origin.
+    /// The origin it is sent to, normalized: its `token_origin`, else the profile's `api_url`,
+    /// else the default origin; `(not a valid origin)` for one that is not a valid API origin.
     pub origin: String,
     /// The non-secret metadata stored beside it.
     pub metadata: TokenMetadata,
@@ -1279,6 +1286,10 @@ impl ConfigFile {
     /// extension slots', by profile name and then slot name. A blank token is none.
     pub fn stored_tokens(&self) -> Vec<StoredToken> {
         let personal = |token: &str| token.trim().starts_with(PERSONAL_TOKEN_PREFIX);
+        // Normalized as a request sends it; one that is not an origin is not quoted.
+        let origin = |text: &str| {
+            Origin::parse(text).map_or_else(|_| INVALID_ORIGIN.to_owned(), Origin::into_string)
+        };
         let mut tokens = Vec::new();
         for (name, profile) in &self.document.profiles {
             let default_origin = profile.api_url.as_deref().unwrap_or(DEFAULT_API_URL);
@@ -1289,11 +1300,7 @@ impl ConfigFile {
                 .map(|token| StoredToken {
                     profile: name.clone(),
                     extension: None,
-                    origin: profile
-                        .token_origin
-                        .as_deref()
-                        .unwrap_or(default_origin)
-                        .to_owned(),
+                    origin: origin(profile.token_origin.as_deref().unwrap_or(default_origin)),
                     metadata: profile.metadata(),
                     personal: personal(token),
                 });
@@ -1301,11 +1308,7 @@ impl ConfigFile {
                 slot.token().map(|token| StoredToken {
                     profile: name.clone(),
                     extension: Some(extension.clone()),
-                    origin: slot
-                        .token_origin
-                        .as_deref()
-                        .unwrap_or(default_origin)
-                        .to_owned(),
+                    origin: origin(slot.token_origin.as_deref().unwrap_or(default_origin)),
                     metadata: slot.metadata(),
                     personal: personal(token),
                 })

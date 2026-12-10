@@ -41,7 +41,7 @@ pub(crate) enum Auth {
     /// --dry-run sends nothing, opens no browser, and writes no file.
     ///
     /// With --extension drive, the token goes into the profile's slot for the drive extension
-    /// instead, [profiles.<profile>.extensions.drive], bound to the same API origin; the
+    /// instead, [profiles.<profile>.extensions.drive], bound to the API origin the run targets; the
     /// profile's own token is not touched. hipc hands only that token to the extension, never
     /// the profile's own. It takes --token-file or --paste, never the browser sign-in, and
     /// needs --yes to replace a different token stored in the slot.
