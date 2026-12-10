@@ -40,6 +40,11 @@ class CheckTest(unittest.TestCase):
             ("verb", "'rm' is not on hipc's verb shelf"),
             ("yes", "FAIL files delete without --yes"),
             ("host", "FAIL handoff with no foreign Drive URL is not that refusal"),
+            (
+                "same",
+                "FAIL handoff with no foreign Drive URL is not that refusal: refused as the "
+                "foreign host was",
+            ),
             ("agent", "FAIL key import at a terminal with AI_AGENT set"),
         ]:
             with self.subTest(breaks=breaks):

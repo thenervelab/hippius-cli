@@ -3,8 +3,9 @@
 
 `FAKE_BREAK` names one way to break it, so the tests see check.py fail: `token` prints the
 token, `exit` exits 3, `verb` adds an off-shelf leaf, `yes` deletes without `--yes`, `host`
-refuses every handoff run alike without naming the host, `agent` prompts at a terminal though
-`CI` or `AI_AGENT` is set.
+refuses every handoff run alike without naming the host, `same` refuses every handoff run with
+one message and the host it read in `details` (the default one when none is set), `agent`
+prompts at a terminal though `CI` or `AI_AGENT` is set.
 """
 
 import json
@@ -17,7 +18,7 @@ FIELDS = ("code", "message", "request_id", "hint", "retryable", "side_effects",
           "http_status", "retry_after_ms", "details")
 
 
-def fail(code, message, hint, exit_code=2):
+def fail(code, message, hint, exit_code=2, details=None):
     if BREAK == "token":
         message += " " + os.environ.get("HIPPIUS_TOKEN", "")
     if "--debug" in sys.argv:
@@ -26,7 +27,8 @@ def fail(code, message, hint, exit_code=2):
         print(f"error: {message}\nhint: {hint}", file=sys.stderr)
     else:
         error = dict.fromkeys(FIELDS)
-        error.update(code=code, message=message, hint=hint, retryable=False, side_effects="none")
+        error.update(code=code, message=message, hint=hint, retryable=False, side_effects="none",
+                     details=details)
         print(json.dumps({"error": error}), file=sys.stderr)
     sys.exit(3 if BREAK == "exit" else exit_code)
 
@@ -59,6 +61,9 @@ def main():
         config = os.path.expanduser("~/.config/hippius-drive/config.toml")
         if os.path.exists(config) and not server:
             server = open(config, encoding="utf-8").read().split('"')[1]
+        if BREAK == "same":
+            fail("usage", "the Drive URL names another host", "unset `HIPPIUS_SERVER_URL`",
+                 details={"server": server or HOSTS[0]})
         if server and server.rstrip("/") not in HOSTS:
             fail("usage", f"the Drive URL names another host, `{server}`",
                  "unset `HIPPIUS_SERVER_URL`")

@@ -34,9 +34,11 @@ import os
 import pty
 import re
 import secrets
+import select
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 from typing import Any
 
@@ -107,6 +109,11 @@ class Checker:
         return self.finished(label, done.returncode, done.stdout, done.stderr)
 
     def run_on_a_terminal(self, label: str, args: list[str], extra: dict[str, str] | None):
+        """The run with stdin and stderr on a pty. Both outputs are read while the program
+        runs, under one deadline: macOS may drop what is left on the pty once the program's
+        side closes, and a program that waits for input must not hang the check. The program
+        starts in a session of its own, so it has no controlling terminal and cannot open the
+        developer's `/dev/tty`."""
         main, child = pty.openpty()
         try:
             process = subprocess.Popen(
@@ -116,35 +123,54 @@ class Checker:
                 stdout=subprocess.PIPE,
                 stderr=child,
                 cwd=self.home,
+                start_new_session=True,
             )
-            os.close(child)
-            child = -1
-            try:
-                out, _ = process.communicate(timeout=TTY_TIMEOUT_SECONDS)
-            except subprocess.TimeoutExpired:
-                process.kill()
-                process.communicate()
-                self.fail(
-                    label,
-                    f"did not finish within {TTY_TIMEOUT_SECONDS} seconds: a prompt waits for "
-                    "input that no one gives",
-                )
-                return None
-            err = b""
-            while True:
-                try:
-                    chunk = os.read(main, 65536)
-                except OSError:  # EIO: the child side is closed and drained
-                    break
-                if not chunk:
-                    break
-                err += chunk
         finally:
+            os.close(child)
+        assert process.stdout is not None
+        stdout_fd = process.stdout.fileno()
+        output = {main: b"", stdout_fd: b""}
+        open_fds = set(output)
+        deadline = time.monotonic() + TTY_TIMEOUT_SECONDS
+        timed_out = False
+        try:
+            while open_fds:
+                left = deadline - time.monotonic()
+                if left <= 0:
+                    timed_out = True
+                    break
+                ready, _, _ = select.select(list(open_fds), [], [], left)
+                for fd in ready:
+                    try:
+                        chunk = os.read(fd, 65536)
+                    except OSError:  # EIO on Linux: the program's side of the pty is closed
+                        chunk = b""
+                    if chunk:
+                        output[fd] += chunk
+                    else:
+                        open_fds.discard(fd)
+            if not timed_out:
+                try:
+                    process.wait(timeout=max(deadline - time.monotonic(), 0.1))
+                except subprocess.TimeoutExpired:
+                    timed_out = True
+        finally:
+            if timed_out:
+                process.kill()
+                process.wait()
+            process.stdout.close()
             os.close(main)
-            if child >= 0:
-                os.close(child)
+        if timed_out:
+            self.outputs.append((label, b"".join(output.values()).decode("utf-8", "replace")))
+            self.fail(
+                label,
+                f"did not finish within {TTY_TIMEOUT_SECONDS} seconds: a prompt waits for "
+                "input that no one gives",
+            )
+            return None
         # The terminal turns each newline into CR LF.
-        return self.finished(label, process.returncode, out, err.replace(b"\r\n", b"\n"))
+        err = output[main].replace(b"\r\n", b"\n")
+        return self.finished(label, process.returncode, output[stdout_fd], err)
 
     def finished(self, label: str, code: int, stdout: bytes, stderr: bytes):
         out = stdout.decode("utf-8", "replace")

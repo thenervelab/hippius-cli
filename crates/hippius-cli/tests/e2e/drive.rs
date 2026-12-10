@@ -652,6 +652,24 @@ fn an_extension_group_is_refused_and_runs_nothing() {
     assert!(!marker.exists(), "hipc ran the extension");
 }
 
+/// The refusal is for the extension's groups only: a core command's bad flag, and a group name
+/// near `files`, stay `usage`, with nothing sent.
+#[test]
+fn only_the_extension_groups_get_the_extension_refusal() {
+    let server = Server::start(vec![]);
+    for args in [
+        &["drive", "plans", "--bogus"][..],
+        &["drive", "filez"],
+        &["drive", "filez", "list"],
+        &["drive", "subscription", "get", "--output", "bogus"],
+    ] {
+        Hipc::against(&Home::new(), &server)
+            .run(args)
+            .fails(2, "usage");
+    }
+    assert!(server.requests().is_empty());
+}
+
 /// `--output text` after the group still picks text: the words are the extension's, so the
 /// mode is read from argv, as for an argv error.
 #[test]
