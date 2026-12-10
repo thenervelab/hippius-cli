@@ -40,7 +40,11 @@ pub(crate) fn run(
     extension: &Extension,
     group: &str,
 ) -> Error {
-    match command(program, args, terminal, extension, group) {
+    let checked = command(program, args, terminal, extension, group).and_then(|command| {
+        // Checked again right before it runs: reading the config took time.
+        super::lookup::recheck(program, extension.binary).map(|()| command)
+    });
+    match checked {
         Ok(mut command) => exec(&mut command, program),
         Err(error) => error,
     }

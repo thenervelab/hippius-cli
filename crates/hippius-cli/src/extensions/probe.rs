@@ -16,7 +16,10 @@ use serde_json::{Map, Value, json};
 
 use super::Extension;
 
-/// How long an extension has to answer `__hipc metadata` or `__hipc schema`.
+/// The longest `version` an extension may report; a longer one leaves the stub.
+const MAX_VERSION_CHARS: usize = 64;
+
+/// How long an extension has to answer `__hipc metadata` and `__hipc schema`, both together.
 const DEADLINE: Duration = Duration::from_secs(10);
 
 /// The most an extension's document may hold.
@@ -34,11 +37,15 @@ pub(crate) fn describe(
     program: &Path,
     within: Option<&[String]>,
 ) -> Option<Map<String, Value>> {
-    let metadata = document(program, "metadata")?;
+    // One deadline for both documents, so `hipc schema` waits at most that long in all.
+    let until = Instant::now() + DEADLINE;
+    let metadata = document(program, "metadata", until)?;
     let groups: Vec<&str> = extension.groups.iter().map(|(group, _)| *group).collect();
     let speaks = metadata["name"] == extension.name
         && metadata["contract"] == super::CONTRACT
-        && metadata["version"].is_string()
+        && metadata["version"]
+            .as_str()
+            .is_some_and(|version| version.chars().count() <= MAX_VERSION_CHARS)
         && metadata["groups"].as_array().is_some_and(|served| {
             served
                 .iter()
@@ -48,7 +55,7 @@ pub(crate) fn describe(
         return None;
     }
     let commands = match within {
-        Some(within) => commands(&document(program, "schema")?, &groups, within)?,
+        Some(within) => commands(&document(program, "schema", until)?, &groups, within)?,
         None => Vec::new(),
     };
     let fields = json!({
@@ -82,9 +89,13 @@ fn commands(schema: &Value, groups: &[&str], within: &[String]) -> Option<Vec<Va
     Some(kept)
 }
 
-/// The JSON object `program __hipc <name>` prints, or `None`.
-fn document(program: &Path, name: &str) -> Option<Value> {
-    let bytes = capture(program, &["__hipc", name], DEADLINE, MAX_BYTES)?;
+/// The JSON object `program __hipc <name>` prints by `until`, or `None`.
+fn document(program: &Path, name: &str, until: Instant) -> Option<Value> {
+    let left = until.saturating_duration_since(Instant::now());
+    if left.is_zero() {
+        return None;
+    }
+    let bytes = capture(program, &["__hipc", name], left, MAX_BYTES)?;
     serde_json::from_slice::<Value>(&bytes)
         .ok()
         .filter(Value::is_object)

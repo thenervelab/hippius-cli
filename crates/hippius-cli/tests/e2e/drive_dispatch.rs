@@ -19,13 +19,17 @@ use serde_json::{Value, json};
 use crate::common::{Hipc, Home};
 
 /// The fake extension. Under `__hipc` it prints contract v1's documents, or, as
-/// `FAKE_DRIVE_PROBE` says, fails, prints what is not JSON, or names another extension.
+/// `FAKE_DRIVE_PROBE` says, fails, prints what is not JSON, names another extension, or
+/// reports a version longer than 64 characters. Started with any `HIPPIUS_*` or `HIPC_*`
+/// variable (a token among them), it fails, so the schema shows the stub.
 const FAKE: &str = r#"#!/bin/sh
 if [ "$1" = __hipc ]; then
+  env | grep -qE '^(HIPPIUS|HIPC)_' && exit 1
   case "$FAKE_DRIVE_PROBE" in
     fail) exit 1 ;;
     junk) echo 'not json'; exit 0 ;;
     other) echo '{"contract":1,"name":"other","version":"0.3.0","groups":["files"]}'; exit 0 ;;
+    long) echo '{"contract":1,"name":"drive","version":"0.3.0-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","groups":["files"]}'; exit 0 ;;
   esac
   if [ "$2" = metadata ]; then
     echo '{"contract":1,"name":"drive","version":"0.3.0","min_hipc":"0.21.0","groups":["files","key"],"about":"x"}'
@@ -524,6 +528,38 @@ fn an_unsafe_install_is_refused() {
         .fails(2, "usage");
     let reason = error["details"]["reason"].as_str().unwrap();
     assert!(reason.starts_with("it cannot be resolved: "), "{reason}");
+    // A link beside hipc to another program, root's own included, is not the extension.
+    let shell = Install::beside();
+    fs::remove_file(shell.program()).unwrap();
+    symlink("/bin/sh", shell.program()).unwrap();
+    let error = shell
+        .hipc(&Home::new())
+        .run(&["drive", "key", "status"])
+        .fails(2, "usage");
+    assert_eq!(
+        error["details"],
+        json!({
+            "path": shell.program().to_str().unwrap(),
+            "reason": "it is not a program named `hipc-drive`",
+        })
+    );
+    // The code of a one-directory build is checked down to its `base_library.zip`.
+    let library = Install::homebrew();
+    let zip = library
+        .program_dir
+        .join("_internal")
+        .join("base_library.zip");
+    fs::write(&zip, b"").unwrap();
+    fs::set_permissions(&zip, fs::Permissions::from_mode(0o666)).unwrap();
+    let error = library
+        .hipc(&Home::new())
+        .run(&["drive", "key", "status"])
+        .fails(2, "usage");
+    assert_eq!(
+        error["details"],
+        json!({"path": zip.to_str().unwrap(), "reason": "it is writable by every user"})
+    );
+    assert!(library.recorded().is_none());
 }
 
 /// A program the system will not start is an `internal` error from `hipc`.
@@ -619,10 +655,15 @@ fn the_schema_holds_an_installed_extensions_commands() {
     let compute = schema(&["compute"], None);
     assert_eq!(compute["extensions"][0]["installed"], true);
     assert_eq!(compute["extensions"][0]["commands"], json!([]));
-    for probe in ["fail", "junk", "other"] {
+    for probe in ["fail", "junk", "other", "long"] {
         let stub = schema(&["drive", "files"], Some(probe));
         assert_eq!(stub["extensions"][0]["installed"], false, "{probe}");
         assert_eq!(stub["extensions"][0]["commands"], Value::Null, "{probe}");
     }
+    // With a token in the slot, the documents are still read without it (the fake fails on
+    // any `HIPPIUS_*` or `HIPC_*` variable).
+    config_with_slot(&home, &format!("token = \"{SLOT_TOKEN}\""));
+    let with_token = schema(&["drive", "files"], None);
+    assert_eq!(with_token["extensions"][0]["installed"], true);
     assert!(install.recorded().is_none(), "the schema ran a command");
 }

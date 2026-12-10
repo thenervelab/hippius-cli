@@ -28,7 +28,7 @@ pub(crate) fn find(binary: &str) -> Result<Option<PathBuf>> {
     let hipc_owner = exe.as_deref().and_then(owner);
     for place in places {
         match fs::canonicalize(&place) {
-            Ok(program) => return checked(program, hipc_owner).map(Some),
+            Ok(program) => return checked(&place, program, binary, hipc_owner).map(Some),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
             Err(error) => {
                 return Err(unsafe_program(
@@ -61,6 +61,31 @@ fn homebrew_prefix(exe: &Path) -> Option<&Path> {
         && named(formula, "hipc")
         && named(cellar, "Cellar");
     in_cellar.then(|| cellar.parent()).flatten()
+}
+
+/// Checks `program`, a path [`find`] returned for `binary`, again, right before it runs: it
+/// must still be its own canonical path and still be safe, so a swap between the lookup and
+/// the exec is refused rather than run.
+///
+/// # Errors
+///
+/// `usage` when it is no longer safe to run ([`unsafe_program`]).
+pub(crate) fn recheck(program: &Path, binary: &str) -> Result<()> {
+    let hipc_owner = std::env::current_exe()
+        .and_then(fs::canonicalize)
+        .ok()
+        .as_deref()
+        .and_then(owner);
+    match fs::canonicalize(program) {
+        Ok(canonical) if canonical == program => {
+            checked(program, canonical, binary, hipc_owner).map(drop)
+        }
+        Ok(_) => Err(unsafe_program(program, "it changed since hipc found it")),
+        Err(error) => Err(unsafe_program(
+            program,
+            &format!("it cannot be resolved: {error}"),
+        )),
+    }
 }
 
 /// The refusal of a program `hipc` will not run: `usage`, with the path and why in the
@@ -120,20 +145,44 @@ fn owner(path: &Path) -> Option<u32> {
     fs::metadata(path).ok().map(|metadata| metadata.uid())
 }
 
-/// `program`, a canonical path, when it, its directory, and the `_internal` directory a
-/// one-directory build loads its code from beside it, are safe to run ([`unsafe_reason`]).
+/// `program`, the canonical path of `place`, when it is named `binary` and it, its
+/// directory, the directory `place` itself is in, and the `_internal` directory a
+/// one-directory build loads its code from beside it (with that build's
+/// `base_library.zip`), are safe to run ([`unsafe_reason`]).
+///
+/// The name keeps a link beside `hipc` from pointing at another program that passes the
+/// owner check, such as `/bin/sh` (Homebrew's `bin/hipc-drive -> ../libexec/hipc-drive`
+/// keeps it); the link's own directory keeps a link someone else put there from running.
 #[cfg(unix)]
-fn checked(program: PathBuf, hipc_owner: Option<u32>) -> Result<PathBuf> {
+fn checked(
+    place: &Path,
+    program: PathBuf,
+    binary: &str,
+    hipc_owner: Option<u32>,
+) -> Result<PathBuf> {
     use std::os::unix::fs::MetadataExt as _;
+    if program.file_name().is_none_or(|name| name != binary) {
+        return Err(unsafe_program(
+            place,
+            &format!("it is not a program named `{binary}`"),
+        ));
+    }
     let euid = rustix::process::geteuid().as_raw();
     let dir = program.parent().map(Path::to_path_buf).unwrap_or_default();
+    let place_dir = canonical_if_present(place.parent().unwrap_or_else(|| Path::new("/")))?;
     // The build's code, which the program loads after it starts: as much the program as the
     // file itself. Canonical, so a symlink to it is checked where it points.
-    let internal = fs::canonicalize(dir.join("_internal")).ok();
+    let internal = canonical_if_present(&dir.join("_internal"))?;
+    let library = match &internal {
+        Some(internal) => canonical_if_present(&internal.join("base_library.zip"))?,
+        None => None,
+    };
     let paths = [
         (Some(&program), Kind::Program),
         (Some(&dir), Kind::Directory),
+        (place_dir.as_ref(), Kind::Directory),
         (internal.as_ref(), Kind::Directory),
+        (library.as_ref(), Kind::Program),
     ];
     for (path, kind) in paths {
         let Some(path) = path else { continue };
@@ -147,6 +196,20 @@ fn checked(program: PathBuf, hipc_owner: Option<u32>) -> Result<PathBuf> {
     Ok(program)
 }
 
+/// The canonical path of `path`, or `None` when nothing is there; any other failure to
+/// resolve it is a refusal, not an absence.
+#[cfg(unix)]
+fn canonical_if_present(path: &Path) -> Result<Option<PathBuf>> {
+    match fs::canonicalize(path) {
+        Ok(canonical) => Ok(Some(canonical)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(unsafe_program(
+            path,
+            &format!("it cannot be resolved: {error}"),
+        )),
+    }
+}
+
 #[cfg(not(unix))]
 fn owner(_: &Path) -> Option<u32> {
     None
@@ -155,7 +218,7 @@ fn owner(_: &Path) -> Option<u32> {
 /// No release of `hipc` for another system runs an extension (tenet 13 ships no such
 /// binary), so a program found there is refused rather than run unchecked.
 #[cfg(not(unix))]
-fn checked(program: PathBuf, _: Option<u32>) -> Result<PathBuf> {
+fn checked(_: &Path, program: PathBuf, _: &str, _: Option<u32>) -> Result<PathBuf> {
     Err(unsafe_program(
         &program,
         "hipc runs extensions only on Linux and macOS",
