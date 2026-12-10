@@ -103,7 +103,7 @@ hipc support tickets list
 - [Accounts, projects, and billing accounts](agents/accounts.md): acting in a shared account or a project, and the `*_scope_unsupported` refusals.
 - [Secrets](agents/secrets.md): S3 and Hub keys, database credentials, and DNS and App Engine secrets.
 - [Hub](agents/hub.md): how `hippius-hub registry` commands map to `hipc` commands.
-- [Drive files](agents/drive.md): Drive files and keys through the drive extension, `hipc-drive`, which `hipc drive files` names until `hipc` runs it, and who holds the recovery phrase.
+- [Drive files](agents/drive.md): Drive files and keys through the drive extension, `hipc-drive`, which `hipc drive files` runs, and who holds the recovery phrase.
 - [hipc api](agents/api.md): what it sends, what it refuses, and when to use it.
 
 ## For the user's own agent file

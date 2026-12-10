@@ -1172,3 +1172,52 @@ fn token_metadata_and_stored_credential_round_trip_and_clear() {
     let bad_origin = parsed.stored_credential("bad_origin").unwrap_err();
     assert!(bad_origin.hint().unwrap().contains("--local-only"));
 }
+
+/// An extension's token is read from its table in the profile, with the origin it was stored
+/// for, or the default origin; a profile or table without one holds none, and a value that is
+/// not text is refused without being quoted. The token leaves only into a child's environment.
+#[test]
+fn an_extension_token_is_read_from_its_table() {
+    let text = "[profiles.a]\ntoken = \"tok_profile_own_0001\"\n\
+                [profiles.a.extensions.drive]\ntoken = \"tok_drive_slot_0001\"\n\
+                token_origin = \"http://127.0.0.1:9\"\n\
+                [profiles.b.extensions.drive]\ntoken = \"tok_drive_slot_0002\"\n\
+                [profiles.c.extensions.drive]\ntoken_origin = \"https://api.hippius.com\"\n\
+                [profiles.d.extensions.drive]\ntoken = 7\n\
+                [profiles.e.extensions.drive]\ntoken = \"tok_drive_slot_0003\"\ntoken_origin = 1\n\
+                [profiles.f]\naccount = \"self\"\n";
+    let parsed =
+        ConfigFile::parse(PathBuf::from("c.toml"), Some(Zeroizing::new(text.into()))).unwrap();
+    let mut command = std::process::Command::new("true");
+    let a = parsed.extension_token("a", "drive").unwrap().unwrap();
+    a.token.hand_to(&mut command, "HIPPIUS_TOKEN");
+    let handed: Vec<_> = command.get_envs().collect();
+    assert_eq!(
+        handed,
+        [(
+            std::ffi::OsStr::new("HIPPIUS_TOKEN"),
+            Some(std::ffi::OsStr::new("tok_drive_slot_0001"))
+        )]
+    );
+    assert_eq!(a.origin.value, "http://127.0.0.1:9");
+    let b = parsed.extension_token("b", "drive").unwrap().unwrap();
+    assert_eq!(b.origin.value, DEFAULT_API_URL);
+    assert!(parsed.extension_token("a", "other").unwrap().is_none());
+    assert!(parsed.extension_token("c", "drive").unwrap().is_none());
+    assert!(parsed.extension_token("f", "drive").unwrap().is_none());
+    assert!(
+        parsed
+            .extension_token("missing", "drive")
+            .unwrap()
+            .is_none()
+    );
+    for profile in ["d", "e"] {
+        let error = parsed.extension_token(profile, "drive").unwrap_err();
+        assert_eq!(error.code(), crate::Code::Usage);
+        assert!(!error.message().contains("tok_"), "{}", error.message());
+        assert_eq!(
+            error.hint(),
+            Some("run `hipc auth login --extension drive --paste` to store it again")
+        );
+    }
+}

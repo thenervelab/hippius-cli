@@ -13,10 +13,11 @@ brew trust thenervelab/tap
 brew install thenervelab/tap/hipc-drive
 ```
 
-This `hipc` does not run the extension yet. `hipc drive files ...` and `hipc drive key ...` exit 2 with code `extension_missing`, send nothing, and the hint names the install command, whether or not it is installed. Run the installed program directly instead, with the same grammar: `hipc-drive files list work` is what `hipc drive files list work` will be. Check it is there with `hipc-drive --help`; if it is missing, ask the user to install it and stop. A later `hipc` runs it for you, and then the `hipc drive files` form is the one to use.
+`hipc drive files ...` and `hipc drive key ...` run the installed program with the same words; use that form. While it is not installed they exit 2 with code `extension_missing`, send nothing, and the hint names the install command: ask the user to install it and stop. `hipc schema drive files` shows whether it is installed (`extensions[0].installed`) and lists its commands. The program also runs on its own with the same grammar (`hipc-drive files list work`), but then `hipc` hands it no token.
 
 ## What the user sets up, not you
 
+- **The Drive token is the user's to store**, in the profile's drive slot. `hipc` hands that token, never the profile's own, to the extension in its environment, and only for `https://api.hippius.com`. Without it, a command that reaches the server exits 1 `auth`, and the hint names the login the user runs.
 - **The recovery phrase is the only key to every drive.** It cannot be reset, and anyone holding it reads everything stored under it, past and future. Never ask for it in the chat and never put it in a file, a flag, or a variable.
 - **Keys are per drive.** The user runs `hipc-drive key import` in their own terminal: it asks for the phrase with hidden input, the user picks the drives an agent may use, and it stores one key per drive under `~/.hippius/drive/`, never the phrase. `key import` refuses to run where nobody can be asked (exit 2 `usage`), so you cannot run it. `key list` and `key status` show what is enrolled; `key delete --drive <label> --yes` removes a drive's key.
 - **The limit is real but partial.** A drive key lets you decrypt and sign for that drive only. The token can still list, delete, and unregister every drive of the account until Drive binds tokens to drives, so treat every delete as account-wide.
@@ -24,7 +25,7 @@ This `hipc` does not run the extension yet. `hipc drive files ...` and `hipc dri
 
 ## Commands
 
-The form below is the one `hipc` will run; today, run the same words through the program itself, as `hipc-drive files list work`. `--help` at every level, and `hipc-drive __hipc schema`, list the flags.
+`--help` at every level, and `hipc schema drive files`, list the flags.
 
 | Task | Command |
 | --- | --- |
@@ -38,7 +39,7 @@ The form below is the one `hipc` will run; today, run the same words through the
 | Delete | `hipc drive files delete work/a.pdf --yes` |
 | Enrolled keys | `hipc drive key list`, `hipc drive key status` |
 
-`hipc`'s global flags (`--output`, `--json`, `--profile`, `--yes`, `--dry-run`, and the rest of `hipc --help`) mean the same in the extension's commands and nothing else: an output file is the positional argument, never `--output`.
+`hipc`'s global flags (`--output`, `--json`, `--profile`, `--yes`, `--dry-run`, and the rest of `hipc --help`) mean the same in the extension's commands and nothing else: an output file is the positional argument, never `--output`. The extension acts in the token's own account only: `--account`, `--project`, or `--billing` naming another, or one stored with `hipc account use`, is refused before it runs; pass `--account self` to override a stored one.
 
 Paths are relative and use `/`, with no leading `/` and no `..`. The server sees paths, sizes, and times in plaintext, so a sensitive name belongs in the file, not its path.
 

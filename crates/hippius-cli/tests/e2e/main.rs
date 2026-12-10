@@ -26,6 +26,7 @@ mod databases;
 mod dead_port;
 mod dns_setup;
 mod drive;
+mod drive_dispatch;
 mod examples;
 mod expose;
 mod file_inputs;

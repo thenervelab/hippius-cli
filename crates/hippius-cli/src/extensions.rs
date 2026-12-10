@@ -2,13 +2,24 @@
 //! (`TENETS.md` tenet 1).
 //!
 //! An extension is a separate program that serves groups mounted under a core group, such as
-//! `hipc drive files`. Homebrew installs it; `hipc` never does. This is the signpost stage:
-//! the parser holds each mounted group as a stub that takes any arguments, and a call to one
-//! is refused with `extension_missing`, which names the install command. `hipc` looks for no
-//! program and runs none, so nothing here reads `PATH`, a file, or the network. The help, the
-//! completions, and `hipc schema`'s `extensions` array name each extension from [`EXTENSIONS`].
+//! `hipc drive files`. Homebrew installs it; `hipc` never does. The parser holds each mounted
+//! group as a stub that takes any arguments. A call to one runs the extension's program when
+//! it is installed in one of the two places [`lookup`] reads, by replacing `hipc` with it
+//! ([`dispatch`]), and is refused with `extension_missing`, which names the install command,
+//! when it is not. The help, the completions, and `hipc schema`'s `extensions` array name each
+//! extension from [`EXTENSIONS`]; the schema adds an installed one's own commands ([`probe`]).
+
+use std::ffi::OsString;
+use std::path::Path;
+use std::process::Command;
 
 use serde_json::{Value, json};
+
+mod dispatch;
+mod lookup;
+mod probe;
+
+pub(crate) use dispatch::CONTRACT;
 
 /// One first-party extension.
 #[derive(Debug)]
@@ -73,6 +84,11 @@ pub(crate) fn mounted<S: AsRef<str>>(path: &[S]) -> Option<(&'static Extension, 
 /// names the install command, or `None` for a core command.
 pub(crate) fn refusal<S: AsRef<str>>(path: &[S]) -> Option<hippius::Error> {
     let (extension, group) = mounted(path)?;
+    Some(missing(extension, group))
+}
+
+/// `extension_missing` for `group` of `extension`, which names the install command.
+fn missing(extension: &Extension, group: &str) -> hippius::Error {
     let command = ["hipc"]
         .iter()
         .chain(extension.parent)
@@ -80,12 +96,12 @@ pub(crate) fn refusal<S: AsRef<str>>(path: &[S]) -> Option<hippius::Error> {
         .copied()
         .collect::<Vec<_>>()
         .join(" ");
-    Some(hippius::Error::extension_missing(
+    hippius::Error::extension_missing(
         &command,
         extension.name,
         extension.binary,
         extension.install,
-    ))
+    )
 }
 
 /// The short help of a mounted group, as `--help` lists it: what it does, then that it is an
@@ -103,21 +119,68 @@ pub(crate) fn group_about(parent: &[&str], group: &str) -> String {
         .find(|(name, _)| *name == group)
         .map(|(_, about)| *about)
         .expect("the group is the extension's");
+    // Help is static, built before anything is looked up, so it says how to install the
+    // extension without saying whether it is.
     format!(
-        "{about} ({} extension, not installed: {})",
+        "{about} ({} extension: {})",
         extension.name, extension.install
     )
 }
 
+/// Runs the command of `args`, the whole command line, whose path starts in `group` of
+/// `extension`: its program replaces `hipc`, so this returns only the error that kept it from
+/// running: `extension_missing` when it is not installed, the refusal of an unsafe program or
+/// of what it may not run with, or the `internal` error of a failed exec.
+pub(crate) fn run(
+    args: &[OsString],
+    terminal: &crate::output::Terminal,
+    extension: &Extension,
+    group: &str,
+) -> hippius::Error {
+    match lookup::find(extension.binary) {
+        Ok(Some(program)) => dispatch::run(&program, args, terminal, extension, group),
+        Ok(None) => missing(extension, group),
+        Err(refused) => refused,
+    }
+}
+
+/// [`refusal`], only when the extension is not installed: for a command line clap refuses,
+/// whose words under an installed extension's group are judged like any other.
+pub(crate) fn refusal_when_missing<S: AsRef<str>>(path: &[S]) -> Option<hippius::Error> {
+    let (extension, _) = mounted(path)?;
+    matches!(lookup::find(extension.binary), Ok(None))
+        .then(|| refusal(path))
+        .flatten()
+}
+
+/// A command for `program`, without any `HIPPIUS_*` or `HIPC_*` variable of this process:
+/// the extension gets only what `hipc` sets for it (contract v1, amendment 2), so a variable
+/// meant for `hipc`, or a password or server URL meant for the extension on its own, does not
+/// reach a run `hipc` started (tenet 8).
+fn scrubbed(program: &Path) -> Command {
+    let mut command = Command::new(program);
+    for (name, _) in std::env::vars_os() {
+        let bytes = name.as_encoded_bytes();
+        if bytes.starts_with(b"HIPPIUS_") || bytes.starts_with(b"HIPC_") {
+            command.env_remove(&name);
+        }
+    }
+    command
+}
+
 /// The `extensions` array of `hipc schema`: each extension's name, program, the core group its
 /// groups mount under (`parent`, a command path) and the groups, what it does, its install
-/// command, and its guide.
-pub(crate) fn schema() -> Value {
+/// command, and its guide; then whether it is `installed`, its program's `path`, `version`,
+/// `contract`, and `commands`, from the program itself, which are `false` and null when it is
+/// not installed or does not answer as contract v1 says. `commands` holds the extension's
+/// commands under `prefix`, the path `hipc schema` was given, each with its path below the
+/// extension's parent (`["files", "list"]`), and none for a path outside the parent.
+pub(crate) fn schema<S: AsRef<str>>(prefix: &[S]) -> Value {
     EXTENSIONS
         .iter()
         .map(|extension| {
             let groups: Vec<&str> = extension.groups.iter().map(|(group, _)| *group).collect();
-            json!({
+            let mut entry = json!({
                 "name": extension.name,
                 "binary": extension.binary,
                 "parent": extension.parent,
@@ -125,9 +188,35 @@ pub(crate) fn schema() -> Value {
                 "about": extension.about,
                 "install": extension.install,
                 "guide": extension.guide,
-            })
+                "installed": false,
+                "path": null,
+                "version": null,
+                "contract": null,
+                "commands": null,
+            });
+            let program = lookup::find(extension.binary).ok().flatten();
+            let installed = program.as_deref().and_then(|program| {
+                probe::describe(extension, program, within(extension, prefix).as_deref())
+            });
+            for (key, value) in installed.into_iter().flatten() {
+                entry[key.as_str()] = value;
+            }
+            entry
         })
         .collect()
+}
+
+/// The path below `extension`'s parent that `prefix`, a `hipc schema` path, selects: all of
+/// it for no path or the parent, the rest of a path under the parent, `None` for another.
+fn within<S: AsRef<str>>(extension: &Extension, prefix: &[S]) -> Option<Vec<String>> {
+    let words: Vec<&str> = prefix.iter().map(AsRef::as_ref).collect();
+    let depth = extension.parent.len().min(words.len());
+    (words[..depth] == extension.parent[..depth]).then(|| {
+        words[depth..]
+            .iter()
+            .map(|word| (*word).to_owned())
+            .collect()
+    })
 }
 
 #[cfg(test)]
@@ -161,12 +250,20 @@ mod tests {
             "`hipc drive key` needs the drive extension, which is not installed"
         );
         assert!(refusal(&["drive", "plans"]).is_none());
+        // The unit test binary has no extension beside it.
+        assert_eq!(
+            refusal_when_missing(&["drive", "key"]).map(|error| error.code()),
+            Some(hippius::Code::ExtensionMissing)
+        );
+        assert!(refusal_when_missing(&["drive", "plans"]).is_none());
     }
 
+    /// Not installed, the entry is the stub: what the registry says, then `installed` false
+    /// and null for what only the program can say.
     #[test]
     fn the_schema_entry_has_the_contract_fields() {
         assert_eq!(
-            schema(),
+            schema::<&str>(&[]),
             json!([{
                 "name": "drive",
                 "binary": "hipc-drive",
@@ -175,8 +272,46 @@ mod tests {
                 "about": "Drive files, encrypted and signed on this machine, and the Drive keys",
                 "install": "brew install thenervelab/tap/hipc-drive",
                 "guide": "https://github.com/thenervelab/hippius-cli/blob/main/docs/agents/drive.md",
+                "installed": false,
+                "path": null,
+                "version": null,
+                "contract": null,
+                "commands": null,
             }])
         );
+    }
+
+    /// A `hipc schema` path selects the extension's commands below its parent: all of them
+    /// for no path or the parent, those under the rest of a path under it, none for another.
+    #[test]
+    fn a_schema_path_selects_the_extensions_commands() {
+        let drive = &EXTENSIONS[0];
+        let at = |prefix: &[&str]| within(drive, prefix);
+        assert_eq!(at(&[]), Some(vec![]));
+        assert_eq!(at(&["drive"]), Some(vec![]));
+        assert_eq!(
+            at(&["drive", "files", "list"]),
+            Some(vec!["files".to_owned(), "list".to_owned()])
+        );
+        assert_eq!(at(&["compute"]), None);
+        assert_eq!(at(&["compute", "vms"]), None);
+    }
+
+    /// The child gets no `HIPPIUS_*` or `HIPC_*` variable of this process, and keeps the rest.
+    #[test]
+    fn the_scrubbed_command_removes_hipc_and_hippius_variables() {
+        let command = scrubbed(Path::new("/bin/true"));
+        let removed: Vec<_> = command
+            .get_envs()
+            .filter(|(_, value)| value.is_none())
+            .map(|(name, _)| name.to_string_lossy().into_owned())
+            .collect();
+        let expected: Vec<String> = std::env::vars_os()
+            .map(|(name, _)| name.to_string_lossy().into_owned())
+            .filter(|name| name.starts_with("HIPPIUS_") || name.starts_with("HIPC_"))
+            .collect();
+        assert_eq!(removed.len(), expected.len(), "{removed:?}");
+        assert!(command.get_envs().all(|(_, value)| value.is_none()));
     }
 
     /// Each group an extension serves is a subcommand of its parent in the parser, and every
@@ -235,23 +370,24 @@ mod tests {
             })
             .collect();
         assert!(under.is_empty(), "{under:?}");
-        assert_eq!(whole["extensions"], schema());
+        assert_eq!(whole["extensions"], schema::<&str>(&[]));
         for path in [&["drive", "files"][..], &["drive", "key", "create"]] {
             let words: Vec<String> = path.iter().map(|word| (*word).to_owned()).collect();
             let doc = crate::spec::schema(&words).expect("a path into an extension's group");
             assert_eq!(doc["commands"], json!([]), "{path:?}");
-            assert_eq!(doc["extensions"], schema(), "{path:?}");
+            assert_eq!(doc["extensions"], schema::<&str>(&[]), "{path:?}");
             assert_eq!(doc["errors"], whole["errors"], "{path:?}");
         }
     }
 
-    /// The short help of a group says what it does, then whose it is and how to install it.
+    /// The short help of a group says what it does, then whose it is and how to install it,
+    /// and not whether it is installed: help is static.
     #[test]
     fn the_group_help_names_the_extension_and_its_install_command() {
         assert_eq!(
             group_about(&["drive"], "key"),
             "The Drive keys that decrypt and sign for the drives the user enrolled: list, status, \
-             import at a terminal, and delete (drive extension, not installed: brew install \
+             import at a terminal, and delete (drive extension: brew install \
              thenervelab/tap/hipc-drive)"
         );
     }

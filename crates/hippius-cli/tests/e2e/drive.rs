@@ -709,7 +709,7 @@ fn the_help_names_the_extension_groups() {
         );
     }
     assert!(
-        words.contains("(drive extension, not installed: brew install thenervelab/tap/hipc-drive)"),
+        words.contains("(drive extension: brew install thenervelab/tap/hipc-drive)"),
         "{words}"
     );
     let top = Hipc::new(&Home::new()).run(&["--help"]);

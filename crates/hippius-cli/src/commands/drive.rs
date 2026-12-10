@@ -3,7 +3,7 @@
 //! Drive is not part of a shared account, so every subscription route refuses a
 //! membership before anything is sent. The catalog is public: with a membership it is sent
 //! without the account header. Drive file bytes move through the drive extension, which
-//! `hipc` names and does not run (`crate::extensions`).
+//! `run` starts before this module is reached (`crate::extensions`).
 
 use hippius::routes::drive;
 use hippius::{Request, Result};
@@ -28,8 +28,8 @@ pub(crate) fn run(ctx: &Context<'_>, command: &Drive) -> Result<Printed> {
             let client = ctx.authed_client(&context::config()?)?;
             subscription(ctx, &client, command)
         }
-        // The drive extension's groups: `run` refuses them before a context exists, so this is
-        // the same refusal again, and nothing is read.
+        // The drive extension's groups: `run` starts the extension, or refuses, before a context
+        // exists, so this is the refusal of a missing extension, and nothing is read.
         Drive::Files(_) => Err(mounted("files")),
         Drive::Key(_) => Err(mounted("key")),
     }

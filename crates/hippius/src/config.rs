@@ -111,6 +111,13 @@ impl Token {
         &self.0
     }
 
+    /// Sets `variable` to the token in the environment of `command`, the one way the token
+    /// leaves the library other than in a request: a first-party extension `hipc` starts gets
+    /// it there, never in argv (tenet 8).
+    pub fn hand_to(&self, command: &mut std::process::Command, variable: &str) {
+        command.env(variable, self.expose());
+    }
+
     /// Whether `text` holds this token in any spelling an error redacts it in: as it is,
     /// quoted, or percent-encoded (tenet 9). For a refusal of text that would carry it to a
     /// person, such as a support message.
@@ -170,6 +177,15 @@ pub struct TokenMetadata {
     pub label: Option<String>,
     /// The scopes granted to the token.
     pub scopes: Option<Vec<String>>,
+}
+
+/// A token a profile stores for a first-party extension ([`ConfigFile::extension_token`]).
+#[derive(Debug)]
+pub struct SlotToken {
+    /// The token, which `Debug` never prints.
+    pub token: Token,
+    /// The origin it was stored for, and where that was read.
+    pub origin: Given,
 }
 
 /// What one invocation runs with.
@@ -705,6 +721,55 @@ impl ConfigFile {
             value,
             source: given.source,
         })
+    }
+
+    /// The token stored for the first-party extension `extension` in `profile`, the table
+    /// `[profiles.<profile>.extensions.<extension>]`, with the origin it was stored for (its
+    /// `token_origin`, else the default origin), or `None` when the table holds no token.
+    ///
+    /// An interim reader of a table this `hipc` does not write yet: the keys are kept as
+    /// unknown keys (tenet 8), and `hipc auth login --extension` will own the table.
+    ///
+    /// # Errors
+    ///
+    /// `usage` when the token or its origin is not text, or the token is not one word of
+    /// visible ASCII; the message names the profile and never quotes the value.
+    // TODO(3a): replaced by the extension slot accessor of the credential change.
+    pub fn extension_token(&self, profile: &str, extension: &str) -> Result<Option<SlotToken>> {
+        let Some(slot) = self
+            .document
+            .profiles
+            .get(profile)
+            .and_then(|stored| stored.unknown.0.get("extensions"))
+            .and_then(|extensions| extensions.get(extension))
+        else {
+            return Ok(None);
+        };
+        let text = |key: &str| match slot.get(key) {
+            None => Ok(None),
+            Some(toml::Value::String(value)) => Ok(Some(value.as_str())),
+            Some(_) => Err(Error::usage(
+                format!(
+                    "the `{key}` of the {extension} extension in the profile {} of {} is not \
+                     text",
+                    quote(profile),
+                    quote_path(&self.path)
+                ),
+                format!("run `hipc auth login --extension {extension} --paste` to store it again"),
+            )),
+        };
+        let Some(token) = text("token")? else {
+            return Ok(None);
+        };
+        let token = Token::new(token, &self.source("token", profile))?;
+        let origin = text("token_origin")?.unwrap_or(DEFAULT_API_URL).to_owned();
+        Ok(Some(SlotToken {
+            token,
+            origin: Given {
+                value: origin,
+                source: self.source("token_origin", profile),
+            },
+        }))
     }
 
     /// The source of `field` in `profile` of this file.

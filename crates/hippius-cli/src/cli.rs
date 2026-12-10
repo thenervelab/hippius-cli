@@ -284,7 +284,7 @@ fn without_global_help(command: clap::Command) -> clap::Command {
 }
 
 /// The global options that take one value. `--json` counts as `--output`.
-const GLOBAL_VALUE_OPTIONS: [&str; 7] = [
+pub(crate) const GLOBAL_VALUE_OPTIONS: [&str; 7] = [
     "output",
     "profile",
     "api-url",
@@ -409,9 +409,10 @@ pub(crate) enum Command {
     /// drive extension
     ///
     /// hipc moves no Drive file itself. The files and key groups belong to the drive extension,
-    /// hipc-drive, which encrypts and signs each file on this machine; until it is installed
-    /// (brew install thenervelab/tap/hipc-drive), they exit 2 with code extension_missing and
-    /// send nothing. It also runs on its own with the same grammar, as hipc-drive files list.
+    /// hipc-drive, which encrypts and signs each file on this machine: hipc runs it with the
+    /// same words when it is installed (brew install thenervelab/tap/hipc-drive), and until then
+    /// they exit 2 with code extension_missing and send nothing. It also runs on its own with
+    /// the same grammar, as hipc-drive files list.
     #[command(subcommand)]
     #[command(after_help = examples_with_guide(DRIVE_EXAMPLES, "/use/drive"))]
     Drive(Drive),
