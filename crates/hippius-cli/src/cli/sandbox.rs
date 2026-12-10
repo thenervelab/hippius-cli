@@ -11,9 +11,9 @@ pub(crate) enum Sandbox {
     /// passed; spends money: needs --yes
     ///
     /// POST /api/compute/sandboxes/ launches one dedicated AMD SEV-SNP confidential VM for the
-    /// sandbox, billed per second from launch until destruction or TTL expiry (minimum 60 seconds)
-    /// at the flavor's compute rate. Eligible accounts must have a settled credit purchase or
-    /// staff approval.
+    /// sandbox, billed per second once attested ready until destruction or TTL expiry (minimum 60
+    /// seconds once ready; 0 if boot or attestation fails) at the flavor's compute rate. Eligible
+    /// accounts must have a settled credit purchase or staff approval.
     ///
     /// Unless --no-wait is passed, hipc polls GET /api/compute/sandboxes/<sandbox_id>/ every 1.5
     /// seconds up to --wait-timeout (default 180 seconds) until status reaches ready. If the wait
@@ -49,7 +49,7 @@ pub(crate) enum Sandbox {
     /// Run a command inside a ready confidential sandbox
     ///
     /// POST /api/compute/sandboxes/<sandbox_id>/exec/ (and, when the server answers 202 Accepted
-    /// for commands with a timeout above 30 seconds, polls GET
+    /// for commands with a timeout above 25 seconds, polls GET
     /// /api/compute/sandboxes/<sandbox_id>/exec/<exec_id>/ every second until completion). By
     /// default the words after -- are sent as an argv vector and run directly without a shell;
     /// with --shell they are joined by spaces and executed under /bin/bash -lc. In v1, commands
@@ -225,7 +225,8 @@ pub(crate) struct SandboxExec {
     /// entries
     #[arg(long = "env", value_name = "KEY=VALUE", value_parser = env_pair)]
     pub(crate) env: Vec<(String, String)>,
-    /// Command timeout in seconds, 1 to 300 (server default 60)
+    /// Command timeout in seconds, 1 to 300 (server default 25; timeouts above 25 seconds use 202
+    /// async polling automatically)
     #[arg(
         long,
         value_name = "SECONDS",

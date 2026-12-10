@@ -14489,7 +14489,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "Command timeout in seconds, 1 to 300 (server default 60)"
+          "help": "Command timeout in seconds, 1 to 300 (server default 25; timeouts above 25 seconds use 202 async polling automatically)"
         },
         {
           "name": "--shell",
