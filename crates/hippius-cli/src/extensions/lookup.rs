@@ -27,15 +27,8 @@ pub(crate) fn find(binary: &str) -> Result<Option<PathBuf>> {
         .map_or_else(Vec::new, |exe| places(exe, binary));
     let hipc_owner = exe.as_deref().and_then(owner);
     for place in places {
-        match fs::canonicalize(&place) {
-            Ok(program) => return checked(&place, program, binary, hipc_owner).map(Some),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => {
-                return Err(unsafe_program(
-                    &place,
-                    &format!("it cannot be resolved: {error}"),
-                ));
-            }
+        if let Some(program) = canonical_if_present(&place)? {
+            return checked(&place, program, binary, hipc_owner).map(Some);
         }
     }
     Ok(None)
@@ -76,15 +69,11 @@ pub(crate) fn recheck(program: &Path, binary: &str) -> Result<()> {
         .ok()
         .as_deref()
         .and_then(owner);
-    match fs::canonicalize(program) {
-        Ok(canonical) if canonical == program => {
+    match canonical_if_present(program)? {
+        Some(canonical) if canonical == program => {
             checked(program, canonical, binary, hipc_owner).map(drop)
         }
-        Ok(_) => Err(unsafe_program(program, "it changed since hipc found it")),
-        Err(error) => Err(unsafe_program(
-            program,
-            &format!("it cannot be resolved: {error}"),
-        )),
+        _ => Err(unsafe_program(program, "it changed since hipc found it")),
     }
 }
 
@@ -197,8 +186,7 @@ fn checked(
 }
 
 /// The canonical path of `path`, or `None` when nothing is there; any other failure to
-/// resolve it is a refusal, not an absence.
-#[cfg(unix)]
+/// resolve it (a symlink loop, a directory that cannot be read) is a refusal, not an absence.
 fn canonical_if_present(path: &Path) -> Result<Option<PathBuf>> {
     match fs::canonicalize(path) {
         Ok(canonical) => Ok(Some(canonical)),
@@ -307,6 +295,46 @@ mod tests {
             error.details(),
             Some(&json!({"path": "/x/hipc-drive", "reason": "it is writable by every user"}))
         );
+    }
+
+    /// A program that is gone, or whose path no longer resolves to itself, is refused right
+    /// before it would run.
+    #[test]
+    fn a_program_that_changed_since_the_lookup_is_refused() {
+        let error = recheck(Path::new("/nonexistent/hipc-drive"), "hipc-drive").unwrap_err();
+        assert_eq!(error.code(), hippius::Code::Usage);
+        assert_eq!(
+            error.details(),
+            Some(&json!({
+                "path": "/nonexistent/hipc-drive",
+                "reason": "it changed since hipc found it",
+            }))
+        );
+        // `/bin/../bin/sh` resolves to another path than itself.
+        let error = recheck(Path::new("/bin/../bin/sh"), "sh").unwrap_err();
+        assert_eq!(
+            error.details().unwrap()["reason"],
+            "it changed since hipc found it"
+        );
+    }
+
+    /// Nothing there is absent; a path that cannot be resolved for another reason is refused
+    /// with that reason.
+    #[test]
+    fn only_a_missing_path_is_absent() {
+        assert_eq!(
+            canonical_if_present(Path::new("/nonexistent/x")).unwrap(),
+            None
+        );
+        assert!(canonical_if_present(Path::new("/")).unwrap().is_some());
+        // A path through a regular file is `NotADirectory`, not `NotFound`.
+        let error = canonical_if_present(Path::new("/dev/null/x")).unwrap_err();
+        assert_eq!(error.code(), hippius::Code::Usage);
+        let reason = error.details().unwrap()["reason"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        assert!(reason.starts_with("it cannot be resolved: "), "{reason}");
     }
 
     /// The unit test binary has no extension beside it and is not in a Cellar.

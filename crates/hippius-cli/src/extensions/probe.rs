@@ -174,6 +174,12 @@ mod tests {
         );
     }
 
+    /// A document asked for after the shared deadline has passed is not read at all.
+    #[test]
+    fn no_document_is_read_past_the_shared_deadline() {
+        assert_eq!(document(Path::new(SH), "metadata", Instant::now()), None);
+    }
+
     /// The child gets no `HIPPIUS_*` or `HIPC_*` variable, whatever the parent has.
     #[test]
     fn a_capture_runs_with_the_scrubbed_environment() {
