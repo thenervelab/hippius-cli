@@ -20,8 +20,9 @@ use crate::common::{Hipc, Home};
 
 /// The fake extension. Under `__hipc` it prints contract v1's documents, or, as
 /// `FAKE_DRIVE_PROBE` says, fails, fails for its schema only, prints what is not JSON, names
-/// another extension, or reports a version longer than 64 characters. Started with any `HIPPIUS_*` or `HIPC_*`
-/// variable (a token among them), it fails, so the schema shows the stub.
+/// another extension, or reports a version longer than 64 characters. Started with any
+/// `HIPPIUS_*` or `HIPC_*` variable (a token among them), it fails, so the schema shows the
+/// stub.
 const FAKE: &str = r#"#!/bin/sh
 if [ "$1" = __hipc ]; then
   env | grep -qE '^(HIPPIUS|HIPC)_' && exit 1

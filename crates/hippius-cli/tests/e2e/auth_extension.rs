@@ -724,6 +724,20 @@ fn status_without_a_profile_token_names_the_drive_slot() {
          drive key` commands run without a login; for the other commands, ask the user to run \
          `hipc auth login` in their own terminal, which signs in through their browser"
     );
+    // A run the extension would refuse anyway gets no note: a project selected, or a profile
+    // name the extension cannot take.
+    let error = Hipc::without_api_url(&home)
+        .env("HIPPIUS_PROJECT", "proj_0123456789abcdef0123")
+        .run(&["auth", "status"])
+        .fails(1, "auth");
+    assert_eq!(error["details"], serde_json::Value::Null);
+    home.write_config(
+        &config("https://api.hippius.com", None, Some(SLOT_PAT)).replace("default", "_work"),
+    );
+    let error = Hipc::without_api_url(&home)
+        .run(&["auth", "status", "--profile", "_work"])
+        .fails(1, "auth");
+    assert_eq!(error["details"], serde_json::Value::Null);
     home.write_config(&config(no_server(), None, Some(SLOT_PAT)));
     let error = Hipc::new(&home).run(&["auth", "status"]).fails(1, "auth");
     assert_eq!(error["details"], serde_json::Value::Null);

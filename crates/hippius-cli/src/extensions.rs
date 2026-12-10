@@ -167,21 +167,16 @@ pub(crate) fn run(
     }
 }
 
-/// The extensions a command of which, run with `settings`, would be handed the token in the
-/// profile's slot: a token stored for the default origin, and a run that targets it. For
-/// `hipc auth status` with no token of its own, which says those commands need no login.
+/// The extensions a command of which, run with `settings`, would run and be handed the token
+/// in the profile's slot ([`dispatch::hands_a_token`]). For `hipc auth status` with no token
+/// of its own, which says those commands need no login.
 pub(crate) fn handed_a_token(
     config: &hippius::ConfigFile,
     settings: &hippius::Settings,
 ) -> Vec<&'static Extension> {
     EXTENSIONS
         .iter()
-        .filter(|extension| {
-            matches!(
-                dispatch::handed_token(config, settings, extension),
-                Ok(Some(_))
-            )
-        })
+        .filter(|extension| dispatch::hands_a_token(config, settings, extension))
         .collect()
 }
 
@@ -243,9 +238,12 @@ pub(crate) fn schema<S: AsRef<str>>(prefix: &[S]) -> Value {
                 Ok(None) => {}
                 // The lookup's refusal holds the path and the reason in its details.
                 Err(refused) => {
-                    let mut problem = refused.details().cloned().unwrap_or_default();
-                    problem["kind"] = json!("unsafe");
-                    entry["problem"] = problem;
+                    let details = refused.details().cloned().unwrap_or_default();
+                    entry["problem"] = json!({
+                        "kind": "unsafe",
+                        "path": details["path"],
+                        "reason": details["reason"],
+                    });
                 }
                 Ok(Some(program)) => {
                     match probe::describe(extension, &program, within(extension, prefix).as_deref())
