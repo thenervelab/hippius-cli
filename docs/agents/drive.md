@@ -38,6 +38,8 @@ The form below is the one `hipc` will run; today, run the same words through the
 | Delete | `hipc drive files delete work/a.pdf --yes` |
 | Enrolled keys | `hipc drive key list`, `hipc drive key status` |
 
+`hipc`'s global flags (`--output`, `--json`, `--profile`, `--yes`, `--dry-run`, and the rest of `hipc --help`) mean the same in the extension's commands and nothing else: an output file is the positional argument, never `--output`.
+
 Paths are relative and use `/`, with no leading `/` and no `..`. The server sees paths, sizes, and times in plaintext, so a sensitive name belongs in the file, not its path.
 
 ## Output, errors, and safety

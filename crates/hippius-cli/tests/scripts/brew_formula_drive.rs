@@ -11,7 +11,9 @@ const GENERATOR: &str = concat!(
     "/../../scripts/brew-formula-drive.sh"
 );
 
-/// A SHA256SUMS of an extension release, version 1.2.3, one distinct hash per target.
+/// A SHA256SUMS of an extension release, version 1.2.3, one distinct hash for each of the three
+/// targets the release builds: macOS on Apple silicon, and glibc Linux on arm64 and `x86_64`. It
+/// builds no Intel macOS target.
 const SUMS: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/tests/scripts/SHA256SUMS-drive"
@@ -48,7 +50,8 @@ fn the_drive_formula_matches_the_checked_in_one() {
 
 /// The formula is `hipc-drive`, depends on this tap's `hipc`, installs the one-directory
 /// build into libexec with the executable linked into bin, and each platform gets its own
-/// target's tarball and hash (glibc on Linux).
+/// target's tarball and hash (glibc on Linux). macOS needs Apple silicon, as the release
+/// builds no Intel macOS target, and the formula names none.
 #[test]
 fn the_drive_formula_installs_the_onedir_build_per_platform() {
     assert!(
@@ -79,29 +82,55 @@ fn the_drive_formula_installs_the_onedir_build_per_platform() {
         .expect("a desc line");
     assert!(desc.len() <= 80, "{desc}");
     assert!(!desc.to_lowercase().starts_with("hipc"), "{desc}");
-    for (block, target, hash) in [
-        ("on_macos", "aarch64-apple-darwin", 'a'),
-        ("on_macos", "x86_64-apple-darwin", 'b'),
-        ("on_linux", "x86_64-unknown-linux-gnu", 'c'),
-        ("on_linux", "aarch64-unknown-linux-gnu", 'd'),
+    let url = |target: &str| {
+        format!(
+            "url \"https://github.com/thenervelab/hippius-drive-sdk/releases/download/v1.2.3/\
+             hipc-drive-1.2.3-{target}.tar.gz\""
+        )
+    };
+    let sha = |hash: char| format!("sha256 \"{}\"", hash.to_string().repeat(64));
+    let mac = &FORMULA[FORMULA.find("  on_macos do\n").expect("the macOS block")..];
+    let mac: Vec<&str> = mac.lines().skip(1).take(3).map(str::trim).collect();
+    assert_eq!(
+        mac,
+        [
+            "depends_on arch: :arm64".to_owned(),
+            url("aarch64-apple-darwin"),
+            sha('a')
+        ]
+    );
+    assert!(!FORMULA.contains("x86_64-apple-darwin"), "{FORMULA}");
+    let linux = &FORMULA[FORMULA.find("  on_linux do\n").expect("the Linux block")..];
+    for (arch, target, hash) in [
+        ("on_intel", "x86_64-unknown-linux-gnu", 'b'),
+        ("on_arm", "aarch64-unknown-linux-gnu", 'c'),
     ] {
-        let start = FORMULA.find(&format!("  {block} do")).expect("the block");
-        let arch = if target.starts_with("aarch64") {
-            "on_arm"
-        } else {
-            "on_intel"
-        };
-        let rest = &FORMULA[start..];
-        let at = rest.find(&format!("    {arch} do\n")).expect("the arch");
-        let mut lines = rest[at..].lines().skip(1);
-        let url = format!(
-            "      url \"https://github.com/thenervelab/hippius-drive-sdk/releases/download/\
-             v1.2.3/hipc-drive-1.2.3-{target}.tar.gz\""
-        );
-        assert_eq!(lines.next(), Some(url.as_str()));
-        let sha = format!("      sha256 \"{}\"", hash.to_string().repeat(64));
-        assert_eq!(lines.next(), Some(sha.as_str()));
+        let at = linux.find(&format!("    {arch} do\n")).expect("the arch");
+        let lines: Vec<&str> = linux[at..].lines().skip(1).take(2).map(str::trim).collect();
+        assert_eq!(lines, [url(target), sha(hash)]);
     }
+}
+
+/// The three targets the release builds are enough, and each is needed: an Intel macOS line
+/// in SHA256SUMS changes nothing, and a missing one prints no formula (below).
+#[test]
+fn three_targets_make_the_drive_formula() {
+    let dir = TempDir::new();
+    let sums = std::fs::read_to_string(SUMS).expect("read the fixture");
+    assert_eq!(sums.lines().count(), 3);
+    let more = dir.path().join("more");
+    let intel = format!(
+        "{}  hipc-drive-1.2.3-x86_64-apple-darwin.tar.gz\n",
+        "d".repeat(64)
+    );
+    std::fs::write(&more, sums + &intel).expect("write the sums");
+    let out = generate("1.2.3", more.to_str().expect("a UTF-8 path"));
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&out.stdout), FORMULA);
 }
 
 #[test]
@@ -114,7 +143,7 @@ fn a_bad_version_or_drive_sums_file_prints_no_formula() {
         .lines()
         .filter(|line| !line.ends_with("aarch64-unknown-linux-gnu.tar.gz"))
         .collect();
-    assert_eq!(lines.len(), 3);
+    assert_eq!(lines.len(), 2);
     std::fs::write(&partial, lines.join("\n") + "\n").expect("write the partial sums");
     let missing = missing.to_str().expect("a UTF-8 path");
     let partial = partial.to_str().expect("a UTF-8 path");

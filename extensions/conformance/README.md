@@ -12,13 +12,13 @@ It needs Python 3.10 or later and nothing else, and no network: each case is a r
 
 - `__hipc metadata`: exit 0, with no token, one JSON object with `contract` 1, `name`, `version` and `min_hipc` as `X.Y.Z`, a non-empty `groups`, and `about`.
 - `__hipc schema`: exit 0, a non-empty `commands` array; each command has a `path` of two words or more starting in a group of the metadata, `about`, `effect` (`read`, `write`, or `delete`), a boolean `confirmation`, and `flags` and `args` lists. A leaf's last word is on `hipc`'s verb shelf, or is one of its noun leaves and only reads. A `delete` needs `--yes`. Every group has a command.
-- The JSON error object, every field present in order, a code from `hipc`'s table with that code's exit code, an empty stdout, and a hint on every exit-2 failure, for: an unknown command (`usage`, 2), `files delete` without `--yes` (`confirmation_required`, 2), `key import` with no terminal and with `AI_AGENT` set (`usage`, 2), `HIPC_CONTRACT=99` (`extension_incompatible`, 2, hint naming `brew upgrade`), and a handoff (`HIPC_HANDOFF=1`) whose Drive URL names another host, from `HIPPIUS_SERVER_URL` or from `server_url` in `~/.config/hippius-drive/config.toml` (`usage`, 2).
+- The JSON error object, every field present in order, a code from `hipc`'s table with that code's exit code, an empty stdout, and a hint on every exit-2 failure, for: an unknown command (`usage`, 2), `files delete` without `--yes` (`confirmation_required`, 2), `key import` with stdin closed, and with stdin and stderr on a terminal (a pty) but `AI_AGENT` or `CI` set (`usage`, 2; a run that prompts there fails after 10 seconds), `HIPC_CONTRACT=99` (`extension_incompatible`, 2, hint naming `brew upgrade`), and a handoff (`HIPC_HANDOFF=1`) whose Drive URL names another host, `drive.conformance.invalid`, from `HIPPIUS_SERVER_URL` or from `server_url` in `~/.config/hippius-drive/config.toml` (`usage`, 2). The refusal must name that host in its message, hint, or details, and a control run, the same handoff without a foreign URL, must not be refused with the same message. `debug: ` lines before the error object are allowed (tenet 4) and still read by the token check.
 - Text mode (`--output text`): an `error:` line first, and every stderr line labelled.
 - Exit codes 0, 1, and 2 only, and the token in no output of any run, `--debug` runs included.
 
 Two orders the cases assume: `files delete` refuses for `--yes` before it reads a token or a key, and a handoff refuses a host before it reads a key. A refusal for any other reason fails the check, since its code differs.
 
-The handoff cases see the refusal, not where a request would have gone: a program that refuses everything with `usage` passes them. Review the handoff code too.
+The handoff cases see the refusal, not where a request would have gone; the host check and the control run catch a program that refuses every handoff alike, not one that refuses correctly and sends elsewhere anyway. Review the handoff code too. The control run expects a refusal before any request, such as for no enrolled drive in its empty `HOME`.
 
 ## The contract file
 

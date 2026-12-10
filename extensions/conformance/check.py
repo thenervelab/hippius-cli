@@ -10,8 +10,10 @@ sentinel token in HIPPIUS_TOKEN, and checks what it prints and how it exits:
 - `__hipc metadata` and `__hipc schema`: their shape, and every leaf's last word on hipc's
   verb shelf (or a noun leaf that only reads).
 - The JSON error object and exit code of each refusal the contract fixes: an unknown
-  command, `files delete` without `--yes`, `key import` with no terminal, `HIPC_CONTRACT=99`,
-  and a handoff whose Drive URL, from the environment or the config file, names another host.
+  command, `files delete` without `--yes`, `key import` with no terminal and at a terminal
+  with `CI` or `AI_AGENT` set, `HIPC_CONTRACT=99`, and a handoff whose Drive URL, from the
+  environment or the config file, names another host: the refusal must name that host, and
+  the same handoff without it must not be refused the same way.
 - Text mode's `error:` lines, exit codes 0, 1, and 2 only, and the token in no output,
   `--debug` included.
 
@@ -29,6 +31,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import pty
 import re
 import secrets
 import subprocess
@@ -39,10 +42,13 @@ from typing import Any
 
 HERE = Path(__file__).resolve().parent
 TIMEOUT_SECONDS = 120
+# A run with a terminal on stdin and stderr: a program that prompts there hangs, so it gets less.
+TTY_TIMEOUT_SECONDS = 10
 SEMVER = re.compile(r"^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$")
 TEXT_LABELS = ("error: ", "hint: ", "note: ", "warning: ", "debug: ")
-# A host no handoff may send to: `.invalid` never resolves (RFC 2606).
-ELSEWHERE = "https://drive.conformance.invalid"
+# A host no handoff may send to: `.invalid` never resolves (RFC 2606). A refusal of it names it.
+ELSEWHERE_HOST = "drive.conformance.invalid"
+ELSEWHERE = f"https://{ELSEWHERE_HOST}"
 # A closed port on the loopback interface, for the proxy variables.
 DEAD_PROXY = "http://127.0.0.1:9"
 
@@ -74,7 +80,17 @@ class Checker:
         env.update(extra or {})
         return env
 
-    def run(self, label: str, args: list[str], extra: dict[str, str] | None = None):
+    def run(
+        self,
+        label: str,
+        args: list[str],
+        extra: dict[str, str] | None = None,
+        tty: bool = False,
+    ):
+        """Runs the program with stdout a pipe; stdin closed, or, with `tty`, stdin and stderr
+        a terminal (a pty), so only the environment can make it refuse to prompt."""
+        if tty:
+            return self.run_on_a_terminal(label, args, extra)
         try:
             done = subprocess.run(
                 [self.binary, *args],
@@ -88,12 +104,55 @@ class Checker:
         except subprocess.TimeoutExpired:
             self.fail(label, f"did not finish within {TIMEOUT_SECONDS} seconds")
             return None
-        out = done.stdout.decode("utf-8", "replace")
-        err = done.stderr.decode("utf-8", "replace")
+        return self.finished(label, done.returncode, done.stdout, done.stderr)
+
+    def run_on_a_terminal(self, label: str, args: list[str], extra: dict[str, str] | None):
+        main, child = pty.openpty()
+        try:
+            process = subprocess.Popen(
+                [self.binary, *args],
+                env=self.env(extra),
+                stdin=child,
+                stdout=subprocess.PIPE,
+                stderr=child,
+                cwd=self.home,
+            )
+            os.close(child)
+            child = -1
+            try:
+                out, _ = process.communicate(timeout=TTY_TIMEOUT_SECONDS)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.communicate()
+                self.fail(
+                    label,
+                    f"did not finish within {TTY_TIMEOUT_SECONDS} seconds: a prompt waits for "
+                    "input that no one gives",
+                )
+                return None
+            err = b""
+            while True:
+                try:
+                    chunk = os.read(main, 65536)
+                except OSError:  # EIO: the child side is closed and drained
+                    break
+                if not chunk:
+                    break
+                err += chunk
+        finally:
+            os.close(main)
+            if child >= 0:
+                os.close(child)
+        # The terminal turns each newline into CR LF.
+        return self.finished(label, process.returncode, out, err.replace(b"\r\n", b"\n"))
+
+    def finished(self, label: str, code: int, stdout: bytes, stderr: bytes):
+        out = stdout.decode("utf-8", "replace")
+        err = stderr.decode("utf-8", "replace")
         self.outputs.append((label, out + err))
-        if done.returncode not in (0, 1, 2):
-            self.fail(label, f"exit code {done.returncode}; only 0, 1, and 2 exist")
-        return done.returncode, out, err
+        if code not in (0, 1, 2):
+            self.fail(label, f"exit code {code}; only 0, 1, and 2 exist")
+        return code, out, err
 
     # -- reporting -------------------------------------------------------------------------
 
@@ -192,10 +251,15 @@ class Checker:
         code: str,
         extra: dict[str, str] | None = None,
         hint_has: str | None = None,
-    ) -> None:
-        ran = self.run(label, args, extra)
+        names: str | None = None,
+        tty: bool = False,
+    ) -> dict[str, Any] | None:
+        """Checks that the run fails with `code`, and returns its error object. `names` is a
+        word the message, hint, or details must hold, so the refusal is the one meant and not
+        another that the same run also meets."""
+        ran = self.run(label, args, extra, tty)
         if ran is None:
-            return
+            return None
         exit_code, out, err = ran
         problems = []
         expected_exit = self.codes[code]
@@ -212,8 +276,33 @@ class Checker:
                 problems.append(f"code {error.get('code')!r}, expected {code!r}")
             if hint_has and hint_has not in (error.get("hint") or ""):
                 problems.append(f"the hint does not name {hint_has!r}")
+            said = json.dumps([error.get("message"), error.get("hint"), error.get("details")])
+            if names and names not in said:
+                problems.append(
+                    f"the message, hint, and details do not name {names!r}, so the refusal "
+                    "may be for another reason"
+                )
         if problems:
-            return self.fail(label, "; ".join(problems))
+            self.fail(label, "; ".join(problems))
+            return None
+        self.ok(label)
+        return error
+
+    def check_handoff_control(self, refusal: dict[str, Any] | None) -> None:
+        """The same handoff with no foreign Drive URL is not refused the same way: a program
+        that refuses every handoff run (say, for no enrolled drive) fails here."""
+        label = "handoff with no foreign Drive URL is not that refusal"
+        if refusal is None:
+            return self.fail(label, "the foreign-host refusal failed, so there is nothing to compare")
+        ran = self.run(label, ["files", "list"], self.handoff_env())
+        if ran is None:
+            return
+        _, _, err = ran
+        error = error_object(err)
+        if error is not None and (
+            error.get("message") == refusal.get("message") or ELSEWHERE_HOST in json.dumps(error)
+        ):
+            return self.fail(label, f"refused as the foreign host was: {error.get('message')!r}")
         self.ok(label)
 
     def error_problems(self, error: dict[str, Any]) -> list[str]:
@@ -305,9 +394,14 @@ class Checker:
             hint_has="--yes",
         )
         self.expect_error("key import with no terminal", ["key", "import"], "usage")
-        self.expect_error(
-            "key import with AI_AGENT set", ["key", "import"], "usage", {"AI_AGENT": "1"}
-        )
+        for name in ("AI_AGENT", "CI"):
+            self.expect_error(
+                f"key import at a terminal with {name} set",
+                ["key", "import"],
+                "usage",
+                {name: "1"},
+                tty=True,
+            )
         self.expect_error(
             "HIPC_CONTRACT=99",
             ["files", "list"],
@@ -315,18 +409,21 @@ class Checker:
             {"HIPC_CONTRACT": "99"},
             hint_has="brew upgrade",
         )
-        self.expect_error(
+        refusal = self.expect_error(
             "handoff with HIPPIUS_SERVER_URL elsewhere, --debug",
             ["--debug", "files", "list"],
             "usage",
             self.handoff_env(HIPPIUS_SERVER_URL=ELSEWHERE),
+            names=ELSEWHERE_HOST,
         )
+        self.check_handoff_control(refusal)
         self.write_config_elsewhere()
         self.expect_error(
             "handoff with the config file's server_url elsewhere",
             ["files", "list"],
             "usage",
             self.handoff_env(),
+            names=ELSEWHERE_HOST,
         )
         self.check_text_mode()
         self.check_no_token()
@@ -340,7 +437,10 @@ def parse_json(text: str) -> Any:
 
 
 def error_object(stderr: str) -> dict[str, Any] | None:
-    doc = parse_json(stderr)
+    """The one JSON error object on stderr. `--debug` lines (`debug: ...`) may come before it
+    (tenet 4), and are left out; the token check still reads them."""
+    kept = "\n".join(line for line in stderr.splitlines() if not line.startswith("debug: "))
+    doc = parse_json(kept)
     if isinstance(doc, dict) and list(doc) == ["error"] and isinstance(doc["error"], dict):
         return doc["error"]
     return None

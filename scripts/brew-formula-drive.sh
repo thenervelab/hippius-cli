@@ -34,22 +34,24 @@ SUMS="$2"
 
 BASE="https://github.com/$REPO/releases/download/v$VERSION"
 
-# Prints the url and sha256 lines of one target, indented for a nested block.
+# Prints the url and sha256 lines of one target, indented by $2 spaces for its block.
 asset() {
-  local name="hipc-drive-$VERSION-$1.tar.gz" sum
+  local name="hipc-drive-$VERSION-$1.tar.gz" pad sum
+  pad=$(printf '%*s' "$2" '')
   sum=$(awk -v name="$name" '$2 == name || $2 == "*" name { print $1 }' "$SUMS")
   [[ "$sum" =~ ^[0-9a-f]{64}$ ]] || die "$SUMS has no single well-formed line for $name"
-  echo "      url \"$BASE/$name\""
-  echo "      sha256 \"$sum\""
+  echo "${pad}url \"$BASE/$name\""
+  echo "${pad}sha256 \"$sum\""
 }
 
 # Every value is computed before the first line is printed, so a failure prints nothing
 # that could be mistaken for a formula. The Linux targets are glibc builds (-gnu), not
-# hipc's static -musl ones: the bundle carries CPython and native wheels.
-MAC_ARM=$(asset aarch64-apple-darwin) || exit 1
-MAC_INTEL=$(asset x86_64-apple-darwin) || exit 1
-LINUX_ARM=$(asset aarch64-unknown-linux-gnu) || exit 1
-LINUX_INTEL=$(asset x86_64-unknown-linux-gnu) || exit 1
+# hipc's static -musl ones: the bundle carries CPython and native wheels. The release builds
+# no Intel macOS target, so on macOS the formula needs Apple silicon, and refuses an Intel
+# Mac with Homebrew's own message rather than install a binary that cannot run there.
+MAC_ARM=$(asset aarch64-apple-darwin 4) || exit 1
+LINUX_ARM=$(asset aarch64-unknown-linux-gnu 6) || exit 1
+LINUX_INTEL=$(asset x86_64-unknown-linux-gnu 6) || exit 1
 
 # No `version` line: Homebrew reads it from the release URL, as for hipc
 # (scripts/brew-formula.sh). The dependency names the tap, so it cannot resolve to another
@@ -64,12 +66,8 @@ class HipcDrive < Formula
   depends_on "thenervelab/tap/hipc"
 
   on_macos do
-    on_arm do
+    depends_on arch: :arm64
 $MAC_ARM
-    end
-    on_intel do
-$MAC_INTEL
-    end
   end
 
   on_linux do

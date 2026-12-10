@@ -39,6 +39,8 @@ class CheckTest(unittest.TestCase):
             ("exit", "only 0, 1, and 2 exist"),
             ("verb", "'rm' is not on hipc's verb shelf"),
             ("yes", "FAIL files delete without --yes"),
+            ("host", "FAIL handoff with no foreign Drive URL is not that refusal"),
+            ("agent", "FAIL key import at a terminal with AI_AGENT set"),
         ]:
             with self.subTest(breaks=breaks):
                 done = check(breaks)

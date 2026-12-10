@@ -612,6 +612,15 @@ fn an_extension_group_is_refused_and_runs_nothing() {
             &["--json", "drive", "key", "import", "--drive", "work"],
             "key",
         ),
+        // Words clap reads as `hipc`'s global flags, with values `hipc` refuses.
+        (&["drive", "files", "list", "--output", "bogus"], "files"),
+        (
+            &[
+                "drive", "files", "download", "a", "b", "--output", "out.pdf",
+            ],
+            "files",
+        ),
+        (&["drive", "files", "list", "--profile"], "files"),
     ] {
         let error = Hipc::against(&home, &server)
             .env("PATH", &path)

@@ -7,24 +7,19 @@ class HipcDrive < Formula
   depends_on "thenervelab/tap/hipc"
 
   on_macos do
-    on_arm do
-      url "https://github.com/thenervelab/hippius-drive-sdk/releases/download/v1.2.3/hipc-drive-1.2.3-aarch64-apple-darwin.tar.gz"
-      sha256 "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-    end
-    on_intel do
-      url "https://github.com/thenervelab/hippius-drive-sdk/releases/download/v1.2.3/hipc-drive-1.2.3-x86_64-apple-darwin.tar.gz"
-      sha256 "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
-    end
+    depends_on arch: :arm64
+    url "https://github.com/thenervelab/hippius-drive-sdk/releases/download/v1.2.3/hipc-drive-1.2.3-aarch64-apple-darwin.tar.gz"
+    sha256 "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
   end
 
   on_linux do
     on_arm do
       url "https://github.com/thenervelab/hippius-drive-sdk/releases/download/v1.2.3/hipc-drive-1.2.3-aarch64-unknown-linux-gnu.tar.gz"
-      sha256 "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+      sha256 "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
     end
     on_intel do
       url "https://github.com/thenervelab/hippius-drive-sdk/releases/download/v1.2.3/hipc-drive-1.2.3-x86_64-unknown-linux-gnu.tar.gz"
-      sha256 "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+      sha256 "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
     end
   end
 

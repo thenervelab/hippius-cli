@@ -2,7 +2,9 @@
 """A minimal extension that meets contract v1, for check.py's own tests (test_check.py).
 
 `FAKE_BREAK` names one way to break it, so the tests see check.py fail: `token` prints the
-token, `exit` exits 3, `verb` adds an off-shelf leaf, `yes` deletes without `--yes`.
+token, `exit` exits 3, `verb` adds an off-shelf leaf, `yes` deletes without `--yes`, `host`
+refuses every handoff run alike without naming the host, `agent` prompts at a terminal though
+`CI` or `AI_AGENT` is set.
 """
 
 import json
@@ -18,6 +20,8 @@ FIELDS = ("code", "message", "request_id", "hint", "retryable", "side_effects",
 def fail(code, message, hint, exit_code=2):
     if BREAK == "token":
         message += " " + os.environ.get("HIPPIUS_TOKEN", "")
+    if "--debug" in sys.argv:
+        print("debug: GET https://eu-central-1-arion.hippius.com/ (not sent)", file=sys.stderr)
     if "--output" in sys.argv and "text" in sys.argv:
         print(f"error: {message}\nhint: {hint}", file=sys.stderr)
     else:
@@ -48,20 +52,30 @@ def main():
     if os.environ.get("HIPC_CONTRACT", "1") != "1":
         fail("extension_incompatible", "this hipc-drive speaks contract 1",
              "ask the user to run `brew upgrade thenervelab/tap/hipc-drive`")
+    if os.environ.get("HIPC_HANDOFF") == "1" and BREAK == "host":
+        fail("usage", "no drive is enrolled", "run `hipc-drive key import` in a terminal")
     if os.environ.get("HIPC_HANDOFF") == "1":
         server = os.environ.get("HIPPIUS_SERVER_URL")
         config = os.path.expanduser("~/.config/hippius-drive/config.toml")
         if os.path.exists(config) and not server:
             server = open(config, encoding="utf-8").read().split('"')[1]
         if server and server.rstrip("/") not in HOSTS:
-            fail("usage", "the Drive URL names another host", "unset `HIPPIUS_SERVER_URL`")
+            fail("usage", f"the Drive URL names another host, `{server}`",
+                 "unset `HIPPIUS_SERVER_URL`")
     if words == ["files", "delete", "conformance/x"]:
         if BREAK != "yes" and "--yes" not in sys.argv:
             fail("confirmation_required", "this would delete `conformance/x`, and `--yes` was "
                  "not passed", "pass `--yes` to confirm")
         return
     if words == ["key", "import"]:
-        fail("usage", "`key import` runs only at a terminal", "run it in your own terminal")
+        program = BREAK != "agent" and (os.environ.get("CI") is not None
+                                         or os.environ.get("AI_AGENT", "") not in ("", "0"))
+        if program or not (os.isatty(0) and os.isatty(2)):
+            fail("usage", "`key import` runs only at a terminal", "run it in your own terminal")
+        print("recovery phrase: ", end="", file=sys.stderr, flush=True)
+        sys.stdin.readline()
+        print("{}")
+        return
     if words == ["files", "list"]:
         print(json.dumps({"items": [], "next_page_token": None}))
         return
