@@ -704,6 +704,36 @@ fn status_says_whether_the_drive_slot_is_set() {
     );
 }
 
+/// With no token of its own but a drive slot token the extension would be handed, `hipc auth
+/// status` still exits 1 `auth`, sending nothing, and says the drive commands run without a
+/// login; a slot token the extension would not be handed (another origin) adds nothing.
+#[test]
+fn status_without_a_profile_token_names_the_drive_slot() {
+    let home = Home::new();
+    home.write_config(&config("https://api.hippius.com", None, Some(SLOT_PAT)));
+    let run = Hipc::without_api_url(&home).run(&["auth", "status"]);
+    assert_no_slot_token(run.stderr());
+    let error = run.fails(1, "auth");
+    assert_eq!(
+        error["details"],
+        json!({"extensions": [{"extension": "drive", "token_stored": true}]})
+    );
+    assert_eq!(
+        error["hint"],
+        "the profile's drive extension slot holds a token, so `hipc drive files` and `hipc \
+         drive key` commands run without a login; for the other commands, ask the user to run \
+         `hipc auth login` in their own terminal, which signs in through their browser"
+    );
+    home.write_config(&config(no_server(), None, Some(SLOT_PAT)));
+    let error = Hipc::new(&home).run(&["auth", "status"]).fails(1, "auth");
+    assert_eq!(error["details"], serde_json::Value::Null);
+    assert_eq!(
+        error["hint"],
+        "ask the user to run `hipc auth login` in their own terminal, which signs in through \
+         their browser"
+    );
+}
+
 /// A slot's token on the command line is refused before anything runs, like the profile's.
 #[test]
 fn a_slot_token_on_the_command_line_is_refused() {

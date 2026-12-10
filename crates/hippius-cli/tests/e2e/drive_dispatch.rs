@@ -19,14 +19,15 @@ use serde_json::{Value, json};
 use crate::common::{Hipc, Home};
 
 /// The fake extension. Under `__hipc` it prints contract v1's documents, or, as
-/// `FAKE_DRIVE_PROBE` says, fails, prints what is not JSON, names another extension, or
-/// reports a version longer than 64 characters. Started with any `HIPPIUS_*` or `HIPC_*`
+/// `FAKE_DRIVE_PROBE` says, fails, fails for its schema only, prints what is not JSON, names
+/// another extension, or reports a version longer than 64 characters. Started with any `HIPPIUS_*` or `HIPC_*`
 /// variable (a token among them), it fails, so the schema shows the stub.
 const FAKE: &str = r#"#!/bin/sh
 if [ "$1" = __hipc ]; then
   env | grep -qE '^(HIPPIUS|HIPC)_' && exit 1
   case "$FAKE_DRIVE_PROBE" in
     fail) exit 1 ;;
+    schema) [ "$2" = schema ] && exit 1 ;;
     junk) echo 'not json'; exit 0 ;;
     other) echo '{"contract":1,"name":"other","version":"0.3.0","groups":["files"]}'; exit 0 ;;
     long) echo '{"contract":1,"name":"drive","version":"0.3.0-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","groups":["files"]}'; exit 0 ;;
@@ -510,6 +511,14 @@ fn an_unsafe_install_is_refused() {
             format!("`{}` is not safe to run: {reason}", path.display())
         );
         assert!(install.recorded().is_none());
+        // `hipc schema` says the extension is there but refused, not that it is absent.
+        let doc = install.hipc(&Home::new()).run(&["schema", "drive"]).ok();
+        let entry = &doc["extensions"][0];
+        assert_eq!(entry["installed"], false);
+        assert_eq!(
+            entry["problem"],
+            json!({"kind": "unsafe", "path": path.to_str().unwrap(), "reason": reason})
+        );
     }
     let directory = Install::beside();
     fs::remove_file(directory.program()).unwrap();
@@ -636,6 +645,7 @@ fn the_schema_holds_an_installed_extensions_commands() {
     let whole = schema(&[], None);
     let entry = &whole["extensions"][0];
     assert_eq!(entry["installed"], true);
+    assert_eq!(entry["problem"], Value::Null);
     assert_eq!(entry["path"], install.program().to_str().unwrap());
     assert_eq!(entry["version"], "0.3.0");
     assert_eq!(entry["contract"], 1);
@@ -655,11 +665,36 @@ fn the_schema_holds_an_installed_extensions_commands() {
     let compute = schema(&["compute"], None);
     assert_eq!(compute["extensions"][0]["installed"], true);
     assert_eq!(compute["extensions"][0]["commands"], json!([]));
-    for probe in ["fail", "junk", "other", "long"] {
+    // The stub says why: the program is there, but its answer is not contract v1's.
+    let no_metadata = "it did not print its `__hipc metadata` document: it failed, printed no \
+                       JSON object, or took too long";
+    let other = "its `__hipc metadata` document does not describe this extension under contract v1";
+    let no_schema = "it did not print a `__hipc schema` document whose commands are under its \
+                     groups: it failed, printed something else, or took too long";
+    for (probe, reason) in [
+        ("fail", no_metadata),
+        ("junk", no_metadata),
+        ("other", other),
+        ("long", other),
+        ("schema", no_schema),
+    ] {
         let stub = schema(&["drive", "files"], Some(probe));
-        assert_eq!(stub["extensions"][0]["installed"], false, "{probe}");
-        assert_eq!(stub["extensions"][0]["commands"], Value::Null, "{probe}");
+        let entry = &stub["extensions"][0];
+        assert_eq!(entry["installed"], false, "{probe}");
+        assert_eq!(entry["commands"], Value::Null, "{probe}");
+        assert_eq!(
+            entry["problem"],
+            json!({
+                "kind": "broken",
+                "path": install.program().to_str().unwrap(),
+                "reason": reason,
+            }),
+            "{probe}"
+        );
     }
+    // Without a path into the extension its schema is not read, so a failing one is not seen.
+    let compute = schema(&["compute"], Some("schema"));
+    assert_eq!(compute["extensions"][0]["installed"], true);
     // With a token in the slot, the documents are still read without it (the fake fails on
     // any `HIPPIUS_*` or `HIPC_*` variable).
     config_with_slot(&home, &format!("token = \"{SLOT_TOKEN}\""));

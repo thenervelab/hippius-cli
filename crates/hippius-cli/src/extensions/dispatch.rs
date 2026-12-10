@@ -244,7 +244,7 @@ fn check_scope(settings: &Settings, extension: &Extension, group: &str) -> Resul
 /// # Errors
 ///
 /// `auth` when the token was stored for another origin, or this run targets one.
-fn handed_token(
+pub(super) fn handed_token(
     config: &ConfigFile,
     settings: &Settings,
     extension: &Extension,

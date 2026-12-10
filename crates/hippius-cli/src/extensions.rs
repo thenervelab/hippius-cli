@@ -167,6 +167,24 @@ pub(crate) fn run(
     }
 }
 
+/// The extensions a command of which, run with `settings`, would be handed the token in the
+/// profile's slot: a token stored for the default origin, and a run that targets it. For
+/// `hipc auth status` with no token of its own, which says those commands need no login.
+pub(crate) fn handed_a_token(
+    config: &hippius::ConfigFile,
+    settings: &hippius::Settings,
+) -> Vec<&'static Extension> {
+    EXTENSIONS
+        .iter()
+        .filter(|extension| {
+            matches!(
+                dispatch::handed_token(config, settings, extension),
+                Ok(Some(_))
+            )
+        })
+        .collect()
+}
+
 /// [`refusal`], only when the extension is not installed: for a command line clap refuses,
 /// whose words under an installed extension's group are judged like any other.
 pub(crate) fn refusal_when_missing<S: AsRef<str>>(path: &[S]) -> Option<hippius::Error> {
@@ -197,7 +215,10 @@ fn scrubbed(program: &Path) -> Command {
 /// `contract`, and `commands`, from the program itself, which are `false` and null when it is
 /// not installed or does not answer as contract v1 says. `commands` holds the extension's
 /// commands under `prefix`, the path `hipc schema` was given, each with its path below the
-/// extension's parent (`["files", "list"]`), and none for a path outside the parent.
+/// extension's parent (`["files", "list"]`), and none for a path outside the parent. `problem`
+/// says why a program that is there gives the stub: `{"kind": "unsafe", "path", "reason"}`
+/// when the lookup refuses to run it, `{"kind": "broken", "path", "reason"}` when it does not
+/// answer as contract v1 says; it is null otherwise, so an absent extension is told apart.
 pub(crate) fn schema<S: AsRef<str>>(prefix: &[S]) -> Value {
     EXTENSIONS
         .iter()
@@ -216,13 +237,33 @@ pub(crate) fn schema<S: AsRef<str>>(prefix: &[S]) -> Value {
                 "version": null,
                 "contract": null,
                 "commands": null,
+                "problem": null,
             });
-            let program = lookup::find(extension.binary).ok().flatten();
-            let installed = program.as_deref().and_then(|program| {
-                probe::describe(extension, program, within(extension, prefix).as_deref())
-            });
-            for (key, value) in installed.into_iter().flatten() {
-                entry[key.as_str()] = value;
+            match lookup::find(extension.binary) {
+                Ok(None) => {}
+                // The lookup's refusal holds the path and the reason in its details.
+                Err(refused) => {
+                    let mut problem = refused.details().cloned().unwrap_or_default();
+                    problem["kind"] = json!("unsafe");
+                    entry["problem"] = problem;
+                }
+                Ok(Some(program)) => {
+                    match probe::describe(extension, &program, within(extension, prefix).as_deref())
+                    {
+                        Ok(installed) => {
+                            for (key, value) in installed {
+                                entry[key.as_str()] = value;
+                            }
+                        }
+                        Err(reason) => {
+                            entry["problem"] = json!({
+                                "kind": "broken",
+                                "path": program.display().to_string(),
+                                "reason": reason,
+                            });
+                        }
+                    }
+                }
             }
             entry
         })
@@ -310,6 +351,7 @@ mod tests {
                 "version": null,
                 "contract": null,
                 "commands": null,
+                "problem": null,
             }])
         );
     }

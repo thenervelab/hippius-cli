@@ -7,8 +7,8 @@ use std::path::{Path, PathBuf};
 
 use hippius::routes;
 use hippius::{
-    Client, Code, ConfigFile, Error, Given, Overrides, Request, Result, SideEffects, Source, Token,
-    TokenMetadata, phrase, view_of,
+    Client, Code, ConfigFile, Error, Given, Overrides, Request, Result, Settings, SideEffects,
+    Source, Token, TokenMetadata, phrase, view_of,
 };
 use serde_json::{Map, Value, json};
 use zeroize::Zeroizing;
@@ -401,7 +401,9 @@ fn status(ctx: &Context<'_>) -> Result<Printed> {
     if ctx.dry_run() {
         return ctx.dry_run_of(&client, &[&check, &me]).map(Printed::from);
     }
-    let _token_works = ctx.send(&client, &check)?;
+    let _token_works = ctx
+        .send(&client, &check)
+        .map_err(|error| noting_handed_tokens(error, &config, &settings))?;
     let mut doc = json!({
         "profile": settings.profile,
         "account": settings.account.as_str(),
@@ -435,6 +437,39 @@ fn status(ctx: &Context<'_>) -> Result<Printed> {
         }
     }
     Ok(Printed::Document(doc))
+}
+
+/// `error`, the refusal of `hipc auth status`, saying which extension commands still run when
+/// the run has no token of its own but an extension's slot holds one it would be handed: the
+/// exit stays `auth`, since `hipc`'s own commands have no token, while `details` lists the
+/// slots and the hint says those commands need no login, so an agent does not send the user
+/// to sign in for them (tenet 4).
+fn noting_handed_tokens(error: Error, config: &ConfigFile, settings: &Settings) -> Error {
+    let handed = crate::extensions::handed_a_token(config, settings);
+    if error.code() != Code::Auth || settings.token().is_some() || handed.is_empty() {
+        return error;
+    }
+    let commands: Vec<String> = handed
+        .iter()
+        .flat_map(|extension| {
+            let parent = extension.parent.join(" ");
+            extension
+                .groups
+                .iter()
+                .map(move |(group, _)| format!("hipc {parent} {group}"))
+        })
+        .collect();
+    let slots: Vec<&str> = handed.iter().map(|extension| extension.name).collect();
+    let rest = error.hint().unwrap_or_default().to_owned();
+    let hint = format!(
+        "the profile's {} extension slot holds a token, so {} commands run without a login; \
+         for the other commands, {rest}",
+        phrase::join(&slots, "and"),
+        phrase::ticked(&commands, "and"),
+    );
+    error
+        .with_details(json!({ "extensions": extension_slots(config, &settings.profile) }))
+        .with_hint(hint)
 }
 
 /// Whether the profile stores a token for each extension on the list, as `hipc auth status`
