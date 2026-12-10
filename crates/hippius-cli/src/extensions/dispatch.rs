@@ -293,7 +293,9 @@ fn scrubbed_with_contract(program: &Path, profile: &str) -> Command {
 }
 
 /// Replaces this process with `command`; returns the `internal` error of an exec that
-/// failed, before anything ran.
+/// failed, before anything ran. The error names the program and the system's reason only:
+/// `command`'s `Debug` lists the variables set on it, the token among them, so it is never
+/// formatted.
 #[cfg(unix)]
 fn exec(command: &mut Command, program: &Path) -> Error {
     use std::os::unix::process::CommandExt as _;

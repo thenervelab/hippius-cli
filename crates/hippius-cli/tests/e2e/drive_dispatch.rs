@@ -543,6 +543,41 @@ fn a_program_that_cannot_start_is_internal() {
     );
 }
 
+/// A failed exec after the token was set on the child says nothing of it, under `--debug`
+/// and in both output modes: the error names the program and the system's reason, never the
+/// command, whose `Debug` lists the variables set on it.
+#[test]
+fn a_failed_exec_holds_no_token() {
+    let install = Install::beside();
+    let home = Home::new();
+    config_with_slot(&home, &format!("token = \"{SLOT_TOKEN}\""));
+    // Executable, but its interpreter is missing (`ENOENT`), and then not executable
+    // (`EACCES`). A file the system cannot read as a program (`ENOEXEC`) is run by `/bin/sh`
+    // instead, as `execvp` does, so it is no failed exec.
+    fs::remove_file(install.program()).unwrap();
+    fs::write(install.program(), "#!/nonexistent/interpreter\n").unwrap();
+    for mode in [0o755, 0o644] {
+        fs::set_permissions(install.program(), fs::Permissions::from_mode(mode)).unwrap();
+        for output in ["json", "text"] {
+            let run = install
+                .hipc(&home)
+                .env_remove("HIPPIUS_API_URL")
+                .run(&["drive", "key", "status", "--debug", "--output", output]);
+            assert_eq!(run.code(), Some(1), "{}", run.stderr());
+            assert!(
+                run.stderr().contains("could not be started"),
+                "{}",
+                run.stderr()
+            );
+            for text in [run.stdout(), run.stderr()] {
+                assert!(!text.contains(SLOT_TOKEN), "{text}");
+                assert!(!text.contains("HIPPIUS_TOKEN"), "{text}");
+            }
+        }
+    }
+    assert!(install.recorded().is_none());
+}
+
 /// `hipc schema` adds an installed extension's own commands to its entry in `extensions`,
 /// under the path given, and never to the top-level `commands`; an extension that does not
 /// answer as contract v1 says leaves the stub.
