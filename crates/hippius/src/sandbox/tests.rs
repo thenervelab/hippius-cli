@@ -107,6 +107,10 @@ fn owner_key_auto_generates_0600_reloads_and_builds_valid_x509_client_cert() {
 }
 
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "single synthetic AMD SEV-SNP chain exercising full attestation and tamper cases"
+)]
 fn local_attestation_verifies_full_amd_chain_and_rejects_tampering() {
     let owner = SandboxOwnerKey::generate().unwrap();
     let agent = SandboxOwnerKey::generate().unwrap();
@@ -164,6 +168,41 @@ fn local_attestation_verifies_full_amd_chain_and_rejects_tampering() {
     );
     assert_eq!(verified.ratls_spki_sha256(), &agent_leaf.spki_sha256);
     assert_eq!(verified.product(), Product::Genoa);
+
+    // When attestation.attest_nonce is present, REPORT_DATA binds attest_nonce (distinct from
+    // hippius.sandbox_nonce in measured_cmdline), while malformed attest_nonce is rejected.
+    let attest_nonce = [0x66_u8; 32];
+    let rd_with_attest_nonce = compute_sandbox_report_data(
+        vm_id,
+        &agent.public_key_bytes(),
+        &agent_leaf.spki_sha256,
+        &kem_pk,
+        &attest_nonce,
+    )
+    .unwrap();
+    let report_with_attest_nonce = amd.sign_report(measurement, rd_with_attest_nonce, 0x30000, 0);
+    let mut with_attest_nonce = valid_doc.clone();
+    with_attest_nonce["attestation"]["attest_nonce"] = json!(hex(&attest_nonce));
+    with_attest_nonce["attestation"]["snp_report_b64"] =
+        json!(Base64::encode_string(&report_with_attest_nonce));
+    assert!(
+        verify_sandbox_attestation(
+            &view_of(&with_attest_nonce),
+            &owner.public_key_hex(),
+            &amd.roots,
+        )
+        .is_ok()
+    );
+    let mut bad_attest_nonce = with_attest_nonce;
+    bad_attest_nonce["attestation"]["attest_nonce"] = json!("not-hex");
+    assert!(
+        verify_sandbox_attestation(
+            &view_of(&bad_attest_nonce),
+            &owner.public_key_hex(),
+            &amd.roots,
+        )
+        .is_err()
+    );
 
     // Wrong owner key is rejected.
     let other_owner = SandboxOwnerKey::generate().unwrap();
@@ -420,7 +459,7 @@ fn mtls_direct_agent_client_handles_exec_files_and_secrets_and_rejects_wrong_spk
         ratls_spki_sha256: agent_leaf.spki_sha256,
         product: Product::Genoa,
     };
-    let client = SandboxAgentClient::new(endpoint, &owner, Duration::from_secs(5)).unwrap();
+    let client = SandboxAgentClient::new(endpoint, &owner, Duration::from_secs(5));
 
     // 1. POST /v1/exec (chunked NDJSON)
     let env = BTreeMap::new();
@@ -518,7 +557,7 @@ fn mtls_direct_agent_client_rejects_wrong_spki_pin() {
         ratls_spki_sha256: [0x99_u8; 32],
         product: Product::Genoa,
     };
-    let bad_client = SandboxAgentClient::new(wrong_pin, &owner, Duration::from_secs(5)).unwrap();
+    let bad_client = SandboxAgentClient::new(wrong_pin, &owner, Duration::from_secs(5));
     let err = bad_client.file_list("/workspace").unwrap_err();
     assert_eq!(err.code(), crate::Code::Validation);
     assert!(
@@ -527,4 +566,875 @@ fn mtls_direct_agent_client_rejects_wrong_spki_pin() {
         err.message()
     );
     bad_handle.join().unwrap();
+}
+
+#[test]
+fn owner_key_and_endpoint_and_policy_error_paths_are_covered() {
+    assert_eq!(
+        default_owner_key_path(None).unwrap_err().code(),
+        crate::Code::Usage
+    );
+    assert_eq!(
+        default_owner_key_path(Some(PathBuf::new()))
+            .unwrap_err()
+            .code(),
+        crate::Code::Usage
+    );
+
+    assert_eq!(
+        SandboxOwnerKey::parse_bytes(b"not-a-valid-ed25519-key\n", "--owner-key-file")
+            .unwrap_err()
+            .code(),
+        crate::Code::Usage
+    );
+    let home = temp_home("badkey");
+    let key_path = default_owner_key_path(Some(home.clone())).unwrap();
+    std::fs::create_dir_all(key_path.parent().unwrap()).unwrap();
+    std::fs::write(&key_path, b"not-a-valid-ed25519-key\n").unwrap();
+    std::fs::set_permissions(&key_path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    assert_eq!(
+        SandboxOwnerKey::load_existing(None, Some(home.clone()))
+            .unwrap_err()
+            .code(),
+        crate::Code::Usage
+    );
+    drop(std::fs::remove_dir_all(&home));
+
+    let ep = VerifiedSandboxEndpoint {
+        wt0_ip: Ipv4Addr::new(100, 64, 1, 2),
+        test_override: None,
+        ratls_spki_sha256: [0x11_u8; 32],
+        product: Product::Genoa,
+    };
+    assert_eq!(
+        ep.connect_addr().unwrap(),
+        SocketAddr::new(IpAddr::V4(Ipv4Addr::new(100, 64, 1, 2)), 8443)
+    );
+    assert_eq!(ep.host_header(), "100.64.1.2");
+    let ep_override = ep.with_test_override(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 9999));
+    assert_eq!(ep_override.host_header(), "127.0.0.1");
+
+    let bad_ep = VerifiedSandboxEndpoint {
+        wt0_ip: Ipv4Addr::LOCALHOST,
+        test_override: None,
+        ratls_spki_sha256: [0x11_u8; 32],
+        product: Product::Genoa,
+    };
+    assert_eq!(
+        bad_ep.connect_addr().unwrap_err().code(),
+        crate::Code::Validation
+    );
+
+    let ok_pol = SandboxAttestationPolicy::parse_allowed_verity_roots(&format!(
+        " {}, {} ",
+        "aa".repeat(32),
+        "bb".repeat(32)
+    ))
+    .unwrap();
+    assert_eq!(ok_pol.allowed_verity_roots.len(), 2);
+    assert_eq!(
+        SandboxAttestationPolicy::parse_allowed_verity_roots("not-hex")
+            .unwrap_err()
+            .code(),
+        crate::Code::Validation
+    );
+}
+
+#[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "single table-driven negative test sharing one synthetic AMD SEV-SNP chain"
+)]
+fn attestation_and_cmdline_and_verifier_edge_cases_are_rejected() {
+    let owner = SandboxOwnerKey::generate().unwrap();
+    let agent = SandboxOwnerKey::generate().unwrap();
+    let agent_cert = agent.self_signed_client_cert_der();
+    let algs = rustls::crypto::ring::default_provider().signature_verification_algorithms;
+    let agent_leaf = inspect_leaf(agent_cert.as_ref(), &algs).unwrap();
+
+    let amd = SyntheticAmd::new(Product::Genoa);
+    let vm_id = "vm-edge-1";
+    let kem_pk = [0x44_u8; 32];
+    let server_nonce = [0x55_u8; 32];
+    let measurement = [0xab_u8; 48];
+    let rd = compute_sandbox_report_data(
+        vm_id,
+        &agent.public_key_bytes(),
+        &agent_leaf.spki_sha256,
+        &kem_pk,
+        &server_nonce,
+    )
+    .unwrap();
+    let report = amd.sign_report(measurement, rd, 0x30000, 0);
+    let cmdline = format!(
+        "hippius.vm_id={vm_id} hippius.sandbox_owner_pk={} hippius.sandbox_nonce={}",
+        owner.public_key_hex(),
+        hex(&server_nonce)
+    );
+    let base_doc = json!({
+        "sandbox_id": "sbx_edge",
+        "vm_id": vm_id,
+        "status": "ready",
+        "owner_ed25519_pk": owner.public_key_hex(),
+        "wt0_ip": "100.64.0.10",
+        "agent_endpoint": "https://100.64.0.10:8443",
+        "attestation": {
+            "verified": true,
+            "product": "Genoa",
+            "measurement": hex(&measurement),
+            "agent_ed25519_pk": agent.public_key_hex(),
+            "ratls_spki_sha256": hex(&agent_leaf.spki_sha256),
+            "secrets_kem_pk_b64": Base64::encode_string(&kem_pk),
+            "snp_report_b64": Base64::encode_string(&report),
+            "vcek_cert_b64": Base64::encode_string(&amd.vcek_der),
+            "measured_cmdline": cmdline,
+        }
+    });
+    let pk = owner.public_key_hex();
+
+    // Non-ready status (and None status).
+    for status in [json!("booting"), Value::Null] {
+        let mut d = base_doc.clone();
+        d["status"] = status;
+        assert!(verify_sandbox_attestation(&view_of(&d), &pk, &amd.roots).is_err());
+    }
+
+    // resolve_agent_wt0_ip fallback/error branches.
+    assert_eq!(
+        resolve_agent_wt0_ip(&view_of(
+            &json!({"agent_endpoint": "https://100.64.0.9:8443"})
+        ))
+        .unwrap(),
+        Ipv4Addr::new(100, 64, 0, 9)
+    );
+    assert_eq!(
+        resolve_agent_wt0_ip(&view_of(&json!({"wt0_ip": "100.64.0.9"}))).unwrap(),
+        Ipv4Addr::new(100, 64, 0, 9)
+    );
+    assert!(
+        resolve_agent_wt0_ip(&view_of(
+            &json!({"agent_endpoint": "http://100.64.0.9:8443"})
+        ))
+        .is_err()
+    );
+    assert!(resolve_agent_wt0_ip(&view_of(&json!({}))).is_err());
+
+    // att.verified != true
+    let mut d = base_doc.clone();
+    d["attestation"]["verified"] = json!(false);
+    assert!(verify_sandbox_attestation(&view_of(&d), &pk, &amd.roots).is_err());
+
+    // invalid ratls_spki_sha256 hex
+    let mut d = base_doc.clone();
+    d["attestation"]["ratls_spki_sha256"] = json!("not-hex");
+    assert!(verify_sandbox_attestation(&view_of(&d), &pk, &amd.roots).is_err());
+
+    // decode_hex48_lower failure
+    assert!(decode_hex48_lower("short").is_none());
+    assert!(decode_hex48_lower(&"ZZ".repeat(48)).is_none());
+
+    // vmpl != 0
+    let vmpl1 = amd.sign_report(measurement, rd, 0x30000, 1);
+    let mut d = base_doc.clone();
+    d["attestation"]["snp_report_b64"] = json!(Base64::encode_string(&vmpl1));
+    assert!(verify_sandbox_attestation(&view_of(&d), &pk, &amd.roots).is_err());
+
+    // migrate_ma policy bit set
+    let mig = amd.sign_report(measurement, rd, 0x30000 | POLICY_MIGRATE_MA_BIT, 0);
+    let mut d = base_doc.clone();
+    d["attestation"]["snp_report_b64"] = json!(Base64::encode_string(&mig));
+    assert!(verify_sandbox_attestation(&view_of(&d), &pk, &amd.roots).is_err());
+
+    // measurement mismatch between report and attestation.measurement
+    let mut d = base_doc.clone();
+    d["attestation"]["measurement"] = json!("00".repeat(48));
+    assert!(verify_sandbox_attestation(&view_of(&d), &pk, &amd.roots).is_err());
+
+    // REPORT_DATA mismatch (ratls_cert_b64 is absent in base_doc, so we reach REPORT_DATA check)
+    let mut d = base_doc.clone();
+    d["attestation"]["ratls_spki_sha256"] = json!("ff".repeat(32));
+    assert!(verify_sandbox_attestation(&view_of(&d), &pk, &amd.roots).is_err());
+
+    // product mismatch
+    let mut d = base_doc.clone();
+    d["attestation"]["product"] = json!("Milan");
+    assert!(verify_sandbox_attestation(&view_of(&d), &pk, &amd.roots).is_err());
+
+    // Missing / malformed attestation fields (covers every ok_or_else / map_err closure)
+    assert!(
+        compute_sandbox_report_data(
+            "",
+            &agent.public_key_bytes(),
+            &agent_leaf.spki_sha256,
+            &kem_pk,
+            &server_nonce
+        )
+        .is_err()
+    );
+    for mutate in [
+        Box::new(|d: &mut Value| {
+            d["attestation"] = Value::Null;
+        }) as Box<dyn Fn(&mut Value)>,
+        Box::new(|d: &mut Value| {
+            d["attestation"]["ratls_spki_sha256"] = Value::Null;
+        }),
+        Box::new(|d: &mut Value| {
+            d["attestation"]["agent_ed25519_pk"] = Value::Null;
+        }),
+        Box::new(|d: &mut Value| {
+            d["attestation"]["agent_ed25519_pk"] = json!("not-hex");
+        }),
+        Box::new(|d: &mut Value| {
+            d["attestation"]["ratls_cert_b64"] = json!("!!!");
+        }),
+        Box::new(|d: &mut Value| {
+            d["attestation"]["ratls_cert_b64"] = json!(Base64::encode_string(b"not-der"));
+        }),
+        Box::new(|d: &mut Value| {
+            d["attestation"]["measured_cmdline"] = json!("");
+        }),
+        Box::new(|d: &mut Value| {
+            d["attestation"]["secrets_kem_pk_b64"] = json!("");
+        }),
+        Box::new(|d: &mut Value| {
+            d["attestation"]["secrets_kem_pk_b64"] = json!("!!!");
+        }),
+        Box::new(|d: &mut Value| {
+            d["attestation"]["secrets_kem_pk_b64"] = json!(Base64::encode_string(b"short"));
+        }),
+        Box::new(|d: &mut Value| {
+            d["attestation"]["snp_report_b64"] = json!("");
+        }),
+        Box::new(|d: &mut Value| {
+            d["attestation"]["snp_report_b64"] = json!("!!!");
+        }),
+        Box::new(|d: &mut Value| {
+            d["attestation"]["snp_report_b64"] = json!(Base64::encode_string(b"short"));
+        }),
+        Box::new(|d: &mut Value| {
+            d["attestation"]["vcek_cert_b64"] = json!("");
+        }),
+        Box::new(|d: &mut Value| {
+            d["attestation"]["vcek_cert_b64"] = json!("!!!");
+        }),
+        Box::new(|d: &mut Value| {
+            d["attestation"]["measurement"] = json!("bad");
+        }),
+    ] {
+        let mut d = base_doc.clone();
+        mutate(&mut d);
+        assert!(verify_sandbox_attestation(&view_of(&d), &pk, &amd.roots).is_err());
+    }
+    let bad_policy = SandboxAttestationPolicy {
+        expected_measurement_hex: Some("bad".to_owned()),
+        allowed_verity_roots: Vec::new(),
+    };
+    assert!(
+        verify_sandbox_attestation_with_policy(&view_of(&base_doc), &pk, &amd.roots, &bad_policy)
+            .is_err()
+    );
+
+    // Cmdline edge cases
+    let owner_hex = "aa".repeat(32);
+    let nonce_hex = "bb".repeat(32);
+    let verity_hex = "cc".repeat(32);
+    for bad_cmd in [
+        format!(
+            "hippius.vm_id=v1 hippius.sandbox_owner_pk={} hippius.sandbox_nonce={nonce_hex}",
+            "11".repeat(32)
+        ),
+        format!("hippius.vm_id=v1 hippius.sandbox_owner_pk={owner_hex} hippius.sandbox_nonce=bad"),
+        format!(
+            "hippius.vm_id= hippius.sandbox_owner_pk={owner_hex} hippius.sandbox_nonce={nonce_hex}"
+        ),
+        format!(
+            "hippius.vm_id=v1 hippius.sandbox_owner_pk={owner_hex} hippius.sandbox_nonce={nonce_hex} dm-verity.root=bad"
+        ),
+        format!(
+            "hippius.vm_id=v1 hippius.sandbox_owner_pk={owner_hex} hippius.sandbox_nonce={nonce_hex} dm-verity.root={verity_hex} dm-verity.root={verity_hex}"
+        ),
+        format!("hippius.vm_id=v1 hippius.sandbox_nonce={nonce_hex}"),
+        format!("hippius.vm_id=v1 hippius.sandbox_owner_pk={owner_hex}"),
+    ] {
+        assert!(
+            verify_measured_cmdline(&bad_cmd, &owner_hex, &[]).is_err(),
+            "{bad_cmd}"
+        );
+    }
+    // Missing dm-verity.root when allowed_verity_roots is non-empty
+    let no_verity = format!(
+        "hippius.vm_id=v1 hippius.sandbox_owner_pk={owner_hex} hippius.sandbox_nonce={nonce_hex}"
+    );
+    assert!(verify_measured_cmdline(&no_verity, &owner_hex, &[verity_hex]).is_err());
+
+    // PinnedRaTlsVerifier direct error checks + in-memory TLS 1.2 rejection
+    let verifier = PinnedRaTlsVerifier {
+        algs,
+        expected_spki_sha256: agent_leaf.spki_sha256,
+    };
+    let sni = ServerName::IpAddress(IpAddr::V4(Ipv4Addr::LOCALHOST).into());
+    assert!(
+        verifier
+            .verify_server_cert(
+                &agent_cert,
+                std::slice::from_ref(&agent_cert),
+                &sni,
+                &[],
+                UnixTime::now()
+            )
+            .is_err()
+    );
+    assert!(
+        verifier
+            .verify_server_cert(
+                &CertificateDer::from(b"not-a-cert".to_vec()),
+                &[],
+                &sni,
+                &[],
+                UnixTime::now()
+            )
+            .is_err()
+    );
+    assert!(parse_leaf_spki(b"not-a-cert").is_err());
+    let zero_tcb = crate::app_verify::amd::TcbJson {
+        fmc: None,
+        bootloader: 0,
+        tee: 0,
+        snp: 0,
+        microcode: 0,
+    };
+    let low_tcbs = ReportTcbs {
+        reported: zero_tcb,
+        launch: zero_tcb,
+        current: zero_tcb,
+        committed: zero_tcb,
+        signing_key: zero_tcb,
+    };
+    assert!(check_sandbox_tcb(&low_tcbs, Product::Genoa).is_err());
+    let prov12 = Arc::new(rustls::crypto::ring::default_provider());
+    let scfg12 = Arc::new(
+        ServerConfig::builder_with_provider(Arc::clone(&prov12))
+            .with_protocol_versions(&[&rustls::version::TLS12])
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(vec![agent_cert], agent.pkcs8_private_key_der())
+            .unwrap(),
+    );
+    let ccfg12 = Arc::new(
+        ClientConfig::builder_with_provider(prov12)
+            .with_protocol_versions(&[&rustls::version::TLS12])
+            .unwrap()
+            .dangerous()
+            .with_custom_certificate_verifier(Arc::new(verifier))
+            .with_no_client_auth(),
+    );
+    let mut cli12 = ClientConnection::new(ccfg12, sni).unwrap();
+    let mut srv12 = ServerConnection::new(scfg12).unwrap();
+    let mut wire = Vec::new();
+    cli12.write_tls(&mut wire).unwrap();
+    srv12.read_tls(&mut wire.as_slice()).unwrap();
+    srv12.process_new_packets().unwrap();
+    wire.clear();
+    while srv12.wants_write() {
+        srv12.write_tls(&mut wire).unwrap();
+    }
+    cli12.read_tls(&mut wire.as_slice()).unwrap();
+    assert!(cli12.process_new_packets().is_err());
+}
+
+#[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "single table-driven negative test sharing one synthetic AMD SEV-SNP chain"
+)]
+fn client_helpers_ndjson_and_http_error_mapping_cover_every_branch() {
+    // Handshake, host header, remaining, io error mappers
+    assert!(check_tls_handshake(Some(ProtocolVersion::TLSv1_3), Some(HandshakeKind::Full)).is_ok());
+    assert!(
+        check_tls_handshake(Some(ProtocolVersion::TLSv1_2), Some(HandshakeKind::Full)).is_err()
+    );
+    assert!(
+        check_tls_handshake(Some(ProtocolVersion::TLSv1_3), Some(HandshakeKind::Resumed)).is_err()
+    );
+
+    assert_eq!(format_host_header("100.64.0.1"), "100.64.0.1");
+    assert_eq!(format_host_header("::1"), "[::1]");
+
+    let past = Instant::now()
+        .checked_sub(Duration::from_secs(1))
+        .unwrap_or_else(Instant::now);
+    assert_eq!(remaining(past).unwrap_err().code(), crate::Code::Timeout);
+
+    let addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 8443);
+    assert_eq!(
+        map_tls_io_err(&io::Error::new(io::ErrorKind::TimedOut, "t"), addr).code(),
+        crate::Code::Timeout
+    );
+    assert_eq!(
+        map_tls_io_err(&io::Error::other("reset"), addr).code(),
+        crate::Code::Unavailable
+    );
+    assert_eq!(
+        map_stream_io_err(io::Error::new(io::ErrorKind::WouldBlock, "wb")).code(),
+        crate::Code::Timeout
+    );
+    assert_eq!(
+        map_stream_io_err(io::Error::other("broken pipe")).code(),
+        crate::Code::Unavailable
+    );
+    assert_eq!(
+        os_random_err(getrandom::Error::UNSUPPORTED).code(),
+        crate::Code::Internal
+    );
+    assert_eq!(
+        socket_timeout_err(io::Error::other("bad timeout")).code(),
+        crate::Code::Unavailable
+    );
+
+    // agent_http_error status mapping and body variants
+    for (status, expected_code) in [
+        (401, crate::Code::Auth),
+        (403, crate::Code::Permission),
+        (404, crate::Code::NotFound),
+        (408, crate::Code::Timeout),
+        (504, crate::Code::Timeout),
+        (409, crate::Code::Conflict),
+        (400, crate::Code::Validation),
+        (413, crate::Code::Validation),
+        (422, crate::Code::Validation),
+        (500, crate::Code::Unavailable),
+    ] {
+        let err = agent_http_error(status, br#"{"error":"boom"}"#);
+        assert_eq!(err.code(), expected_code);
+        assert!(err.message().contains("boom"));
+        assert!(err.details().is_some());
+    }
+    let detail_err = agent_http_error(404, br#"{"detail":"missing"}"#);
+    assert!(detail_err.message().contains("missing"));
+    let plain_err = agent_http_error(502, b"bad gateway");
+    assert!(plain_err.details().is_none());
+
+    // process_ndjson_line branches
+    let mut out = Vec::new();
+    let mut err_buf = Vec::new();
+    let mut done = None;
+    let mut out_sink = |_b: &[u8]| {};
+    let mut err_sink = |_b: &[u8]| {};
+    let mut sinks = NdjsonSinks {
+        on_stdout: &mut out_sink,
+        on_stderr: &mut err_sink,
+    };
+    assert!(process_ndjson_line(b"   \r", (&mut out, &mut err_buf), &mut done, &mut sinks).is_ok());
+    assert!(process_ndjson_line(b"{bad", (&mut out, &mut err_buf), &mut done, &mut sinks).is_err());
+    assert!(
+        process_ndjson_line(
+            br#"{"type":"stdout","data_b64":"!!!"}"#,
+            (&mut out, &mut err_buf),
+            &mut done,
+            &mut sinks
+        )
+        .is_err()
+    );
+    assert!(
+        process_ndjson_line(
+            br#"{"type":"stdout"}"#,
+            (&mut out, &mut err_buf),
+            &mut done,
+            &mut sinks
+        )
+        .is_ok()
+    );
+    assert!(
+        process_ndjson_line(
+            br#"{"type":"stderr","data_b64":"!!!"}"#,
+            (&mut out, &mut err_buf),
+            &mut done,
+            &mut sinks
+        )
+        .is_err()
+    );
+    assert!(
+        process_ndjson_line(
+            br#"{"type":"stderr"}"#,
+            (&mut out, &mut err_buf),
+            &mut done,
+            &mut sinks
+        )
+        .is_ok()
+    );
+    assert!(
+        process_ndjson_line(
+            br#"{"type":"heartbeat"}"#,
+            (&mut out, &mut err_buf),
+            &mut done,
+            &mut sinks
+        )
+        .is_ok()
+    );
+}
+
+fn mock_tls_server_cfg(agent: &SandboxOwnerKey) -> (Arc<ServerConfig>, [u8; 32]) {
+    let agent_cert = agent.self_signed_client_cert_der();
+    let agent_key = agent.pkcs8_private_key_der();
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let algs = provider.signature_verification_algorithms;
+    let agent_leaf = inspect_leaf(agent_cert.as_ref(), &algs).unwrap();
+    let client_verifier = Arc::new(CaptureClientEd25519Verifier {
+        algs,
+        seen_pk: Arc::new(Mutex::new(None)),
+    });
+    let server_cfg = Arc::new(
+        ServerConfig::builder_with_provider(provider)
+            .with_protocol_versions(&[&rustls::version::TLS13])
+            .unwrap()
+            .with_client_cert_verifier(client_verifier)
+            .with_single_cert(vec![agent_cert], agent_key)
+            .unwrap(),
+    );
+    (server_cfg, agent_leaf.spki_sha256)
+}
+
+fn spawn_scripted_mtls_server(
+    server_cfg: Arc<ServerConfig>,
+    replies: Vec<Vec<Vec<u8>>>,
+) -> (u16, std::thread::JoinHandle<()>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let handle = std::thread::spawn(move || {
+        for chunks in replies {
+            let (sock, _) = listener.accept().unwrap();
+            let conn = ServerConnection::new(Arc::clone(&server_cfg)).unwrap();
+            let mut tls = StreamOwned::new(conn, sock);
+            // Read request headers so TLS handshake + client write completes cleanly.
+            let mut req_buf = Vec::new();
+            let mut tmp = [0_u8; 4096];
+            while !req_buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                match tls.read(&mut tmp) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => req_buf.extend_from_slice(&tmp[..n]),
+                }
+            }
+            for chunk in chunks {
+                if chunk.is_empty() {
+                    // Empty chunk sentinel: stall briefly so client read times out.
+                    std::thread::sleep(Duration::from_millis(120));
+                    continue;
+                }
+                drop(tls.write_all(&chunk));
+                drop(tls.flush());
+                std::thread::sleep(Duration::from_millis(15));
+            }
+            tls.conn.send_close_notify();
+            drop(tls.flush());
+        }
+    });
+    (port, handle)
+}
+
+#[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "single table-driven negative test sharing one synthetic AMD SEV-SNP chain"
+)]
+fn mtls_client_http_framing_and_error_paths_are_covered() {
+    let owner = SandboxOwnerKey::generate().unwrap();
+    let agent = SandboxOwnerKey::generate().unwrap();
+    let (server_cfg, spki) = mock_tls_server_cfg(&agent);
+
+    // Connect refused on closed port + Debug + endpoint() + exec_cancel invalid id.
+    let closed_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let closed_port = closed_listener.local_addr().unwrap().port();
+    drop(closed_listener);
+    let closed_ep = VerifiedSandboxEndpoint {
+        wt0_ip: Ipv4Addr::new(100, 64, 0, 10),
+        test_override: Some(SocketAddr::new(
+            IpAddr::V4(Ipv4Addr::LOCALHOST),
+            closed_port,
+        )),
+        ratls_spki_sha256: spki,
+        product: Product::Genoa,
+    };
+    let closed_client = SandboxAgentClient::new(closed_ep.clone(), &owner, Duration::from_secs(2));
+    assert!(format!("{closed_client:?}").contains("SandboxAgentClient"));
+    assert_eq!(closed_client.endpoint(), &closed_ep);
+    assert_eq!(
+        closed_client.exec_cancel("bad/id").unwrap_err().code(),
+        crate::Code::Usage
+    );
+    assert_eq!(
+        closed_client.file_list("/workspace").unwrap_err().code(),
+        crate::Code::Unavailable
+    );
+
+    // Scripted replies exercising every HTTP, file_read, post_json, NDJSON, and HttpBodyReader branch.
+    let big_headers = format!("HTTP/1.1 200 OK\r\nX-Pad: {}", "a".repeat(22 * 1024));
+    let big_chunk_body = format!("{{\"ok\":true,\"pad\":\"{}\"}}", "a".repeat(9000));
+    let big_chunk_payload = format!(
+        "{:x}\r\n{big_chunk_body}\r\n0\r\n\r\n",
+        big_chunk_body.len()
+    );
+    let oversized_chunk_line = format!(
+        "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n{}",
+        "1".repeat(1100)
+    );
+    let replies: Vec<Vec<Vec<u8>>> = vec![
+        // 0: file_read non-2xx
+        vec![b"HTTP/1.1 404 Not Found\r\nContent-Length: 19\r\n\r\n{\"error\":\"missing\"}".to_vec()],
+        // 1: file_read application/octet-stream
+        vec![b"HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: 4\r\n\r\nraw!".to_vec()],
+        // 2: file_read invalid JSON
+        vec![b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 3\r\n\r\n{{{".to_vec()],
+        // 3: file_read missing content_b64
+        vec![b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n{}".to_vec()],
+        // 4: file_read invalid base64
+        vec![b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 21\r\n\r\n{\"content_b64\":\"!!!\"}".to_vec()],
+        // 5: post_json non-2xx
+        vec![b"HTTP/1.1 403 Forbidden\r\nContent-Length: 18\r\n\r\n{\"error\":\"denied\"}".to_vec()],
+        // 6: post_json empty body
+        vec![b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n".to_vec()],
+        // 7: read_http_head > 16 KiB
+        vec![big_headers.into_bytes()],
+        // 8: read_http_head EOF before \r\n\r\n
+        vec![b"HTTP/1.1 200 OK\r\n".to_vec()],
+        // 9: read_http_head malformed status line
+        vec![b"GARBAGE\r\n\r\n".to_vec()],
+        // 10: read_http_head malformed header
+        vec![b"HTTP/1.1 200 OK\r\nBadHeaderNoColon\r\n\r\n".to_vec()],
+        // 11: read_ndjson_exec non-2xx
+        vec![b"HTTP/1.1 500 Internal Server Error\r\nContent-Length: 16\r\n\r\n{\"error\":\"fail\"}".to_vec()],
+        // 12: read_ndjson_exec tail without trailing newline
+        vec![b"HTTP/1.1 200 OK\r\nContent-Length: 29\r\n\r\n{\"type\":\"done\",\"exit_code\":0}".to_vec()],
+        // 13: read_ndjson_exec missing done event
+        vec![b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n\n\n".to_vec()],
+        // 14: fixed Content-Length split across writes (triggers fill_raw)
+        vec![
+            b"HTTP/1.1 200 OK\r\nContent-Length: 11\r\n\r\n".to_vec(),
+            b"{\"ok\":true}".to_vec(),
+        ],
+        // 15: truncated fixed Content-Length
+        vec![b"HTTP/1.1 200 OK\r\nContent-Length: 50\r\n\r\n{\"ok\":".to_vec()],
+        // 16: close-delimited response with leftover + second write
+        vec![
+            b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n{\"ok\":".to_vec(),
+            b"true}".to_vec(),
+        ],
+        // 17: chunked headers split from > 8 KiB body (covers both size-line and mid-chunk fill_raw > 0)
+        vec![
+            b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n".to_vec(),
+            big_chunk_payload.into_bytes(),
+        ],
+        // 18: truncated chunk body
+        vec![b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n10\r\nabc".to_vec()],
+        // 19: truncated CRLF after chunk
+        vec![b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n1\r\na".to_vec()],
+        // 20: bad CRLF after chunk
+        vec![b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n1\r\naXX0\r\n\r\n".to_vec()],
+        // 21: oversized chunk size line
+        vec![oversized_chunk_line.into_bytes()],
+        // 22: chunked EOF before terminator
+        vec![b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n".to_vec()],
+        // 23: read_http_response exceeding limit (direct call)
+        vec![b"HTTP/1.1 200 OK\r\nContent-Length: 20\r\n\r\n01234567890123456789".to_vec()],
+        // 24: read_ndjson_exec_with_limit oversized line (direct call)
+        vec![b"HTTP/1.1 200 OK\r\nContent-Length: 40\r\n\r\n0123456789012345678901234567890123456789".to_vec()],
+        // 25: HttpBodyReader read_chunk after EOF (direct call)
+        vec![b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}".to_vec()],
+        // 26: stalled body read triggers fill_raw Err(TimedOut)
+        vec![
+            b"HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\n".to_vec(),
+            Vec::new(),
+        ],
+        // 27: post_json invalid JSON
+        vec![b"HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\n{{{".to_vec()],
+        // 28: read_http_head non-UTF-8 headers
+        vec![b"HTTP/1.1 200 OK\r\nX-Bad: \xff\r\n\r\n".to_vec()],
+        // 29: read_http_head invalid Content-Length
+        vec![b"HTTP/1.1 200 OK\r\nContent-Length: nope\r\n\r\n".to_vec()],
+        // 30: read_chunked non-UTF-8 chunk size line
+        vec![b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n\xff\r\n".to_vec()],
+        // 31: read_chunked invalid hex chunk size
+        vec![b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nZZZ\r\n".to_vec()],
+    ];
+
+    let (port, handle) = spawn_scripted_mtls_server(server_cfg, replies);
+    let ep = VerifiedSandboxEndpoint {
+        wt0_ip: Ipv4Addr::new(100, 64, 0, 10),
+        test_override: Some(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port)),
+        ratls_spki_sha256: spki,
+        product: Product::Genoa,
+    };
+    let client = SandboxAgentClient::new(ep, &owner, Duration::from_secs(5));
+
+    // 0..4: file_read
+    assert_eq!(
+        client.file_read("/workspace/a", None).unwrap_err().code(),
+        crate::Code::NotFound
+    );
+    assert_eq!(client.file_read("/workspace/a", None).unwrap(), b"raw!");
+    assert_eq!(
+        client.file_read("/workspace/a", None).unwrap_err().code(),
+        crate::Code::Internal
+    );
+    assert_eq!(
+        client.file_read("/workspace/a", None).unwrap_err().code(),
+        crate::Code::Internal
+    );
+    assert_eq!(
+        client.file_read("/workspace/a", None).unwrap_err().code(),
+        crate::Code::Internal
+    );
+
+    // 5..10: post_json + read_http_head errors
+    assert_eq!(
+        client.file_list("/workspace").unwrap_err().code(),
+        crate::Code::Permission
+    );
+    assert_eq!(client.file_list("/workspace").unwrap()["ok"], json!(true));
+    assert_eq!(
+        client.file_list("/workspace").unwrap_err().code(),
+        crate::Code::Internal
+    );
+    assert_eq!(
+        client.file_list("/workspace").unwrap_err().code(),
+        crate::Code::Unavailable
+    );
+    assert_eq!(
+        client.file_list("/workspace").unwrap_err().code(),
+        crate::Code::Internal
+    );
+    assert_eq!(
+        client.file_list("/workspace").unwrap_err().code(),
+        crate::Code::Internal
+    );
+
+    // 11..13: exec NDJSON paths
+    let empty_env = BTreeMap::new();
+    let exec_req = AgentExecRequest {
+        exec_id: None,
+        cmd: "true",
+        args: &[],
+        cwd: None,
+        env: &empty_env,
+        stdin_b64: None,
+        timeout_s: Some(5),
+    };
+    assert_eq!(
+        client
+            .exec(&exec_req, &mut |_| {}, &mut |_| {})
+            .unwrap_err()
+            .code(),
+        crate::Code::Unavailable
+    );
+    let tail_res = client.exec(&exec_req, &mut |_| {}, &mut |_| {}).unwrap();
+    assert_eq!(tail_res.exit_code, Some(0));
+    assert_eq!(
+        client
+            .exec(&exec_req, &mut |_| {}, &mut |_| {})
+            .unwrap_err()
+            .code(),
+        crate::Code::Unavailable
+    );
+
+    // 14..22: HttpBodyReader framing & error paths
+    assert_eq!(client.file_list("/workspace").unwrap()["ok"], json!(true));
+    assert_eq!(
+        client.file_list("/workspace").unwrap_err().code(),
+        crate::Code::Unavailable
+    );
+    assert_eq!(client.file_list("/workspace").unwrap()["ok"], json!(true));
+    assert_eq!(client.file_list("/workspace").unwrap()["ok"], json!(true));
+    assert_eq!(
+        client.file_list("/workspace").unwrap_err().code(),
+        crate::Code::Unavailable
+    );
+    assert_eq!(
+        client.file_list("/workspace").unwrap_err().code(),
+        crate::Code::Internal
+    );
+    assert_eq!(
+        client.file_list("/workspace").unwrap_err().code(),
+        crate::Code::Internal
+    );
+    assert_eq!(
+        client.file_list("/workspace").unwrap_err().code(),
+        crate::Code::Internal
+    );
+    assert_eq!(
+        client.file_list("/workspace").unwrap_err().code(),
+        crate::Code::Unavailable
+    );
+
+    // 23: read_http_response exceeding limit
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut s23 = client.connect_mtls(deadline).unwrap();
+    write_http_post(
+        &mut s23,
+        ("127.0.0.1", "/v1/files/list", "application/json"),
+        b"{}",
+        deadline,
+    )
+    .unwrap();
+    assert_eq!(
+        read_http_response(&mut s23, deadline, 8)
+            .err()
+            .unwrap()
+            .code(),
+        crate::Code::Internal
+    );
+
+    // 24: read_ndjson_exec_with_limit oversized line
+    let mut s24 = client.connect_mtls(deadline).unwrap();
+    write_http_post(
+        &mut s24,
+        ("127.0.0.1", "/v1/exec", "application/x-ndjson"),
+        b"{}",
+        deadline,
+    )
+    .unwrap();
+    assert_eq!(
+        read_ndjson_exec_with_limit(&mut s24, deadline, 16, &mut |_| {}, &mut |_| {})
+            .unwrap_err()
+            .code(),
+        crate::Code::Internal
+    );
+
+    // 25: HttpBodyReader read_chunk after EOF
+    let mut s25 = client.connect_mtls(deadline).unwrap();
+    write_http_post(
+        &mut s25,
+        ("127.0.0.1", "/v1/files/list", "application/json"),
+        b"{}",
+        deadline,
+    )
+    .unwrap();
+    let head25 = read_http_head(&mut s25, deadline).unwrap();
+    let mut reader = HttpBodyReader::new(
+        &mut s25,
+        deadline,
+        head25.chunked,
+        head25.content_length,
+        head25.leftover,
+    );
+    let mut tmp = [0_u8; 16];
+    assert_eq!(reader.read_chunk(&mut tmp).unwrap(), 2);
+    assert_eq!(reader.read_chunk(&mut tmp).unwrap(), 0);
+    assert_eq!(reader.read_chunk(&mut tmp).unwrap(), 0);
+
+    // 26: stalled body read triggers fill_raw Err(TimedOut)
+    let short_client =
+        SandboxAgentClient::new(client.endpoint().clone(), &owner, Duration::from_millis(50));
+    assert_eq!(
+        short_client.file_list("/workspace").unwrap_err().code(),
+        crate::Code::Timeout
+    );
+
+    // 27..31: post_json invalid JSON, non-UTF8/bad headers, non-UTF8/bad chunk size
+    for _ in 27..=31 {
+        assert_eq!(
+            client.file_list("/workspace").unwrap_err().code(),
+            crate::Code::Internal
+        );
+    }
+
+    handle.join().unwrap();
 }

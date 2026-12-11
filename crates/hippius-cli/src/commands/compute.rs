@@ -17,7 +17,7 @@
 //! A VM launch is in [`vms`], and what it shares with an App Engine launch ([`app_engine`]),
 //! the wait included, in [`launch`].
 
-mod app_engine;
+pub(super) mod app_engine;
 
 mod backups;
 

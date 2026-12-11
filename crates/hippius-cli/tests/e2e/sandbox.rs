@@ -371,6 +371,27 @@ fn direct_mtls_commands_fail_closed_on_bad_attestation_and_invalid_paths() {
             .contains("local SEV-SNP attestation verification failed")
     );
 
+    // Invalid HIPPIUS_SANDBOX_ALLOWED_VERITY_ROOTS fails closed with validation error.
+    let bad_verity_env = Hipc::against(&home, &bad_att_srv)
+        .env("HIPPIUS_SANDBOX_ALLOWED_VERITY_ROOTS", "not-hex")
+        .run(&[
+            "sandbox",
+            "exec",
+            SBX,
+            "--owner-key-file",
+            key_path.to_str().unwrap(),
+            "--",
+            "echo",
+            "hi",
+        ])
+        .fails(1, "validation");
+    assert!(
+        bad_verity_env["message"]
+            .as_str()
+            .unwrap()
+            .contains("HIPPIUS_SANDBOX_ALLOWED_VERITY_ROOTS")
+    );
+
     // Owner key mismatch fails closed with validation error.
     let mismatch_srv = Server::start(vec![route_of(
         &sandboxes::SANDBOX,

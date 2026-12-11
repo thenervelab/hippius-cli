@@ -151,6 +151,10 @@ pub struct SandboxAttestationView {
     /// `hippius.sandbox_nonce`.
     #[serde(default, deserialize_with = "field")]
     pub measured_cmdline: Option<String>,
+    /// 64 lowercase hex digits of the 32-byte WS session `server_nonce` hashed into
+    /// `REPORT_DATA`, when exposed separately from `hippius.sandbox_nonce`.
+    #[serde(default, deserialize_with = "field")]
+    pub attest_nonce: Option<String>,
 }
 
 /// A sandbox object returned by [`SANDBOX_CREATE`] or [`SANDBOX`], as far as launch waiting,

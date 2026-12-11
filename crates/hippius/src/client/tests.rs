@@ -1899,6 +1899,13 @@ fn retry_after_takes_seconds_only() {
     assert!(retry_after_exceeds_limit("999999999999999999999999999"));
     assert!(!retry_after_exceeds_limit("Wed, 21 Oct 2015 07:28:00 GMT"));
     assert!(!retry_after_exceeds_limit("-1"));
+    let normal = Error::new(Failure::Unavailable, "busy");
+    assert!(!normal.retry_after_exceeds_limit());
+    assert!(
+        normal
+            .with_retry_after_over_limit()
+            .retry_after_exceeds_limit()
+    );
 }
 
 /// The cut falls on a character boundary, counts the characters left, and never cuts a
@@ -2344,6 +2351,45 @@ fn octet_stream_payload_describes_summary_and_withholds_raw_bytes() {
         json!({"filename": "data.bin", "offset": 0, "bytes": 21})
     );
     assert!(!described.to_string().contains("secret-binary"));
+
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let server = std::thread::spawn(move || {
+        use std::io::{Read as _, Write as _};
+        let (mut sock, _) = listener.accept().unwrap();
+        let mut received = Vec::new();
+        let mut buf = [0_u8; 4096];
+        loop {
+            let n = sock.read(&mut buf).unwrap();
+            received.extend_from_slice(&buf[..n]);
+            if let Some(pos) = received.windows(4).position(|w| w == b"\r\n\r\n")
+                && received.len() >= pos + 4 + 21
+            {
+                break;
+            }
+        }
+        let raw = String::from_utf8_lossy(&received);
+        assert!(
+            raw.to_ascii_lowercase()
+                .contains("content-type: application/octet-stream"),
+            "{raw}"
+        );
+        assert!(raw.contains("secret-binary-payload"), "{raw}");
+        let body = r#"{"ok":true}"#;
+        let resp = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        sock.write_all(resp.as_bytes()).unwrap();
+    });
+    let live = Client::new(
+        &settings(&format!("http://127.0.0.1:{port}"), Selection::Own),
+        Duration::from_secs(5),
+    )
+    .unwrap();
+    let resp = live.send(&req).unwrap();
+    assert_eq!(resp.json().unwrap()["ok"], json!(true));
+    server.join().unwrap();
 }
 
 #[test]

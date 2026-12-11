@@ -76,6 +76,49 @@ pub(super) enum AgentStep {
     Connected(SandboxAgentClient),
 }
 
+pub(super) struct AgentConnect<'a> {
+    pub(super) roots: &'a TrustRoots,
+    #[cfg(test)]
+    pub(super) dial_override: Option<std::net::SocketAddr>,
+    #[cfg(test)]
+    pub(super) config_path: Option<&'a Path>,
+}
+
+impl<'a> AgentConnect<'a> {
+    pub(super) fn production(roots: &'a TrustRoots) -> Self {
+        Self {
+            roots,
+            #[cfg(test)]
+            dial_override: None,
+            #[cfg(test)]
+            config_path: None,
+        }
+    }
+
+    #[cfg_attr(
+        not(test),
+        expect(clippy::unused_self, reason = "test config_path override reads self")
+    )]
+    pub(super) fn load_client(&self, ctx: &Context<'_>) -> Result<Client> {
+        #[cfg(test)]
+        if let Some(path) = self.config_path {
+            return ctx.authed_client(&hippius::ConfigFile::load(path.to_path_buf())?);
+        }
+        ctx.load_authed_client()
+    }
+
+    #[cfg(test)]
+    fn apply_override(
+        &self,
+        endpoint: hippius::sandbox::VerifiedSandboxEndpoint,
+    ) -> hippius::sandbox::VerifiedSandboxEndpoint {
+        match self.dial_override {
+            Some(addr) => endpoint.with_test_override(addr),
+            None => endpoint,
+        }
+    }
+}
+
 /// Fetches `GET /api/compute/sandboxes/<id>/`, verifies the SEV-SNP attestation chain and
 /// `hippius.sandbox_owner_pk` locally, and returns a pinned TLS 1.3 mTLS agent client.
 pub(super) fn connect_verified_agent(
@@ -83,10 +126,10 @@ pub(super) fn connect_verified_agent(
     id: &SandboxId,
     owner_key_file: Option<&Path>,
     timeout: Duration,
-    roots: &TrustRoots,
+    connect: &AgentConnect<'_>,
 ) -> Result<AgentStep> {
     let owner_key = SandboxOwnerKey::load_existing(owner_key_file, home_dir())?;
-    let client = ctx.load_authed_client()?;
+    let client = connect.load_client(ctx)?;
     let request = Request::to(&sandboxes::SANDBOX, [&id])
         .listed_by(SANDBOX_LIST_COMMAND)
         .about(format!("get the sandbox `{id}` for direct mTLS access"));
@@ -96,8 +139,10 @@ pub(super) fn connect_verified_agent(
     };
     let doc = response.document()?;
     let view: SandboxView = view_of(&doc);
-    let endpoint = verify_sandbox_attestation(&view, &owner_key.public_key_hex(), roots)?;
-    let agent = SandboxAgentClient::new(endpoint, &owner_key, timeout)?;
+    let endpoint = verify_sandbox_attestation(&view, &owner_key.public_key_hex(), connect.roots)?;
+    #[cfg(test)]
+    let endpoint = connect.apply_override(endpoint);
+    let agent = SandboxAgentClient::new(endpoint, &owner_key, timeout);
     Ok(AgentStep::Connected(agent))
 }
 
@@ -124,14 +169,20 @@ fn get(ctx: &Context<'_>, target: &SandboxTarget) -> Result<Printed> {
 }
 
 fn create(ctx: &Context<'_>, args: &SandboxCreate) -> Result<Printed> {
+    let roots = TrustRoots::amd_builtin();
+    create_with_connect(ctx, args, &AgentConnect::production(&roots))
+}
+
+fn create_with_connect(
+    ctx: &Context<'_>,
+    args: &SandboxCreate,
+    connect: &AgentConnect<'_>,
+) -> Result<Printed> {
     let env = build_env_map(&args.env)?;
-    let preview_key = SandboxOwnerKey::load_or_create_for_launch(
-        args.owner_key_file.as_deref(),
-        home_dir(),
-        false,
-    )?;
+    let key_file = args.owner_key_file.as_deref();
+    let preview_key = SandboxOwnerKey::load_or_create_for_launch(key_file, home_dir(), false)?;
     let preview_pk = preview_key.public_key_hex();
-    let client = ctx.load_authed_client()?;
+    let client = connect.load_client(ctx)?;
     let action = create_action(args);
     let preview_req = build_create_request(args, &preview_pk, &action);
     let checked = match ctx.check_write(&client, &WritePlan::new(&[], &preview_req))? {
@@ -148,11 +199,7 @@ fn create(ctx: &Context<'_>, args: &SandboxCreate) -> Result<Printed> {
     )?;
     // Persist the auto-generated key ONLY after confirmation passes (never on dry-run or
     // confirmation_required).
-    let owner_key = SandboxOwnerKey::load_or_create_for_launch(
-        args.owner_key_file.as_deref(),
-        home_dir(),
-        true,
-    )?;
+    let owner_key = SandboxOwnerKey::load_or_create_for_launch(key_file, home_dir(), true)?;
     let owner_pk_hex = owner_key.public_key_hex();
     let request = build_create_request(args, &owner_pk_hex, &action);
     let response = map_result(ctx, ctx.send_confirmed(&client, &request, &confirmed))?;
@@ -167,13 +214,7 @@ fn create(ctx: &Context<'_>, args: &SandboxCreate) -> Result<Printed> {
     let timeout = Duration::from_secs(args.wait_timeout.unwrap_or(DEFAULT_WAIT_TIMEOUT_SECS));
     let ready_doc = wait_for_ready(ctx, &client, launched, timeout)?;
     if !env.is_empty() {
-        deliver_create_env(
-            ctx,
-            &owner_key,
-            &ready_doc,
-            &env,
-            &TrustRoots::amd_builtin(),
-        )?;
+        deliver_create_env(ctx, &owner_key, &ready_doc, &env, connect)?;
     }
     Ok(Printed::Document(ready_doc))
 }
@@ -197,13 +238,14 @@ fn deliver_create_env(
     owner_key: &SandboxOwnerKey,
     ready_doc: &Value,
     env: &BTreeMap<String, String>,
-    roots: &TrustRoots,
+    connect: &AgentConnect<'_>,
 ) -> Result<()> {
     let view: SandboxView = view_of(ready_doc);
-    let endpoint = verify_sandbox_attestation(&view, &owner_key.public_key_hex(), roots)
+    let endpoint = verify_sandbox_attestation(&view, &owner_key.public_key_hex(), connect.roots)
         .map_err(|err| err.after_write(ready_doc.clone()))?;
-    let agent = SandboxAgentClient::new(endpoint, owner_key, ctx.request_timeout())
-        .map_err(|err| err.after_write(ready_doc.clone()))?;
+    #[cfg(test)]
+    let endpoint = connect.apply_override(endpoint);
+    let agent = SandboxAgentClient::new(endpoint, owner_key, ctx.request_timeout());
     agent
         .push_secrets(env)
         .map_err(|err| err.after_write(ready_doc.clone()))?;
@@ -398,6 +440,15 @@ impl Wait for SandboxWait<'_> {
 }
 
 fn exec(ctx: &Context<'_>, args: &SandboxExec) -> Result<Printed> {
+    let roots = TrustRoots::amd_builtin();
+    exec_with_connect(ctx, args, &AgentConnect::production(&roots))
+}
+
+fn exec_with_connect(
+    ctx: &Context<'_>,
+    args: &SandboxExec,
+    connect: &AgentConnect<'_>,
+) -> Result<Printed> {
     let env = build_env_map(&args.env)?;
     let (cmd_exe, cmd_args): (String, Vec<String>) = if args.shell {
         let joined = args.cmd.join(" ");
@@ -416,7 +467,7 @@ fn exec(ctx: &Context<'_>, args: &SandboxExec) -> Result<Printed> {
         id,
         args.owner_key_file.as_deref(),
         socket_timeout,
-        &TrustRoots::amd_builtin(),
+        connect,
     )? {
         AgentStep::DryRun(printed) => return Ok(printed),
         AgentStep::Connected(agent) => agent,
@@ -470,13 +521,22 @@ fn finish_exec(ctx: &Context<'_>, id: &SandboxId, result: &AgentExecResult) -> R
 }
 
 fn ls(ctx: &Context<'_>, args: &SandboxLs) -> Result<Printed> {
+    let roots = TrustRoots::amd_builtin();
+    ls_with_connect(ctx, args, &AgentConnect::production(&roots))
+}
+
+fn ls_with_connect(
+    ctx: &Context<'_>,
+    args: &SandboxLs,
+    connect: &AgentConnect<'_>,
+) -> Result<Printed> {
     let id = &args.sandbox.sandbox_id;
     let agent = match connect_verified_agent(
         ctx,
         id,
         args.owner_key_file.as_deref(),
         ctx.request_timeout(),
-        &TrustRoots::amd_builtin(),
+        connect,
     )? {
         AgentStep::DryRun(printed) => return Ok(printed),
         AgentStep::Connected(agent) => agent,
@@ -497,13 +557,22 @@ fn ls(ctx: &Context<'_>, args: &SandboxLs) -> Result<Printed> {
 }
 
 fn rm(ctx: &Context<'_>, args: &SandboxRm) -> Result<Printed> {
+    let roots = TrustRoots::amd_builtin();
+    rm_with_connect(ctx, args, &AgentConnect::production(&roots))
+}
+
+fn rm_with_connect(
+    ctx: &Context<'_>,
+    args: &SandboxRm,
+    connect: &AgentConnect<'_>,
+) -> Result<Printed> {
     let id = &args.sandbox.sandbox_id;
     let agent = match connect_verified_agent(
         ctx,
         id,
         args.owner_key_file.as_deref(),
         ctx.request_timeout(),
-        &TrustRoots::amd_builtin(),
+        connect,
     )? {
         AgentStep::DryRun(printed) => return Ok(printed),
         AgentStep::Connected(agent) => agent,
@@ -824,5 +893,645 @@ mod tests {
 
         let other = Error::new(Failure::NotFound, "missing");
         assert!(map_sandbox_error(&ctx, other).hint().is_none());
+    }
+
+    #[test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "covers all NetBird note, wait, and finish_exec branches in one test"
+    )]
+    fn netbird_notes_wait_state_and_finish_exec_cover_every_branch() {
+        let (cli, terminal, words) = test_ctx();
+        let text_ctx = Context::new(
+            &cli.global,
+            &terminal,
+            crate::output::Mode::Text,
+            &words,
+            crate::spec::Asks::Never,
+        );
+        let json_ctx = Context::new(
+            &cli.global,
+            &terminal,
+            crate::output::Mode::Json,
+            &words,
+            crate::spec::Asks::Never,
+        );
+
+        // note_netbird_setup branches
+        note_netbird_setup(
+            &text_ctx,
+            &NetbirdSetupView {
+                enrolled: Some(true),
+                setup_key: None,
+                expires_in: None,
+                management_url: None,
+                command: None,
+            },
+        );
+        note_netbird_setup(
+            &text_ctx,
+            &NetbirdSetupView {
+                enrolled: Some(false),
+                setup_key: Some("NB-KEY".to_owned()),
+                expires_in: Some(300),
+                management_url: Some("https://nb.example".to_owned()),
+                command: None,
+            },
+        );
+        note_netbird_setup(
+            &text_ctx,
+            &NetbirdSetupView {
+                enrolled: Some(false),
+                setup_key: Some("NB-KEY".to_owned()),
+                expires_in: None,
+                management_url: None,
+                command: None,
+            },
+        );
+        note_netbird_setup(
+            &text_ctx,
+            &NetbirdSetupView {
+                enrolled: Some(false),
+                setup_key: None,
+                expires_in: None,
+                management_url: None,
+                command: None,
+            },
+        );
+
+        // wait_for_ready error paths and already-ready fast path
+        let dummy_cfg = hippius::ConfigFile::load(
+            std::env::temp_dir().join("hipc-sandbox-wait-nonexistent.toml"),
+        )
+        .unwrap();
+        let dummy_client = text_ctx.authed_client(&dummy_cfg).unwrap();
+        assert_eq!(
+            wait_for_ready(&text_ctx, &dummy_client, json!({}), Duration::from_secs(1))
+                .unwrap_err()
+                .code(),
+            Code::Internal
+        );
+        assert_eq!(
+            wait_for_ready(
+                &text_ctx,
+                &dummy_client,
+                json!({"sandbox_id": "bad id!", "status": "booting"}),
+                Duration::from_secs(1),
+            )
+            .unwrap_err()
+            .code(),
+            Code::Internal
+        );
+        let ready = wait_for_ready(
+            &text_ctx,
+            &dummy_client,
+            json!({"sandbox_id": "sbx_ready", "status": "ready"}),
+            Duration::from_secs(1),
+        )
+        .unwrap();
+        assert_eq!(ready["status"], json!("ready"));
+
+        // SandboxWait trait methods
+        let mut wait_ended = SandboxWait {
+            doc: json!({"sandbox_id": "sbx_1", "status": "failed", "error": "oom"}),
+            id: "sbx_1",
+            named: "the sandbox `sbx_1`",
+            hint: "hint",
+            timeout: Duration::from_secs(10),
+        };
+        assert!(matches!(wait_ended.next(), Turn::Stop(Err(_))));
+
+        let mut wait_no_err = SandboxWait {
+            doc: json!({"sandbox_id": "sbx_1", "status": "stopped"}),
+            id: "sbx_1",
+            named: "the sandbox `sbx_1`",
+            hint: "hint",
+            timeout: Duration::from_secs(10),
+        };
+        assert!(matches!(wait_no_err.next(), Turn::Stop(Err(_))));
+
+        let mut wait_take = SandboxWait {
+            doc: json!({"sandbox_id": "sbx_1", "status": "booting"}),
+            id: "sbx_1",
+            named: "the sandbox `sbx_1`",
+            hint: "hint",
+            timeout: Duration::from_secs(10),
+        };
+        assert_eq!(
+            wait_take
+                .take(json!({"sandbox_id": "sbx_other"}))
+                .unwrap_err()
+                .code(),
+            Code::Internal
+        );
+        assert_eq!(
+            wait_take.take(json!({})).unwrap_err().code(),
+            Code::Internal
+        );
+        assert_eq!(wait_take.timed_out().unwrap_err().code(), Code::Timeout);
+
+        let wait_fail = SandboxWait {
+            doc: json!({"sandbox_id": "sbx_1", "status": "booting"}),
+            id: "sbx_1",
+            named: "the sandbox `sbx_1`",
+            hint: "hint",
+            timeout: Duration::from_secs(10),
+        };
+        let failed = wait_fail.failed(Error::new(Failure::Unavailable, "net down"));
+        assert_eq!(failed.hint(), Some("hint"));
+
+        // finish_exec + note_guest_stderr + flush_text_stdout_before_failure
+        let id = SandboxId::parse("sbx_123").unwrap();
+        let ok_res = AgentExecResult {
+            exit_code: Some(0),
+            signal: None,
+            timed_out: false,
+            truncated: true,
+            duration_ms: Some(7),
+            stdout: b"hi\n".to_vec(),
+            stderr: b"warn1\nwarn2\n".to_vec(),
+        };
+        assert!(matches!(
+            finish_exec(&json_ctx, &id, &ok_res).unwrap(),
+            Printed::Document(_)
+        ));
+        assert!(matches!(
+            finish_exec(&text_ctx, &id, &ok_res).unwrap(),
+            Printed::Body(_)
+        ));
+
+        let fail_res = AgentExecResult {
+            exit_code: Some(1),
+            signal: None,
+            timed_out: false,
+            truncated: false,
+            duration_ms: Some(3),
+            stdout: b"partial".to_vec(),
+            stderr: Vec::new(),
+        };
+        assert_eq!(
+            finish_exec(&text_ctx, &id, &fail_res).unwrap_err().code(),
+            Code::Validation
+        );
+    }
+
+    fn hex_lower(bytes: &[u8]) -> String {
+        use std::fmt::Write as _;
+        bytes
+            .iter()
+            .fold(String::with_capacity(bytes.len() * 2), |mut out, b| {
+                write!(out, "{b:02x}").unwrap();
+                out
+            })
+    }
+
+    fn spawn_mock_control_plane(responses: Vec<String>) -> (u16, std::thread::JoinHandle<()>) {
+        use std::io::{Read as _, Write as _};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let handle = std::thread::spawn(move || {
+            for body in responses {
+                let (mut sock, _) = listener.accept().unwrap();
+                let mut buf = [0_u8; 4096];
+                drop(sock.read(&mut buf));
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                sock.write_all(resp.as_bytes()).unwrap();
+            }
+        });
+        (port, handle)
+    }
+
+    struct FailRead;
+
+    impl std::io::Read for FailRead {
+        fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+            Err(std::io::Error::other("read failed"))
+        }
+    }
+
+    #[test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "exercises verified mTLS create/exec/ls/rm/cp flows against one mock agent"
+    )]
+    fn verified_mtls_create_exec_ls_rm_and_cp_flows_run_end_to_end() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        use crate::commands::compute::app_engine::test_support::AttestedEnv;
+
+        let att_env = AttestedEnv::new("sandbox-mtls");
+        let dir = std::env::temp_dir().join(format!("hipc-sbx-mtls-{}", std::process::id()));
+        drop(std::fs::remove_dir_all(&dir));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+
+        let owner_seed = [0x33_u8; 32];
+        let owner_key_path = dir.join("owner.key");
+        std::fs::write(&owner_key_path, format!("{}\n", hex_lower(&owner_seed))).unwrap();
+        std::fs::set_permissions(&owner_key_path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let owner = SandboxOwnerKey::load(&owner_key_path, "--owner-key-file").unwrap();
+
+        let agent_key = SandboxOwnerKey::generate().unwrap();
+        let req_count = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let req_count_srv = std::sync::Arc::clone(&req_count);
+        let (agent_addr, agent_spki, agent_handle) =
+            hippius::sandbox::test_support::spawn_mock_agent(
+                &agent_key,
+                11,
+                move |first_line, _body| {
+                    let n = req_count_srv.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    if n == 8 {
+                        let body = r#"{"error":"agent write failed"}"#;
+                        return format!(
+                            "HTTP/1.1 500 Internal Server Error\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                            body.len()
+                        );
+                    }
+                    if n == 9 {
+                        let body = r#"{"error":"secrets failed"}"#;
+                        return format!(
+                            "HTTP/1.1 500 Internal Server Error\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                            body.len()
+                        );
+                    }
+                    if n == 10 {
+                        let body = "[]";
+                        return format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                            body.len()
+                        );
+                    }
+                    if first_line.starts_with("POST /v1/exec HTTP/1.1") {
+                        let l1 = format!(
+                            "{{\"type\":\"stdout\",\"data_b64\":\"{}\"}}\n",
+                            to_b64(b"ok\n")
+                        );
+                        let l2 = format!(
+                            "{{\"type\":\"stderr\",\"data_b64\":\"{}\"}}\n",
+                            to_b64(b"note\n")
+                        );
+                        let l3 = "{\"type\":\"done\",\"exit_code\":0,\"timed_out\":false,\"duration_ms\":5}\n";
+                        let payload = format!("{l1}{l2}{l3}");
+                        format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}",
+                            payload.len()
+                        )
+                    } else if first_line.starts_with("POST /v1/files/read HTTP/1.1") {
+                        let body =
+                            format!("{{\"content_b64\":\"{}\"}}", to_b64(b"downloaded-bytes"));
+                        format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                            body.len()
+                        )
+                    } else if first_line.starts_with("POST /v1/files/list HTTP/1.1") {
+                        let body = r#"{"ok":true,"entries":[{"name":"a.txt","size":5}]}"#;
+                        format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                            body.len()
+                        )
+                    } else {
+                        let body = r#"{"ok":true}"#;
+                        format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                            body.len()
+                        )
+                    }
+                },
+            );
+
+        let vm_id = "vm-sbx-99";
+        let kem_pk = [0x44_u8; 32];
+        let server_nonce = [0x55_u8; 32];
+        let rd = hippius::sandbox::compute_sandbox_report_data(
+            vm_id,
+            &agent_key.public_key_bytes(),
+            &agent_spki,
+            &kem_pk,
+            &server_nonce,
+        )
+        .unwrap();
+        let report = att_env.sign_report(rd);
+        let cmdline = format!(
+            "console=ttyS0 hippius.vm_id={vm_id} hippius.sandbox_owner_pk={} hippius.sandbox_nonce={}",
+            owner.public_key_hex(),
+            hex_lower(&server_nonce)
+        );
+        let ready_doc = json!({
+            "sandbox_id": "sbx_99",
+            "vm_id": vm_id,
+            "status": "ready",
+            "owner_ed25519_pk": owner.public_key_hex(),
+            "wt0_ip": "100.64.0.10",
+            "agent_endpoint": "https://100.64.0.10:8443",
+            "attestation": {
+                "verified": true,
+                "product": "Genoa",
+                "measurement": hex_lower(&att_env.measurement),
+                "agent_ed25519_pk": agent_key.public_key_hex(),
+                "ratls_spki_sha256": hex_lower(&agent_spki),
+                "secrets_kem_pk_b64": to_b64(&kem_pk),
+                "snp_report_b64": to_b64(&report),
+                "vcek_cert_b64": to_b64(&att_env.vcek_der),
+                "measured_cmdline": cmdline,
+            }
+        });
+        let ready_str = ready_doc.to_string();
+
+        // 9 control-plane calls: create, exec(shell), ls, rm, cp upload (1m), cp upload (1m+1), cp download, cp upload error, ls non-object error
+        let (ctrl_port, ctrl_handle) = spawn_mock_control_plane(vec![ready_str; 9]);
+        let api_url = format!("http://127.0.0.1:{ctrl_port}");
+        let cfg_path = dir.join("config.toml");
+        std::fs::write(
+            &cfg_path,
+            format!(
+                "[profiles.default]\napi_url = \"{api_url}\"\ntoken = \
+                 \"tok_unit_0123456789abcdef0123456789ab\"\ntoken_origin = \"{api_url}\"\n"
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&cfg_path, std::fs::Permissions::from_mode(0o600)).unwrap();
+
+        let connect = AgentConnect {
+            roots: &att_env.roots,
+            dial_override: Some(agent_addr),
+            config_path: Some(&cfg_path),
+        };
+        let terminal = crate::output::Terminal::detect();
+        let words: Vec<String> = Vec::new();
+        let cli_yes = crate::cli::Cli::try_parse_from(["hipc", "--yes", "version"]).unwrap();
+        let ctx_yes = Context::new(
+            &cli_yes.global,
+            &terminal,
+            crate::output::Mode::Json,
+            &words,
+            crate::spec::Asks::Never,
+        );
+
+        // 1. create_with_connect with --env -> deliver_create_env -> POST /v1/secrets (agent req #1)
+        let create_args = SandboxCreate {
+            template: Some("ubuntu-24.04".to_owned()),
+            flavor: Some("small".to_owned()),
+            region: None,
+            ttl: None,
+            env: vec![("SECRET".to_owned(), "val".to_owned())],
+            wait: false,
+            no_wait: false,
+            wait_timeout: Some(5),
+            owner_key_file: Some(owner_key_path.clone()),
+            request_netbird_setup_key: false,
+        };
+        assert!(create_with_connect(&ctx_yes, &create_args, &connect).is_ok());
+
+        // 2. exec_with_connect with --shell (agent req #2)
+        let id = SandboxId::parse("sbx_99").unwrap();
+        let exec_args = SandboxExec {
+            sandbox: SandboxTarget {
+                sandbox_id: id.clone(),
+            },
+            shell: true,
+            cwd: Some("/workspace".to_owned()),
+            timeout: Some(10),
+            env: Vec::new(),
+            owner_key_file: Some(owner_key_path.clone()),
+            cmd: vec!["echo".to_owned(), "ok".to_owned()],
+        };
+        assert!(exec_with_connect(&ctx_yes, &exec_args, &connect).is_ok());
+
+        // 3. ls_with_connect (agent req #3)
+        let ls_args = SandboxLs {
+            sandbox: SandboxTarget {
+                sandbox_id: id.clone(),
+            },
+            path: "/workspace".to_owned(),
+            owner_key_file: Some(owner_key_path.clone()),
+        };
+        assert!(ls_with_connect(&ctx_yes, &ls_args, &connect).is_ok());
+
+        // 4. rm_with_connect (agent req #4)
+        let rm_args = SandboxRm {
+            sandbox: SandboxTarget { sandbox_id: id },
+            path: "/workspace/a.txt".to_owned(),
+            owner_key_file: Some(owner_key_path.clone()),
+        };
+        assert!(rm_with_connect(&ctx_yes, &rm_args, &connect).is_ok());
+
+        // 5. cp upload exact 1 MiB (agent req #5)
+        let exact_1m = dir.join("exact_1m.bin");
+        std::fs::write(&exact_1m, vec![b'a'; cp::UPLOAD_CHUNK_BYTES]).unwrap();
+        assert!(
+            cp::run_with_connect(
+                &ctx_yes,
+                &crate::cli::SandboxCp {
+                    src: exact_1m.to_string_lossy().into_owned(),
+                    dst: "sbx_99:/workspace/exact.bin".to_owned(),
+                    mode: Some("0644".to_owned()),
+                    owner_key_file: Some(owner_key_path.clone()),
+                },
+                &connect,
+            )
+            .is_ok()
+        );
+
+        // 6. cp upload 1 MiB + 1 byte -> 2 chunks (agent req #6, #7)
+        let two_chunks = dir.join("two_chunks.bin");
+        std::fs::write(&two_chunks, vec![b'b'; cp::UPLOAD_CHUNK_BYTES + 1]).unwrap();
+        assert!(
+            cp::run_with_connect(
+                &ctx_yes,
+                &crate::cli::SandboxCp {
+                    src: two_chunks.to_string_lossy().into_owned(),
+                    dst: "sbx_99:/workspace/two.bin".to_owned(),
+                    mode: None,
+                    owner_key_file: Some(owner_key_path.clone()),
+                },
+                &connect,
+            )
+            .is_ok()
+        );
+
+        // 7. cp download (agent req #8)
+        let dl_path = dir.join("downloaded.bin");
+        assert!(
+            cp::run_with_connect(
+                &ctx_yes,
+                &crate::cli::SandboxCp {
+                    src: "sbx_99:/workspace/out.bin".to_owned(),
+                    dst: dl_path.to_string_lossy().into_owned(),
+                    mode: None,
+                    owner_key_file: Some(owner_key_path.clone()),
+                },
+                &connect,
+            )
+            .is_ok()
+        );
+        assert_eq!(std::fs::read(&dl_path).unwrap(), b"downloaded-bytes");
+
+        // 8. cp upload error (agent req #8 -> 500)
+        assert_eq!(
+            cp::run_with_connect(
+                &ctx_yes,
+                &crate::cli::SandboxCp {
+                    src: exact_1m.to_string_lossy().into_owned(),
+                    dst: "sbx_99:/workspace/fail.bin".to_owned(),
+                    mode: None,
+                    owner_key_file: Some(owner_key_path.clone()),
+                },
+                &connect,
+            )
+            .unwrap_err()
+            .code(),
+            Code::Unavailable
+        );
+
+        // 9. deliver_create_env attestation error & push_secrets error (agent req #9 -> 500)
+        let mut env_map = BTreeMap::new();
+        env_map.insert("K".to_owned(), "V".to_owned());
+        assert_eq!(
+            deliver_create_env(
+                &ctx_yes,
+                &owner,
+                &json!({"status": "booting"}),
+                &env_map,
+                &connect
+            )
+            .unwrap_err()
+            .code(),
+            Code::Validation
+        );
+        assert_eq!(
+            deliver_create_env(&ctx_yes, &owner, &ready_doc, &env_map, &connect)
+                .unwrap_err()
+                .code(),
+            Code::Unavailable
+        );
+
+        // 10. ls_with_connect non-object JSON array response (agent req #10 -> [])
+        assert!(ls_with_connect(&ctx_yes, &ls_args, &connect).is_ok());
+
+        // Cover AgentConnect::production().apply_override (None) and load_client (None)
+        let prod_connect = AgentConnect::production(&att_env.roots);
+        let verified_ep = verify_sandbox_attestation(
+            &view_of(&ready_doc),
+            &owner.public_key_hex(),
+            &att_env.roots,
+        )
+        .unwrap();
+        assert_eq!(
+            prod_connect.apply_override(verified_ep.clone()),
+            verified_ep
+        );
+        drop(prod_connect.load_client(&ctx_yes));
+
+        // Cover send_upload_chunks read_chunk error closure
+        let dummy_agent = SandboxAgentClient::new(verified_ep, &owner, Duration::from_secs(1));
+        let dummy_input = commands::Input {
+            path: Path::new("fail.bin"),
+            flag: "<SRC>",
+            what: "file to upload",
+        };
+        let sbx_id = SandboxId::parse("sbx_99").unwrap();
+        assert_eq!(
+            cp::send_upload_chunks(
+                &dummy_agent,
+                (&dummy_input, &mut FailRead),
+                (&sbx_id, "/workspace/fail.bin", None),
+            )
+            .unwrap_err()
+            .code(),
+            Code::Usage
+        );
+
+        // cp local/local, remote/remote, download dry-run, and check_download_target error branches
+        assert_eq!(
+            cp::run_with_connect(
+                &ctx_yes,
+                &crate::cli::SandboxCp {
+                    src: "./a".to_owned(),
+                    dst: "./b".to_owned(),
+                    mode: None,
+                    owner_key_file: None,
+                },
+                &connect,
+            )
+            .unwrap_err()
+            .code(),
+            Code::Usage
+        );
+        assert_eq!(
+            cp::run_with_connect(
+                &ctx_yes,
+                &crate::cli::SandboxCp {
+                    src: "sbx_99:/workspace/a".to_owned(),
+                    dst: "sbx_99:/workspace/b".to_owned(),
+                    mode: None,
+                    owner_key_file: None,
+                },
+                &connect,
+            )
+            .unwrap_err()
+            .code(),
+            Code::Usage
+        );
+
+        let cli_dry = crate::cli::Cli::try_parse_from(["hipc", "--dry-run", "version"]).unwrap();
+        let ctx_dry = Context::new(
+            &cli_dry.global,
+            &terminal,
+            crate::output::Mode::Json,
+            &words,
+            crate::spec::Asks::Never,
+        );
+        let dry_dl = dir.join("dry_dl.bin");
+        assert!(
+            cp::run_with_connect(
+                &ctx_dry,
+                &crate::cli::SandboxCp {
+                    src: "sbx_99:/workspace/a".to_owned(),
+                    dst: dry_dl.to_string_lossy().into_owned(),
+                    mode: None,
+                    owner_key_file: Some(owner_key_path),
+                },
+                &connect,
+            )
+            .is_ok()
+        );
+
+        // check_download_target errors: "-", dir/, existing file, world-writable parent, missing parent
+        let world_dir = dir.join("world");
+        std::fs::create_dir(&world_dir).unwrap();
+        std::fs::set_permissions(&world_dir, std::fs::Permissions::from_mode(0o777)).unwrap();
+        for bad_dst in [
+            "-".to_owned(),
+            format!("{}/", dir.display()),
+            dl_path.to_string_lossy().into_owned(),
+            world_dir.join("out.bin").to_string_lossy().into_owned(),
+            dir.join("no_such_dir/out.bin")
+                .to_string_lossy()
+                .into_owned(),
+        ] {
+            assert_eq!(
+                cp::run_with_connect(
+                    &ctx_dry,
+                    &crate::cli::SandboxCp {
+                        src: "sbx_99:/workspace/a".to_owned(),
+                        dst: bad_dst.clone(),
+                        mode: None,
+                        owner_key_file: None,
+                    },
+                    &connect,
+                )
+                .unwrap_err()
+                .code(),
+                Code::Usage,
+                "{bad_dst}"
+            );
+        }
+
+        ctrl_handle.join().unwrap();
+        agent_handle.join().unwrap();
+        drop(std::fs::remove_dir_all(&dir));
     }
 }

@@ -508,11 +508,11 @@ mod tests {
             "50",
         ])
         .unwrap();
-        let crate::cli::Command::Sandbox(Sandbox::List(list)) = parsed.command else {
-            panic!("expected sandbox list");
-        };
-        assert_eq!(list.status, Some(SandboxStatusFilter::Suspended));
-        assert_eq!(list.limit, Some(50));
+        assert!(matches!(
+            &parsed.command,
+            crate::cli::Command::Sandbox(Sandbox::List(list))
+                if list.status == Some(SandboxStatusFilter::Suspended) && list.limit == Some(50)
+        ));
 
         assert!(
             crate::cli::Cli::try_parse_from(["hipc", "sandbox", "list", "--limit", "51"]).is_err()

@@ -100,8 +100,7 @@ impl SandboxOwnerKey {
     /// Returns an `internal` error if OS randomness fails.
     pub fn generate() -> Result<Self> {
         let mut seed = Zeroizing::new([0_u8; 32]);
-        getrandom::getrandom(&mut *seed)
-            .map_err(|err| Error::internal(format!("cannot generate sandbox owner key: {err}")))?;
+        getrandom::getrandom(&mut *seed).map_err(os_random_err)?;
         Ok(Self(SigningKey::from_bytes(&seed)))
     }
 
@@ -307,6 +306,10 @@ impl SandboxOwnerKey {
     }
 }
 
+fn os_random_err(err: getrandom::Error) -> Error {
+    Error::internal(format!("cannot generate sandbox owner key: {err}"))
+}
+
 fn default_key_guarded() -> Guarded {
     Guarded {
         what: "the sandbox owner key file",
@@ -330,13 +333,21 @@ pub const fn is_netbird_cgnat_v4(ip: Ipv4Addr) -> bool {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct VerifiedSandboxEndpoint {
     wt0_ip: Ipv4Addr,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     test_override: Option<SocketAddr>,
     ratls_spki_sha256: [u8; 32],
     product: Product,
 }
 
 impl VerifiedSandboxEndpoint {
+    /// Overrides the dialed socket address in tests to talk to a loopback mock TLS 1.3 agent.
+    #[cfg(any(test, feature = "test-support"))]
+    #[must_use]
+    pub const fn with_test_override(mut self, addr: SocketAddr) -> Self {
+        self.test_override = Some(addr);
+        self
+    }
+
     /// Verified `NetBird` `wt0` IPv4 address in `100.64.0.0/10`.
     pub const fn wt0_ip(&self) -> Ipv4Addr {
         self.wt0_ip
@@ -358,7 +369,7 @@ impl VerifiedSandboxEndpoint {
     }
 
     fn connect_addr(&self) -> Result<SocketAddr> {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         if let Some(addr) = self.test_override {
             return Ok(addr);
         }
@@ -368,18 +379,11 @@ impl VerifiedSandboxEndpoint {
                 self.wt0_ip
             )));
         }
-        let addr = self.socket_addr();
-        if addr.port() != DEFAULT_AGENT_PORT {
-            return Err(attestation_err(format!(
-                "refusing connection to non-{DEFAULT_AGENT_PORT} port `{}`",
-                addr.port()
-            )));
-        }
-        Ok(addr)
+        Ok(self.socket_addr())
     }
 
     fn host_header(&self) -> String {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         if let Some(addr) = self.test_override {
             return addr.ip().to_string();
         }
@@ -409,6 +413,10 @@ impl SandboxAttestationPolicy {
         let Ok(raw) = std::env::var("HIPPIUS_SANDBOX_ALLOWED_VERITY_ROOTS") else {
             return Ok(Self::default());
         };
+        Self::parse_allowed_verity_roots(&raw)
+    }
+
+    fn parse_allowed_verity_roots(raw: &str) -> Result<Self> {
         let mut roots = Vec::new();
         for item in raw.split(',').map(str::trim).filter(|s| !s.is_empty()) {
             if decode_hex32_lower(item).is_none() {
@@ -523,7 +531,7 @@ pub fn verify_sandbox_attestation_with_policy(
         verify_attestation_block(view, att, owner_pk_hex, roots, policy)?;
     Ok(VerifiedSandboxEndpoint {
         wt0_ip,
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         test_override: None,
         ratls_spki_sha256,
         product,
@@ -624,14 +632,14 @@ fn verify_attestation_block(
         .try_into()
         .map_err(|_| attestation_err("`attestation.secrets_kem_pk_b64` must decode to 32 bytes"))?;
 
-    let expected_rd = compute_sandbox_report_data(
-        &vm_id,
-        &agent_pk,
-        &expected_spki,
-        &kem_pk,
-        &parsed_cmd.server_nonce,
-    )
-    .map_err(attestation_err)?;
+    let report_nonce = match att.attest_nonce.as_deref().filter(|s| !s.is_empty()) {
+        Some(raw) => decode_hex32_lower(raw)
+            .ok_or_else(|| attestation_err("`attestation.attest_nonce` is not 64 lowercase hex"))?,
+        None => parsed_cmd.server_nonce,
+    };
+    let expected_rd =
+        compute_sandbox_report_data(&vm_id, &agent_pk, &expected_spki, &kem_pk, &report_nonce)
+            .map_err(attestation_err)?;
     let product = verify_snp_report_and_chain(att, &expected_rd, roots, policy)?;
     Ok((expected_spki, product))
 }
@@ -729,8 +737,7 @@ fn verify_snp_report_and_chain(
         committed: parsed.committed_tcb,
         signing_key: chain.signing_key_tcb,
     };
-    check_tcb(&tcbs, builtin_floor(chain.product))
-        .map_err(|why| attestation_err(format!("SEV-SNP TCB check failed: {why}")))?;
+    check_sandbox_tcb(&tcbs, chain.product)?;
     if let Some(prod) = att.product.as_deref().filter(|s| !s.is_empty())
         && !chain.product.label().eq_ignore_ascii_case(prod)
     {
@@ -740,6 +747,11 @@ fn verify_snp_report_and_chain(
         )));
     }
     Ok(chain.product)
+}
+
+fn check_sandbox_tcb(tcbs: &ReportTcbs, product: Product) -> Result<()> {
+    check_tcb(tcbs, builtin_floor(product))
+        .map_err(|why| attestation_err(format!("SEV-SNP TCB check failed: {why}")))
 }
 
 struct ParsedCmdline<'a> {
@@ -902,15 +914,21 @@ impl ServerCertVerifier for PinnedRaTlsVerifier {
         cert: &CertificateDer<'_>,
         dss: &DigitallySignedStruct,
     ) -> std::result::Result<HandshakeSignatureValid, rustls::Error> {
-        let parsed = parse_x509(cert.as_ref())
-            .map_err(|e| rustls::Error::General(format!("sandbox RA-TLS leaf SPKI: {e}")))?;
-        let spki = SubjectPublicKeyInfoDer::from(parsed.spki_raw);
+        let spki = parse_leaf_spki(cert.as_ref())?;
         verify_tls13_signature_with_raw_key(message, &spki, dss, &self.algs)
     }
 
     fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
         self.algs.supported_schemes()
     }
+}
+
+fn parse_leaf_spki(
+    cert_der: &[u8],
+) -> std::result::Result<SubjectPublicKeyInfoDer<'_>, rustls::Error> {
+    let parsed = parse_x509(cert_der)
+        .map_err(|e| rustls::Error::General(format!("sandbox RA-TLS leaf SPKI: {e}")))?;
+    Ok(SubjectPublicKeyInfoDer::from(parsed.spki_raw))
 }
 
 /// Request payload for `POST /v1/exec` on the direct sandbox agent.
@@ -1030,15 +1048,11 @@ impl fmt::Debug for SandboxAgentClient {
 impl SandboxAgentClient {
     /// Builds a direct mTLS client pinned to `endpoint.ratls_spki_sha256` and authenticating with
     /// `owner_key`'s self-signed Ed25519 X.509 client certificate.
-    ///
-    /// # Errors
-    ///
-    /// Returns an `internal` error if `rustls` rejects the TLS 1.3 mTLS configuration.
     pub fn new(
         endpoint: VerifiedSandboxEndpoint,
         owner_key: &SandboxOwnerKey,
         timeout: Duration,
-    ) -> Result<Self> {
+    ) -> Self {
         let provider = Arc::new(rustls::crypto::ring::default_provider());
         let algs = provider.signature_verification_algorithms;
         let verifier = Arc::new(PinnedRaTlsVerifier {
@@ -1053,16 +1067,14 @@ impl SandboxAgentClient {
             .dangerous()
             .with_custom_certificate_verifier(verifier)
             .with_client_auth_cert(vec![cert], key)
-            .map_err(|err| {
-                Error::internal(format!("cannot configure sandbox mTLS client: {err}"))
-            })?;
+            .expect("self-signed Ed25519 client cert matches its own PKCS#8 key");
         cfg.resumption = Resumption::disabled();
         cfg.enable_early_data = false;
-        Ok(Self {
+        Self {
             endpoint,
             tls_config: Arc::new(cfg),
             timeout,
-        })
+        }
     }
 
     /// Returns the verified endpoint this client connects to.
@@ -1082,17 +1094,12 @@ impl SandboxAgentClient {
         on_stdout: &mut dyn FnMut(&[u8]),
         on_stderr: &mut dyn FnMut(&[u8]),
     ) -> Result<AgentExecResult> {
-        let body = serde_json::to_vec(req)
-            .map_err(|err| Error::internal(format!("cannot serialize exec request: {err}")))?;
+        let body = serde_json::to_vec(req).expect("AgentExecRequest serializes to JSON");
         let deadline = Instant::now() + self.timeout;
         let mut stream = self.connect_mtls(deadline)?;
         let host = self.endpoint.host_header();
-        write_http_post(
-            &mut stream,
-            (&host, "/v1/exec", "application/x-ndjson, application/json"),
-            &body,
-            deadline,
-        )?;
+        let target = (&*host, "/v1/exec", "application/x-ndjson, application/json");
+        write_http_post(&mut stream, target, &body, deadline)?;
         read_ndjson_exec(&mut stream, deadline, on_stdout, on_stderr)
     }
 
@@ -1113,10 +1120,7 @@ impl SandboxAgentClient {
                 "pass an alphanumeric execution id",
             ));
         }
-        self.post_json(
-            &format!("/v1/exec/{exec_id}/cancel"),
-            &serde_json::json!({}),
-        )
+        self.post_json_bytes(&format!("/v1/exec/{exec_id}/cancel"), b"{}")
     }
 
     /// Writes or appends a chunk via `POST /v1/files/write`.
@@ -1125,7 +1129,8 @@ impl SandboxAgentClient {
     ///
     /// Returns an error on transport failure or non-2xx agent response.
     pub fn file_write(&self, req: &AgentFileWriteRequest<'_>) -> Result<Value> {
-        self.post_json("/v1/files/write", req)
+        let body = serde_json::to_vec(req).expect("AgentFileWriteRequest serializes to JSON");
+        self.post_json_bytes("/v1/files/write", &body)
     }
 
     /// Reads a file via `POST /v1/files/read` and returns its raw bytes.
@@ -1135,21 +1140,16 @@ impl SandboxAgentClient {
     /// Returns an error on transport failure, non-2xx status, or invalid base64 content.
     pub fn file_read(&self, path: &str, max_bytes: Option<u64>) -> Result<Vec<u8>> {
         let req = AgentFileReadRequest { path, max_bytes };
-        let body = serde_json::to_vec(&req)
-            .map_err(|err| Error::internal(format!("cannot serialize file read request: {err}")))?;
+        let body = serde_json::to_vec(&req).expect("AgentFileReadRequest serializes to JSON");
         let deadline = Instant::now() + self.timeout;
         let mut stream = self.connect_mtls(deadline)?;
         let host = self.endpoint.host_header();
-        write_http_post(
-            &mut stream,
-            (
-                &host,
-                "/v1/files/read",
-                "application/json, application/octet-stream",
-            ),
-            &body,
-            deadline,
-        )?;
+        let target = (
+            &*host,
+            "/v1/files/read",
+            "application/json, application/octet-stream",
+        );
+        write_http_post(&mut stream, target, &body, deadline)?;
         let resp = read_http_response(&mut stream, deadline, MAX_FILE_READ_RESPONSE_BYTES)?;
         if !(200..300).contains(&resp.status) {
             return Err(agent_http_error(resp.status, &resp.body));
@@ -1181,7 +1181,9 @@ impl SandboxAgentClient {
     ///
     /// Returns an error on transport failure or non-2xx agent response.
     pub fn file_list(&self, path: &str) -> Result<Value> {
-        self.post_json("/v1/files/list", &AgentPathRequest { path })
+        let body = serde_json::to_vec(&AgentPathRequest { path })
+            .expect("AgentPathRequest serializes to JSON");
+        self.post_json_bytes("/v1/files/list", &body)
     }
 
     /// Deletes a file inside the sandbox via `POST /v1/files/delete`.
@@ -1190,7 +1192,9 @@ impl SandboxAgentClient {
     ///
     /// Returns an error on transport failure or non-2xx agent response.
     pub fn file_delete(&self, path: &str) -> Result<Value> {
-        self.post_json("/v1/files/delete", &AgentPathRequest { path })
+        let body = serde_json::to_vec(&AgentPathRequest { path })
+            .expect("AgentPathRequest serializes to JSON");
+        self.post_json_bytes("/v1/files/delete", &body)
     }
 
     /// Delivers environment secrets directly to the attested sandbox via `POST /v1/secrets`.
@@ -1199,21 +1203,17 @@ impl SandboxAgentClient {
     ///
     /// Returns an error on transport failure or non-2xx agent response.
     pub fn push_secrets(&self, env: &BTreeMap<String, String>) -> Result<Value> {
-        self.post_json("/v1/secrets", &AgentSecretsRequest { env })
+        let body = serde_json::to_vec(&AgentSecretsRequest { env })
+            .expect("AgentSecretsRequest serializes to JSON");
+        self.post_json_bytes("/v1/secrets", &body)
     }
 
-    fn post_json<T: Serialize>(&self, path: &str, payload: &T) -> Result<Value> {
-        let body = serde_json::to_vec(payload)
-            .map_err(|err| Error::internal(format!("cannot serialize agent request: {err}")))?;
+    fn post_json_bytes(&self, path: &str, body: &[u8]) -> Result<Value> {
         let deadline = Instant::now() + self.timeout;
         let mut stream = self.connect_mtls(deadline)?;
         let host = self.endpoint.host_header();
-        write_http_post(
-            &mut stream,
-            (&host, path, "application/json"),
-            &body,
-            deadline,
-        )?;
+        let target = (&*host, path, "application/json");
+        write_http_post(&mut stream, target, body, deadline)?;
         let resp = read_http_response(&mut stream, deadline, MAX_JSON_RESPONSE_BYTES)?;
         if !(200..300).contains(&resp.status) {
             return Err(agent_http_error(resp.status, &resp.body));
@@ -1241,7 +1241,7 @@ impl SandboxAgentClient {
         arm(&sock, deadline)?;
         let sni = ServerName::IpAddress(addr.ip().into());
         let mut conn = ClientConnection::new(Arc::clone(&self.tls_config), sni)
-            .map_err(|err| Error::internal(format!("cannot start TLS 1.3 handshake: {err}")))?;
+            .expect("valid TLS 1.3 ClientConfig and IP ServerName");
         let mut stream = StreamOwned::new(conn, sock);
         while stream.conn.is_handshaking() {
             arm(&stream.sock, deadline)?;
@@ -1251,20 +1251,28 @@ impl SandboxAgentClient {
                 .map_err(|err| map_tls_io_err(&err, addr))?;
         }
         conn = stream.conn;
-        if conn.protocol_version() != Some(ProtocolVersion::TLSv1_3) {
-            return Err(Error::new(
-                Failure::Validation,
-                "sandbox agent did not negotiate TLS 1.3",
-            ));
-        }
-        if conn.handshake_kind() != Some(HandshakeKind::Full) {
-            return Err(Error::new(
-                Failure::Validation,
-                "sandbox agent did not perform a full TLS 1.3 handshake",
-            ));
-        }
+        check_tls_handshake(conn.protocol_version(), conn.handshake_kind())?;
         Ok(StreamOwned::new(conn, stream.sock))
     }
+}
+
+fn check_tls_handshake(
+    version: Option<ProtocolVersion>,
+    kind: Option<HandshakeKind>,
+) -> Result<()> {
+    if version != Some(ProtocolVersion::TLSv1_3) {
+        return Err(Error::new(
+            Failure::Validation,
+            "sandbox agent did not negotiate TLS 1.3",
+        ));
+    }
+    if kind != Some(HandshakeKind::Full) {
+        return Err(Error::new(
+            Failure::Validation,
+            "sandbox agent did not perform a full TLS 1.3 handshake",
+        ));
+    }
+    Ok(())
 }
 
 fn remaining(deadline: Instant) -> Result<Duration> {
@@ -1282,7 +1290,15 @@ fn arm(sock: &TcpStream, deadline: Instant) -> Result<()> {
     let left = remaining(deadline)?;
     sock.set_read_timeout(Some(left))
         .and_then(|()| sock.set_write_timeout(Some(left)))
-        .map_err(|err| Error::new(Failure::Unavailable, format!("socket timeout error: {err}")))
+        .map_err(socket_timeout_err)
+}
+
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "passed directly as a function pointer to Result::map_err"
+)]
+fn socket_timeout_err(err: io::Error) -> Error {
+    Error::new(Failure::Unavailable, format!("socket timeout error: {err}"))
 }
 
 fn map_tls_io_err(err: &io::Error, addr: SocketAddr) -> Error {
@@ -1305,17 +1321,21 @@ fn map_tls_io_err(err: &io::Error, addr: SocketAddr) -> Error {
     )
 }
 
+fn format_host_header(host: &str) -> String {
+    if host.contains(':') {
+        format!("[{host}]")
+    } else {
+        host.to_owned()
+    }
+}
+
 fn write_http_post(
     stream: &mut StreamOwned<ClientConnection, TcpStream>,
     (host, path, accept): (&str, &str, &str),
     body: &[u8],
     deadline: Instant,
 ) -> Result<()> {
-    let host_hdr = if host.contains(':') {
-        format!("[{host}]")
-    } else {
-        host.to_owned()
-    };
+    let host_hdr = format_host_header(host);
     let head = format!(
         "POST {path} HTTP/1.1\r\nHost: {host_hdr}\r\nAccept: {accept}\r\nContent-Type: \
          application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
@@ -1326,7 +1346,7 @@ fn write_http_post(
         .write_all(head.as_bytes())
         .and_then(|()| stream.write_all(body))
         .and_then(|()| stream.flush())
-        .map_err(|err| map_stream_io_err(&err))
+        .map_err(map_stream_io_err)
 }
 
 struct HttpHead {
@@ -1359,7 +1379,7 @@ fn read_http_head(
             ));
         }
         arm(&stream.sock, deadline)?;
-        let n = stream.read(&mut chunk).map_err(|e| map_stream_io_err(&e))?;
+        let n = stream.read(&mut chunk).map_err(map_stream_io_err)?;
         if n == 0 {
             return Err(Error::new(
                 Failure::Unavailable,
@@ -1452,6 +1472,22 @@ fn read_ndjson_exec(
     on_stdout: &mut dyn FnMut(&[u8]),
     on_stderr: &mut dyn FnMut(&[u8]),
 ) -> Result<AgentExecResult> {
+    read_ndjson_exec_with_limit(
+        stream,
+        deadline,
+        MAX_NDJSON_LINE_BYTES,
+        on_stdout,
+        on_stderr,
+    )
+}
+
+fn read_ndjson_exec_with_limit(
+    stream: &mut StreamOwned<ClientConnection, TcpStream>,
+    deadline: Instant,
+    max_line_bytes: usize,
+    on_stdout: &mut dyn FnMut(&[u8]),
+    on_stderr: &mut dyn FnMut(&[u8]),
+) -> Result<AgentExecResult> {
     let head = read_http_head(stream, deadline)?;
     if !(200..300).contains(&head.status) {
         let mut err_body = Vec::new();
@@ -1498,7 +1534,7 @@ fn read_ndjson_exec(
             line_buf.drain(..=pos);
             process_ndjson_line(&line, (&mut stdout, &mut stderr), &mut done, &mut sinks)?;
         }
-        if line_buf.len() > MAX_NDJSON_LINE_BYTES {
+        if line_buf.len() > max_line_bytes {
             return Err(Error::internal(
                 "sandbox agent NDJSON line exceeded 4 MiB limit",
             ));
@@ -1720,12 +1756,16 @@ impl<'a> HttpBodyReader<'a> {
             }
             // rustls returns UnexpectedEof if peer closes TCP without TLS close_notify after body
             Err(err) if err.kind() == io::ErrorKind::UnexpectedEof => Ok(0),
-            Err(err) => Err(map_stream_io_err(&err)),
+            Err(err) => Err(map_stream_io_err(err)),
         }
     }
 }
 
-fn map_stream_io_err(err: &io::Error) -> Error {
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "passed directly as a function pointer to Result::map_err"
+)]
+fn map_stream_io_err(err: io::Error) -> Error {
     if matches!(
         err.kind(),
         io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock
@@ -1770,6 +1810,9 @@ fn agent_http_error(status: u16, body: &[u8]) -> Error {
         None => err,
     }
 }
+
+#[cfg(feature = "test-support")]
+pub mod test_support;
 
 #[cfg(test)]
 mod tests;

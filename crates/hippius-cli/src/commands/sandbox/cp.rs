@@ -10,7 +10,7 @@ use hippius::sandbox::{AgentFileWriteRequest, SandboxAgentClient};
 use hippius::{Error, Result, SideEffects, phrase};
 use serde_json::json;
 
-use super::{AgentStep, connect_verified_agent};
+use super::{AgentConnect, AgentStep, connect_verified_agent};
 use crate::cli::sandbox::guest_path;
 use crate::cli::{SandboxCp, SandboxId};
 use crate::commands::files::{self, NewFileError};
@@ -30,6 +30,15 @@ enum Endpoint {
 }
 
 pub(super) fn run(ctx: &Context<'_>, args: &SandboxCp) -> Result<Printed> {
+    let roots = TrustRoots::amd_builtin();
+    run_with_connect(ctx, args, &AgentConnect::production(&roots))
+}
+
+pub(super) fn run_with_connect(
+    ctx: &Context<'_>,
+    args: &SandboxCp,
+    connect: &AgentConnect<'_>,
+) -> Result<Printed> {
     let src = parse_endpoint(&args.src, "`<SRC>`")?;
     let dst = parse_endpoint(&args.dst, "`<DST>`")?;
     match (src, dst) {
@@ -37,8 +46,8 @@ pub(super) fn run(ctx: &Context<'_>, args: &SandboxCp) -> Result<Printed> {
             ctx,
             &local_src,
             (&sandbox_id, &path),
-            args.mode.as_deref(),
-            args.owner_key_file.as_deref(),
+            (args.mode.as_deref(), args.owner_key_file.as_deref()),
+            connect,
         ),
         (Endpoint::Remote { sandbox_id, path }, Endpoint::Local(local_dst)) => {
             if args.mode.is_some() {
@@ -53,6 +62,7 @@ pub(super) fn run(ctx: &Context<'_>, args: &SandboxCp) -> Result<Printed> {
                 (&sandbox_id, &path),
                 &local_dst,
                 args.owner_key_file.as_deref(),
+                connect,
             )
         }
         (Endpoint::Local(_), Endpoint::Local(_)) => Err(Error::usage(
@@ -112,8 +122,8 @@ fn upload(
     ctx: &Context<'_>,
     local_src: &Path,
     (sandbox_id, remote_path): (&SandboxId, &str),
-    mode: Option<&str>,
-    owner_key_file: Option<&Path>,
+    (mode, owner_key_file): (Option<&str>, Option<&Path>),
+    connect: &AgentConnect<'_>,
 ) -> Result<Printed> {
     let input = Input {
         path: local_src,
@@ -128,7 +138,7 @@ fn upload(
         sandbox_id,
         owner_key_file,
         ctx.request_timeout(),
-        &TrustRoots::amd_builtin(),
+        connect,
     )? {
         AgentStep::DryRun(printed) => return Ok(printed),
         AgentStep::Connected(agent) => agent,
@@ -136,7 +146,7 @@ fn upload(
     send_upload_chunks(&agent, (&input, &mut file), (sandbox_id, remote_path, mode))
 }
 
-fn send_upload_chunks(
+pub(super) fn send_upload_chunks(
     agent: &SandboxAgentClient,
     (input, reader): (&Input<'_>, &mut dyn Read),
     (sandbox_id, remote_path, mode): (&SandboxId, &str, Option<&str>),
@@ -219,6 +229,7 @@ fn download(
     (sandbox_id, remote_path): (&SandboxId, &str),
     local_dst: &Path,
     owner_key_file: Option<&Path>,
+    connect: &AgentConnect<'_>,
 ) -> Result<Printed> {
     check_download_target(local_dst)?;
     let agent = match connect_verified_agent(
@@ -226,7 +237,7 @@ fn download(
         sandbox_id,
         owner_key_file,
         ctx.request_timeout(),
-        &TrustRoots::amd_builtin(),
+        connect,
     )? {
         AgentStep::DryRun(printed) => return Ok(printed),
         AgentStep::Connected(agent) => agent,

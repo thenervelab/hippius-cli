@@ -7,6 +7,11 @@ license.workspace = true
 repository.workspace = true
 publish = false
 
+[features]
+# Enables loopback socket override on `VerifiedSandboxEndpoint` for `hippius-cli` tests only.
+# Never enabled in `[dependencies]` or release builds.
+test-support = []
+
 [dependencies]
 base64ct.workspace = true
 bip39.workspace = true
