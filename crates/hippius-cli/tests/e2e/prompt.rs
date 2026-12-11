@@ -950,6 +950,42 @@ fn logout_leaves_a_token_stored_while_its_prompt_waited() {
     assert_eq!(server.requests().len(), 2);
 }
 
+/// A drive slot that holds the profile's own token counts on the profile's revoke. With the
+/// profile's token removed while the prompt waits, that revoke is not sent, so the logout
+/// exits 2 and leaves the slot's token in place, unrevoked.
+#[test]
+fn logout_leaves_a_slot_whose_profile_token_was_removed_while_its_prompt_waited() {
+    let server = Server::start(vec![route_of(
+        &hippius::routes::auth::TOKEN_REVOKE_SELF,
+        [],
+        Reply::json(200, r#"{"revoked":true,"token_id":"tok_1"}"#),
+    )]);
+    let token = "hipc_pat_shared0123456789abcdefghijklmnopqrs";
+    let origin = server.url();
+    let slot = format!(
+        "[profiles.default.extensions.drive]\ntoken = \"{token}\"\ntoken_origin = \"{origin}\"\n"
+    );
+    let home = Home::new();
+    home.write_config(&format!(
+        "[profiles.default]\ntoken = \"{token}\"\ntoken_origin = \"{origin}\"\n\n{slot}"
+    ));
+    let (code, shown) = logout_while_another_run_changes_the_token(&home, || {
+        home.write_config(&slot);
+    });
+    assert_eq!(code, Some(2), "{shown}");
+    assert!(
+        shown.contains(
+            "error: the stored token of the profile `default` changed while the question \
+             waited, so the token of the `drive` extension slot of the profile `default` it \
+             also held was left in place\n"
+        ),
+        "{shown:?}"
+    );
+    assert!(!shown.contains(token), "{shown:?}");
+    assert!(home.config_text().contains(token));
+    assert!(server.requests().is_empty());
+}
+
 /// A login that replaces a stored token asks first. A different token another run stores
 /// while the prompt waits was not confirmed, so it stays, and the login exits 2; the same
 /// token stored meanwhile, or none, lets the login go on.

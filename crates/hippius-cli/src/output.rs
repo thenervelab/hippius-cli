@@ -393,6 +393,14 @@ pub(crate) fn clap_error(mode: Mode, error: &clap::Error, args: &[OsString]) -> 
         return raw(mode, rendered.as_bytes(), SideEffects::None);
     }
     let (path, mut command) = typed_command(args);
+    // Under a group an extension serves, the words are the extension's: while it is not
+    // installed, one that clap read as a global flag of `hipc` (`--output out.pdf`) is not the
+    // caller's mistake to fix yet, so the refusal is the one any call of the group gets, naming
+    // the extension to install.
+    let words: Vec<&str> = path.split(' ').skip(1).collect();
+    if let Some(refusal) = crate::extensions::refusal_when_missing(&words) {
+        return failure(mode, &refusal);
+    }
     // A word the caller gave that is too long to be a command name or a value from a fixed
     // list may be a token pasted in the wrong place, so a refusal of it as unknown never
     // repeats it: clap's message, and `usage_message`, would quote it (tenet 9). A shorter

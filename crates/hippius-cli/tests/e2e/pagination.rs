@@ -196,6 +196,10 @@ const FOLLOWED_WHOLE: &[(&[&str], &[&str])] = &[(
 /// [`FOLLOWED_WHOLE`], each with why.
 const NOT_READ_WHOLE: &[(&str, &str)] = &[
     (
+        "auth tokens list",
+        "read from the config file, not the API; `tokens_list_shows_every_stored_token_without_its_value`",
+    ),
+    (
         "account project-transfers list",
         "two lists in one answer; `project_transfers_refuse_a_next_link`",
     ),

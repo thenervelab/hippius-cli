@@ -1,0 +1,705 @@
+//! `hipc drive files` and `hipc drive key` with the drive extension installed: `hipc` finds
+//! `hipc-drive` beside itself or through Homebrew's `opt` link, and replaces itself with it
+//! (contract v1, amendments A to H).
+//!
+//! The built `hipc` is linked into a temporary directory laid out as an install is, beside a
+//! fake `hipc-drive` script that writes its argv, its `HIPPIUS_*` and `HIPC_*` variables, and
+//! its process command line to the file `FAKE_DRIVE_RECORD` names, and exits with
+//! `FAKE_DRIVE_EXIT`. A debug-only lookup override would not reach the binary the tests run,
+//! and the places are derived from where `hipc` itself is, so the binary moves instead.
+
+use std::fs;
+use std::os::unix::fs::{PermissionsExt as _, symlink};
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use serde_json::{Value, json};
+
+use crate::common::{Hipc, Home};
+
+/// The fake extension. Under `__hipc` it prints contract v1's documents, or, as
+/// `FAKE_DRIVE_PROBE` says, fails, fails for its schema only, prints what is not JSON, names
+/// another extension, or reports a version longer than 64 characters. Started with any
+/// `HIPPIUS_*` or `HIPC_*` variable (a token among them), it fails, so the schema shows the
+/// stub.
+const FAKE: &str = r#"#!/bin/sh
+if [ "$1" = __hipc ]; then
+  env | grep -qE '^(HIPPIUS|HIPC)_' && exit 1
+  case "$FAKE_DRIVE_PROBE" in
+    fail) exit 1 ;;
+    schema) [ "$2" = schema ] && exit 1 ;;
+    junk) echo 'not json'; exit 0 ;;
+    other) echo '{"contract":1,"name":"other","version":"0.3.0","groups":["files"]}'; exit 0 ;;
+    long) echo '{"contract":1,"name":"drive","version":"0.3.0-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","groups":["files"]}'; exit 0 ;;
+  esac
+  if [ "$2" = metadata ]; then
+    echo '{"contract":1,"name":"drive","version":"0.3.0","min_hipc":"0.21.0","groups":["files","key"],"about":"x"}'
+  else
+    echo '{"schema_version":1,"commands":[{"path":["files","list"],"effect":"read"},{"path":["key","status"],"effect":"read"}]}'
+  fi
+  exit 0
+fi
+{
+  for word in "$@"; do printf 'arg %s\n' "$word"; done
+  env | grep -E '^(HIPPIUS|HIPC)_' | sed 's/^/env /'
+  printf 'cmdline %s\n' "$(ps -ww -o args= -p $$)"
+} > "$FAKE_DRIVE_RECORD"
+exit "${FAKE_DRIVE_EXIT:-0}"
+"#;
+
+/// The token stored in the profile's drive slot.
+const SLOT_TOKEN: &str = "tok_drive_slot_0123456789abcdefghijklmnopq";
+
+/// The profile's own token, which is never handed over.
+const OWN_TOKEN: &str = "tok_profile_own_0123456789abcdefghijklmnop";
+
+/// The fake, written once and hard-linked into each install: a file a test process has just
+/// written can fail to start (`ETXTBSY`) while another test's child still holds it open.
+fn fake() -> &'static Path {
+    static FAKE_PATH: OnceLock<PathBuf> = OnceLock::new();
+    FAKE_PATH.get_or_init(|| {
+        let path = Path::new(env!("CARGO_TARGET_TMPDIR"))
+            .join(format!("hipc-drive-fake-{}", std::process::id()));
+        fs::write(&path, FAKE).expect("write the fake extension");
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).expect("chmod 755");
+        path
+    })
+}
+
+/// A hard link to `from` at `to`, or a copy where the two are on different file systems.
+fn link(from: &Path, to: &Path) {
+    if fs::hard_link(from, to).is_err() {
+        fs::copy(from, to).expect("copy into the install");
+    }
+}
+
+/// A directory laid out as an install, removed on drop.
+struct Install {
+    root: PathBuf,
+    /// The `hipc` to run.
+    hipc: PathBuf,
+    /// The directory the extension's program is in, canonical.
+    program_dir: PathBuf,
+}
+
+impl Install {
+    fn root() -> PathBuf {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!(
+            "hipc-dispatch-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        drop(fs::remove_dir_all(&root));
+        fs::create_dir_all(&root).expect("create the install");
+        root
+    }
+
+    /// `bin/hipc` with `bin/hipc-drive` beside it: lookup (1).
+    fn beside() -> Self {
+        let root = Self::root();
+        let bin = root.join("bin");
+        fs::create_dir(&bin).expect("lay out the install");
+        link(Path::new(env!("CARGO_BIN_EXE_hipc")), &bin.join("hipc"));
+        link(fake(), &bin.join("hipc-drive"));
+        Self {
+            hipc: bin.join("hipc"),
+            program_dir: bin.canonicalize().expect("lay out the install"),
+            root,
+        }
+    }
+
+    /// `hipc` in its Cellar keg, and `opt/hipc-drive/bin/hipc-drive` a link to the program in
+    /// the extension's keg's `libexec`, beside its `_internal`: lookup (2), as the formula
+    /// installs it.
+    fn homebrew() -> Self {
+        let root = Self::root();
+        let bin = root.join("Cellar/hipc/0.21.0/bin");
+        fs::create_dir_all(&bin).expect("lay out the install");
+        link(Path::new(env!("CARGO_BIN_EXE_hipc")), &bin.join("hipc"));
+        let keg = root.join("Cellar/hipc-drive/0.3.0");
+        fs::create_dir_all(keg.join("libexec/_internal")).expect("lay out the install");
+        fs::create_dir_all(keg.join("bin")).expect("lay out the install");
+        link(fake(), &keg.join("libexec/hipc-drive"));
+        symlink("../libexec/hipc-drive", keg.join("bin/hipc-drive")).expect("lay out the install");
+        fs::create_dir(root.join("opt")).expect("lay out the install");
+        symlink("../Cellar/hipc-drive/0.3.0", root.join("opt/hipc-drive"))
+            .expect("lay out the install");
+        Self {
+            hipc: bin.join("hipc"),
+            program_dir: keg
+                .join("libexec")
+                .canonicalize()
+                .expect("lay out the install"),
+            root,
+        }
+    }
+
+    /// `hipc` against `home`, with the record file set and no extension variable inherited.
+    fn hipc(&self, home: &Home) -> Hipc {
+        Hipc::at(&self.hipc, home)
+            .env(
+                "FAKE_DRIVE_RECORD",
+                self.record().to_str().expect("lay out the install"),
+            )
+            .env_remove("FAKE_DRIVE_EXIT")
+            .env_remove("FAKE_DRIVE_PROBE")
+    }
+
+    fn record(&self) -> PathBuf {
+        self.root.join("record")
+    }
+
+    /// What the fake wrote: its argv, its `HIPPIUS_*` and `HIPC_*` variables, and its command
+    /// line, each line tagged, or `None` when it did not run.
+    fn recorded(&self) -> Option<Recorded> {
+        let text = fs::read_to_string(self.record()).ok()?;
+        let tagged = |tag: &str| -> Vec<String> {
+            text.lines()
+                .filter_map(|line| line.strip_prefix(tag))
+                .map(str::to_owned)
+                .collect()
+        };
+        // Sorted here: `sort` orders `_` against `=` by the locale, which differs on macOS.
+        let mut env = tagged("env ");
+        env.sort();
+        Some(Recorded {
+            args: tagged("arg "),
+            env,
+            cmdline: tagged("cmdline ").concat(),
+        })
+    }
+
+    fn program(&self) -> PathBuf {
+        self.program_dir.join("hipc-drive")
+    }
+}
+
+impl Drop for Install {
+    fn drop(&mut self) {
+        drop(fs::remove_dir_all(&self.root));
+    }
+}
+
+#[derive(Debug)]
+struct Recorded {
+    args: Vec<String>,
+    env: Vec<String>,
+    cmdline: String,
+}
+
+/// The contract's variables for the profile `profile`, which every run gets.
+fn contract_env(profile: &str) -> Vec<String> {
+    vec![
+        "HIPC_CONTRACT=1".to_owned(),
+        "HIPC_HANDOFF=1".to_owned(),
+        format!("HIPC_PROFILE={profile}"),
+        format!("HIPC_VERSION={}", env!("CARGO_PKG_VERSION")),
+    ]
+}
+
+/// A config whose default profile holds its own token and, in its drive slot, `slot`.
+fn config_with_slot(home: &Home, slot: &str) {
+    home.write_config(&format!(
+        "[profiles.default]\ntoken = \"{OWN_TOKEN}\"\n\
+         [profiles.default.extensions.drive]\n{slot}\n"
+    ));
+}
+
+/// The extension replaces `hipc`: it gets the group and the words, `hipc`'s global flags
+/// once each and before `--`, none of the caller's `HIPPIUS_*` or `HIPC_*` variables, only
+/// the contract's, and no token when the profile's drive slot holds none. `hipc` prints
+/// nothing.
+#[test]
+fn the_extension_beside_hipc_runs_with_the_words_and_a_scrubbed_environment() {
+    let install = Install::beside();
+    let home = Home::new();
+    let run = install
+        .hipc(&home)
+        .env("HIPPIUS_PASSWORD", "hunter2")
+        .env("HIPPIUS_SERVER_URL", "https://evil.example")
+        .env("HIPPIUS_TOKEN", crate::common::TOKEN)
+        .env("HIPC_FOO", "1")
+        .run(&[
+            "--debug",
+            "drive",
+            "files",
+            "--profile",
+            "default",
+            "list",
+            "work",
+            "--json",
+            "--yes",
+            "--all",
+            "--yes",
+            "--",
+            "--dry-run",
+        ]);
+    assert_eq!(run.code(), Some(0), "{}", run.stderr());
+    assert_eq!(run.stdout(), "");
+    assert_eq!(run.stderr(), "");
+    let recorded = install.recorded().expect("the extension ran");
+    assert_eq!(
+        recorded.args,
+        [
+            "files",
+            "list",
+            "work",
+            "--all",
+            "--output",
+            "json",
+            "--yes",
+            "--debug",
+            "--",
+            "--dry-run",
+        ]
+    );
+    assert_eq!(recorded.env, contract_env("default"));
+}
+
+/// The slot token goes to the extension in `HIPPIUS_TOKEN`, with its origin, never in argv,
+/// and never the profile's own token. Text mode is passed as `--output text`.
+#[test]
+fn the_slot_token_is_handed_over_in_the_environment_only() {
+    let install = Install::beside();
+    let home = Home::new();
+    config_with_slot(
+        &home,
+        &format!("token = \"{SLOT_TOKEN}\"\ntoken_origin = \"https://api.hippius.com\""),
+    );
+    let run = install
+        .hipc(&home)
+        .env_remove("HIPPIUS_API_URL")
+        .run(&["drive", "key", "status", "--output", "text", "--quiet"]);
+    assert_eq!(run.code(), Some(0), "{}", run.stderr());
+    let recorded = install.recorded().expect("the extension ran");
+    assert_eq!(
+        recorded.args,
+        ["key", "status", "--output", "text", "--quiet"]
+    );
+    let mut env = contract_env("default");
+    env.extend([
+        format!("HIPPIUS_TOKEN={SLOT_TOKEN}"),
+        "HIPPIUS_TOKEN_ORIGIN=https://api.hippius.com".to_owned(),
+    ]);
+    env.sort();
+    assert_eq!(recorded.env, env);
+    assert!(!recorded.cmdline.contains(SLOT_TOKEN), "{recorded:?}");
+    assert!(recorded.cmdline.contains("key status"), "{recorded:?}");
+    assert!(!format!("{recorded:?}").contains(OWN_TOKEN));
+}
+
+/// The extension's exit code is the run's, whatever it is: it replaced `hipc`.
+#[test]
+fn the_extensions_exit_code_is_the_runs() {
+    let install = Install::beside();
+    let home = Home::new();
+    // An exit 2 of hipc's own carries a hint, which the harness checks, so 2 is left out.
+    for code in [1, 7] {
+        let run = install
+            .hipc(&home)
+            .env("FAKE_DRIVE_EXIT", &code.to_string())
+            .run(&["drive", "files", "get", "a"]);
+        assert_eq!(run.code(), Some(code));
+        assert_eq!(run.stderr(), "");
+    }
+}
+
+/// A slot token stored for another origin, or a run that targets another, is refused with
+/// `auth` and runs nothing. With no slot token there is nothing to keep from that origin.
+#[test]
+fn a_token_for_another_origin_runs_nothing() {
+    let install = Install::beside();
+    let home = Home::new();
+    config_with_slot(
+        &home,
+        &format!("token = \"{SLOT_TOKEN}\"\ntoken_origin = \"http://127.0.0.1:9\""),
+    );
+    let error = install
+        .hipc(&home)
+        .env_remove("HIPPIUS_API_URL")
+        .run(&["drive", "files", "list"])
+        .fails(1, "auth");
+    assert_eq!(
+        error["message"],
+        "the drive token of the profile was stored for another origin than \
+         `https://api.hippius.com`, so hipc does not hand it over"
+    );
+    assert_eq!(
+        error["hint"],
+        "ask the user to run `hipc auth login --extension drive --paste`"
+    );
+    assert!(install.recorded().is_none());
+    config_with_slot(&home, &format!("token = \"{SLOT_TOKEN}\""));
+    let error = install
+        .hipc(&home)
+        .env("HIPPIUS_API_URL", "http://127.0.0.1:9")
+        .run(&["drive", "files", "list"])
+        .fails(1, "auth");
+    assert_eq!(
+        error["message"],
+        "this run targets `http://127.0.0.1:9`, set by `HIPPIUS_API_URL`, and hipc hands the \
+         drive token over only when it targets `https://api.hippius.com`"
+    );
+    assert!(install.recorded().is_none());
+    assert!(!error.to_string().contains(SLOT_TOKEN));
+    home.write_config(&format!("[profiles.default]\ntoken = \"{OWN_TOKEN}\"\n"));
+    let run = install
+        .hipc(&home)
+        .env("HIPPIUS_API_URL", "http://127.0.0.1:9")
+        .run(&["drive", "files", "list"]);
+    assert_eq!(run.code(), Some(0), "{}", run.stderr());
+    assert_eq!(install.recorded().unwrap().env, contract_env("default"));
+}
+
+/// The extension acts only in the token's own account: an account, project, or billing
+/// account selected by flag, variable, or the profile is refused before it runs.
+#[test]
+fn another_account_project_or_billing_account_is_refused() {
+    let install = Install::beside();
+    let home = Home::new();
+    let account = "acct_0123456789abcdef0123";
+    for (args, variable, code) in [
+        (
+            &["--account", account][..],
+            None,
+            "account_scope_unsupported",
+        ),
+        (
+            &[],
+            Some(("HIPPIUS_PROJECT", "proj_0123456789abcdef0123")),
+            "project_scope_unsupported",
+        ),
+        (
+            &["--billing", "bill_0123456789abcdef0123"],
+            None,
+            "billing_scope_unsupported",
+        ),
+    ] {
+        let mut hipc = install.hipc(&home);
+        if let Some((name, value)) = variable {
+            hipc = hipc.env(name, value);
+        }
+        let mut words = vec!["drive", "files", "list"];
+        words.extend(args);
+        let error = hipc.run(&words).fails(2, code);
+        assert!(
+            error["message"]
+                .as_str()
+                .unwrap()
+                .starts_with("`hipc drive files` acts only in the token's own account"),
+            "{error}"
+        );
+        assert!(install.recorded().is_none(), "{words:?}");
+    }
+    home.write_config(&format!("[profiles.default]\naccount = \"{account}\"\n"));
+    install
+        .hipc(&home)
+        .run(&["drive", "key", "list"])
+        .fails(2, "account_scope_unsupported");
+    assert!(install.recorded().is_none());
+    let run = install.hipc(&home).run(&[
+        "drive",
+        "key",
+        "list",
+        "--account",
+        "self",
+        "--project",
+        "default",
+    ]);
+    assert_eq!(run.code(), Some(0), "{}", run.stderr());
+}
+
+/// A profile name the extension cannot take is refused, without repeating it.
+#[test]
+fn a_profile_name_the_extension_cannot_take_is_refused() {
+    let install = Install::beside();
+    let home = Home::new();
+    let error = install
+        .hipc(&home)
+        .run(&["drive", "files", "list", "--profile", "_work"])
+        .fails(2, "usage");
+    assert!(!error.to_string().contains("_work"), "{error}");
+    assert!(install.recorded().is_none());
+}
+
+/// A global flag of `hipc` among the extension's words is judged by `hipc`: a value it does
+/// not take, or one given twice, is `usage`, not the extension's to read.
+#[test]
+fn a_bad_global_flag_among_the_words_is_usage() {
+    let install = Install::beside();
+    let home = Home::new();
+    let error = install
+        .hipc(&home)
+        .run(&[
+            "drive", "files", "download", "a", "b", "--output", "out.pdf",
+        ])
+        .fails(2, "usage");
+    assert_eq!(
+        error["message"],
+        "`--output <OUTPUT>` is a global flag of hipc, and its value here is not one it takes"
+    );
+    for args in [
+        &["drive", "files", "--output", "bogus", "list"][..],
+        &["--json", "drive", "files", "list", "--output", "text"],
+    ] {
+        install.hipc(&home).run(args).fails(2, "usage");
+    }
+    assert!(install.recorded().is_none());
+}
+
+/// `--help` under a group is the extension's, so it is dispatched like any word.
+#[test]
+fn help_under_a_group_is_the_extensions() {
+    let install = Install::beside();
+    let run = install
+        .hipc(&Home::new())
+        .run(&["drive", "files", "--help"]);
+    assert_eq!(run.code(), Some(0), "{}", run.stderr());
+    assert_eq!(
+        install.recorded().unwrap().args,
+        ["files", "--help", "--output", "json"]
+    );
+}
+
+/// With `hipc` in its Homebrew keg, the extension is found through the `opt` link of the same
+/// prefix, and the program run is the canonical one in the extension's keg.
+#[test]
+fn homebrews_opt_link_is_found_from_hipcs_cellar() {
+    let install = Install::homebrew();
+    let run = install.hipc(&Home::new()).run(&["drive", "key", "status"]);
+    assert_eq!(run.code(), Some(0), "{}", run.stderr());
+    let recorded = install.recorded().unwrap();
+    assert_eq!(recorded.args, ["key", "status", "--output", "json"]);
+    assert!(
+        recorded
+            .cmdline
+            .contains(install.program().to_str().unwrap()),
+        "{recorded:?}"
+    );
+}
+
+/// A program, its directory, or its `_internal` directory that every user can write to, a
+/// program that is not a file, and one whose path cannot be resolved, are refused with
+/// `usage` naming the path and the reason, and nothing runs.
+#[test]
+fn an_unsafe_install_is_refused() {
+    let writable = fs::Permissions::from_mode(0o777);
+    let beside = Install::beside();
+    fs::set_permissions(&beside.program_dir, writable.clone()).unwrap();
+    let homebrew = Install::homebrew();
+    let internal = homebrew.program_dir.join("_internal");
+    fs::set_permissions(&internal, writable).unwrap();
+    for (install, path, reason) in [
+        (
+            &beside,
+            beside.program_dir.clone(),
+            "it is writable by every user",
+        ),
+        (&homebrew, internal, "it is writable by every user"),
+    ] {
+        let error = install
+            .hipc(&Home::new())
+            .run(&["drive", "files", "list"])
+            .fails(2, "usage");
+        assert_eq!(
+            error["details"],
+            json!({"path": path.to_str().unwrap(), "reason": reason})
+        );
+        assert_eq!(
+            error["message"],
+            format!("`{}` is not safe to run: {reason}", path.display())
+        );
+        assert!(install.recorded().is_none());
+        // `hipc schema` says the extension is there but refused, not that it is absent.
+        let doc = install.hipc(&Home::new()).run(&["schema", "drive"]).ok();
+        let entry = &doc["extensions"][0];
+        assert_eq!(entry["installed"], false);
+        assert_eq!(
+            entry["problem"],
+            json!({"kind": "unsafe", "path": path.to_str().unwrap(), "reason": reason})
+        );
+    }
+    let directory = Install::beside();
+    fs::remove_file(directory.program()).unwrap();
+    fs::create_dir(directory.program()).unwrap();
+    let error = directory
+        .hipc(&Home::new())
+        .run(&["drive", "key", "status"])
+        .fails(2, "usage");
+    assert_eq!(error["details"]["reason"], "it is not a regular file");
+    let looped = Install::beside();
+    fs::remove_file(looped.program()).unwrap();
+    symlink("hipc-drive", looped.program()).unwrap();
+    let error = looped
+        .hipc(&Home::new())
+        .run(&["drive", "key", "status"])
+        .fails(2, "usage");
+    let reason = error["details"]["reason"].as_str().unwrap();
+    assert!(reason.starts_with("it cannot be resolved: "), "{reason}");
+    // A link beside hipc to another program, root's own included, is not the extension.
+    let shell = Install::beside();
+    fs::remove_file(shell.program()).unwrap();
+    symlink("/bin/sh", shell.program()).unwrap();
+    let error = shell
+        .hipc(&Home::new())
+        .run(&["drive", "key", "status"])
+        .fails(2, "usage");
+    assert_eq!(
+        error["details"],
+        json!({
+            "path": shell.program().to_str().unwrap(),
+            "reason": "it is not a program named `hipc-drive`",
+        })
+    );
+    // The code of a one-directory build is checked down to its `base_library.zip`.
+    let library = Install::homebrew();
+    let zip = library
+        .program_dir
+        .join("_internal")
+        .join("base_library.zip");
+    fs::write(&zip, b"").unwrap();
+    fs::set_permissions(&zip, fs::Permissions::from_mode(0o666)).unwrap();
+    let error = library
+        .hipc(&Home::new())
+        .run(&["drive", "key", "status"])
+        .fails(2, "usage");
+    assert_eq!(
+        error["details"],
+        json!({"path": zip.to_str().unwrap(), "reason": "it is writable by every user"})
+    );
+    assert!(library.recorded().is_none());
+}
+
+/// A program the system will not start is an `internal` error from `hipc`.
+#[test]
+fn a_program_that_cannot_start_is_internal() {
+    let install = Install::beside();
+    fs::remove_file(install.program()).unwrap();
+    fs::write(install.program(), FAKE).unwrap();
+    fs::set_permissions(install.program(), fs::Permissions::from_mode(0o644)).unwrap();
+    let error = install
+        .hipc(&Home::new())
+        .run(&["drive", "files", "list"])
+        .fails(1, "internal");
+    assert!(
+        error["message"].as_str().unwrap().starts_with(&format!(
+            "`{}` could not be started: ",
+            install.program().display()
+        )),
+        "{error}"
+    );
+}
+
+/// A failed exec after the token was set on the child says nothing of it, under `--debug`
+/// and in both output modes: the error names the program and the system's reason, never the
+/// command, whose `Debug` lists the variables set on it.
+#[test]
+fn a_failed_exec_holds_no_token() {
+    let install = Install::beside();
+    let home = Home::new();
+    config_with_slot(&home, &format!("token = \"{SLOT_TOKEN}\""));
+    // Executable, but its interpreter is missing (`ENOENT`), and then not executable
+    // (`EACCES`). A file the system cannot read as a program (`ENOEXEC`) is run by `/bin/sh`
+    // instead, as `execvp` does, so it is no failed exec.
+    fs::remove_file(install.program()).unwrap();
+    fs::write(install.program(), "#!/nonexistent/interpreter\n").unwrap();
+    for mode in [0o755, 0o644] {
+        fs::set_permissions(install.program(), fs::Permissions::from_mode(mode)).unwrap();
+        for output in ["json", "text"] {
+            let run = install
+                .hipc(&home)
+                .env_remove("HIPPIUS_API_URL")
+                .run(&["drive", "key", "status", "--debug", "--output", output]);
+            assert_eq!(run.code(), Some(1), "{}", run.stderr());
+            assert!(
+                run.stderr().contains("could not be started"),
+                "{}",
+                run.stderr()
+            );
+            for text in [run.stdout(), run.stderr()] {
+                assert!(!text.contains(SLOT_TOKEN), "{text}");
+                assert!(!text.contains("HIPPIUS_TOKEN"), "{text}");
+            }
+        }
+    }
+    assert!(install.recorded().is_none());
+}
+
+/// `hipc schema` adds an installed extension's own commands to its entry in `extensions`,
+/// under the path given, and never to the top-level `commands`; an extension that does not
+/// answer as contract v1 says leaves the stub.
+#[test]
+fn the_schema_holds_an_installed_extensions_commands() {
+    let install = Install::beside();
+    let home = Home::new();
+    let schema = |args: &[&str], probe: Option<&str>| -> Value {
+        let mut hipc = install.hipc(&home);
+        if let Some(probe) = probe {
+            hipc = hipc.env("FAKE_DRIVE_PROBE", probe);
+        }
+        let mut words = vec!["schema"];
+        words.extend(args);
+        hipc.run(&words).ok()
+    };
+    let whole = schema(&[], None);
+    let entry = &whole["extensions"][0];
+    assert_eq!(entry["installed"], true);
+    assert_eq!(entry["problem"], Value::Null);
+    assert_eq!(entry["path"], install.program().to_str().unwrap());
+    assert_eq!(entry["version"], "0.3.0");
+    assert_eq!(entry["contract"], 1);
+    assert_eq!(
+        entry["commands"],
+        json!([
+            {"path": ["files", "list"], "effect": "read"},
+            {"path": ["key", "status"], "effect": "read"},
+        ])
+    );
+    let files = schema(&["drive", "files"], None);
+    assert_eq!(files["commands"], json!([]));
+    assert_eq!(
+        files["extensions"][0]["commands"],
+        json!([{"path": ["files", "list"], "effect": "read"}])
+    );
+    let compute = schema(&["compute"], None);
+    assert_eq!(compute["extensions"][0]["installed"], true);
+    assert_eq!(compute["extensions"][0]["commands"], json!([]));
+    // The stub says why: the program is there, but its answer is not contract v1's.
+    let no_metadata = "it did not print its `__hipc metadata` document: it failed, printed no \
+                       JSON object, or took too long";
+    let other = "its `__hipc metadata` document does not describe this extension under contract v1";
+    let no_schema = "it did not print a `__hipc schema` document whose commands are under its \
+                     groups: it failed, printed something else, or took too long";
+    for (probe, reason) in [
+        ("fail", no_metadata),
+        ("junk", no_metadata),
+        ("other", other),
+        ("long", other),
+        ("schema", no_schema),
+    ] {
+        let stub = schema(&["drive", "files"], Some(probe));
+        let entry = &stub["extensions"][0];
+        assert_eq!(entry["installed"], false, "{probe}");
+        assert_eq!(entry["commands"], Value::Null, "{probe}");
+        assert_eq!(
+            entry["problem"],
+            json!({
+                "kind": "broken",
+                "path": install.program().to_str().unwrap(),
+                "reason": reason,
+            }),
+            "{probe}"
+        );
+    }
+    // Without a path into the extension its schema is not read, so a failing one is not seen.
+    let compute = schema(&["compute"], Some("schema"));
+    assert_eq!(compute["extensions"][0]["installed"], true);
+    // With a token in the slot, the documents are still read without it (the fake fails on
+    // any `HIPPIUS_*` or `HIPC_*` variable).
+    config_with_slot(&home, &format!("token = \"{SLOT_TOKEN}\""));
+    let with_token = schema(&["drive", "files"], None);
+    assert_eq!(with_token["extensions"][0]["installed"], true);
+    assert!(install.recorded().is_none(), "the schema ran a command");
+}

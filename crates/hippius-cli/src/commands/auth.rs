@@ -1,20 +1,21 @@
 //! `hipc auth`: store, check, and remove the console API token.
 
 mod device;
+mod logout;
 
 use std::path::{Path, PathBuf};
 
 use hippius::routes;
 use hippius::{
-    Client, Code, ConfigFile, Error, Failure, Given, Overrides, Request, Result, SideEffects,
+    Client, Code, ConfigFile, Error, Given, Overrides, Request, Result, Settings, SideEffects,
     Source, Token, TokenMetadata, phrase, view_of,
 };
 use serde_json::{Map, Value, json};
 use zeroize::Zeroizing;
 
-use crate::cli::{Auth, LoginArgs};
+use crate::cli::{Auth, AuthTokens, LoginArgs};
 use crate::commands::{Input, Printed, account, local_dry_run, object};
-use crate::context::{self, Confirmed, Context, Question, Write, WritePlan};
+use crate::context::{self, Confirmed, Context, Question};
 use crate::hidden::{self, Typed};
 use crate::output;
 
@@ -22,15 +23,45 @@ use crate::output;
 const ENV_TOKEN_WINS_WARNING: &str = "`HIPPIUS_TOKEN` is set, so later commands send it, not the \
     token just stored; unset it to act as the stored token's owner";
 
-/// `hipc auth`: `login` (`--web`, `--token-file <path>`, or terminal prompt), `status`, and
-/// `logout` (`--local-only` or server-side self-revocation).
+/// `hipc auth`: `login` (`--web`, `--token-file <path>`, or terminal prompt, into the profile
+/// or an extension's slot), `status`, `logout` (`--local-only` or server-side
+/// self-revocation), and `tokens list`.
 pub(crate) fn run(ctx: &Context<'_>, command: &Auth) -> Result<Printed> {
     match command {
+        Auth::Login(LoginArgs {
+            extension: Some(name),
+            token_file,
+            paste,
+            ..
+        }) => login_extension(ctx, name, token_file.as_deref(), *paste),
         Auth::Login(args) if signs_in_through_browser(ctx, args) => device::login_web(ctx, args),
-        Auth::Login(args) => login(ctx, args.token_file.as_deref()),
+        Auth::Login(args) => login(ctx, args.token_file.as_deref(), None),
         Auth::Status => status(ctx),
-        Auth::Logout(args) => logout(ctx, args.local_only),
+        Auth::Logout(args) => logout::run(ctx, args.local_only, args.extension.as_deref()),
+        Auth::Tokens(AuthTokens::List) => tokens_list(ctx),
     }
+}
+
+/// `hipc auth login --extension <name>`: a token the user holds, from `--token-file` or
+/// `--paste`, into the extension's slot of the profile. The browser sign-in has no scope an
+/// extension's service takes yet, so it is not offered.
+fn login_extension(
+    ctx: &Context<'_>,
+    name: &str,
+    token_file: Option<&Path>,
+    paste: bool,
+) -> Result<Printed> {
+    let extension = crate::extensions::named(name)?.name;
+    if token_file.is_none() && !paste {
+        return Err(Error::usage(
+            "`--extension` stores a token the user holds, so it needs `--token-file` or `--paste`",
+            format!(
+                "run `hipc auth login --extension {extension} --paste` at a terminal, or pass \
+                 `--token-file <path>`"
+            ),
+        ));
+    }
+    login(ctx, token_file, Some(extension))
 }
 
 /// Whether this login is the browser sign-in: a flag asks for it, or, with neither
@@ -40,8 +71,14 @@ fn signs_in_through_browser(ctx: &Context<'_>, args: &LoginArgs) -> bool {
     args.asks_for_browser() || (args.token_file.is_none() && !args.paste && ctx.can_prompt())
 }
 
-fn login(ctx: &Context<'_>, token_file: Option<&Path>) -> Result<Printed> {
-    let login = Login::new(ctx)?;
+/// Stores a token from `token_file`, or the hidden prompt, in the profile, or with `extension`
+/// in that extension's slot of it.
+fn login(
+    ctx: &Context<'_>,
+    token_file: Option<&Path>,
+    extension: Option<&'static str>,
+) -> Result<Printed> {
+    let login = Login::new(ctx, extension)?;
     // A token bound to any origin but the default one is sent there from now on. Asked
     // before the hidden prompt, the question says the token comes next: this answer is
     // shown as it is typed, so a token pasted here would be on the screen.
@@ -67,7 +104,7 @@ fn login(ctx: &Context<'_>, token_file: Option<&Path>) -> Result<Printed> {
         // says whether a stored token would be replaced by whether one is stored at all.
         None if ctx.dry_run() => {
             let placeholder = placeholder_token();
-            let replaces = login.config.has_token(&login.profile);
+            let replaces = login.stores_a_token();
             return Ok(Printed::Document(local_dry_run(
                 "store_token",
                 login.dry_run(&placeholder, replaces)?,
@@ -80,7 +117,7 @@ fn login(ctx: &Context<'_>, token_file: Option<&Path>) -> Result<Printed> {
     // A different token stored in the profile is replaced, and every later command then acts
     // as whoever owns the new one: a token piped in from a hostile source would move the
     // user's work into another account, so the replacement is confirmed.
-    let replaces = login.config.stores_other_token(&login.profile, &token);
+    let replaces = login.stores_other(&login.config, &token);
     if ctx.dry_run() {
         return Ok(Printed::Document(local_dry_run(
             "store_token",
@@ -94,6 +131,20 @@ fn login(ctx: &Context<'_>, token_file: Option<&Path>) -> Result<Printed> {
         login.confirm_replace(ctx, "a different one")?;
     }
     let doc = login.store(ctx, &token)?;
+    // The slot's token goes only to the extension, which `HIPPIUS_TOKEN` does not reach, and
+    // no `hipc` command checks it.
+    if let Some(extension) = login.extension {
+        // `hipc` hands a slot's token only to an extension run against the default origin.
+        if !hippius::is_default_origin(&login.target)? {
+            ctx.run_warning(&format!(
+                "the token is bound to `{}`, and `hipc` hands the `{extension}` extension only a \
+                 token bound to `https://api.hippius.com`, so it is not used until it is stored \
+                 again from a run that targets that origin",
+                login.target.value
+            ));
+        }
+        return Ok(Printed::Document(doc));
+    }
     // `HIPPIUS_TOKEN` wins over the stored token, so later commands do not act as the token
     // just stored while it is set. `hipc auth status` checks the variable then, not the token
     // just stored, so no command checks it, and there is no note.
@@ -113,19 +164,21 @@ fn placeholder_token() -> Token {
     Token::new("dry-run", &Source::Default).expect("the placeholder is one word of visible ASCII")
 }
 
-/// Where a login stores its token: the config file as it was read, its profile, the
-/// overrides, and the origin, read once before the dry run and the questions, so both see what
-/// the store does.
+/// Where a login stores its token: the config file as it was read, its profile, the extension
+/// slot when there is one, the overrides, and the origin, read once before the dry run and the
+/// questions, so both see what the store does.
 struct Login {
     path: PathBuf,
     config: ConfigFile,
     profile: String,
+    /// The extension whose slot the token goes into, or `None` for the profile's own token.
+    extension: Option<&'static str>,
     overrides: Overrides,
     target: Given,
 }
 
 impl Login {
-    fn new(ctx: &Context<'_>) -> Result<Self> {
+    fn new(ctx: &Context<'_>, extension: Option<&'static str>) -> Result<Self> {
         let path = context::config_path()?;
         let overrides = ctx.overrides()?;
         let config = ConfigFile::load(path.clone())?;
@@ -138,9 +191,63 @@ impl Login {
             path,
             config,
             profile,
+            extension,
             overrides,
             target,
         })
+    }
+
+    /// Whether the profile, or the slot, stores a token at all.
+    fn stores_a_token(&self) -> bool {
+        match self.extension {
+            None => self.config.has_token(&self.profile),
+            Some(extension) => self
+                .config
+                .extension_slots(&self.profile)
+                .iter()
+                .any(|slot| slot == extension),
+        }
+    }
+
+    /// Whether `config` stores another token than `token` where this login stores it.
+    fn stores_other(&self, config: &ConfigFile, token: &Token) -> bool {
+        match self.extension {
+            None => config.stores_other_token(&self.profile, token),
+            Some(extension) => config.stores_other_extension_token(&self.profile, extension, token),
+        }
+    }
+
+    /// Whether `now` stores the same token as when the login read the file, where this login
+    /// stores it.
+    fn unchanged(&self, now: &ConfigFile) -> bool {
+        match self.extension {
+            None => now.same_token(&self.profile, &self.config),
+            Some(extension) => now.same_extension_token(&self.profile, extension, &self.config),
+        }
+    }
+
+    /// Stores `token` and `metadata` in `config` where this login stores it, for the target
+    /// origin, and returns the origin as stored. A slot's token carries no metadata.
+    fn set(
+        &self,
+        config: &mut ConfigFile,
+        token: &Token,
+        metadata: &TokenMetadata,
+    ) -> Result<String> {
+        match self.extension {
+            None => {
+                config.set_token_with_metadata(&self.profile, token, &self.target.value, metadata)
+            }
+            Some(extension) => {
+                config.set_extension_token(&self.profile, extension, token, &self.target.value)
+            }
+        }
+    }
+
+    /// Where the token goes, as a question names it: `` the profile `work` `` or `` the
+    /// `drive` extension slot of the profile `work` ``.
+    fn place(&self) -> String {
+        logout::place(&self.profile, self.extension)
     }
 
     /// The fields of a dry run that would store `token`. This copy of the file is never
@@ -148,27 +255,36 @@ impl Login {
     /// normalized.
     fn dry_run(&self, token: &Token, replaces: bool) -> Result<Map<String, Value>> {
         let mut config = ConfigFile::load(self.path.clone())?;
-        let origin = config.set_token(&self.profile, token, &self.target.value)?;
-        Ok(object([
-            ("profile", self.profile.as_str().into()),
+        let origin = self.set(&mut config, token, &TokenMetadata::default())?;
+        let mut fields = self.head();
+        fields.extend(object([
             ("token_stored", true.into()),
             ("replaces_token", replaces.into()),
             ("token_origin", origin.into()),
             ("config_path", config.path().display().to_string().into()),
-        ]))
+        ]));
+        Ok(fields)
     }
 
-    /// Asks before the token stored in the profile is replaced by `new`, which names the token
-    /// that replaces it.
+    /// The first fields of a login's document: `profile`, then `extension` for a slot.
+    fn head(&self) -> Map<String, Value> {
+        let mut fields = object([("profile", self.profile.as_str().into())]);
+        if let Some(extension) = self.extension {
+            fields.insert("extension".to_owned(), extension.into());
+        }
+        fields
+    }
+
+    /// Asks before the token stored in the profile, or the slot, is replaced by `new`, which
+    /// names the token that replaces it.
     fn confirm_replace(&self, ctx: &Context<'_>, new: &str) -> Result<()> {
+        let consequence = match self.extension {
+            None => "every later command with this profile acts as the new token's owner",
+            Some(_) => "the extension then acts as the new token's owner",
+        };
         ctx.confirm(Question {
-            action: &format!(
-                "replace the token stored in the profile `{}` with {new}",
-                self.profile
-            ),
-            consequence: Some(
-                "every later command with this profile acts as the new token's owner",
-            ),
+            action: &format!("replace the token stored in {} with {new}", self.place()),
+            consequence: Some(consequence),
         })
     }
 
@@ -185,15 +301,15 @@ impl Login {
         token: &Token,
         metadata: &TokenMetadata,
     ) -> Result<Value> {
-        let profile = &self.profile;
         let origin = ConfigFile::edit(self.path.clone(), |now| {
             // The question was about the token stored when it was asked. One stored meanwhile
             // by another `hipc` was not confirmed, so it stays, and the run refuses.
-            if !now.same_token(profile, &self.config) && now.stores_other_token(profile, token) {
+            if !self.unchanged(now) && self.stores_other(now, token) {
                 return Err(Error::usage(
                     format!(
-                        "the stored token of the profile `{profile}` changed while the question \
-                         waited, so it was left in place"
+                        "the stored token of {} changed while the question waited, so it was \
+                         left in place",
+                        self.place()
                     ),
                     format!(
                         "run `{}` to replace the token stored since",
@@ -206,14 +322,15 @@ impl Login {
             // broken one can be repaired. Bound to `target`, the origin read before the
             // question, not a second read: a profile that changed meanwhile cannot bind the
             // token to an origin nobody confirmed.
-            now.set_token_with_metadata(profile, token, &self.target.value, metadata)
+            self.set(now, token, metadata)
         })?;
-        Ok(json!({
-            "profile": profile,
-            "token_stored": true,
-            "token_origin": origin,
-            "config_path": self.path.display().to_string(),
-        }))
+        let mut doc = self.head();
+        doc.extend(object([
+            ("token_stored", true.into()),
+            ("token_origin", origin.into()),
+            ("config_path", self.path.display().to_string().into()),
+        ]));
+        Ok(Value::Object(doc))
     }
 }
 
@@ -284,7 +401,9 @@ fn status(ctx: &Context<'_>) -> Result<Printed> {
     if ctx.dry_run() {
         return ctx.dry_run_of(&client, &[&check, &me]).map(Printed::from);
     }
-    let _token_works = ctx.send(&client, &check)?;
+    let _token_works = ctx
+        .send(&client, &check)
+        .map_err(|error| noting_handed_tokens(error, &config, &settings))?;
     let mut doc = json!({
         "profile": settings.profile,
         "account": settings.account.as_str(),
@@ -297,6 +416,10 @@ fn status(ctx: &Context<'_>) -> Result<Printed> {
     });
     if let Value::Object(fields) = &mut doc {
         fields.extend(account::selected_scope(&overrides, &settings));
+        fields.insert(
+            "extensions".to_owned(),
+            extension_slots(&config, &settings.profile),
+        );
     }
     match ctx
         .send(&client, &me)
@@ -314,6 +437,82 @@ fn status(ctx: &Context<'_>) -> Result<Printed> {
         }
     }
     Ok(Printed::Document(doc))
+}
+
+/// `error`, the refusal of `hipc auth status`, saying which extension commands still run when
+/// the run has no token of its own but an extension's slot holds one it would be handed: the
+/// exit stays `auth`, since `hipc`'s own commands have no token, while `details` lists the
+/// slots and the hint says those commands need no login, so an agent does not send the user
+/// to sign in for them (tenet 4).
+fn noting_handed_tokens(error: Error, config: &ConfigFile, settings: &Settings) -> Error {
+    let handed = crate::extensions::handed_a_token(config, settings);
+    if error.code() != Code::Auth || settings.token().is_some() || handed.is_empty() {
+        return error;
+    }
+    let commands: Vec<String> = handed
+        .iter()
+        .flat_map(|extension| {
+            let parent = extension.parent.join(" ");
+            extension
+                .groups
+                .iter()
+                .map(move |(group, _)| format!("hipc {parent} {group}"))
+        })
+        .collect();
+    let slots: Vec<&str> = handed.iter().map(|extension| extension.name).collect();
+    let rest = error.hint().unwrap_or_default().to_owned();
+    let hint = format!(
+        "the profile's {} extension slot holds a token, so {} commands run without a login; \
+         for the other commands, {rest}",
+        phrase::join(&slots, "and"),
+        phrase::ticked(&commands, "and"),
+    );
+    error
+        .with_details(json!({ "extensions": extension_slots(config, &settings.profile) }))
+        .with_hint(hint)
+}
+
+/// Whether the profile stores a token for each extension on the list, as `hipc auth status`
+/// prints it: `[{"extension": "drive", "token_stored": true}]`. Never the token.
+fn extension_slots(config: &ConfigFile, profile: &str) -> Value {
+    let stored = config.extension_slots(profile);
+    crate::extensions::EXTENSIONS
+        .iter()
+        .map(|extension| {
+            json!({
+                "extension": extension.name,
+                "token_stored": stored.iter().any(|slot| slot == extension.name),
+            })
+        })
+        .collect()
+}
+
+/// `hipc auth tokens list`: every token the config file stores, each profile's own and each
+/// extension slot's, read from the file alone, never with its value.
+/// A dry run reads nothing and sends nothing, as for every local command.
+fn tokens_list(ctx: &Context<'_>) -> Result<Printed> {
+    if ctx.dry_run() {
+        return Ok(Printed::Document(local_dry_run("list_tokens", Map::new())));
+    }
+    let config = context::config()?;
+    let items: Vec<Value> = config
+        .stored_tokens()
+        .into_iter()
+        .map(|stored| {
+            json!({
+                "profile": stored.profile,
+                "slot": stored.extension,
+                "origin": stored.origin,
+                "id": stored.metadata.token_id,
+                "label": stored.metadata.label,
+                "scopes": stored.metadata.scopes,
+                "kind": if stored.personal { "pat" } else { "legacy" },
+            })
+        })
+        .collect();
+    Ok(Printed::List(
+        json!({ "items": items, "next_page_token": null }),
+    ))
 }
 
 /// Where the token a run sends comes from: `HIPPIUS_TOKEN`, which wins, or the profile in
@@ -361,113 +560,6 @@ fn user(answer: &Value) -> Result<Value> {
     }
 }
 
-/// `hipc auth logout`: revokes the profile's stored token on its bound `token_origin` (never
-/// `HIPPIUS_TOKEN`), unless `--local-only` is passed, and removes it from `config.toml`.
-fn logout(ctx: &Context<'_>, local_only: bool) -> Result<Printed> {
-    let path = context::config_path()?;
-    let overrides = ctx.overrides()?;
-    let config = ConfigFile::load(path.clone())?;
-    let profile = config.profile_name(&overrides)?;
-    let stored = if local_only {
-        None
-    } else {
-        config.stored_credential(&profile)?
-    };
-    let Some((token, bound_origin)) = stored else {
-        return logout_local_only(ctx, &path, &config, (&profile, local_only), &overrides);
-    };
-
-    let client = Client::for_stored_token(token, &bound_origin, ctx.request_timeout())?;
-    let request = Request::to(&routes::auth::TOKEN_REVOKE_SELF, [])
-        .json(&routes::EmptyBody {})
-        .about(format!(
-            "revoke the stored token of the profile `{profile}`"
-        ));
-    let checked = match ctx.check_write(&client, &WritePlan::new(&[], &request))? {
-        Write::DryRun(doc) => return Ok(doc.into()),
-        Write::Checked(checked) => checked,
-    };
-    let action = format!(
-        "revoke the stored token on `{}` and remove it from the profile `{profile}`",
-        client.origin_str()
-    );
-    let confirmed = ctx.confirm_write(checked, &action, None)?;
-
-    // Check whether another `hipc` removed or replaced the token while the prompt waited,
-    // before revoking anything on the server.
-    let fresh = ConfigFile::load(path.clone())?;
-    if !fresh.has_token(&profile) {
-        warn_if_env_token_remains(ctx, &overrides);
-        return Ok(Printed::Document(json!({
-            "profile": profile,
-            "token_stored": false,
-            "server_revoked": false,
-        })));
-    }
-    if !fresh.same_token(&profile, &config) {
-        return Err(token_changed_during_logout(ctx, &profile));
-    }
-
-    let outcome = revoke_on_server(
-        ctx,
-        &client,
-        &request,
-        &confirmed,
-        overrides.profile.as_ref(),
-    )?;
-    let stage = match outcome {
-        ServerRevoke::Revoked => LogoutStage::AfterServerRevoke,
-        ServerRevoke::AlreadyInvalid | ServerRevoke::LegacyUnrevoked => LogoutStage::LocalOnly,
-    };
-    clear_stored_token_cas(&path, &config, &profile, ctx, stage)?;
-    if outcome == ServerRevoke::LegacyUnrevoked {
-        ctx.run_warning(
-            "the stored token was a legacy account-wide token and was removed locally only; \
-             rotate it at `https://console.hippius.com/dashboard/settings` if it should be \
-             invalidated",
-        );
-    }
-    warn_if_env_token_remains(ctx, &overrides);
-    Ok(Printed::Document(json!({
-        "profile": profile,
-        "token_stored": false,
-        "server_revoked": outcome == ServerRevoke::Revoked,
-    })))
-}
-
-fn logout_local_only(
-    ctx: &Context<'_>,
-    path: &Path,
-    config: &ConfigFile,
-    (profile, local_only): (&str, bool),
-    overrides: &Overrides,
-) -> Result<Printed> {
-    if ctx.dry_run() {
-        return Ok(Printed::Document(local_dry_run(
-            "remove_token",
-            object([
-                ("profile", profile.into()),
-                ("token_stored", false.into()),
-                ("server_revoked", false.into()),
-            ]),
-        )));
-    }
-    let consequence = local_only.then_some(
-        "the token stays active on the server until it is revoked in the console settings",
-    );
-    ctx.confirm(Question {
-        action: &format!("remove the stored token from the profile `{profile}`"),
-        consequence,
-    })?;
-    clear_stored_token_cas(path, config, profile, ctx, LogoutStage::LocalOnly)?;
-    warn_if_env_token_remains(ctx, overrides);
-    Ok(Printed::Document(json!({
-        "profile": profile,
-        "token_stored": false,
-        "server_revoked": false,
-    })))
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ServerRevoke {
     /// `2xx`: the server revoked the stored token (`server_revoked: true`).
@@ -479,12 +571,13 @@ enum ServerRevoke {
     LegacyUnrevoked,
 }
 
+/// Sends a confirmed `revoke-self` and reads the answer; `retry` is the hint of a failure.
 fn revoke_on_server(
     ctx: &Context<'_>,
     client: &Client,
     request: &Request,
     confirmed: &Confirmed,
-    profile_override: Option<&Given>,
+    retry: &str,
 ) -> Result<ServerRevoke> {
     match ctx.send_confirmed(client, request, confirmed) {
         Ok(response) if device::says_revoked(&response) => Ok(ServerRevoke::Revoked),
@@ -492,10 +585,10 @@ fn revoke_on_server(
         // stays, as after a failed call.
         Ok(response) => Err(response
             .refused("the API did not confirm that the token is revoked")
-            .with_hint(revoke_failure_hint(profile_override))),
+            .with_hint(retry)),
         Err(error) if error.http_status() == Some(401) => Ok(ServerRevoke::AlreadyInvalid),
         Err(error) if is_legacy_not_self_revocable(&error) => Ok(ServerRevoke::LegacyUnrevoked),
-        Err(error) => Err(error.with_hint(revoke_failure_hint(profile_override))),
+        Err(error) => Err(error.with_hint(retry)),
     }
 }
 
@@ -526,64 +619,26 @@ fn logout_command(profile_override: Option<&Given>, words: &str) -> String {
     }
 }
 
-fn revoke_failure_hint(profile_override: Option<&Given>) -> String {
-    let retry_cmd = logout_command(profile_override, "auth logout --yes");
-    let local_cmd = logout_command(profile_override, "auth logout --local-only --yes");
+/// The hint of a failed revoke: the logout to run again, or the local one, with
+/// `--extension` when the logout named one.
+fn revoke_failure_hint(profile_override: Option<&Given>, extension: Option<&str>) -> String {
+    let scope = extension.map_or_else(String::new, |name| format!(" --extension {name}"));
+    let retry_cmd = logout_command(profile_override, &format!("auth logout{scope} --yes"));
+    let local_cmd = logout_command(
+        profile_override,
+        &format!("auth logout{scope} --local-only --yes"),
+    );
     format!(
         "run `{retry_cmd}` to try revoking again, or `{local_cmd}` to remove the local token \
          anyway and revoke it at `https://console.hippius.com/dashboard/settings`"
     )
 }
 
-fn token_changed_during_logout(ctx: &Context<'_>, profile: &str) -> Error {
-    Error::usage(
-        format!(
-            "the stored token of the profile `{profile}` changed while the question waited, so it \
-             was left in place"
-        ),
-        format!(
-            "run `{}` to remove the token stored since",
-            phrase::command(ctx.args())
-        ),
-    )
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum LogoutStage {
-    /// No server mutation happened (`--local-only`, no stored token, or `401` / legacy `409` on
-    /// `revoke-self`): a concurrent change leaves `side_effects: none` and exits 2 (`usage`).
-    LocalOnly,
-    /// `POST /api/auth/tokens/revoke-self/` succeeded (`2xx`): any local failure afterwards must
-    /// exit 1 with `side_effects: partial`.
-    AfterServerRevoke,
-}
-
-fn cas_conflict_error(ctx: &Context<'_>, profile: &str, stage: LogoutStage) -> Error {
-    match stage {
-        LogoutStage::LocalOnly => token_changed_during_logout(ctx, profile),
-        LogoutStage::AfterServerRevoke => Error::new(
-            Failure::Conflict,
-            format!(
-                "the previous token of the profile `{profile}` was revoked on the server, and a \
-                 new token stored meanwhile was left in place"
-            ),
-        )
-        .with_side_effects(SideEffects::Partial)
-        .with_hint(format!(
-            "run `{}` if the newly stored token should also be revoked",
-            phrase::command(ctx.args())
-        )),
-    }
-}
-
 /// Ensures any non-CAS local config error (`usage` from permission/TOML changes or `internal`
 /// from filesystem I/O) occurring after `server_revoked == true` exits 1 with
 /// `side_effects: partial` rather than exiting 2 (`usage`) or reporting `side_effects: none`.
-fn after_server_revoke_error(err: Error, profile: &str) -> Error {
-    let prefix = format!(
-        "the token of the profile `{profile}` was revoked on the server, and removing it locally \
-         failed"
-    );
+/// `prefix` says what was revoked and that its local removal failed.
+fn after_server_revoke_error(err: Error, prefix: &str) -> Error {
     match err.code() {
         Code::Conflict => err.with_side_effects(SideEffects::Partial),
         Code::Internal => {
@@ -599,39 +654,6 @@ fn after_server_revoke_error(err: Error, profile: &str) -> Error {
                 None => base,
             }
         }
-    }
-}
-
-/// Clears `profile`'s stored token and metadata under the config lock, refusing to touch a
-/// different token stored since `initial` was loaded.
-fn clear_stored_token_cas(
-    path: &Path,
-    initial: &ConfigFile,
-    profile: &str,
-    ctx: &Context<'_>,
-    stage: LogoutStage,
-) -> Result<()> {
-    let result = if initial.has_token(profile) {
-        ConfigFile::edit(path.to_owned(), |now| {
-            // Another logout removed it meanwhile: the goal is met.
-            if !now.has_token(profile) {
-                return Ok(());
-            }
-            if !now.same_token(profile, initial) {
-                return Err(cas_conflict_error(ctx, profile, stage));
-            }
-            now.clear_token(profile);
-            Ok(())
-        })
-    } else if ConfigFile::load(path.to_owned())?.has_token(profile) {
-        Err(cas_conflict_error(ctx, profile, stage))
-    } else {
-        Ok(())
-    };
-    match (result, stage) {
-        (Ok(()), _) => Ok(()),
-        (Err(err), LogoutStage::LocalOnly) => Err(err),
-        (Err(err), LogoutStage::AfterServerRevoke) => Err(after_server_revoke_error(err, profile)),
     }
 }
 
@@ -682,7 +704,7 @@ mod tests {
         // Without an HTTP 409 status it returns false; construct via details checks too.
         assert!(!is_legacy_not_self_revocable(&no_details));
 
-        let hint_default = revoke_failure_hint(None);
+        let hint_default = revoke_failure_hint(None, None);
         assert!(hint_default.contains("`hipc auth logout --yes`"));
         assert!(hint_default.contains("`hipc auth logout --local-only --yes`"));
 
@@ -691,14 +713,20 @@ mod tests {
             source: Source::Flag("--profile"),
         };
         assert!(
-            revoke_failure_hint(Some(&work)).contains("`hipc --profile work auth logout --yes`")
+            revoke_failure_hint(Some(&work), None)
+                .contains("`hipc --profile work auth logout --yes`")
+        );
+        assert!(
+            revoke_failure_hint(Some(&work), Some("drive"))
+                .contains("`hipc --profile work auth logout --extension drive --local-only --yes`")
         );
         let dash = Given {
             value: "-work".to_owned(),
             source: Source::Flag("--profile"),
         };
         assert!(
-            revoke_failure_hint(Some(&dash)).contains("`hipc --profile=-work auth logout --yes`")
+            revoke_failure_hint(Some(&dash), None)
+                .contains("`hipc --profile=-work auth logout --yes`")
         );
     }
 
@@ -706,12 +734,15 @@ mod tests {
     fn after_server_revoke_error_rewraps_exit_2_and_sets_partial_side_effects() {
         let conflict = after_server_revoke_error(
             Error::new(Failure::Conflict, "cas race").with_hint("rerun"),
-            "default",
+            "revoked, and removing it failed",
         );
         assert_eq!(conflict.code(), Code::Conflict);
         assert!(matches!(conflict.side_effects(), SideEffects::Partial));
 
-        let internal = after_server_revoke_error(Error::internal("disk full"), "default");
+        let internal = after_server_revoke_error(
+            Error::internal("disk full"),
+            "revoked, and removing it failed",
+        );
         assert_eq!(internal.code(), Code::Internal);
         assert!(matches!(internal.side_effects(), SideEffects::Partial));
         assert!(internal.message().contains("disk full"));
@@ -719,14 +750,17 @@ mod tests {
 
         let usage = after_server_revoke_error(
             Error::usage("bad mode", "run `chmod 600 ~/.hippius/config.toml`"),
-            "default",
+            "revoked, and removing it failed",
         );
         assert_eq!(usage.code(), Code::Internal);
         assert_eq!(usage.code().exit_code(), 1);
         assert!(matches!(usage.side_effects(), SideEffects::Partial));
         assert_eq!(usage.hint(), Some("run `chmod 600 ~/.hippius/config.toml`"));
 
-        let no_hint = after_server_revoke_error(Error::new(Failure::Unavailable, "io"), "default");
+        let no_hint = after_server_revoke_error(
+            Error::new(Failure::Unavailable, "io"),
+            "revoked, and removing it failed",
+        );
         assert_eq!(no_hint.code(), Code::Internal);
         assert!(matches!(no_hint.side_effects(), SideEffects::Partial));
         assert_eq!(no_hint.hint(), Some(hippius::CHECK_FIRST_HINT));

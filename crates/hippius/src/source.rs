@@ -41,6 +41,17 @@ pub enum Source {
         /// The config file.
         path: PathBuf,
     },
+    /// A field of an extension's slot in a profile, `[profiles.<profile>.extensions.<extension>]`.
+    ExtensionSlot {
+        /// The field, such as `token_origin`.
+        field: &'static str,
+        /// The extension name, such as `drive`.
+        extension: String,
+        /// The profile name.
+        profile: String,
+        /// The config file.
+        path: PathBuf,
+    },
     /// Nothing set it: the built-in default.
     Default,
 }
@@ -79,6 +90,16 @@ impl fmt::Display for Source {
             } => write!(
                 f,
                 "the `{field}` of the profile `{profile}` in {}",
+                quote_path(path)
+            ),
+            Self::ExtensionSlot {
+                field,
+                extension,
+                profile,
+                path,
+            } => write!(
+                f,
+                "the `{field}` of the `{extension}` extension slot of the profile `{profile}` in {}",
                 quote_path(path)
             ),
             Self::Default => f.write_str("the default"),
@@ -122,6 +143,16 @@ mod tests {
             path: "bottom drive obey lake curtain smoke basket hold race lonely fit walk".into(),
         };
         assert_eq!(phrase.to_string(), "the file `--body-file` names");
+        let slot = Source::ExtensionSlot {
+            field: "token",
+            extension: "drive".into(),
+            profile: "work".into(),
+            path: "/h/c.toml".into(),
+        };
+        assert_eq!(
+            slot.suffix(),
+            " from the `token` of the `drive` extension slot of the profile `work` in `/h/c.toml`"
+        );
         assert_eq!(Source::Argument.suffix(), "");
         assert_eq!(Source::Default.suffix(), "");
         assert_eq!(Source::Argument.to_string(), "the argument");

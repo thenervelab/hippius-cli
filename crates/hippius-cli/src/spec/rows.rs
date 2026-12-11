@@ -58,14 +58,14 @@ pub(super) fn of_top(path: &[&str]) -> Option<Spec> {
 /// The rows of `hipc auth ...`, by the rest of the path.
 pub(super) fn of_auth(path: &[&str]) -> Option<Spec> {
     match path {
-        ["status"] => Some(READ_ONLY),
+        ["status"] | ["tokens", "list"] => Some(READ_ONLY),
         // Replacing a different stored token is confirmed because later commands act as its
         // owner (tenet 8). Repeating `--web` mints a new server personal access token, so the
         // row reports `non_idempotent`, the effect of its most dangerous mode (tenet 7).
         ["login"] => Some(Spec {
             confirmation: Asks::When(
-                "the API origin is not `https://api.hippius.com`, or the profile stores a \
-                 different token",
+                "the API origin is not `https://api.hippius.com`, or the profile, or with \
+                 `--extension` its slot, stores a different token",
             ),
             ..REPEATS
         }),

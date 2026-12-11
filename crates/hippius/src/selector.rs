@@ -83,6 +83,12 @@ impl ProjectId {
         &self.0.id
     }
 
+    /// The `project_scope_unsupported` refusal of something this project cannot do. `what` says what; the message
+    /// goes on to name the project and where it came from.
+    pub fn refusal(&self, what: &str) -> Error {
+        self.0.refusal(what)
+    }
+
     /// Whether the id is the one stored in the profile, not one given for this run.
     pub fn is_stored(&self) -> bool {
         matches!(self.0.source, Source::Profile { .. })
@@ -124,6 +130,12 @@ impl BillingId {
     /// The id as sent in `X-Hippius-Billing`.
     pub fn as_str(&self) -> &str {
         &self.0.id
+    }
+
+    /// The `billing_scope_unsupported` refusal of something this billing account cannot do. `what` says what; the message
+    /// goes on to name the billing account and where it came from.
+    pub fn refusal(&self, what: &str) -> Error {
+        self.0.refusal(what)
     }
 }
 
@@ -235,6 +247,7 @@ impl Selected {
             | Source::Flag(_)
             | Source::Variable(_)
             | Source::File { .. }
+            | Source::ExtensionSlot { .. }
             | Source::Default => String::new(),
         };
         self.selector.refusal(format!(
@@ -283,7 +296,7 @@ pub(crate) fn parse_id(
             format!("unset `{name}`, or set it to `{reset}` or an id from `{group} list`")
         }
         Source::Profile { .. } => format!("run `{group} use {reset}` to clear the stored {noun}"),
-        Source::Argument | Source::File { .. } | Source::Default => {
+        Source::Argument | Source::File { .. } | Source::ExtensionSlot { .. } | Source::Default => {
             format!("run `{group} list` to see the {noun} ids the token can act in")
         }
     };

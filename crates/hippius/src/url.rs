@@ -28,21 +28,7 @@ impl Origin {
     /// [`Origin::parse`] for a value from `source`, which the error names, with the fix
     /// that belongs to it.
     pub(crate) fn parse_from(text: &str, source: &Source) -> Result<Self> {
-        let example = "`https://api.hippius.com`";
-        let hint = match source {
-            Source::Flag(flag) => format!("pass an `{flag}` such as {example}"),
-            Source::Variable(name) => {
-                format!("unset `{name}`, or set it to an origin such as {example}")
-            }
-            Source::Profile {
-                field: "token_origin",
-                ..
-            } => "run `hipc auth login --token-file <path>` to store the token again".to_owned(),
-            Source::Profile { .. } => format!("edit {source}"),
-            Source::Argument | Source::File { .. } | Source::Default => {
-                format!("use an origin such as {example}")
-            }
-        };
+        let hint = origin_fix(source);
         let invalid = |why: &str| {
             Error::usage(
                 format!(
@@ -220,6 +206,32 @@ pub(crate) fn with_trailing_slash(path: &str) -> Cow<'_, str> {
         Cow::Borrowed(path)
     } else {
         Cow::Owned(format!("{path}/"))
+    }
+}
+
+/// The hint of a refused origin from `source`: the fix that belongs to where it came from.
+fn origin_fix(source: &Source) -> String {
+    let example = "`https://api.hippius.com`";
+    match source {
+        Source::Flag(flag) => format!("pass an `{flag}` such as {example}"),
+        Source::Variable(name) => {
+            format!("unset `{name}`, or set it to an origin such as {example}")
+        }
+        Source::Profile {
+            field: "token_origin",
+            ..
+        } => "run `hipc auth login --token-file <path>` to store the token again".to_owned(),
+        Source::ExtensionSlot {
+            field: "token_origin",
+            extension,
+            ..
+        } => format!(
+            "run `hipc auth login --extension {extension} --paste` to store the token again"
+        ),
+        Source::Profile { .. } | Source::ExtensionSlot { .. } => format!("edit {source}"),
+        Source::Argument | Source::File { .. } | Source::Default => {
+            format!("use an origin such as {example}")
+        }
     }
 }
 

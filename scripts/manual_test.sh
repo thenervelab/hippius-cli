@@ -1010,6 +1010,8 @@ scenario_first_run() {
   login
   step read net "Check the login" "confirm the token works and see whose it is" \
     -- hipc --output text auth status
+  step local ok "List the stored tokens" "see where each token is stored, never its value" \
+    -- hipc --output text auth tokens list
   step read net "List the accounts" "see the own account and every shared one" \
     -- hipc --output text account list
   step read net "Read the product status" "see the state of Hub, Drive, S3 and compute" \
@@ -3755,8 +3757,9 @@ sandbox get: confidential sandboxes are in private beta; covered by the sandbox 
 sandbox exec: executes a command inside a running confidential sandbox VM; the script launches no sandbox VM
 sandbox cp: copies files into or out of a running confidential sandbox VM; the script launches no sandbox VM
 sandbox ls: lists files inside a running confidential sandbox VM; the script launches no sandbox VM
+sandbox rm: removes a file inside a running confidential sandbox VM; the script launches no sandbox VM
 sandbox extend: extends the billed TTL of an active confidential sandbox VM; the script launches no sandbox VM
-sandbox kill: destroys a running confidential sandbox VM and erases its disk key; the script launches no sandbox VM'
+sandbox delete: destroys a running confidential sandbox VM and erases its disk key; the script launches no sandbox VM'
 
 if [[ $EXCLUDED_ONLY == 1 ]]; then
   printf '%s\n' "$EXCLUDED"

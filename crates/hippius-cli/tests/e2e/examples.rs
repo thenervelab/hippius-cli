@@ -217,6 +217,7 @@ fn example_home() -> Home {
 
 fn write_app_engine_example_files(home: &Home) {
     use std::fmt::Write as _;
+    use std::os::unix::fs::PermissionsExt as _;
 
     let owner_seed = "07".repeat(32);
     let owner_vk = ed25519_dalek::SigningKey::from_bytes(&[0x07; 32]).verifying_key();
@@ -228,6 +229,14 @@ fn write_app_engine_example_files(home: &Home) {
             out
         });
     home.file("owner.key", format!("{owner_seed}\n").as_bytes());
+    let sandbox_key_dir = home.path().join(".config/hippius");
+    std::fs::create_dir_all(&sandbox_key_dir).expect("create sandbox key dir");
+    std::fs::set_permissions(&sandbox_key_dir, std::fs::Permissions::from_mode(0o700))
+        .expect("make sandbox key dir private");
+    home.file(
+        ".config/hippius/sandbox_owner.key",
+        format!("{owner_seed}\n").as_bytes(),
+    );
     let owner_compose = format!(
         "x-hippius:\n  version: 1\n  secrets:\n    - \"DB_PASSWORD\"\n  secrets_source: \
          \"owner\"\n  logs: \"owner\"\n  owner_keys:\n    - \"ed25519:{owner_pub_hex}\"\n\

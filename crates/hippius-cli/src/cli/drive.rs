@@ -1,8 +1,11 @@
-//! The grammar of `hipc drive`.
+//! The grammar of `hipc drive`, and the groups the drive extension mounts under it.
+
+use std::ffi::OsString;
 
 use clap::{Args, Subcommand, ValueEnum};
 
 use crate::cli::{ListArgs, PlanSetting, examples, history_limit, intent_id};
+use crate::extensions::group_about;
 
 #[derive(Debug, Subcommand)]
 pub(crate) enum Drive {
@@ -18,6 +21,33 @@ pub(crate) enum Drive {
         "hipc drive subscription subscribe --plan solo --yes",
     ]))]
     Subscription(DriveSubscription),
+    // The drive extension's groups (`crate::extensions`). Each takes whatever follows it, its
+    // own --help included, since the grammar under it is the extension's; `hipc` refuses a call
+    // with `extension_missing`. `hipc schema` lists them under `extensions`, not `commands`.
+    #[command(about = group_about(&["drive"], "files"), disable_help_flag = true)]
+    #[command(after_help = examples(&[
+        "hipc drive files list work",
+        "hipc drive files upload report.pdf work/report.pdf",
+    ]))]
+    Files(Mounted),
+    #[command(about = group_about(&["drive"], "key"), disable_help_flag = true)]
+    #[command(after_help = examples(&[
+        "hipc drive key status",
+    ]))]
+    Key(Mounted),
+}
+
+/// The words after a group an extension serves, which belong to the extension.
+#[derive(Debug, Args)]
+pub(crate) struct Mounted {
+    /// The extension's command and its arguments
+    #[arg(
+        value_name = "ARGS",
+        num_args = 0..,
+        trailing_var_arg = true,
+        allow_hyphen_values = true
+    )]
+    pub(crate) args: Vec<OsString>,
 }
 
 #[derive(Debug, Subcommand)]
