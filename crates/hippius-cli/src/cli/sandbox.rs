@@ -12,8 +12,10 @@ pub(crate) enum Sandbox {
     ///
     /// POST /api/compute/sandboxes/ launches one dedicated AMD SEV-SNP confidential VM for the
     /// sandbox, billed per second once attested ready until destruction or TTL expiry (minimum 60
-    /// seconds once ready; 0 if boot or attestation fails) at the flavor's compute rate. Eligible
-    /// accounts must have a settled credit purchase or staff approval.
+    /// seconds once ready; 0 if boot or attestation fails) at the flavor's compute rate. A
+    /// suspended sandbox remains billed until its end with no automatic refund or credit; contact
+    /// support to review a manual credit request. Eligible accounts must have a settled credit
+    /// purchase or staff approval.
     ///
     /// Unless --no-wait is passed, hipc polls GET /api/compute/sandboxes/<sandbox_id>/ every 1.5
     /// seconds up to --wait-timeout (default 180 seconds) until status reaches ready. If the wait
@@ -28,8 +30,8 @@ pub(crate) enum Sandbox {
     Create(SandboxCreate),
     /// The account's confidential sandboxes, newest first
     ///
-    /// GET /api/compute/sandboxes/: returns the newest sandboxes (server default 50, up to 200
-    /// with --limit), optionally filtered by --status, in the list envelope with next_page_token
+    /// GET /api/compute/sandboxes/: returns the newest sandboxes (1 to 50 with --limit; server
+    /// default 50), optionally filtered by --status, in the list envelope with next_page_token
     /// null.
     #[command(after_help = examples(&[
         "hipc sandbox list",
@@ -53,7 +55,8 @@ pub(crate) enum Sandbox {
     /// /api/compute/sandboxes/<sandbox_id>/exec/<exec_id>/ every second until completion). By
     /// default the words after -- are sent as an argv vector and run directly without a shell;
     /// with --shell they are joined by spaces and executed under /bin/bash -lc. In v1, commands
-    /// and their output transit the Hippius relay (never visible to the compute miner).
+    /// and their output transit the Hippius relay, designed so the host cannot read guest memory
+    /// or execution state, enforced by AMD SEV-SNP and verified by attestation before ready.
     ///
     /// In JSON mode (--json, or on a pipe, in CI, or under AI_AGENT), a command that exits 0
     /// prints the exec document (exit_code, stdout, stderr, stdout_b64, stderr_b64, duration_ms)
@@ -177,11 +180,11 @@ pub(crate) struct SandboxList {
     /// Filter by lifecycle status
     #[arg(long, value_name = "STATUS", value_enum)]
     pub(crate) status: Option<SandboxStatusFilter>,
-    /// Maximum sandboxes to return, 1 to 200 (server default 50)
+    /// Maximum sandboxes to return, 1 to 50 (server default 50)
     #[arg(
         long,
         value_name = "LIMIT",
-        value_parser = clap::value_parser!(u32).range(1..=200)
+        value_parser = clap::value_parser!(u32).range(1..=50)
     )]
     pub(crate) limit: Option<u32>,
 }
@@ -193,6 +196,7 @@ pub(crate) enum SandboxStatusFilter {
     Booting,
     Attesting,
     Ready,
+    Suspended,
     Stopping,
     Stopped,
     Failed,
@@ -205,6 +209,7 @@ impl SandboxStatusFilter {
             Self::Booting => "booting",
             Self::Attesting => "attesting",
             Self::Ready => "ready",
+            Self::Suspended => "suspended",
             Self::Stopping => "stopping",
             Self::Stopped => "stopped",
             Self::Failed => "failed",
@@ -473,5 +478,34 @@ mod tests {
         for variant in SandboxStatusFilter::value_variants() {
             assert_ne!(variant.code(), "");
         }
+        assert_eq!(SandboxStatusFilter::Suspended.code(), "suspended");
+    }
+
+    #[test]
+    fn sandbox_list_bounds_limit_to_50_and_accepts_suspended_status() {
+        use clap::Parser as _;
+
+        let parsed = crate::cli::Cli::try_parse_from([
+            "hipc",
+            "sandbox",
+            "list",
+            "--status",
+            "suspended",
+            "--limit",
+            "50",
+        ])
+        .unwrap();
+        let crate::cli::Command::Sandbox(Sandbox::List(list)) = parsed.command else {
+            panic!("expected sandbox list");
+        };
+        assert_eq!(list.status, Some(SandboxStatusFilter::Suspended));
+        assert_eq!(list.limit, Some(50));
+
+        assert!(
+            crate::cli::Cli::try_parse_from(["hipc", "sandbox", "list", "--limit", "0"]).is_err()
+        );
+        assert!(
+            crate::cli::Cli::try_parse_from(["hipc", "sandbox", "list", "--limit", "51"]).is_err()
+        );
     }
 }

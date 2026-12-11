@@ -119,11 +119,15 @@ vocabulary! {
     SandboxStatus {
         /// Ready to accept commands and file operations.
         Ready = "ready",
+        /// Agent heartbeat lost for more than 45 s; VM is kept alive and billed until its end.
+        /// Reconnect resumes `ready`; `exec`, `files`, and `extend` return 409; contact support
+        /// for a manual credit request.
+        Suspended = "suspended",
         /// Tearing down.
         Stopping = "stopping",
         /// Stopped and destroyed.
         Stopped = "stopped",
-        /// Failed to boot or lost agent heartbeat.
+        /// Boot, attestation, or unrecoverable guest failure.
         Failed = "failed",
     }
 }
@@ -254,6 +258,7 @@ mod tests {
     fn sandbox_views_read_statuses_ids_and_exec_outcomes() {
         for status in [
             "ready",
+            "suspended",
             "stopping",
             "stopped",
             "failed",

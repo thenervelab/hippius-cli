@@ -14370,6 +14370,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
             "booting",
             "attesting",
             "ready",
+            "suspended",
             "stopping",
             "stopped",
             "failed"
@@ -14384,7 +14385,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "Maximum sandboxes to return, 1 to 200 (server default 50)"
+          "help": "Maximum sandboxes to return, 1 to 50 (server default 50)"
         }
       ],
       "required_groups": [],

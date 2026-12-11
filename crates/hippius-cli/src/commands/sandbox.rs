@@ -197,7 +197,7 @@ fn sandbox_state(doc: &Value) -> SandboxTurn {
         Some(SandboxStatus::Failed) => SandboxTurn::Ended("failed", err),
         Some(SandboxStatus::Stopping) => SandboxTurn::Ended("stopping", err),
         Some(SandboxStatus::Stopped) => SandboxTurn::Ended("stopped", err),
-        Some(SandboxStatus::Other(_)) | None => SandboxTurn::Waiting,
+        Some(SandboxStatus::Suspended | SandboxStatus::Other(_)) | None => SandboxTurn::Waiting,
     }
 }
 
@@ -694,8 +694,12 @@ mod tests {
             SandboxTurn::Waiting
         );
         assert_eq!(
-            sandbox_state(&json!({"status": "failed", "error": "agent heartbeat lost"})),
-            SandboxTurn::Ended("failed", Some("agent heartbeat lost".to_owned()))
+            sandbox_state(&json!({"status": "suspended"})),
+            SandboxTurn::Waiting
+        );
+        assert_eq!(
+            sandbox_state(&json!({"status": "failed", "error": "attestation failed"})),
+            SandboxTurn::Ended("failed", Some("attestation failed".to_owned()))
         );
         assert_eq!(
             sandbox_state(&json!({"status": "stopping", "error": ""})),
