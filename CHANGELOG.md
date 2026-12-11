@@ -6,7 +6,7 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the versio
 
 ## [Unreleased]
 
-## [0.21.0] - 2026-12-10
+## [0.21.0] - 2026-12-11
 
 ### Added
 
