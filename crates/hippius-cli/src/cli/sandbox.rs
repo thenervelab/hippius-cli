@@ -54,9 +54,10 @@ pub(crate) enum Sandbox {
     /// for commands with a timeout above 25 seconds, polls GET
     /// /api/compute/sandboxes/<sandbox_id>/exec/<exec_id>/ every second until completion). By
     /// default the words after -- are sent as an argv vector and run directly without a shell;
-    /// with --shell they are joined by spaces and executed under /bin/bash -lc. In v1, commands
-    /// and their output transit the Hippius relay, designed so the host cannot read guest memory
-    /// or execution state, enforced by AMD SEV-SNP and verified by attestation before ready.
+    /// with --shell they are joined by spaces and executed under /bin/bash -lc. In v1, commands,
+    /// files and their output pass through the Hippius control plane, which can see them in
+    /// transit. The machine hosting the VM is designed not to be able to read guest memory (AMD
+    /// SEV-SNP, verified by attestation before ready).
     ///
     /// In JSON mode (--json, or on a pipe, in CI, or under AI_AGENT), a command that exits 0
     /// prints the exec document (exit_code, stdout, stderr, stdout_b64, stderr_b64, duration_ms)
@@ -197,7 +198,6 @@ pub(crate) enum SandboxStatusFilter {
     Attesting,
     Ready,
     Suspended,
-    Stopping,
     Stopped,
     Failed,
 }
@@ -210,7 +210,6 @@ impl SandboxStatusFilter {
             Self::Attesting => "attesting",
             Self::Ready => "ready",
             Self::Suspended => "suspended",
-            Self::Stopping => "stopping",
             Self::Stopped => "stopped",
             Self::Failed => "failed",
         }

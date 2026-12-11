@@ -123,7 +123,7 @@ vocabulary! {
         /// Reconnect resumes `ready`; `exec`, `files`, and `extend` return 409; contact support
         /// for a manual credit request.
         Suspended = "suspended",
-        /// Tearing down.
+        /// Reserved/unused in v1; delete transitions directly to stopped.
         Stopping = "stopping",
         /// Stopped and destroyed.
         Stopped = "stopped",

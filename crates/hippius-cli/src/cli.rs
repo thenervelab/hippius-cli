@@ -482,8 +482,9 @@ pub(crate) enum Command {
     /// attested ready (60s minimum once ready) until its TTL expires or hipc sandbox kill destroys
     /// it and erases its disk key. A suspended sandbox remains billed until its end with no
     /// automatic refund or credit; contact support to review a manual credit request.
-    /// In v1, commands and files transit the Hippius relay, designed so the host cannot read guest
-    /// memory or execution state, enforced by AMD SEV-SNP and verified by attestation before ready.
+    /// In v1, commands, files and their output pass through the Hippius control plane, which can
+    /// see them in transit. The machine hosting the VM is designed not to be able to read guest
+    /// memory (AMD SEV-SNP, verified by attestation before ready).
     #[command(subcommand)]
     #[command(after_help = examples_with_guide(SANDBOX_EXAMPLES, "/use/compute/sandboxes"))]
     Sandbox(Sandbox),
