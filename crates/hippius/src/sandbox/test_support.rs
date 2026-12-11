@@ -84,6 +84,13 @@ where
             tls.write_all(resp.as_bytes()).expect("write response");
             tls.conn.send_close_notify();
             drop(tls.flush());
+            drop(tls.sock.shutdown(std::net::Shutdown::Write));
+            drop(
+                tls.sock
+                    .set_read_timeout(Some(std::time::Duration::from_millis(500))),
+            );
+            let mut drain = [0_u8; 256];
+            while matches!(tls.sock.read(&mut drain), Ok(n) if n > 0) {}
         }
     });
     (addr, leaf.spki_sha256, handle)

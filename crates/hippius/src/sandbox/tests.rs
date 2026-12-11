@@ -1105,13 +1105,30 @@ fn spawn_scripted_mtls_server(
             let (sock, _) = listener.accept().unwrap();
             let conn = ServerConnection::new(Arc::clone(&server_cfg)).unwrap();
             let mut tls = StreamOwned::new(conn, sock);
-            // Read request headers so TLS handshake + client write completes cleanly.
+            // Read request headers and body so TLS handshake + client write completes cleanly.
             let mut req_buf = Vec::new();
             let mut tmp = [0_u8; 4096];
-            while !req_buf.windows(4).any(|w| w == b"\r\n\r\n") {
+            let mut expected_total: Option<usize> = None;
+            while expected_total.is_none_or(|want| req_buf.len() < want) {
                 match tls.read(&mut tmp) {
                     Ok(0) | Err(_) => break,
-                    Ok(n) => req_buf.extend_from_slice(&tmp[..n]),
+                    Ok(n) => {
+                        req_buf.extend_from_slice(&tmp[..n]);
+                        if expected_total.is_none()
+                            && let Some(pos) = req_buf.windows(4).position(|w| w == b"\r\n\r\n")
+                        {
+                            let head = std::str::from_utf8(&req_buf[..pos]).unwrap_or_default();
+                            let cl = head
+                                .lines()
+                                .find_map(|l| {
+                                    l.to_ascii_lowercase()
+                                        .strip_prefix("content-length:")
+                                        .and_then(|v| v.trim().parse::<usize>().ok())
+                                })
+                                .unwrap_or(0);
+                            expected_total = Some(pos + 4 + cl);
+                        }
+                    }
                 }
             }
             for chunk in chunks {
@@ -1126,6 +1143,10 @@ fn spawn_scripted_mtls_server(
             }
             tls.conn.send_close_notify();
             drop(tls.flush());
+            drop(tls.sock.shutdown(std::net::Shutdown::Write));
+            drop(tls.sock.set_read_timeout(Some(Duration::from_millis(500))));
+            let mut drain = [0_u8; 256];
+            while matches!(tls.sock.read(&mut drain), Ok(n) if n > 0) {}
         }
     });
     (port, handle)
