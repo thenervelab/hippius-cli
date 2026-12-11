@@ -70,8 +70,8 @@ const VERBS: [&str; 48] = [
     "exec",
     "cp",
     "ls",
+    "rm",
     "extend",
-    "kill",
 ];
 
 /// `schema_version` in the `hipc schema` document. Bump it when a field of a document `hipc`

@@ -2039,8 +2039,8 @@ struct Attempt<'a> {
 }
 
 /// Safe metadata reads on `/api/compute/sandboxes/` that accept `sandbox:read` (or `sandbox`).
-/// Every other sandbox route (`POST`, `PUT`, `DELETE`, `PATCH`, and guest filesystem reads on
-/// `.../files/` and `.../files/list/`) requires `sandbox` — never `compute` or `read`.
+/// Every other sandbox control-plane route (`POST`, `DELETE`) requires `sandbox` — never
+/// `compute` or `read`.
 const SANDBOX_METADATA_READ_SCOPES: &[(Method, &str, &str)] = &[
     (Method::Get, "/api/compute/sandboxes/", "sandbox:read"),
     (Method::Head, "/api/compute/sandboxes/", "sandbox:read"),

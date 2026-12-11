@@ -38,6 +38,7 @@ mod project;
 mod redact;
 mod regular;
 pub mod routes;
+pub mod sandbox;
 mod secret;
 mod selector;
 mod source;

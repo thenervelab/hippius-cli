@@ -14302,7 +14302,25 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": true,
           "possible_values": [],
           "default": null,
-          "help": "Non-secret environment variable KEY=VALUE, repeatable up to 64 entries"
+          "help": "Environment variable KEY=VALUE delivered directly to the attested sandbox via POST /v1/secrets over mTLS (never sent to api.hippius.com), repeatable up to 64 entries"
+        },
+        {
+          "name": "--owner-key-file",
+          "value_name": "PATH",
+          "required": false,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "Mode-0600 Ed25519 owner key file (default ~/.config/hippius/sandbox_owner.key, auto-generated if missing)"
+        },
+        {
+          "name": "--request-netbird-setup-key",
+          "value_name": null,
+          "required": false,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "Ask the control plane to mint a short-lived NetBird setup key for enrolling this device"
         },
         {
           "name": "--wait",
@@ -14400,7 +14418,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
         "sandbox",
         "get"
       ],
-      "about": "One confidential sandbox, with its status, boot phases, SEV-SNP attestation, and cost",
+      "about": "One confidential sandbox, with its status, NetBird endpoint, SEV-SNP attestation, and cost",
       "effect": "read_only",
       "confirmation": false,
       "reveal": false,
@@ -14434,7 +14452,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
         "sandbox",
         "exec"
       ],
-      "about": "Run a command inside a ready confidential sandbox",
+      "about": "Run a command directly inside a ready confidential sandbox over NetBird RA-TLS mTLS",
       "effect": "non_idempotent",
       "confirmation": false,
       "reveal": false,
@@ -14471,7 +14489,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "Working directory inside the sandbox, under /workspace, /home/sandbox, or /tmp (server default /workspace)"
+          "help": "Working directory inside the sandbox, under /workspace, /home/sandbox, or /tmp (default /workspace)"
         },
         {
           "name": "--env",
@@ -14480,7 +14498,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": true,
           "possible_values": [],
           "default": null,
-          "help": "Extra non-secret environment variable KEY=VALUE for this command, repeatable up to 64 entries"
+          "help": "Extra environment variable KEY=VALUE sent directly to the sandbox over mTLS for this command, repeatable up to 64 entries"
         },
         {
           "name": "--timeout",
@@ -14489,7 +14507,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "Command timeout in seconds, 1 to 300 (server default 25; timeouts above 25 seconds use 202 async polling automatically)"
+          "help": "Command timeout in seconds, 1 to 3600 (default 60)"
         },
         {
           "name": "--shell",
@@ -14499,17 +14517,22 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "possible_values": [],
           "default": null,
           "help": "Run CMD as a shell string under /bin/bash -lc instead of a direct argv vector"
+        },
+        {
+          "name": "--owner-key-file",
+          "value_name": "PATH",
+          "required": false,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "Mode-0600 Ed25519 owner key file (default ~/.config/hippius/sandbox_owner.key)"
         }
       ],
       "required_groups": [],
       "routes": [
         {
-          "method": "POST",
-          "path": "/api/compute/sandboxes/{sandbox_id}/exec/"
-        },
-        {
           "method": "GET",
-          "path": "/api/compute/sandboxes/{sandbox_id}/exec/{exec_id}/"
+          "path": "/api/compute/sandboxes/{sandbox_id}/"
         }
       ]
     },
@@ -14518,7 +14541,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
         "sandbox",
         "cp"
       ],
-      "about": "Copy a file between the local machine and a ready confidential sandbox",
+      "about": "Copy a file directly between the local machine and a ready confidential sandbox over RA-TLS",
       "effect": "idempotent",
       "confirmation": false,
       "reveal": false,
@@ -14556,17 +14579,22 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "possible_values": [],
           "default": null,
           "help": "File permissions in octal (0000 to 7777, such as 0644 or 0755) when uploading to a sandbox"
+        },
+        {
+          "name": "--owner-key-file",
+          "value_name": "PATH",
+          "required": false,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "Mode-0600 Ed25519 owner key file (default ~/.config/hippius/sandbox_owner.key)"
         }
       ],
       "required_groups": [],
       "routes": [
         {
           "method": "GET",
-          "path": "/api/compute/sandboxes/{sandbox_id}/files/"
-        },
-        {
-          "method": "PUT",
-          "path": "/api/compute/sandboxes/{sandbox_id}/files/"
+          "path": "/api/compute/sandboxes/{sandbox_id}/"
         }
       ]
     },
@@ -14575,7 +14603,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
         "sandbox",
         "ls"
       ],
-      "about": "List a directory inside a ready confidential sandbox",
+      "about": "List a directory directly inside a ready confidential sandbox over NetBird RA-TLS mTLS",
       "effect": "read_only",
       "confirmation": false,
       "reveal": false,
@@ -14604,12 +14632,75 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "help": "Absolute directory path inside the sandbox, under /workspace, /home/sandbox, or /tmp"
         }
       ],
-      "flags": [],
+      "flags": [
+        {
+          "name": "--owner-key-file",
+          "value_name": "PATH",
+          "required": false,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "Mode-0600 Ed25519 owner key file (default ~/.config/hippius/sandbox_owner.key)"
+        }
+      ],
       "required_groups": [],
       "routes": [
         {
           "method": "GET",
-          "path": "/api/compute/sandboxes/{sandbox_id}/files/list/"
+          "path": "/api/compute/sandboxes/{sandbox_id}/"
+        }
+      ]
+    },
+    {
+      "path": [
+        "sandbox",
+        "rm"
+      ],
+      "about": "Delete a file directly inside a ready confidential sandbox over NetBird RA-TLS mTLS",
+      "effect": "idempotent",
+      "confirmation": false,
+      "reveal": false,
+      "pagination": false,
+      "confirmation_when": null,
+      "reveal_when": null,
+      "refused_when": null,
+      "guards": [],
+      "args": [
+        {
+          "name": "sandbox_id",
+          "value_name": "SANDBOX_ID",
+          "required": true,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "The sandbox_id from hipc sandbox list"
+        },
+        {
+          "name": "path",
+          "value_name": "PATH",
+          "required": true,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "Absolute file path inside the sandbox, under /workspace, /home/sandbox, or /tmp"
+        }
+      ],
+      "flags": [
+        {
+          "name": "--owner-key-file",
+          "value_name": "PATH",
+          "required": false,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "Mode-0600 Ed25519 owner key file (default ~/.config/hippius/sandbox_owner.key)"
+        }
+      ],
+      "required_groups": [],
+      "routes": [
+        {
+          "method": "GET",
+          "path": "/api/compute/sandboxes/{sandbox_id}/"
         }
       ]
     },
@@ -14660,7 +14751,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
     {
       "path": [
         "sandbox",
-        "kill"
+        "delete"
       ],
       "about": "Destroy a confidential sandbox at once and erase its disk; needs --yes",
       "effect": "idempotent",

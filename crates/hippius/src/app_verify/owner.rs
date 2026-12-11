@@ -181,6 +181,10 @@ impl OwnerKey {
         self.0.verifying_key().to_bytes()
     }
 
+    pub(crate) const fn signing_key(&self) -> &SigningKey {
+        &self.0
+    }
+
     /// Returns the `x-hippius-owner-key` header value (`ed25519:<64 lowercase hex>`).
     pub fn public_key_id(&self) -> String {
         format!("ed25519:{}", hex(self.0.verifying_key().as_bytes()))

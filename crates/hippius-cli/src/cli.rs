@@ -121,7 +121,7 @@ pub(crate) use crate::cli::s3::{
 };
 pub(crate) use crate::cli::sandbox::{
     Sandbox, SandboxCp, SandboxCreate, SandboxExec, SandboxExtend, SandboxList, SandboxLs,
-    SandboxStatusFilter,
+    SandboxRm, SandboxStatusFilter,
 };
 pub(crate) use crate::cli::support::{
     MessageAttach, Support, TicketBody, TicketCreate, TicketList, TicketMessages, TicketPriority,
@@ -475,16 +475,16 @@ pub(crate) enum Command {
         "/use/compute/networking#your-private-network"
     ))]
     Network(Network),
-    /// Single-use confidential AMD SEV-SNP agent sandboxes: launch, execute commands, copy and
-    /// list files, extend lifetime, and destroy
+    /// Single-use confidential AMD SEV-SNP agent sandboxes: launch, execute commands, copy,
+    /// list, and delete files, extend lifetime, and destroy
     ///
-    /// Each sandbox is an isolated confidential VM booted for one client, billed per second from
-    /// attested ready (60s minimum once ready) until its TTL expires or hipc sandbox kill destroys
-    /// it and erases its disk key. A suspended sandbox remains billed until its end with no
-    /// automatic refund or credit; contact support to review a manual credit request.
-    /// In v1, commands, files and their output pass through the Hippius control plane, which can
-    /// see them in transit. The machine hosting the VM is designed not to be able to read guest
-    /// memory (AMD SEV-SNP, verified by attestation before ready).
+    /// Each sandbox is an isolated confidential VM booted for one client's Ed25519 key, billed
+    /// per second from attested ready (60s minimum once ready) until its TTL expires or hipc
+    /// sandbox delete destroys it and erases its disk key. A suspended sandbox remains billed
+    /// until its end with no automatic refund or credit; contact support to review a manual credit
+    /// request. Commands, files, and --env secrets go directly to the guest agent over NetBird
+    /// (https://<wt0_ip>:8443) via TLS 1.3 mTLS after local AMD SEV-SNP attestation verification,
+    /// never through api.hippius.com.
     #[command(subcommand)]
     #[command(after_help = examples_with_guide(SANDBOX_EXAMPLES, "/use/compute/sandboxes"))]
     Sandbox(Sandbox),
@@ -576,7 +576,8 @@ const SANDBOX_EXAMPLES: &[&str] = &[
     "hipc sandbox exec sbx_0123456789abcdef01234567 -- python3 -V",
     "hipc sandbox cp message.txt sbx_0123456789abcdef01234567:/workspace/message.txt",
     "hipc sandbox ls sbx_0123456789abcdef01234567",
-    "hipc sandbox kill sbx_0123456789abcdef01234567 --yes",
+    "hipc sandbox rm sbx_0123456789abcdef01234567 /workspace/message.txt",
+    "hipc sandbox delete sbx_0123456789abcdef01234567 --yes",
 ];
 const API_EXAMPLES: &[&str] = &[
     "hipc api GET /accounts/",

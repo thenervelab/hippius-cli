@@ -748,11 +748,6 @@ const WRITTEN_OUT: &[(&str, &str)] = &[
     ("POST", "/api/compute/sandboxes/"),
     ("GET", "/api/compute/sandboxes/{sandbox_id}/"),
     ("DELETE", "/api/compute/sandboxes/{sandbox_id}/"),
-    ("POST", "/api/compute/sandboxes/{sandbox_id}/exec/"),
-    ("GET", "/api/compute/sandboxes/{sandbox_id}/exec/{exec_id}/"),
-    ("GET", "/api/compute/sandboxes/{sandbox_id}/files/"),
-    ("PUT", "/api/compute/sandboxes/{sandbox_id}/files/"),
-    ("GET", "/api/compute/sandboxes/{sandbox_id}/files/list/"),
     ("POST", "/api/compute/sandboxes/{sandbox_id}/extend/"),
     // support
     ("GET", "/api/support/tickets/"),

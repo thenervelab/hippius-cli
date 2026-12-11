@@ -525,13 +525,10 @@ fn of_network(path: &[&str]) -> Vec<&'static Endpoint> {
 fn of_sandbox(path: &[&str]) -> Vec<&'static Endpoint> {
     match path {
         ["list"] => sends![sandboxes::SANDBOXES],
-        ["get"] => sends![sandboxes::SANDBOX],
+        ["get" | "exec" | "cp" | "ls" | "rm"] => sends![sandboxes::SANDBOX],
         ["create"] => sends![sandboxes::SANDBOX_CREATE, sandboxes::SANDBOX],
-        ["exec"] => sends![sandboxes::SANDBOX_EXEC, sandboxes::SANDBOX_EXEC_POLL],
-        ["cp"] => sends![sandboxes::SANDBOX_FILES, sandboxes::SANDBOX_FILE_WRITE],
-        ["ls"] => sends![sandboxes::SANDBOX_FILES_LIST],
         ["extend"] => sends![sandboxes::SANDBOX_EXTEND],
-        ["kill"] => sends![sandboxes::SANDBOX_DELETE],
+        ["delete"] => sends![sandboxes::SANDBOX_DELETE],
         _ => Vec::new(),
     }
 }

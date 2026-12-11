@@ -1,29 +1,34 @@
-//! `hipc sandbox`: launch, inspect, execute commands, copy and list files, extend lifetime,
-//! and destroy single-use confidential AMD SEV-SNP sandboxes.
+//! `hipc sandbox`: launch, inspect, extend, and destroy single-use confidential AMD SEV-SNP
+//! sandboxes via the control plane, and execute commands, copy/list/delete files, and deliver
+//! `--env` secrets directly over `NetBird` (`https://<wt0_ip>:8443`) TLS 1.3 mTLS after local
+//! SEV-SNP attestation verification.
 
 mod cp;
 
 use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use hippius::app_verify::{TrustRoots, to_b64};
 use hippius::routes::compute;
 use hippius::routes::sandboxes::{
-    self, ExecCmd, SandboxCreateBody, SandboxExecAnswer, SandboxExecBody, SandboxExtendBody,
-    SandboxStatus, SandboxView,
+    self, NetbirdSetupView, SandboxCreateBody, SandboxExtendBody, SandboxStatus, SandboxView,
+};
+use hippius::sandbox::{
+    AgentExecRequest, AgentExecResult, SandboxAgentClient, SandboxOwnerKey,
+    verify_sandbox_attestation,
 };
 use hippius::{Client, Code, Error, Failure, Request, Result, SideEffects, phrase, view_of};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::cli::{
     Sandbox, SandboxCreate, SandboxExec, SandboxExtend, SandboxId, SandboxList, SandboxLs,
-    SandboxStatusFilter, SandboxTarget,
+    SandboxRm, SandboxStatusFilter, SandboxTarget,
 };
 use crate::commands::compute::balance_hint;
 use crate::commands::poll::{Schedule, Turn, Wait, poll_until};
-use crate::commands::{
-    self, Printed, keyed_list, print_body, print_keyed_list, print_list_with, with_query,
-};
-use crate::context::{self, Context, Gate, Step};
+use crate::commands::{self, Printed, keyed_list, print_body, print_keyed_list, with_query};
+use crate::context::{Context, Gate, Step, Write, WritePlan};
 use crate::output;
 
 /// Command that lists the account's sandboxes, named in 404 and poll hints.
@@ -32,21 +37,17 @@ pub(super) const SANDBOX_LIST_COMMAND: &str = "hipc sandbox list";
 /// Poll interval while waiting for a newly launched sandbox to reach `ready` (`1.5s`).
 const SANDBOX_POLL_INTERVAL: Duration = Duration::from_millis(1500);
 
-/// Poll interval while waiting for an asynchronous `202 Accepted` `sandbox exec` to reach
-/// `completed` (`1.0s`).
-const EXEC_POLL_INTERVAL: Duration = Duration::from_secs(1);
-
 /// Default `--wait-timeout` in seconds for `hipc sandbox create` (`180s`).
 const DEFAULT_WAIT_TIMEOUT_SECS: u64 = 180;
 
-/// Default server `timeout_s` on `POST .../exec/` (`25s`).
-const DEFAULT_EXEC_TIMEOUT_SECS: u64 = 25;
+/// Default command timeout in seconds on direct `POST /v1/exec` (`60s`).
+const DEFAULT_EXEC_TIMEOUT_SECS: u64 = 60;
 
-/// Extra margin added above a command's `timeout_s` so the HTTP client does not abandon the
-/// request before the server returns the timed-out exec envelope.
+/// Extra socket margin above a command's `timeout_s` so the client receives the `done` event
+/// with `timed_out: true`.
 const EXEC_HTTP_MARGIN_SECS: u64 = 15;
 
-/// Server limits on `env` maps and `cmd` payloads (`sandboxes/views.py`).
+/// Bounds on `env` maps and `cmd` payloads.
 const MAX_ENV_ENTRIES: usize = 64;
 const MAX_ENV_BYTES: usize = 16 * 1024;
 const MAX_CMD_ARGS: usize = 256;
@@ -60,9 +61,44 @@ pub(crate) fn run(ctx: &Context<'_>, command: &Sandbox) -> Result<Printed> {
         Sandbox::Exec(args) => exec(ctx, args),
         Sandbox::Cp(args) => cp::run(ctx, args),
         Sandbox::Ls(args) => ls(ctx, args),
+        Sandbox::Rm(args) => rm(ctx, args),
         Sandbox::Extend(args) => extend(ctx, args),
-        Sandbox::Kill(target) => kill(ctx, target),
+        Sandbox::Delete(target) => delete(ctx, target),
     }
+}
+
+pub(super) fn home_dir() -> Option<PathBuf> {
+    std::env::var_os("HOME").map(PathBuf::from)
+}
+
+pub(super) enum AgentStep {
+    DryRun(Printed),
+    Connected(SandboxAgentClient),
+}
+
+/// Fetches `GET /api/compute/sandboxes/<id>/`, verifies the SEV-SNP attestation chain and
+/// `hippius.sandbox_owner_pk` locally, and returns a pinned TLS 1.3 mTLS agent client.
+pub(super) fn connect_verified_agent(
+    ctx: &Context<'_>,
+    id: &SandboxId,
+    owner_key_file: Option<&Path>,
+    timeout: Duration,
+    roots: &TrustRoots,
+) -> Result<AgentStep> {
+    let owner_key = SandboxOwnerKey::load_existing(owner_key_file, home_dir())?;
+    let client = ctx.load_authed_client()?;
+    let request = Request::to(&sandboxes::SANDBOX, [&id])
+        .listed_by(SANDBOX_LIST_COMMAND)
+        .about(format!("get the sandbox `{id}` for direct mTLS access"));
+    let response = match map_result(ctx, ctx.call(&client, &request, Gate::Open))? {
+        Step::DryRun(doc) => return Ok(AgentStep::DryRun(doc.into())),
+        Step::Sent(response) => response,
+    };
+    let doc = response.document()?;
+    let view: SandboxView = view_of(&doc);
+    let endpoint = verify_sandbox_attestation(&view, &owner_key.public_key_hex(), roots)?;
+    let agent = SandboxAgentClient::new(endpoint, &owner_key, timeout)?;
+    Ok(AgentStep::Connected(agent))
 }
 
 fn list(ctx: &Context<'_>, args: &SandboxList) -> Result<Printed> {
@@ -89,33 +125,122 @@ fn get(ctx: &Context<'_>, target: &SandboxTarget) -> Result<Printed> {
 
 fn create(ctx: &Context<'_>, args: &SandboxCreate) -> Result<Printed> {
     let env = build_env_map(&args.env)?;
+    let preview_key = SandboxOwnerKey::load_or_create_for_launch(
+        args.owner_key_file.as_deref(),
+        home_dir(),
+        false,
+    )?;
+    let preview_pk = preview_key.public_key_hex();
     let client = ctx.load_authed_client()?;
-    let body = SandboxCreateBody {
-        template: args.template.as_deref(),
-        flavor: args.flavor.as_deref(),
-        region: args.region.as_deref(),
-        ttl_seconds: args.ttl,
-        env: &env,
+    let action = create_action(args);
+    let preview_req = build_create_request(args, &preview_pk, &action);
+    let checked = match ctx.check_write(&client, &WritePlan::new(&[], &preview_req))? {
+        Write::DryRun(doc) => return Ok(doc.into()),
+        Write::Checked(checked) => checked,
     };
-    let request = Request::to(&sandboxes::SANDBOX_CREATE, [])
-        .json(&body)
-        .about(create_action(args));
-    let gate = Gate::Confirm {
-        consequence: Some(
+    let confirmed = ctx.confirm_write(
+        checked,
+        &action,
+        Some(
             "the sandbox VM is billed per second from attested ready (minimum 60 seconds once \
              ready) until it expires or is destroyed",
         ),
-    };
-    let response = match map_result(ctx, ctx.call(&client, &request, gate))? {
-        Step::DryRun(doc) => return Ok(doc.into()),
-        Step::Sent(response) => response,
-    };
+    )?;
+    // Persist the auto-generated key ONLY after confirmation passes (never on dry-run or
+    // confirmation_required).
+    let owner_key = SandboxOwnerKey::load_or_create_for_launch(
+        args.owner_key_file.as_deref(),
+        home_dir(),
+        true,
+    )?;
+    let owner_pk_hex = owner_key.public_key_hex();
+    let request = build_create_request(args, &owner_pk_hex, &action);
+    let response = map_result(ctx, ctx.send_confirmed(&client, &request, &confirmed))?;
     let launched = response.document()?;
+    let launched_view: SandboxView = view_of(&launched);
+    if let Some(nb) = launched_view.netbird_setup.as_ref() {
+        note_netbird_setup(ctx, nb);
+    }
     if args.no_wait {
         return Ok(Printed::Document(launched));
     }
     let timeout = Duration::from_secs(args.wait_timeout.unwrap_or(DEFAULT_WAIT_TIMEOUT_SECS));
-    wait_for_ready(ctx, &client, launched, timeout)
+    let ready_doc = wait_for_ready(ctx, &client, launched, timeout)?;
+    if !env.is_empty() {
+        deliver_create_env(
+            ctx,
+            &owner_key,
+            &ready_doc,
+            &env,
+            &TrustRoots::amd_builtin(),
+        )?;
+    }
+    Ok(Printed::Document(ready_doc))
+}
+
+fn build_create_request(args: &SandboxCreate, owner_pk_hex: &str, action: &str) -> Request {
+    let body = SandboxCreateBody {
+        owner_ed25519_pk: owner_pk_hex,
+        template: args.template.as_deref(),
+        flavor: args.flavor.as_deref(),
+        region: args.region.as_deref(),
+        ttl_seconds: args.ttl,
+        request_netbird_setup_key: args.request_netbird_setup_key.then_some(true),
+    };
+    Request::to(&sandboxes::SANDBOX_CREATE, [])
+        .json(&body)
+        .about(action)
+}
+
+fn deliver_create_env(
+    ctx: &Context<'_>,
+    owner_key: &SandboxOwnerKey,
+    ready_doc: &Value,
+    env: &BTreeMap<String, String>,
+    roots: &TrustRoots,
+) -> Result<()> {
+    let view: SandboxView = view_of(ready_doc);
+    let endpoint = verify_sandbox_attestation(&view, &owner_key.public_key_hex(), roots)
+        .map_err(|err| err.after_write(ready_doc.clone()))?;
+    let agent = SandboxAgentClient::new(endpoint, owner_key, ctx.request_timeout())
+        .map_err(|err| err.after_write(ready_doc.clone()))?;
+    agent
+        .push_secrets(env)
+        .map_err(|err| err.after_write(ready_doc.clone()))?;
+    Ok(())
+}
+
+/// Prints `NetBird` enrollment guidance to stderr notes when the launch response indicates this
+/// device is not yet enrolled or includes a minted setup key. Never writes setup keys to files.
+fn note_netbird_setup(ctx: &Context<'_>, nb: &NetbirdSetupView) {
+    if nb.enrolled == Some(true) && nb.setup_key.is_none() && nb.command.is_none() {
+        return;
+    }
+    let expiry = nb
+        .expires_in
+        .map_or_else(String::new, |s| format!(" (expires in {s}s)"));
+    if let Some(cmd) = nb.command.as_deref().filter(|s| !s.is_empty()) {
+        ctx.note(&format!(
+            "enroll this device in NetBird for direct sandbox access{expiry}: {}",
+            phrase::quote(cmd)
+        ));
+    } else if let Some(key) = nb.setup_key.as_deref().filter(|s| !s.is_empty()) {
+        let mgmt = nb
+            .management_url
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .map_or_else(String::new, |u| format!(" --management-url {u}"));
+        let cmd = format!("netbird up --setup-key {key}{mgmt}");
+        ctx.note(&format!(
+            "enroll this device in NetBird for direct sandbox access{expiry}: {}",
+            phrase::quote(&cmd)
+        ));
+    } else if nb.enrolled == Some(false) {
+        ctx.note(
+            "this account has no enrolled NetBird client device yet; enroll with `netbird up` \
+             or re-run with `--request-netbird-setup-key` before running direct sandbox commands",
+        );
+    }
 }
 
 fn create_action(args: &SandboxCreate) -> String {
@@ -140,7 +265,7 @@ fn wait_for_ready(
     client: &Client,
     launched: Value,
     timeout: Duration,
-) -> Result<Printed> {
+) -> Result<Value> {
     let parsed: SandboxView = view_of(&launched);
     let Some(id) = parsed.resolved_id().map(str::to_owned) else {
         return Err(Error::internal(
@@ -210,11 +335,11 @@ struct SandboxWait<'a> {
 }
 
 impl Wait for SandboxWait<'_> {
-    type Output = Printed;
+    type Output = Value;
 
-    fn next(&mut self) -> Turn<Printed> {
+    fn next(&mut self) -> Turn<Value> {
         match sandbox_state(&self.doc) {
-            SandboxTurn::Ready => Turn::Stop(Ok(Printed::Document(std::mem::take(&mut self.doc)))),
+            SandboxTurn::Ready => Turn::Stop(Ok(std::mem::take(&mut self.doc))),
             SandboxTurn::Ended(status, detail) => {
                 let mut msg = format!(
                     "{} reached {} instead of `ready`",
@@ -255,7 +380,7 @@ impl Wait for SandboxWait<'_> {
         }
     }
 
-    fn timed_out(mut self) -> Result<Printed> {
+    fn timed_out(mut self) -> Result<Value> {
         let after = phrase::count(self.timeout.as_secs(), "second");
         Err(Error::new(
             Failure::Timeout,
@@ -274,57 +399,64 @@ impl Wait for SandboxWait<'_> {
 
 fn exec(ctx: &Context<'_>, args: &SandboxExec) -> Result<Printed> {
     let env = build_env_map(&args.env)?;
-    let shell_joined;
-    let cmd = if args.shell {
-        shell_joined = args.cmd.join(" ");
-        validate_shell_cmd(&shell_joined)?;
-        ExecCmd::Shell(&shell_joined)
+    let (cmd_exe, cmd_args): (String, Vec<String>) = if args.shell {
+        let joined = args.cmd.join(" ");
+        validate_shell_cmd(&joined)?;
+        ("/bin/bash".to_owned(), vec!["-lc".to_owned(), joined])
     } else {
         validate_argv_cmd(&args.cmd)?;
-        ExecCmd::Argv(&args.cmd)
+        (args.cmd[0].clone(), args.cmd[1..].to_vec())
     };
-    let poll_window = Duration::from_secs(
-        args.timeout
-            .unwrap_or(DEFAULT_EXEC_TIMEOUT_SECS)
-            .saturating_add(EXEC_HTTP_MARGIN_SECS),
-    );
-    let client = client_with_min_timeout(ctx, poll_window)?;
+    let timeout_secs = args.timeout.unwrap_or(DEFAULT_EXEC_TIMEOUT_SECS);
+    let socket_timeout = Duration::from_secs(timeout_secs.saturating_add(EXEC_HTTP_MARGIN_SECS))
+        .max(ctx.request_timeout());
     let id = &args.sandbox.sandbox_id;
-    let body = SandboxExecBody {
-        cmd,
+    let agent = match connect_verified_agent(
+        ctx,
+        id,
+        args.owner_key_file.as_deref(),
+        socket_timeout,
+        &TrustRoots::amd_builtin(),
+    )? {
+        AgentStep::DryRun(printed) => return Ok(printed),
+        AgentStep::Connected(agent) => agent,
+    };
+    let req = AgentExecRequest {
+        exec_id: None,
+        cmd: &cmd_exe,
+        args: &cmd_args,
         cwd: args.cwd.as_deref(),
         env: &env,
-        timeout_s: args.timeout,
+        stdin_b64: None,
+        timeout_s: Some(timeout_secs),
     };
-    let request = Request::to(&sandboxes::SANDBOX_EXEC, [&id])
-        .listed_by(SANDBOX_LIST_COMMAND)
-        .json(&body)
-        .about(format!("execute a command in the sandbox `{id}`"));
-    let response = match map_result(ctx, ctx.call(&client, &request, Gate::Open))? {
-        Step::DryRun(doc) => return Ok(doc.into()),
-        Step::Sent(response) => response,
-    };
-    let mut doc = match response.status() {
-        200 => response.document()?,
-        202 => poll_async_exec(ctx, &client, id, response.document()?, poll_window)?,
-        other => {
-            return Err(
-                response.refused(&format!("the API answered `{other}`, not `200` or `202`"))
-            );
-        }
-    };
-    commands::drop_next_step(&mut doc);
-    let parsed: SandboxExecAnswer = view_of(&doc);
-    note_guest_stderr(ctx, parsed.stderr.as_deref().unwrap_or(""));
-    if parsed.truncated == Some(true) {
+    let result = agent.exec(&req, &mut |_| {}, &mut |_| {})?;
+    finish_exec(ctx, id, &result)
+}
+
+fn finish_exec(ctx: &Context<'_>, id: &SandboxId, result: &AgentExecResult) -> Result<Printed> {
+    let stdout = String::from_utf8_lossy(&result.stdout).into_owned();
+    let stderr = String::from_utf8_lossy(&result.stderr).into_owned();
+    let doc = json!({
+        "exit_code": result.exit_code,
+        "signal": result.signal,
+        "timed_out": result.timed_out,
+        "truncated": result.truncated,
+        "duration_ms": result.duration_ms,
+        "stdout": stdout,
+        "stderr": stderr,
+        "stdout_b64": to_b64(&result.stdout),
+        "stderr_b64": to_b64(&result.stderr),
+    });
+    note_guest_stderr(ctx, &stderr);
+    if result.truncated {
         ctx.run_warning(&format!(
             "the command output from the sandbox `{id}` exceeded the capture limit and was \
              truncated; redirect large output to a file inside the sandbox and download it with \
              `hipc sandbox cp`"
         ));
     }
-    let stdout = parsed.stdout.clone().unwrap_or_default();
-    if let Some(failure) = exec_failure(id, &parsed, &doc) {
+    if let Some(failure) = exec_failure(id, result, &doc) {
         return Err(output::flush_text_stdout_before_failure(
             ctx.mode(),
             &stdout,
@@ -333,135 +465,51 @@ fn exec(ctx: &Context<'_>, args: &SandboxExec) -> Result<Printed> {
     }
     Ok(match ctx.mode() {
         output::Mode::Json => Printed::Document(doc),
-        output::Mode::Text => Printed::Body(stdout.into_bytes()),
+        output::Mode::Text => Printed::Body(result.stdout.clone()),
     })
 }
 
-fn is_valid_exec_id(raw: &str) -> bool {
-    !raw.is_empty()
-        && raw.len() <= 64
-        && raw
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
-}
-
-fn poll_async_exec(
-    ctx: &Context<'_>,
-    client: &Client,
-    sandbox_id: &SandboxId,
-    accepted: Value,
-    timeout: Duration,
-) -> Result<Value> {
-    let parsed: SandboxExecAnswer = view_of(&accepted);
-    let Some(exec_id) = parsed
-        .exec_id
-        .as_deref()
-        .filter(|s| is_valid_exec_id(s))
-        .map(str::to_owned)
-    else {
-        return Err(Error::internal(format!(
-            "cannot execute a command in the sandbox `{sandbox_id}`: the `202` answer has no \
-             valid `exec_id`"
-        ))
-        .with_side_effects(SideEffects::Partial));
-    };
-    let request = Request::to(&sandboxes::SANDBOX_EXEC_POLL, [&sandbox_id, &exec_id])
-        .listed_by(SANDBOX_LIST_COMMAND)
-        .about(format!(
-            "poll the command `{exec_id}` in the sandbox `{sandbox_id}`"
-        ));
-    let schedule = Schedule {
-        first: EXEC_POLL_INTERVAL,
-        interval: EXEC_POLL_INTERVAL,
-        deadline: Instant::now() + timeout,
-    };
-    let wait = ExecWait {
-        doc: accepted,
-        sandbox_id,
-        exec_id: &exec_id,
-        timeout,
-    };
-    map_result(ctx, poll_until(ctx, client, &request, schedule, wait))
-}
-
-struct ExecWait<'a> {
-    doc: Value,
-    sandbox_id: &'a SandboxId,
-    exec_id: &'a str,
-    timeout: Duration,
-}
-
-impl Wait for ExecWait<'_> {
-    type Output = Value;
-
-    fn next(&mut self) -> Turn<Value> {
-        let parsed: SandboxExecAnswer = view_of(&self.doc);
-        match parsed.status.as_deref() {
-            Some("completed") => Turn::Stop(Ok(std::mem::take(&mut self.doc))),
-            Some("failed") => Turn::Stop(Err(Error::new(
-                Failure::Unavailable,
-                format!(
-                    "the command `{}` in the sandbox `{}` failed before completing",
-                    self.exec_id, self.sandbox_id
-                ),
-            )
-            .with_details(std::mem::take(&mut self.doc))
-            .with_side_effects(SideEffects::Partial))),
-            _ => Turn::Poll,
-        }
-    }
-
-    fn take(&mut self, answer: Value) -> Result<()> {
-        let parsed: SandboxExecAnswer = view_of(&answer);
-        if parsed.exec_id.as_deref() != Some(self.exec_id) {
-            return Err(Error::internal(format!(
-                "the poll of `{}` in the sandbox `{}` answered without matching `exec_id`",
-                self.exec_id, self.sandbox_id
-            ))
-            .with_side_effects(SideEffects::Partial));
-        }
-        self.doc = answer;
-        Ok(())
-    }
-
-    fn timed_out(self) -> Result<Value> {
-        let after = phrase::count(self.timeout.as_secs(), "second");
-        Err(Error::new(
-            Failure::Timeout,
-            format!(
-                "the command `{}` in the sandbox `{}` did not complete within {after}",
-                self.exec_id, self.sandbox_id
-            ),
-        )
-        .with_side_effects(SideEffects::Partial))
-    }
-
-    fn failed(self, error: Error) -> Error {
-        error.with_side_effects(SideEffects::Partial)
-    }
-}
-
 fn ls(ctx: &Context<'_>, args: &SandboxLs) -> Result<Printed> {
-    let client = ctx.load_authed_client()?;
     let id = &args.sandbox.sandbox_id;
-    let request = Request::to(&sandboxes::SANDBOX_FILES_LIST, [&id])
-        .listed_by(SANDBOX_LIST_COMMAND)
-        .query("path", &args.path)
-        .about(format!(
-            "list {} in the sandbox `{id}`",
-            phrase::quote(&args.path)
-        ));
-    let printed = print_list_with(ctx, &client, &request, |response| {
-        directory_envelope(response.json()?, &request)
-    });
-    map_result(ctx, printed)
-}
-
-fn directory_envelope(mut answer: Value, request: &Request) -> Result<Value> {
+    let agent = match connect_verified_agent(
+        ctx,
+        id,
+        args.owner_key_file.as_deref(),
+        ctx.request_timeout(),
+        &TrustRoots::amd_builtin(),
+    )? {
+        AgentStep::DryRun(printed) => return Ok(printed),
+        AgentStep::Connected(agent) => agent,
+    };
+    let mut answer = agent.file_list(&args.path)?;
     if let Value::Object(fields) = &mut answer {
         fields.shift_remove("ok");
+        fields
+            .entry("path")
+            .or_insert_with(|| Value::String(args.path.clone()));
     }
-    keyed_list(answer, request, "entries")
+    let dummy_req = Request::to(&sandboxes::SANDBOX, [&id]).about(format!(
+        "list {} in the sandbox `{id}`",
+        phrase::quote(&args.path)
+    ));
+    let envelope = keyed_list(answer, &dummy_req, "entries")?;
+    Ok(Printed::Document(envelope))
+}
+
+fn rm(ctx: &Context<'_>, args: &SandboxRm) -> Result<Printed> {
+    let id = &args.sandbox.sandbox_id;
+    let agent = match connect_verified_agent(
+        ctx,
+        id,
+        args.owner_key_file.as_deref(),
+        ctx.request_timeout(),
+        &TrustRoots::amd_builtin(),
+    )? {
+        AgentStep::DryRun(printed) => return Ok(printed),
+        AgentStep::Connected(agent) => agent,
+    };
+    let answer = agent.file_delete(&args.path)?;
+    Ok(Printed::Document(answer))
 }
 
 fn extend(ctx: &Context<'_>, args: &SandboxExtend) -> Result<Printed> {
@@ -482,7 +530,7 @@ fn extend(ctx: &Context<'_>, args: &SandboxExtend) -> Result<Printed> {
     map_result(ctx, print_body(ctx, &client, &request, gate))
 }
 
-fn kill(ctx: &Context<'_>, target: &SandboxTarget) -> Result<Printed> {
+fn delete(ctx: &Context<'_>, target: &SandboxTarget) -> Result<Printed> {
     let client = ctx.load_authed_client()?;
     let id = &target.sandbox_id;
     let request = Request::to(&sandboxes::SANDBOX_DELETE, [&id])
@@ -492,15 +540,6 @@ fn kill(ctx: &Context<'_>, target: &SandboxTarget) -> Result<Printed> {
         consequence: Some("the VM is stopped at once and everything on its disk is lost"),
     };
     map_result(ctx, print_body(ctx, &client, &request, gate))
-}
-
-/// Builds an authenticated [`Client`] whose timeout is at least `min_timeout`, so a long
-/// `sandbox exec --timeout` call does not hit the default 30-second HTTP client timeout first.
-fn client_with_min_timeout(ctx: &Context<'_>, min_timeout: Duration) -> Result<Client> {
-    let config = context::config()?;
-    let settings = config.settings(&ctx.overrides()?)?;
-    let timeout = ctx.request_timeout().max(min_timeout);
-    Ok(Client::new(&settings, timeout)?.requiring_token())
 }
 
 pub(super) fn map_result<T>(ctx: &Context<'_>, result: Result<T>) -> Result<T> {
@@ -554,7 +593,7 @@ fn build_env_map(pairs: &[(String, String)]) -> Result<BTreeMap<String, String>>
             return Err(Error::usage(
                 format!(
                     "the `--env` entries exceed `{MAX_ENV_BYTES}` bytes in total, the most the \
-                     sandbox API accepts"
+                     sandbox agent accepts"
                 ),
                 "shorten the `--env` values, or copy large inputs as a file with `hipc sandbox cp`",
             ));
@@ -601,8 +640,8 @@ fn note_guest_stderr(ctx: &Context<'_>, stderr: &str) {
     }
 }
 
-fn exec_failure(id: &SandboxId, parsed: &SandboxExecAnswer, doc: &Value) -> Option<Error> {
-    if parsed.timed_out == Some(true) {
+fn exec_failure(id: &SandboxId, result: &AgentExecResult, doc: &Value) -> Option<Error> {
+    if result.timed_out {
         return Some(
             Error::new(
                 Failure::Timeout,
@@ -612,7 +651,7 @@ fn exec_failure(id: &SandboxId, parsed: &SandboxExecAnswer, doc: &Value) -> Opti
             .with_side_effects(SideEffects::Partial),
         );
     }
-    match parsed.exit_code {
+    match result.exit_code {
         Some(0) => None,
         Some(code) => Some(
             Error::new(
@@ -623,7 +662,7 @@ fn exec_failure(id: &SandboxId, parsed: &SandboxExecAnswer, doc: &Value) -> Opti
             .with_side_effects(SideEffects::Partial),
         ),
         None => {
-            let reason = match parsed.signal.as_deref() {
+            let reason = match result.signal.as_deref() {
                 Some(sig) if !sig.is_empty() => {
                     format!("was terminated by signal {}", phrase::quote(sig))
                 }
@@ -711,24 +750,49 @@ mod tests {
         );
 
         let id = SandboxId::parse("sbx_123").unwrap();
-        let ok_doc = json!({"exit_code": 0, "timed_out": false});
-        assert!(exec_failure(&id, &view_of(&ok_doc), &ok_doc).is_none());
+        let base = AgentExecResult {
+            exit_code: Some(0),
+            signal: None,
+            timed_out: false,
+            truncated: false,
+            duration_ms: Some(10),
+            stdout: Vec::new(),
+            stderr: Vec::new(),
+        };
+        assert!(exec_failure(&id, &base, &json!({})).is_none());
 
-        let timeout_doc = json!({"exit_code": null, "timed_out": true});
-        let t_err = exec_failure(&id, &view_of(&timeout_doc), &timeout_doc).unwrap();
-        assert_eq!(t_err.code(), Code::Timeout);
+        let timed = AgentExecResult {
+            exit_code: None,
+            timed_out: true,
+            ..base.clone()
+        };
+        assert_eq!(
+            exec_failure(&id, &timed, &json!({})).unwrap().code(),
+            Code::Timeout
+        );
 
-        let nonzero_doc = json!({"exit_code": 2, "timed_out": false});
-        let nz_err = exec_failure(&id, &view_of(&nonzero_doc), &nonzero_doc).unwrap();
+        let nonzero = AgentExecResult {
+            exit_code: Some(2),
+            ..base.clone()
+        };
+        let nz_err = exec_failure(&id, &nonzero, &json!({})).unwrap();
         assert_eq!(nz_err.code(), Code::Validation);
         assert!(nz_err.message().contains("exited with code `2`"));
 
-        let sig_doc = json!({"exit_code": null, "signal": "SIGKILL", "timed_out": false});
-        let sig_err = exec_failure(&id, &view_of(&sig_doc), &sig_doc).unwrap();
+        let sig = AgentExecResult {
+            exit_code: None,
+            signal: Some("SIGKILL".to_owned()),
+            ..base.clone()
+        };
+        let sig_err = exec_failure(&id, &sig, &json!({})).unwrap();
         assert!(sig_err.message().contains("terminated by signal `SIGKILL`"));
 
-        let unknown_doc = json!({"exit_code": null, "signal": "", "timed_out": false});
-        let unk_err = exec_failure(&id, &view_of(&unknown_doc), &unknown_doc).unwrap();
+        let unknown = AgentExecResult {
+            exit_code: None,
+            signal: Some(String::new()),
+            ..base
+        };
+        let unk_err = exec_failure(&id, &unknown, &json!({})).unwrap();
         assert!(unk_err.message().contains("ended without an exit code"));
     }
 
@@ -760,64 +824,5 @@ mod tests {
 
         let other = Error::new(Failure::NotFound, "missing");
         assert!(map_sandbox_error(&ctx, other).hint().is_none());
-    }
-
-    #[test]
-    fn async_exec_wait_validates_exec_id_and_handles_all_poll_outcomes() {
-        assert!(is_valid_exec_id("exc_0123456789abcdef01234567"));
-        assert!(!is_valid_exec_id(""));
-        assert!(!is_valid_exec_id("exc/evil"));
-        assert!(!is_valid_exec_id(&"a".repeat(65)));
-
-        let sbx = SandboxId::parse("sbx_123").unwrap();
-        let mut wait = ExecWait {
-            doc: json!({"exec_id": "exc_1", "status": "running"}),
-            sandbox_id: &sbx,
-            exec_id: "exc_1",
-            timeout: Duration::from_secs(75),
-        };
-        assert!(matches!(wait.next(), Turn::Poll));
-
-        let mismatch = wait
-            .take(json!({"exec_id": "exc_other", "status": "completed"}))
-            .unwrap_err();
-        assert_eq!(mismatch.code(), Code::Internal);
-        assert!(matches!(mismatch.side_effects(), SideEffects::Partial));
-
-        wait.take(json!({"exec_id": "exc_1", "status": "completed", "exit_code": 0}))
-            .unwrap();
-        assert!(matches!(wait.next(), Turn::Stop(Ok(_))));
-
-        let mut fail_wait = ExecWait {
-            doc: json!({"exec_id": "exc_1", "status": "failed", "error": "agent lost"}),
-            sandbox_id: &sbx,
-            exec_id: "exc_1",
-            timeout: Duration::from_secs(75),
-        };
-        assert!(matches!(
-            fail_wait.next(),
-            Turn::Stop(Err(err))
-                if err.code() == Code::Unavailable
-                    && matches!(err.side_effects(), SideEffects::Partial)
-        ));
-
-        let to_wait = ExecWait {
-            doc: json!({"exec_id": "exc_1", "status": "running"}),
-            sandbox_id: &sbx,
-            exec_id: "exc_1",
-            timeout: Duration::from_secs(75),
-        };
-        let to_err = to_wait.timed_out().unwrap_err();
-        assert_eq!(to_err.code(), Code::Timeout);
-        assert!(matches!(to_err.side_effects(), SideEffects::Partial));
-
-        let poll_err_wait = ExecWait {
-            doc: json!({"exec_id": "exc_1", "status": "running"}),
-            sandbox_id: &sbx,
-            exec_id: "exc_1",
-            timeout: Duration::from_secs(75),
-        };
-        let net_err = poll_err_wait.failed(Error::new(Failure::Unavailable, "502"));
-        assert!(matches!(net_err.side_effects(), SideEffects::Partial));
     }
 }

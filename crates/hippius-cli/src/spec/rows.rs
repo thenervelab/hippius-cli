@@ -637,9 +637,9 @@ pub(super) fn of_sandbox(path: &[&str]) -> Option<Spec> {
     match path {
         ["list" | "get" | "ls"] => Some(READ_ONLY),
         // Uploading overwrites the guest file from byte 0 (`append=false` on the first chunk),
-        // and downloading creates a new local file exclusively, so a repeat leaves the same
-        // contents or stops at the existing local file.
-        ["cp"] => Some(UNGATED_WRITE),
+        // downloading creates a new local file exclusively, and deleting a guest file via `rm`
+        // leaves the file absent on repeat.
+        ["cp" | "rm"] => Some(UNGATED_WRITE),
         // Running a command inside an already-launched sandbox adds no extra fee, and a repeat
         // runs the command again.
         ["exec"] => Some(REPEATS),
@@ -648,7 +648,7 @@ pub(super) fn of_sandbox(path: &[&str]) -> Option<Spec> {
         ["create" | "extend"] => Some(SPEND),
         // Destroying a sandbox terminates the VM and erases its disk key; a repeat finds it
         // stopped.
-        ["kill"] => Some(UNDO),
+        ["delete"] => Some(UNDO),
         _ => None,
     }
 }
