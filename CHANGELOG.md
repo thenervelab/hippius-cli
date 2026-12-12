@@ -6,6 +6,16 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the versio
 
 ## [Unreleased]
 
+### Added
+
+- `hipc sandbox` (`create`, `list`, `get`, `exec`, `cp`, `ls`, `extend`, and `kill`) manages single-use confidential AMD SEV-SNP agent sandboxes (`/api/compute/sandboxes/`):
+  - `hipc sandbox create [--template ubuntu-24.04|python-3.12|node-22] [--flavor small|medium|large] [--region <CC>] [--ttl <SECONDS>] [--env KEY=VALUE ...] [--no-wait] [--wait-timeout <SECONDS>] --yes` launches a confidential sandbox VM and polls `GET /api/compute/sandboxes/<sandbox_id>/` every `1.5s` up to `180s` by default until `status` reaches `ready` (preserving the last sandbox document on stdout on timeout or boot failure).
+  - `hipc sandbox list [--status <STATUS>] [--limit <LIMIT>]` and `hipc sandbox get <sandbox_id>` list and inspect sandboxes, boot phases, SEV-SNP attestation (`verified`, `verdict`, `measurement`), and per-second billing (`billed_seconds`, `estimated_cost`).
+  - `hipc sandbox exec <sandbox_id> [--cwd <PATH>] [--env KEY=VALUE ...] [--timeout <SECONDS>] [--shell] -- <CMD>...` runs commands inside a ready sandbox (polling `GET /api/compute/sandboxes/<sandbox_id>/exec/<exec_id>/` transparently when `POST .../exec/` answers `202 Accepted` for timeouts above `25s`, returning the JSON exec envelope in JSON mode, or writing command `stdout` to stdout and noting `stderr` on stderr in text mode, warning when output is `truncated`, and exiting `1` on non-zero exit status or timeout).
+  - `hipc sandbox cp <SRC> <DST> [--mode <OCTAL>]` uploads local regular files up to `512 MiB` in `<= 1.5 MiB` `application/octet-stream` chunks (`append=false` on the first chunk, `append=true` on subsequent chunks, retrying `429` rate-limit responses across the sandbox RPC window and refusing symlinks—including ancestor directory symlinks—and the `hipc` config and AWS files) and downloads remote sandbox files (up to the API's `4 MiB` single-file download limit) as raw bytes into new mode-`0600` local files. Guest sandbox paths (`cp`, `ls`, and `exec --cwd`) are confined to `/workspace`, `/home/sandbox`, and `/tmp`.
+  - `hipc sandbox ls <sandbox_id> [<PATH>]` lists guest directories (default `/workspace`) in the list envelope; `hipc sandbox extend <sandbox_id> --ttl <SECONDS> --yes` extends lifetime; and `hipc sandbox kill <sandbox_id> --yes` destroys the sandbox at once and erases its disk key.
+- `hipc auth login` (`--web`) accepts the opt-in `sandbox` and `sandbox:read` personal access token scopes via `--scopes` (`sandbox` is not requested in the default `--web` scope set).
+
 ## [0.21.0] - 2026-12-11
 
 ### Added

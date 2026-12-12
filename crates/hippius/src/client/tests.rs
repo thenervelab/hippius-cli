@@ -1436,6 +1436,8 @@ fn debug_of_a_client_hides_the_token() {
 fn attempt() -> Attempt<'static> {
     Attempt {
         action: "get the VM `vm_1`".to_owned(),
+        method: Method::Get,
+        api_path: "/api/compute/vms/vm_1/",
         host: "api.hippius.com",
         member: false,
         project: false,
@@ -1891,6 +1893,19 @@ fn retry_after_takes_seconds_only() {
     assert_eq!(retry_after_ms("86400"), Some(86_400_000));
     assert_eq!(retry_after_ms("86401"), None);
     assert_eq!(retry_after_ms("18446744073709551"), None);
+    assert!(!retry_after_exceeds_limit("86400"));
+    assert!(retry_after_exceeds_limit("86401"));
+    assert!(retry_after_exceeds_limit("+90000"));
+    assert!(retry_after_exceeds_limit("999999999999999999999999999"));
+    assert!(!retry_after_exceeds_limit("Wed, 21 Oct 2015 07:28:00 GMT"));
+    assert!(!retry_after_exceeds_limit("-1"));
+    let normal = Error::new(Failure::Unavailable, "busy");
+    assert!(!normal.retry_after_exceeds_limit());
+    assert!(
+        normal
+            .with_retry_after_over_limit()
+            .retry_after_exceeds_limit()
+    );
 }
 
 /// The cut falls on a character boundary, counts the characters left, and never cuts a
@@ -2301,4 +2316,213 @@ fn response_json_keeps_large_numbers_and_rejects_non_json() {
         debug.contains("body_len: 6") && !debug.contains("html"),
         "{debug}"
     );
+}
+
+#[test]
+fn octet_stream_payload_describes_summary_and_withholds_raw_bytes() {
+    let c = client(Selection::Own);
+    let payload = Payload::Bytes {
+        bytes: Zeroizing::new(b"secret-binary-payload".to_vec()),
+        shown: json!({"filename": "data.bin", "offset": 0, "bytes": 21}),
+    };
+    let payload_dbg = format!("{payload:?}");
+    assert!(
+        payload_dbg.contains("len: 21") && !payload_dbg.contains("secret-binary"),
+        "{payload_dbg}"
+    );
+    assert_eq!(payload.bytes().len(), 21);
+    assert!(payload.json().is_none());
+
+    let req = Request::new(Method::Put, "/compute/sandboxes/sbx_1/files/")
+        .query("path", "/workspace/data.bin")
+        .octet_stream(
+            b"secret-binary-payload".to_vec(),
+            json!({"filename": "data.bin", "offset": 0, "bytes": 21}),
+        );
+    let req_dbg = format!("{req:?}");
+    assert!(
+        req_dbg.contains("body_len: Some(21)") && !req_dbg.contains("secret-binary"),
+        "{req_dbg}"
+    );
+    let described = c.describe(&req).unwrap();
+    assert_eq!(described["content_type"], "application/octet-stream");
+    assert_eq!(
+        described["body"],
+        json!({"filename": "data.bin", "offset": 0, "bytes": 21})
+    );
+    assert!(!described.to_string().contains("secret-binary"));
+
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let server = std::thread::spawn(move || {
+        use std::io::{Read as _, Write as _};
+        let (mut sock, _) = listener.accept().unwrap();
+        let mut received = Vec::new();
+        let mut buf = [0_u8; 4096];
+        loop {
+            let n = sock.read(&mut buf).unwrap();
+            received.extend_from_slice(&buf[..n]);
+            if let Some(pos) = received.windows(4).position(|w| w == b"\r\n\r\n")
+                && received.len() >= pos + 4 + 21
+            {
+                break;
+            }
+        }
+        let raw = String::from_utf8_lossy(&received);
+        assert!(
+            raw.to_ascii_lowercase()
+                .contains("content-type: application/octet-stream"),
+            "{raw}"
+        );
+        assert!(raw.contains("secret-binary-payload"), "{raw}");
+        let body = r#"{"ok":true}"#;
+        let resp = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        sock.write_all(resp.as_bytes()).unwrap();
+    });
+    let live = Client::new(
+        &settings(&format!("http://127.0.0.1:{port}"), Selection::Own),
+        Duration::from_secs(5),
+    )
+    .unwrap();
+    let resp = live.send(&req).unwrap();
+    assert_eq!(resp.json().unwrap()["ok"], json!(true));
+    server.join().unwrap();
+}
+
+#[test]
+fn sandbox_route_scope_hints_point_strictly_to_sandbox_and_sandbox_read() {
+    assert_eq!(
+        sandbox_route_scope(Method::Get, "/api/compute/sandboxes/"),
+        Some("sandbox:read")
+    );
+    assert_eq!(
+        sandbox_route_scope(Method::Head, "/api/compute/sandboxes/sbx_1/"),
+        Some("sandbox:read")
+    );
+    assert_eq!(
+        sandbox_route_scope(Method::Get, "/api/compute/sandboxes/sbx_1/files/"),
+        Some("sandbox")
+    );
+    assert_eq!(
+        sandbox_route_scope(Method::Get, "/api/compute/sandboxes/sbx_1/files/list/"),
+        Some("sandbox")
+    );
+    assert_eq!(
+        sandbox_route_scope(Method::Post, "/api/compute/sandboxes/"),
+        Some("sandbox")
+    );
+    assert_eq!(
+        sandbox_route_scope(Method::Post, "/api/compute/sandboxes/sbx_1/exec/"),
+        Some("sandbox")
+    );
+    assert_eq!(
+        sandbox_route_scope(Method::Put, "/api/compute/sandboxes/sbx_1/files/"),
+        Some("sandbox")
+    );
+    assert_eq!(
+        sandbox_route_scope(Method::Delete, "/api/compute/sandboxes/sbx_1/"),
+        Some("sandbox")
+    );
+    assert_eq!(sandbox_route_scope(Method::Get, "/api/compute/vms/"), None);
+
+    // Even if an upstream payload carried a stale `required_scope`, sandbox routes strictly hint
+    // `sandbox:read` (for metadata GET/HEAD) or `sandbox` (for writes and guest filesystem reads).
+    let body = r#"{"error":"insufficient_token_scope","detail":"missing scope","required_scope":"compute"}"#;
+    for (method, api_path, token, expected) in [
+        (
+            Method::Get,
+            "/api/compute/sandboxes/",
+            TokenFrom::Stored,
+            "sandbox:read",
+        ),
+        (
+            Method::Get,
+            "/api/compute/sandboxes/",
+            TokenFrom::Variable,
+            "sandbox:read",
+        ),
+        (
+            Method::Get,
+            "/api/compute/sandboxes/sbx_1/files/",
+            TokenFrom::Stored,
+            ",sandbox`",
+        ),
+        (
+            Method::Post,
+            "/api/compute/sandboxes/sbx_1/exec/",
+            TokenFrom::Variable,
+            "`sandbox` scope",
+        ),
+    ] {
+        let att = Attempt {
+            method,
+            api_path,
+            token,
+            ..attempt()
+        };
+        let err = status_error(&StatusAnswer {
+            attempt: &att,
+            write: !method.is_read(),
+            not_done_on_503: false,
+            status: 403,
+            body: body.as_bytes(),
+            body_unread: None,
+            retry_after: None,
+            request_id: None,
+            location: None,
+            token_spellings: &[],
+            sent_secrets: &[],
+        });
+        assert_eq!(err.code(), Code::Permission);
+        let hint = err.hint().unwrap();
+        assert!(hint.contains(expected), "{hint}");
+        assert!(!hint.contains("`compute`"), "{hint}");
+        assert!(!hint.contains("`read`"), "{hint}");
+    }
+}
+
+#[test]
+fn non_sandbox_insufficient_scope_hints_validate_required_scope_slug() {
+    let acct_body = r#"{"code":"insufficient_token_scope","required_scope":"account"}"#;
+    for token in [TokenFrom::Stored, TokenFrom::Variable] {
+        let att = Attempt {
+            api_path: "/api/ssh-keys/",
+            token,
+            ..attempt()
+        };
+        let err = status_error(&StatusAnswer {
+            attempt: &att,
+            write: false,
+            not_done_on_503: false,
+            status: 403,
+            body: acct_body.as_bytes(),
+            body_unread: None,
+            retry_after: None,
+            request_id: None,
+            location: None,
+            token_spellings: &[],
+            sent_secrets: &[],
+        });
+        assert!(err.hint().unwrap().contains("`account`"));
+    }
+
+    // Malformed `required_scope` on a non-sandbox route is never echoed into a hint.
+    let bad_scope_body = r#"{"error":"insufficient_token_scope","required_scope":"BAD SCOPE!"}"#;
+    let err = status_error(&StatusAnswer {
+        attempt: &attempt(),
+        write: false,
+        not_done_on_503: false,
+        status: 403,
+        body: bad_scope_body.as_bytes(),
+        body_unread: None,
+        retry_after: None,
+        request_id: None,
+        location: None,
+        token_spellings: &[],
+        sent_secrets: &[],
+    });
+    assert!(err.hint().is_none());
 }

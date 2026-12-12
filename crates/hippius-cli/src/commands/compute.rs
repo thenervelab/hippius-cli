@@ -17,7 +17,7 @@
 //! A VM launch is in [`vms`], and what it shares with an App Engine launch ([`app_engine`]),
 //! the wait included, in [`launch`].
 
-mod app_engine;
+pub(super) mod app_engine;
 
 mod backups;
 
@@ -43,6 +43,7 @@ mod vms;
 
 pub(crate) use backups::BACKUPS_KEPT;
 pub(crate) use exposures::EXPOSURE_DELETED;
+pub(crate) use launch::balance_hint;
 pub(crate) use public_ip::IP_DETACHED;
 pub(crate) use ssh_keys::SSH_KEY_KEPT;
 pub(crate) use vms::VM_LEFT_BILLED;

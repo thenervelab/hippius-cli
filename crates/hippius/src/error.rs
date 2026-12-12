@@ -424,6 +424,10 @@ struct Inner {
     /// Whether `stdout` is a list command's list envelope, which text mode prints as a table
     /// ([`Error::with_stdout_as_list`]).
     stdout_is_list: bool,
+    /// Whether the server sent a numeric `Retry-After` exceeding `MAX_RETRY_AFTER_SECS` (omitted
+    /// from JSON `retry_after_ms` so callers do not wait past a day, while still letting internal
+    /// short-window retry loops refuse to retry).
+    retry_after_over_limit: bool,
 }
 
 /// Whether the caller may retry, and after how long. `hipc` itself never retries
@@ -455,6 +459,7 @@ impl Error {
             details: None,
             stdout: None,
             stdout_is_list: false,
+            retry_after_over_limit: false,
         }))
     }
 
@@ -735,6 +740,18 @@ impl Error {
     pub(crate) fn retryable(mut self, after_ms: Option<u64>) -> Self {
         self.0.retry = Retry::Yes { after_ms };
         self
+    }
+
+    #[must_use]
+    pub(crate) fn with_retry_after_over_limit(mut self) -> Self {
+        self.0.retry_after_over_limit = true;
+        self
+    }
+
+    /// Whether the server sent a numeric `Retry-After` delay exceeding the 24-hour cap (so
+    /// [`Error::retry_after_ms`] is `None`, yet the server explicitly asked to wait past a day).
+    pub fn retry_after_exceeds_limit(&self) -> bool {
+        self.0.retry_after_over_limit
     }
 
     /// The server's `Retry-After`, in milliseconds, of a retryable error: the `retry_after_ms`

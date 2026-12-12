@@ -28,6 +28,7 @@ serde_json.workspace = true
 zeroize.workspace = true
 
 [dev-dependencies]
+hippius = { path = "../hippius", features = ["test-support"] }
 # pty and event: the e2e tests open a pseudo-terminal and poll it, so the confirmation
 # prompt is tested at a real terminal. net: the tests hold a loopback port bound and never
 # listening, an origin that refuses every connection. rustix is already in the tree, through

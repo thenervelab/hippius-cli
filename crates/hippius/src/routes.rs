@@ -81,6 +81,7 @@ pub mod network;
 pub mod operator;
 pub mod runners;
 pub mod s3;
+pub mod sandboxes;
 pub mod support;
 
 use std::fmt;
@@ -929,6 +930,7 @@ pub fn all() -> impl Iterator<Item = &'static Endpoint> {
         operator::ALL,
         runners::ALL,
         s3::ALL,
+        sandboxes::ALL,
         support::ALL,
     ]
     .into_iter()

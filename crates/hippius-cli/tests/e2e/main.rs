@@ -61,6 +61,7 @@ mod referrals;
 mod runners;
 mod s3;
 mod s3_objects;
+mod sandbox;
 mod secret_file;
 mod server_words;
 mod snapshots;

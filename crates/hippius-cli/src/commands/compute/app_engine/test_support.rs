@@ -273,7 +273,7 @@ fn write_p384_der_sig_le(der: &[u8], out: &mut [u8]) {
     }
 }
 
-pub(super) struct AttestedEnv {
+pub(crate) struct AttestedEnv {
     pub(super) dir: TestDir,
     pub(super) compose_path: PathBuf,
     pub(super) compose_yaml: String,
@@ -292,17 +292,17 @@ pub(super) struct AttestedEnv {
     pub(super) index_path: PathBuf,
     pub(super) release_key: ReleaseKey,
     pub(super) release_pub_hex: String,
-    pub(super) roots: TrustRoots,
+    pub(crate) roots: TrustRoots,
     pub(super) ark_der: Vec<u8>,
     pub(super) ask_der: Vec<u8>,
-    pub(super) vcek_der: Vec<u8>,
+    pub(crate) vcek_der: Vec<u8>,
     pub(super) spki_der: Vec<u8>,
     pub(super) spki_sha256: [u8; 32],
     pub(super) ratls_cert_pem: PathBuf,
     pub(super) bare_cert_pem: PathBuf,
     pub(super) ratls_key_pem: PathBuf,
     vcek_key_pem: PathBuf,
-    pub(super) measurement: [u8; 48],
+    pub(crate) measurement: [u8; 48],
 }
 
 fn build_manifest_and_index(
@@ -431,7 +431,7 @@ fn sign_raw_snp_report(vcek_key_pem: &Path, measurement: [u8; 48], rd: [u8; 64])
 }
 
 impl AttestedEnv {
-    pub(super) fn new(prefix: &str) -> Self {
+    pub(crate) fn new(prefix: &str) -> Self {
         let dir = TestDir::new(prefix);
         let seed = [0x07_u8; 32];
         let sk = SigningKey::from_bytes(&seed);
@@ -586,7 +586,7 @@ impl AttestedEnv {
         .unwrap()
     }
 
-    pub(super) fn sign_report(&self, rd: [u8; 64]) -> Vec<u8> {
+    pub(crate) fn sign_report(&self, rd: [u8; 64]) -> Vec<u8> {
         sign_raw_snp_report(&self.vcek_key_pem, self.measurement, rd)
     }
 

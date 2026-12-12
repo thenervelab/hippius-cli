@@ -14283,6 +14283,545 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
     },
     {
       "path": [
+        "sandbox",
+        "create"
+      ],
+      "about": "Launch a single-use confidential sandbox VM, and wait until it is ready unless --no-wait is passed; spends money: needs --yes",
+      "effect": "non_idempotent",
+      "confirmation": true,
+      "reveal": false,
+      "pagination": false,
+      "confirmation_when": null,
+      "reveal_when": null,
+      "refused_when": null,
+      "guards": [],
+      "args": [],
+      "flags": [
+        {
+          "name": "--template",
+          "value_name": "TEMPLATE",
+          "required": false,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "Base image template, such as ubuntu-24.04, python-3.12, or node-22 (server default ubuntu-24.04)"
+        },
+        {
+          "name": "--flavor",
+          "value_name": "FLAVOR",
+          "required": false,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "VM size, such as small, medium, or large (server default small)"
+        },
+        {
+          "name": "--region",
+          "value_name": "CC",
+          "required": false,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "Two-letter ISO country code for placement, such as DE; without it the scheduler chooses"
+        },
+        {
+          "name": "--ttl",
+          "value_name": "SECONDS",
+          "required": false,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "Sandbox lifetime in seconds, 60 to 86400 (server default 900)"
+        },
+        {
+          "name": "--env",
+          "value_name": "KEY=VALUE",
+          "required": false,
+          "repeats": true,
+          "possible_values": [],
+          "default": null,
+          "help": "Environment variable KEY=VALUE delivered directly to the attested sandbox via POST /v1/secrets over mTLS (never sent to api.hippius.com), repeatable up to 64 entries"
+        },
+        {
+          "name": "--owner-key-file",
+          "value_name": "PATH",
+          "required": false,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "Mode-0600 Ed25519 owner key file (default ~/.config/hippius/sandbox_owner.key, auto-generated if missing)"
+        },
+        {
+          "name": "--request-netbird-setup-key",
+          "value_name": null,
+          "required": false,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "Ask the control plane to mint a short-lived NetBird setup key for enrolling this device"
+        },
+        {
+          "name": "--wait",
+          "value_name": null,
+          "required": false,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "Wait until status is ready (the default unless --no-wait is passed)"
+        },
+        {
+          "name": "--no-wait",
+          "value_name": null,
+          "required": false,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "Return immediately after creation without polling for ready"
+        },
+        {
+          "name": "--wait-timeout",
+          "value_name": "SECONDS",
+          "required": false,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "Maximum seconds to poll for ready, 1 to 3600, default 180"
+        }
+      ],
+      "required_groups": [],
+      "routes": [
+        {
+          "method": "POST",
+          "path": "/api/compute/sandboxes/"
+        },
+        {
+          "method": "GET",
+          "path": "/api/compute/sandboxes/{sandbox_id}/"
+        }
+      ]
+    },
+    {
+      "path": [
+        "sandbox",
+        "list"
+      ],
+      "about": "The account's confidential sandboxes, newest first",
+      "effect": "read_only",
+      "confirmation": false,
+      "reveal": false,
+      "pagination": false,
+      "confirmation_when": null,
+      "reveal_when": null,
+      "refused_when": null,
+      "guards": [],
+      "args": [],
+      "flags": [
+        {
+          "name": "--status",
+          "value_name": "STATUS",
+          "required": false,
+          "repeats": false,
+          "possible_values": [
+            "pending",
+            "booting",
+            "attesting",
+            "ready",
+            "suspended",
+            "stopped",
+            "failed"
+          ],
+          "default": null,
+          "help": "Filter by lifecycle status"
+        },
+        {
+          "name": "--limit",
+          "value_name": "LIMIT",
+          "required": false,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "Maximum sandboxes to return, 1 to 50 (server default 50)"
+        }
+      ],
+      "required_groups": [],
+      "routes": [
+        {
+          "method": "GET",
+          "path": "/api/compute/sandboxes/"
+        }
+      ]
+    },
+    {
+      "path": [
+        "sandbox",
+        "get"
+      ],
+      "about": "One confidential sandbox, with its status, NetBird endpoint, SEV-SNP attestation, and cost",
+      "effect": "read_only",
+      "confirmation": false,
+      "reveal": false,
+      "pagination": false,
+      "confirmation_when": null,
+      "reveal_when": null,
+      "refused_when": null,
+      "guards": [],
+      "args": [
+        {
+          "name": "sandbox_id",
+          "value_name": "SANDBOX_ID",
+          "required": true,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "The sandbox_id from hipc sandbox list"
+        }
+      ],
+      "flags": [],
+      "required_groups": [],
+      "routes": [
+        {
+          "method": "GET",
+          "path": "/api/compute/sandboxes/{sandbox_id}/"
+        }
+      ]
+    },
+    {
+      "path": [
+        "sandbox",
+        "exec"
+      ],
+      "about": "Run a command directly inside a ready confidential sandbox over NetBird RA-TLS mTLS",
+      "effect": "non_idempotent",
+      "confirmation": false,
+      "reveal": false,
+      "pagination": false,
+      "confirmation_when": null,
+      "reveal_when": null,
+      "refused_when": null,
+      "guards": [],
+      "args": [
+        {
+          "name": "sandbox_id",
+          "value_name": "SANDBOX_ID",
+          "required": true,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "The sandbox_id from hipc sandbox list"
+        },
+        {
+          "name": "cmd",
+          "value_name": "CMD",
+          "required": true,
+          "repeats": true,
+          "possible_values": [],
+          "default": null,
+          "help": "Command and arguments to run inside the sandbox; place after -- when passing flags"
+        }
+      ],
+      "flags": [
+        {
+          "name": "--cwd",
+          "value_name": "PATH",
+          "required": false,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "Working directory inside the sandbox, under /workspace, /home/sandbox, or /tmp (default /workspace)"
+        },
+        {
+          "name": "--env",
+          "value_name": "KEY=VALUE",
+          "required": false,
+          "repeats": true,
+          "possible_values": [],
+          "default": null,
+          "help": "Extra environment variable KEY=VALUE sent directly to the sandbox over mTLS for this command, repeatable up to 64 entries"
+        },
+        {
+          "name": "--timeout",
+          "value_name": "SECONDS",
+          "required": false,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "Command timeout in seconds, 1 to 3600 (default 60)"
+        },
+        {
+          "name": "--shell",
+          "value_name": null,
+          "required": false,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "Run CMD as a shell string under /bin/bash -lc instead of a direct argv vector"
+        },
+        {
+          "name": "--owner-key-file",
+          "value_name": "PATH",
+          "required": false,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "Mode-0600 Ed25519 owner key file (default ~/.config/hippius/sandbox_owner.key)"
+        }
+      ],
+      "required_groups": [],
+      "routes": [
+        {
+          "method": "GET",
+          "path": "/api/compute/sandboxes/{sandbox_id}/"
+        }
+      ]
+    },
+    {
+      "path": [
+        "sandbox",
+        "cp"
+      ],
+      "about": "Copy a file directly between the local machine and a ready confidential sandbox over RA-TLS",
+      "effect": "idempotent",
+      "confirmation": false,
+      "reveal": false,
+      "pagination": false,
+      "confirmation_when": null,
+      "reveal_when": null,
+      "refused_when": null,
+      "guards": [],
+      "args": [
+        {
+          "name": "src",
+          "value_name": "SRC",
+          "required": true,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "Source: local file path, or <sandbox_id>:/abs/path (under /workspace, /home/sandbox, or /tmp) to download from the sandbox"
+        },
+        {
+          "name": "dst",
+          "value_name": "DST",
+          "required": true,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "Destination: <sandbox_id>:/abs/path (under /workspace, /home/sandbox, or /tmp) to upload to the sandbox, or a new local file path"
+        }
+      ],
+      "flags": [
+        {
+          "name": "--mode",
+          "value_name": "OCTAL",
+          "required": false,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "File permissions in octal (0000 to 7777, such as 0644 or 0755) when uploading to a sandbox"
+        },
+        {
+          "name": "--owner-key-file",
+          "value_name": "PATH",
+          "required": false,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "Mode-0600 Ed25519 owner key file (default ~/.config/hippius/sandbox_owner.key)"
+        }
+      ],
+      "required_groups": [],
+      "routes": [
+        {
+          "method": "GET",
+          "path": "/api/compute/sandboxes/{sandbox_id}/"
+        }
+      ]
+    },
+    {
+      "path": [
+        "sandbox",
+        "ls"
+      ],
+      "about": "List a directory directly inside a ready confidential sandbox over NetBird RA-TLS mTLS",
+      "effect": "read_only",
+      "confirmation": false,
+      "reveal": false,
+      "pagination": false,
+      "confirmation_when": null,
+      "reveal_when": null,
+      "refused_when": null,
+      "guards": [],
+      "args": [
+        {
+          "name": "sandbox_id",
+          "value_name": "SANDBOX_ID",
+          "required": true,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "The sandbox_id from hipc sandbox list"
+        },
+        {
+          "name": "path",
+          "value_name": "PATH",
+          "required": false,
+          "repeats": false,
+          "possible_values": [],
+          "default": "/workspace",
+          "help": "Absolute directory path inside the sandbox, under /workspace, /home/sandbox, or /tmp"
+        }
+      ],
+      "flags": [
+        {
+          "name": "--owner-key-file",
+          "value_name": "PATH",
+          "required": false,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "Mode-0600 Ed25519 owner key file (default ~/.config/hippius/sandbox_owner.key)"
+        }
+      ],
+      "required_groups": [],
+      "routes": [
+        {
+          "method": "GET",
+          "path": "/api/compute/sandboxes/{sandbox_id}/"
+        }
+      ]
+    },
+    {
+      "path": [
+        "sandbox",
+        "rm"
+      ],
+      "about": "Delete a file directly inside a ready confidential sandbox over NetBird RA-TLS mTLS",
+      "effect": "idempotent",
+      "confirmation": false,
+      "reveal": false,
+      "pagination": false,
+      "confirmation_when": null,
+      "reveal_when": null,
+      "refused_when": null,
+      "guards": [],
+      "args": [
+        {
+          "name": "sandbox_id",
+          "value_name": "SANDBOX_ID",
+          "required": true,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "The sandbox_id from hipc sandbox list"
+        },
+        {
+          "name": "path",
+          "value_name": "PATH",
+          "required": true,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "Absolute file path inside the sandbox, under /workspace, /home/sandbox, or /tmp"
+        }
+      ],
+      "flags": [
+        {
+          "name": "--owner-key-file",
+          "value_name": "PATH",
+          "required": false,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "Mode-0600 Ed25519 owner key file (default ~/.config/hippius/sandbox_owner.key)"
+        }
+      ],
+      "required_groups": [],
+      "routes": [
+        {
+          "method": "GET",
+          "path": "/api/compute/sandboxes/{sandbox_id}/"
+        }
+      ]
+    },
+    {
+      "path": [
+        "sandbox",
+        "extend"
+      ],
+      "about": "Extend the lifetime of an active confidential sandbox; spends money: needs --yes",
+      "effect": "non_idempotent",
+      "confirmation": true,
+      "reveal": false,
+      "pagination": false,
+      "confirmation_when": null,
+      "reveal_when": null,
+      "refused_when": null,
+      "guards": [],
+      "args": [
+        {
+          "name": "sandbox_id",
+          "value_name": "SANDBOX_ID",
+          "required": true,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "The sandbox_id from hipc sandbox list"
+        }
+      ],
+      "flags": [
+        {
+          "name": "--ttl",
+          "value_name": "SECONDS",
+          "required": true,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "Seconds to add to the sandbox's lifetime, 60 to 86400"
+        }
+      ],
+      "required_groups": [],
+      "routes": [
+        {
+          "method": "POST",
+          "path": "/api/compute/sandboxes/{sandbox_id}/extend/"
+        }
+      ]
+    },
+    {
+      "path": [
+        "sandbox",
+        "delete"
+      ],
+      "about": "Destroy a confidential sandbox at once and erase its disk; needs --yes",
+      "effect": "idempotent",
+      "confirmation": true,
+      "reveal": false,
+      "pagination": false,
+      "confirmation_when": null,
+      "reveal_when": null,
+      "refused_when": null,
+      "guards": [],
+      "args": [
+        {
+          "name": "sandbox_id",
+          "value_name": "SANDBOX_ID",
+          "required": true,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "The sandbox_id from hipc sandbox list"
+        }
+      ],
+      "flags": [],
+      "required_groups": [],
+      "routes": [
+        {
+          "method": "DELETE",
+          "path": "/api/compute/sandboxes/{sandbox_id}/"
+        }
+      ]
+    },
+    {
+      "path": [
         "api"
       ],
       "about": "Call any console API endpoint; a write needs --yes, as does GET or HEAD of /network/me/ or /network/topology/, which may create the network",

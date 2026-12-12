@@ -126,10 +126,12 @@ pub(crate) struct LoginArgs {
     /// Scopes to request for the browser token, repeatable or comma-separated; starts the
     /// browser sign-in
     ///
-    /// Defaults to billing, compute, read, registry, and storage (every scope except account).
-    /// Valid scopes are account, account:read, billing, billing:read, compute, compute:read,
-    /// read, registry, registry:read, storage, and storage:read (s3 and s3:read alias storage
-    /// and storage:read).
+    /// Defaults to billing, compute, read, registry, and storage (account and sandbox are opt-in).
+    /// Valid scopes are account, account:read, billing, billing:read, compute, compute:read, read,
+    /// registry, registry:read, sandbox, sandbox:read, storage, and storage:read (s3 and s3:read
+    /// alias storage and storage:read). Note that sandbox:read covers hipc sandbox list and hipc
+    /// sandbox get (and the metadata fetch before direct mTLS exec/cp/ls/rm); creating, extending,
+    /// or destroying sandboxes requires sandbox (never compute or read).
     #[arg(
         long,
         value_name = "SCOPE",

@@ -36,6 +36,7 @@ mod network;
 mod projects;
 mod runners;
 mod s3;
+pub(crate) mod sandbox;
 mod support;
 pub(crate) mod values;
 mod waf;
@@ -51,7 +52,7 @@ pub(crate) use crate::cli::hub_keys::{HubKeys, KeyCreate};
 pub(crate) use crate::cli::hub_models::{HubEvents, HubModels};
 pub(crate) use crate::cli::ids::{
     AppTarget, BillingAccount, BucketName, ClusterTarget, DatabaseTarget, Namespace, ProjectTarget,
-    TokenId, VmId, VmTarget, ZoneId, ZoneTarget,
+    SandboxId, SandboxTarget, TokenId, VmId, VmTarget, ZoneId, ZoneTarget,
 };
 pub(crate) use crate::cli::kubernetes::{
     ClusterKubeconfig, Clusters, Kubernetes, KubernetesBackups, NodePoolCreate, NodePoolScale,
@@ -117,6 +118,10 @@ pub(crate) use crate::cli::s3::{
     AclUpdate, BucketAcl, BucketObjects, Buckets, Configure, Funding, MAX_CONTINUATION_TOKEN_BYTES,
     ObjectsList, PlanSetting, Presign, S3, S3Subscription, ScopeType, StorageCap, TokenCreate,
     TokenKind, TokenList, TokenRotate, TokenStatus, TokenTarget, Tokens, continuation_token,
+};
+pub(crate) use crate::cli::sandbox::{
+    Sandbox, SandboxCp, SandboxCreate, SandboxExec, SandboxExtend, SandboxList, SandboxLs,
+    SandboxRm, SandboxStatusFilter,
 };
 pub(crate) use crate::cli::support::{
     MessageAttach, Support, TicketBody, TicketCreate, TicketList, TicketMessages, TicketPriority,
@@ -477,6 +482,19 @@ pub(crate) enum Command {
         "/use/compute/networking#your-private-network"
     ))]
     Network(Network),
+    /// Single-use confidential AMD SEV-SNP agent sandboxes: launch, execute commands, copy,
+    /// list, and delete files, extend lifetime, and destroy
+    ///
+    /// Each sandbox is an isolated confidential VM booted for one client's Ed25519 key, billed
+    /// per second from attested ready (60s minimum once ready) until its TTL expires or hipc
+    /// sandbox delete destroys it and erases its disk key. A suspended sandbox remains billed
+    /// until its end with no automatic refund or credit; contact support to review a manual credit
+    /// request. Commands, files, and --env secrets go directly to the guest agent over NetBird
+    /// (https://<wt0_ip>:8443) via TLS 1.3 mTLS after local AMD SEV-SNP attestation verification,
+    /// never through api.hippius.com.
+    #[command(subcommand)]
+    #[command(after_help = examples_with_guide(SANDBOX_EXAMPLES, "/use/compute/sandboxes"))]
+    Sandbox(Sandbox),
     // The help is built from the library's provisioning table ([`api_about`]), as the --reveal
     // help is from the secret table, so a doc comment here would go stale.
     #[command(
@@ -558,6 +576,15 @@ const NETWORK_EXAMPLES: &[&str] = &[
     "hipc network topology",
     "hipc network groups update 5 --peer 12 --peer 13 --yes",
     "hipc network peers delete 12 --yes",
+];
+const SANDBOX_EXAMPLES: &[&str] = &[
+    "hipc sandbox create --template python-3.12 --yes",
+    "hipc sandbox list",
+    "hipc sandbox exec sbx_0123456789abcdef01234567 -- python3 -V",
+    "hipc sandbox cp message.txt sbx_0123456789abcdef01234567:/workspace/message.txt",
+    "hipc sandbox ls sbx_0123456789abcdef01234567",
+    "hipc sandbox rm sbx_0123456789abcdef01234567 /workspace/message.txt",
+    "hipc sandbox delete sbx_0123456789abcdef01234567 --yes",
 ];
 const API_EXAMPLES: &[&str] = &[
     "hipc api GET /accounts/",
@@ -1041,6 +1068,7 @@ mod tests {
             ExposeMode,
             ExposeProtocol,
             Funding,
+            SandboxStatusFilter,
             TokenKind,
             TokenStatus,
             TicketUpdateStatus,
@@ -1199,7 +1227,7 @@ mod tests {
 
     /// The help pages that link a guide on the docs site, and the page each links: every
     /// top-level group, `hipc api`, and each group below that a guide page covers.
-    const GUIDES: [(&str, &str); 24] = [
+    const GUIDES: [(&str, &str); 25] = [
         ("auth", "/use/console/settings"),
         ("account", "/use/console/team"),
         ("account projects", "/use/console/projects"),
@@ -1223,6 +1251,7 @@ mod tests {
         ("support", "/use/console/support"),
         ("support tickets", "/use/console/support"),
         ("network", "/use/compute/networking#your-private-network"),
+        ("sandbox", "/use/compute/sandboxes"),
         ("api", "/use/api"),
     ];
 
@@ -1896,13 +1925,20 @@ mod tests {
     /// The name and id parsers: a command line with `{}` where the value goes (a positional
     /// value follows `--`, so a leading `-` reaches the parser), the longest value, the
     /// characters, whether a leading `-` is taken, and the refusal.
-    const WORD_PARSERS: [(&[&str], usize, values::Charset, values::Dash, &str); 11] = [
+    const WORD_PARSERS: [(&[&str], usize, values::Charset, values::Dash, &str); 12] = [
         (
             &["compute", "vms", "get", "--", "{}"],
             64,
             values::Charset::Slug,
             values::Dash::Taken,
             "a VM id is 1 to 64 letters, digits, `-`, and `_`",
+        ),
+        (
+            &["sandbox", "get", "--", "{}"],
+            64,
+            values::Charset::Slug,
+            values::Dash::Taken,
+            "a sandbox id is 1 to 64 letters, digits, `-`, and `_`, from `hipc sandbox list`",
         ),
         (
             &["compute", "backups", "restore", "vm-1", "--run-id={}"],

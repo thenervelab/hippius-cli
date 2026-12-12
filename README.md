@@ -1,6 +1,6 @@
 # hipc
 
-`hipc` is the Hippius command line, for people and coding agents. It drives everything the console at https://console.hippius.com manages: accounts, projects, and teams, billing and plans, S3 buckets and tokens, the Hub registry, confidential VMs and App Engine apps, managed Kubernetes and PostgreSQL, GitHub Actions runners, CDN and WAF, the private network, and support. It does not move data: S3 objects go through an S3 client such as the AWS CLI or rclone, Drive files through the Drive apps, and Hub blobs through `hippius-hub`.
+`hipc` is the Hippius command line, for people and coding agents. It drives everything the console at https://console.hippius.com manages: accounts, projects, and teams, billing and plans, S3 buckets and tokens, the Hub registry, confidential VMs, single-use confidential sandboxes, and App Engine apps, managed Kubernetes and PostgreSQL, GitHub Actions runners, CDN and WAF, the private network, and support. Apart from files copied into or out of a confidential sandbox (`hipc sandbox cp`) and support attachments, it does not move storage data: S3 objects go through an S3 client such as the AWS CLI or rclone, Drive files through the Drive apps, and Hub blobs through `hippius-hub`.
 
 At a terminal it talks to a person. On a pipe it talks to a program: output is JSON, an error is one JSON object, and nothing prompts or pages. [TENETS.md](TENETS.md) is the contract.
 

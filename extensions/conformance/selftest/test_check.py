@@ -37,7 +37,7 @@ class CheckTest(unittest.TestCase):
         for breaks, failed in [
             ("token", "FAIL no token in any output"),
             ("exit", "only 0, 1, and 2 exist"),
-            ("verb", "'rm' is not on hipc's verb shelf"),
+            ("verb", "'destroy' is not on hipc's verb shelf"),
             ("yes", "FAIL files delete without --yes"),
             ("host", "FAIL handoff with no foreign Drive URL is not that refusal"),
             (

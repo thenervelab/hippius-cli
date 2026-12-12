@@ -211,6 +211,21 @@ fn web_login_dry_run_and_preflight_guards_send_nothing() {
     );
     assert!(dry["label"].as_str().is_some_and(|s| !s.is_empty()));
     assert_eq!(dry["opens_browser"], false);
+
+    let opt_in_dry = Hipc::new(&home)
+        .run(&[
+            "--dry-run",
+            "auth",
+            "login",
+            "--web",
+            "--scopes",
+            "compute,sandbox,sandbox:read",
+        ])
+        .ok();
+    assert_eq!(
+        opt_in_dry["scopes"],
+        json!(["compute", "sandbox", "sandbox:read"])
+    );
     assert!(!home.config().exists());
 
     for args in [

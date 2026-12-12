@@ -3750,7 +3750,16 @@ compute app-engine verify-quote: verifies a recorded workload quote from /run/hi
 compute app-engine apps verify: challenges a running SEV-SNP app VM over RA-TLS or HTTP; the script launches no App Engine VM
 compute app-engine apps logs: reads container logs over verified RA-TLS with the owner private key; the script launches no App Engine VM
 compute app-engine apps push-secrets: provisions owner-held secrets over verified RA-TLS to an awaiting app VM; the script has no App Engine write tier
-compute app-engine apps update: replaces the compose or the secrets of a running app and restarts its VM; the script has no App Engine write tier'
+compute app-engine apps update: replaces the compose or the secrets of a running app and restarts its VM; the script has no App Engine write tier
+sandbox create: launches a billed single-use confidential sandbox VM in private beta; covered by the sandbox end-to-end suite and release check dry runs
+sandbox list: confidential sandboxes are in private beta; covered by the sandbox end-to-end suite and release check dry runs
+sandbox get: confidential sandboxes are in private beta; covered by the sandbox end-to-end suite and release check dry runs
+sandbox exec: executes a command inside a running confidential sandbox VM; the script launches no sandbox VM
+sandbox cp: copies files into or out of a running confidential sandbox VM; the script launches no sandbox VM
+sandbox ls: lists files inside a running confidential sandbox VM; the script launches no sandbox VM
+sandbox rm: removes a file inside a running confidential sandbox VM; the script launches no sandbox VM
+sandbox extend: extends the billed TTL of an active confidential sandbox VM; the script launches no sandbox VM
+sandbox delete: destroys a running confidential sandbox VM and erases its disk key; the script launches no sandbox VM'
 
 if [[ $EXCLUDED_ONLY == 1 ]]; then
   printf '%s\n' "$EXCLUDED"

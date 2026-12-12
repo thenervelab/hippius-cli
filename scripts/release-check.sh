@@ -92,6 +92,7 @@ MISSING_KEY="999999999"
 MISSING_TICKET="999999999"
 
 WORK="$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/hipc-release-check.XXXXXX")"
+WORK="$(cd "$WORK" && pwd -P)"
 OUT="$WORK/out"
 export HOME="$WORK/home"
 mkdir -m 700 "$HOME" "$OUT"
@@ -1563,6 +1564,10 @@ confirmation_required|POST|-|{"subject":"hipc-release-check","description":"rele
 confirmation_required|POST|7 3|{"file":{"filename":"message","content_type":"text/plain; charset=utf-8","bytes":22}}|support tickets messages attach 7 3 --file @DIR@/message
 -|POST|-|{"name":"hipc-release-check"}|account referrals create --name hipc-release-check
 -|PATCH|4|{"name":"hipc-release-check"}|account referrals update 4 --name hipc-release-check
+confirmation_required|POST|-|{"template":"python-3.12","flavor":"medium"}|sandbox create --template python-3.12 --flavor medium
+-|POST|sbx_0123456789abcdef01234567|{"cmd":["uname","-a"]}|sandbox exec sbx_0123456789abcdef01234567 -- uname -a
+confirmation_required|POST|sbx_0123456789abcdef01234567|{"ttl_seconds":600}|sandbox extend sbx_0123456789abcdef01234567 --ttl 600
+confirmation_required|DELETE|sbx_0123456789abcdef01234567|null|sandbox kill sbx_0123456789abcdef01234567
 EOF
 }
 
@@ -1799,6 +1804,22 @@ dry_run_checks() {
   expect_requests "web login dry-run lists start and poll" \
     "POST $(route_ending "auth login" POST /start/)" \
     "POST $(route_ending "auth login" POST /poll/)"
+  offline "sandbox list --dry-run" 0 --dry-run sandbox list --status ready --limit 10
+  expect_requests "sandbox list sends status and limit" \
+    "GET $(route "sandbox list" GET)?status=ready&limit=10"
+  offline "sandbox get --dry-run" 0 --dry-run sandbox get sbx_0123456789abcdef01234567
+  expect_requests "sandbox get is one GET" \
+    "GET $(route "sandbox get" GET sbx_0123456789abcdef01234567)"
+  offline "sandbox ls --dry-run" 0 --dry-run sandbox ls sbx_0123456789abcdef01234567
+  expect_requests "sandbox ls defaults to /workspace" \
+    "GET $(route "sandbox ls" GET sbx_0123456789abcdef01234567)?path=%2Fworkspace"
+  offline "sandbox cp upload --dry-run" 0 --dry-run sandbox cp "$dir/message" \
+    sbx_0123456789abcdef01234567:/workspace/message.txt --mode 0644
+  expect_dry_run "sandbox cp upload is octet-stream PUT" \
+    '.method == "PUT" and .content_type == "application/octet-stream" and .body.bytes == 22'
+  offline "sandbox cp download --dry-run" 0 --dry-run sandbox cp \
+    sbx_0123456789abcdef01234567:/workspace/out.txt "$dir/sandbox-dl.txt"
+  check "sandbox cp dry-run writes no file" "$dir/sandbox-dl.txt" test ! -e "$dir/sandbox-dl.txt"
   offline "hub subscribe --replace --dry-run" 0 --dry-run hub subscription subscribe --plan 1 --replace
   expect "replace may cancel first" '.may_cancel_first.method == "DELETE"'
   expect "replace lists every request" \

@@ -889,13 +889,13 @@ fn argv_errors_of_every_kind_are_json_usage_errors() {
             &[],
             "a subcommand is required; `hipc` holds `version`, `status`, `schema`, \
              `completions`, `auth`, `account`, `billing`, `drive`, `s3`, `hub`, `compute`, \
-             `cdn`, `support`, `network`, and `api`",
+             `cdn`, `support`, `network`, `sandbox`, and `api`",
         ),
         (
             &["nope"],
             "`hipc` has no command `nope`; it holds `version`, `status`, `schema`, \
              `completions`, `auth`, `account`, `billing`, `drive`, `s3`, `hub`, `compute`, \
-             `cdn`, `support`, `network`, and `api`",
+             `cdn`, `support`, `network`, `sandbox`, and `api`",
         ),
         (
             &["completions"],

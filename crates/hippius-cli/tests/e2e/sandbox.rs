@@ -1,0 +1,432 @@
+//! End-to-end tests for `hipc sandbox`: control-plane lifecycle (`create` with auto-generated
+//! Ed25519 owner key, `NetBird` enrollment guidance, and wait polling; `list`; `get`; `extend`;
+//! `delete`) and direct `NetBird` RA-TLS mTLS preflight/attestation gating (`exec`, `cp`, `ls`,
+//! `rm`).
+
+use std::fmt::Write as _;
+use std::os::unix::fs::PermissionsExt as _;
+
+use ed25519_dalek::SigningKey;
+use hippius::routes::sandboxes;
+use serde_json::{Value, json};
+
+use crate::common::{
+    Hipc, Home, Reply, Server, draft, permission_bits_apply, route_each_of, route_of,
+};
+
+const SBX: &str = "sbx_0123456789abcdef01234567";
+
+fn hex_of(bytes: &[u8]) -> String {
+    bytes
+        .iter()
+        .fold(String::with_capacity(bytes.len() * 2), |mut out, b| {
+            write!(out, "{b:02x}").expect("write hex");
+            out
+        })
+}
+
+fn sandbox_json(id: &str, status: &str, owner_pk: &str, verified: bool, error: &str) -> String {
+    json!({
+        "id": id,
+        "sandbox_id": id,
+        "vm_id": "vm-sbx-1",
+        "status": status,
+        "template": "python-3.12",
+        "size": "medium",
+        "flavor": "medium",
+        "disk_tier": "nvme",
+        "region": "DE",
+        "ttl_seconds": 900,
+        "owner_ed25519_pk": owner_pk,
+        "wt0_ip": "100.64.0.10",
+        "agent_endpoint": "https://100.64.0.10:8443",
+        "metadata": {},
+        "created_at": "2026-12-09T18:00:00Z",
+        "launched_at": "2026-12-09T18:00:02Z",
+        "ready_at": if status == "ready" { Value::from("2026-12-09T18:00:18Z") } else { Value::Null },
+        "expires_at": "2026-12-09T18:15:00Z",
+        "last_heartbeat_at": if verified { Value::from("2026-12-09T18:00:18Z") } else { Value::Null },
+        "teardown_requested_at": null,
+        "stopped_at": if status == "stopped" { Value::from("2026-12-09T18:05:00Z") } else { Value::Null },
+        "phases": {"placement": "2026-12-09T18:00:01Z", "attested": "2026-12-09T18:00:15Z"},
+        "phase_durations": {"launch_to_ready_ms": 16000},
+        "attestation": {
+            "verified": verified,
+            "verdict": if verified { "attested" } else { "pending" },
+            "attested_at": if verified { Value::from("2026-12-09T18:00:15Z") } else { Value::Null },
+            "product": "Milan",
+            "measurement": "ab".repeat(48),
+            "agent_ed25519_pk": "cd".repeat(32),
+            "ratls_spki_sha256": "ef".repeat(32),
+        },
+        "billed_seconds": 60,
+        "estimated_cost": "0.002500",
+        "error": error,
+        "refusal": {},
+    })
+    .to_string()
+}
+
+fn write_owner_key(home: &Home, name: &str, seed: [u8; 32]) -> (std::path::PathBuf, String) {
+    let sk = SigningKey::from_bytes(&seed);
+    let pk_hex = hex_of(sk.verifying_key().as_bytes());
+    let path = home.file(name, format!("{}\n", hex_of(&seed)).as_bytes());
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))
+        .expect("chmod test owner key");
+    (path, pk_hex)
+}
+
+#[test]
+fn create_confirms_dry_runs_auto_generates_owner_key_and_polls_until_ready() {
+    let home = Home::new();
+    let empty_srv = Server::start(vec![]);
+
+    Hipc::against(&home, &empty_srv)
+        .run(&["sandbox", "create", "--template", "python-3.12"])
+        .fails(2, "confirmation_required");
+
+    // Dry-run sends owner_ed25519_pk, NEVER sends --env to api.hippius.com, and does not write
+    // ~/.config/hippius/sandbox_owner.key.
+    let dry = Hipc::against(&home, &empty_srv)
+        .run(&[
+            "--dry-run",
+            "sandbox",
+            "create",
+            "--template",
+            "python-3.12",
+            "--flavor",
+            "medium",
+            "--region",
+            "de",
+            "--ttl",
+            "900",
+            "--env",
+            "SECRET_KEY=never_sent_to_api",
+            "--request-netbird-setup-key",
+        ])
+        .ok();
+    assert_eq!(dry["confirmation"], true);
+    assert_eq!(dry["requests"].as_array().unwrap().len(), 1);
+    let dry_body = &draft(&dry)["body"];
+    assert_eq!(dry_body["template"], json!("python-3.12"));
+    assert_eq!(dry_body["flavor"], json!("medium"));
+    assert_eq!(dry_body["region"], json!("DE"));
+    assert_eq!(dry_body["ttl_seconds"], json!(900));
+    assert_eq!(dry_body["request_netbird_setup_key"], json!(true));
+    assert!(dry_body.get("env").is_none());
+    assert_eq!(dry_body["owner_ed25519_pk"].as_str().unwrap().len(), 64);
+    assert!(!dry.to_string().contains("never_sent_to_api"));
+    assert!(
+        !home
+            .path()
+            .join(".config/hippius/sandbox_owner.key")
+            .exists()
+    );
+    assert!(empty_srv.requests().is_empty());
+
+    // Real launch auto-generates ~/.config/hippius/sandbox_owner.key (0600), prints NetBird
+    // enrollment guidance when returned, and polls until ready.
+    let mut pending_val: Value =
+        serde_json::from_str(&sandbox_json(SBX, "pending", &"aa".repeat(32), false, "")).unwrap();
+    pending_val["netbird_setup"] = json!({
+        "enrolled": false,
+        "setup_key": "NB-ONE-TIME-KEY",
+        "expires_in": 600,
+        "management_url": "https://netbird.hippius.com",
+        "command": "netbird up --setup-key NB-ONE-TIME-KEY --management-url https://netbird.hippius.com",
+    });
+    let poll_srv = Server::start(vec![
+        route_of(
+            &sandboxes::SANDBOX_CREATE,
+            [],
+            Reply::json(201, &pending_val.to_string()),
+        ),
+        route_each_of(
+            &sandboxes::SANDBOX,
+            [&SBX],
+            vec![
+                Reply::json(
+                    200,
+                    &sandbox_json(SBX, "booting", &"aa".repeat(32), false, ""),
+                ),
+                Reply::json(200, &sandbox_json(SBX, "ready", &"aa".repeat(32), true, "")),
+            ],
+        ),
+    ]);
+    let text_run = Hipc::against(&home, &poll_srv).run(&[
+        "--output",
+        "text",
+        "sandbox",
+        "create",
+        "--template",
+        "python-3.12",
+        "--yes",
+    ]);
+    assert_eq!(text_run.code(), Some(0), "{}", text_run.stderr());
+    assert!(text_run.stderr().contains("enroll this device in NetBird"));
+    assert!(
+        text_run
+            .stderr()
+            .contains("netbird up --setup-key NB-ONE-TIME-KEY")
+    );
+    assert!(text_run.stderr().contains(&format!(
+        "note: launched the sandbox `{SBX}`; waiting until it is ready"
+    )));
+
+    let key_path = home.path().join(".config/hippius/sandbox_owner.key");
+    assert!(key_path.exists());
+    if permission_bits_apply() {
+        let mode = std::fs::metadata(&key_path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+    }
+    let reqs = poll_srv.requests();
+    assert_eq!(reqs.len(), 3);
+    let create_body: Value = serde_json::from_slice(&reqs[0].body).unwrap();
+    assert_eq!(create_body["owner_ed25519_pk"].as_str().unwrap().len(), 64);
+    assert!(create_body.get("env").is_none());
+}
+
+#[test]
+fn create_no_wait_and_custom_owner_key_file_send_exact_public_key() {
+    let home = Home::new();
+    let (key_path, pk_hex) = write_owner_key(&home, "custom_owner.key", [0x11_u8; 32]);
+
+    let srv = Server::start(vec![route_of(
+        &sandboxes::SANDBOX_CREATE,
+        [],
+        Reply::json(201, &sandbox_json(SBX, "pending", &pk_hex, false, "")),
+    )]);
+    let doc = Hipc::against(&home, &srv)
+        .run(&[
+            "sandbox",
+            "create",
+            "--owner-key-file",
+            key_path.to_str().unwrap(),
+            "--no-wait",
+            "--yes",
+        ])
+        .ok();
+    assert_eq!(doc["sandbox_id"], json!(SBX));
+    let reqs = srv.requests();
+    assert_eq!(reqs.len(), 1);
+    let body: Value = serde_json::from_slice(&reqs[0].body).unwrap();
+    assert_eq!(body["owner_ed25519_pk"], json!(pk_hex));
+}
+
+#[test]
+fn list_get_extend_and_delete_cover_control_plane_routes() {
+    let home = Home::new();
+    let pk = "aa".repeat(32);
+
+    let list_srv = Server::start(vec![route_of(
+        &sandboxes::SANDBOXES,
+        [],
+        Reply::json(
+            200,
+            &json!({
+                "sandboxes": [serde_json::from_str::<Value>(&sandbox_json(SBX, "ready", &pk, true, "")).unwrap()]
+            })
+            .to_string(),
+        ),
+    )]);
+    let list_doc = Hipc::against(&home, &list_srv)
+        .run(&["sandbox", "list", "--status", "ready", "--limit", "10"])
+        .ok();
+    assert_eq!(list_doc["items"].as_array().unwrap().len(), 1);
+    assert_eq!(list_doc["next_page_token"], Value::Null);
+
+    let get_srv = Server::start(vec![route_of(
+        &sandboxes::SANDBOX,
+        [&SBX],
+        Reply::json(200, &sandbox_json(SBX, "ready", &pk, true, "")),
+    )]);
+    let get_doc = Hipc::against(&home, &get_srv)
+        .run(&["sandbox", "get", SBX])
+        .ok();
+    assert_eq!(get_doc["wt0_ip"], json!("100.64.0.10"));
+    assert_eq!(get_doc["agent_endpoint"], json!("https://100.64.0.10:8443"));
+
+    let extend_srv = Server::start(vec![route_of(
+        &sandboxes::SANDBOX_EXTEND,
+        [&SBX],
+        Reply::json(200, &sandbox_json(SBX, "ready", &pk, true, "")),
+    )]);
+    Hipc::against(&home, &extend_srv)
+        .run(&["sandbox", "extend", SBX, "--ttl", "600"])
+        .fails(2, "confirmation_required");
+    let ext_doc = Hipc::against(&home, &extend_srv)
+        .run(&["sandbox", "extend", SBX, "--ttl", "600", "--yes"])
+        .ok();
+    assert_eq!(ext_doc["sandbox_id"], json!(SBX));
+
+    let del_srv = Server::start(vec![route_of(
+        &sandboxes::SANDBOX_DELETE,
+        [&SBX],
+        Reply::json(200, &sandbox_json(SBX, "stopped", &pk, true, "")),
+    )]);
+    Hipc::against(&home, &del_srv)
+        .run(&["sandbox", "delete", SBX])
+        .fails(2, "confirmation_required");
+    let del_doc = Hipc::against(&home, &del_srv)
+        .run(&["sandbox", "delete", SBX, "--yes"])
+        .ok();
+    assert_eq!(del_doc["status"], json!("stopped"));
+}
+
+#[test]
+fn direct_mtls_commands_dry_run_only_control_plane_get_and_fail_closed_on_bad_attestation() {
+    let home = Home::new();
+    let (key_path, _pk_hex) = write_owner_key(&home, "owner.key", [0x22_u8; 32]);
+    let local_file = home.file("upload.txt", b"hello sandbox");
+    let empty_srv = Server::start(vec![]);
+
+    // Dry-run of exec, cp, ls, rm shows ONLY GET /api/compute/sandboxes/<id>/ (no API relay).
+    for argv in [
+        vec![
+            "--dry-run",
+            "sandbox",
+            "exec",
+            SBX,
+            "--owner-key-file",
+            key_path.to_str().unwrap(),
+            "--",
+            "python3",
+            "-V",
+        ],
+        vec![
+            "--dry-run",
+            "sandbox",
+            "cp",
+            local_file.to_str().unwrap(),
+            &format!("{SBX}:/workspace/upload.txt"),
+            "--owner-key-file",
+            key_path.to_str().unwrap(),
+        ],
+        vec![
+            "--dry-run",
+            "sandbox",
+            "ls",
+            SBX,
+            "/workspace",
+            "--owner-key-file",
+            key_path.to_str().unwrap(),
+        ],
+        vec![
+            "--dry-run",
+            "sandbox",
+            "rm",
+            SBX,
+            "/workspace/upload.txt",
+            "--owner-key-file",
+            key_path.to_str().unwrap(),
+        ],
+    ] {
+        let dry = Hipc::against(&home, &empty_srv).run(&argv).ok();
+        assert_eq!(dry["requests"].as_array().unwrap().len(), 1);
+        assert_eq!(draft(&dry)["method"], json!("GET"));
+        assert!(
+            draft(&dry)["url"]
+                .as_str()
+                .unwrap()
+                .ends_with(&format!("/api/compute/sandboxes/{SBX}/"))
+        );
+    }
+
+    // Missing owner key fails with usage error before any network call.
+    Hipc::against(&home, &empty_srv)
+        .run(&["sandbox", "ls", SBX])
+        .fails(2, "usage");
+}
+
+#[test]
+fn direct_mtls_commands_fail_closed_on_bad_attestation_and_invalid_paths() {
+    let home = Home::new();
+    let (key_path, pk_hex) = write_owner_key(&home, "owner.key", [0x22_u8; 32]);
+    let local_file = home.file("upload.txt", b"hello sandbox");
+    let empty_srv = Server::start(vec![]);
+
+    // Unverified attestation / missing SEV-SNP blobs fails closed with validation error BEFORE
+    // attempting any connection to wt0:8443.
+    let bad_att_srv = Server::start(vec![route_of(
+        &sandboxes::SANDBOX,
+        [&SBX],
+        Reply::json(200, &sandbox_json(SBX, "ready", &pk_hex, true, "")),
+    )]);
+    let err = Hipc::against(&home, &bad_att_srv)
+        .run(&[
+            "sandbox",
+            "exec",
+            SBX,
+            "--owner-key-file",
+            key_path.to_str().unwrap(),
+            "--",
+            "echo",
+            "hi",
+        ])
+        .fails(1, "validation");
+    assert!(
+        err["message"]
+            .as_str()
+            .unwrap()
+            .contains("local SEV-SNP attestation verification failed")
+    );
+
+    // Invalid HIPPIUS_SANDBOX_ALLOWED_VERITY_ROOTS fails closed with validation error.
+    let bad_verity_env = Hipc::against(&home, &bad_att_srv)
+        .env("HIPPIUS_SANDBOX_ALLOWED_VERITY_ROOTS", "not-hex")
+        .run(&[
+            "sandbox",
+            "exec",
+            SBX,
+            "--owner-key-file",
+            key_path.to_str().unwrap(),
+            "--",
+            "echo",
+            "hi",
+        ])
+        .fails(1, "validation");
+    assert!(
+        bad_verity_env["message"]
+            .as_str()
+            .unwrap()
+            .contains("HIPPIUS_SANDBOX_ALLOWED_VERITY_ROOTS")
+    );
+
+    // Owner key mismatch fails closed with validation error.
+    let mismatch_srv = Server::start(vec![route_of(
+        &sandboxes::SANDBOX,
+        [&SBX],
+        Reply::json(200, &sandbox_json(SBX, "ready", &"ff".repeat(32), true, "")),
+    )]);
+    let mismatch = Hipc::against(&home, &mismatch_srv)
+        .run(&[
+            "sandbox",
+            "rm",
+            SBX,
+            "/workspace/a.txt",
+            "--owner-key-file",
+            key_path.to_str().unwrap(),
+        ])
+        .fails(1, "validation");
+    assert!(
+        mismatch["message"]
+            .as_str()
+            .unwrap()
+            .contains("owner_ed25519_pk")
+    );
+
+    // Confined path checks on rm and cp.
+    Hipc::against(&home, &empty_srv)
+        .run(&["sandbox", "rm", SBX, "/etc/passwd"])
+        .fails(2, "usage");
+    Hipc::against(&home, &empty_srv)
+        .run(&[
+            "sandbox",
+            "cp",
+            &format!("{SBX}:/workspace/out.txt"),
+            local_file.to_str().unwrap(),
+            "--mode",
+            "0644",
+        ])
+        .fails(2, "usage");
+}

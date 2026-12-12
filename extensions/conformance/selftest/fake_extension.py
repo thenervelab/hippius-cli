@@ -48,7 +48,7 @@ def main():
         commands = [leaf(["files", "list"], "read"), leaf(["files", "delete"], "delete", True),
                     leaf(["key", "status"], "read"), leaf(["key", "import"], "write")]
         if BREAK == "verb":
-            commands.append(leaf(["files", "rm"], "delete", True))
+            commands.append(leaf(["files", "destroy"], "delete", True))
         print(json.dumps({"commands": commands}))
         return
     if os.environ.get("HIPC_CONTRACT", "1") != "1":

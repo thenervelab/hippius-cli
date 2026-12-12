@@ -299,6 +299,7 @@ fn execute(ctx: &Context<'_>, command: &Command) -> Result<Printed> {
         Command::Cdn(cdn) => commands::cdn::run(ctx, cdn),
         Command::Support(support) => commands::support::run(ctx, support),
         Command::Network(network) => commands::network::run(ctx, network),
+        Command::Sandbox(sandbox) => commands::sandbox::run(ctx, sandbox),
         Command::Api(api) => commands::api::run(ctx, api),
     }
 }

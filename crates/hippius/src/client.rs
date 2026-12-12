@@ -263,6 +263,18 @@ impl Request {
         self
     }
 
+    /// Sets a raw `application/octet-stream` body, such as one chunk of a sandbox file upload.
+    /// A dry run prints `shown` (such as the file's name, byte offset, and chunk size) in place
+    /// of `bytes`, with `content_type` set to `application/octet-stream`.
+    #[must_use]
+    pub fn octet_stream(mut self, bytes: Vec<u8>, shown: Value) -> Self {
+        self.body = Some(Payload::Bytes {
+            bytes: Zeroizing::new(bytes),
+            shown,
+        });
+        self
+    }
+
     /// Marks a POST that changes nothing on the server, such as an estimate: a failure is
     /// then a read's, with no side effects and safe to retry, as `hipc schema` calls the
     /// command `read_only`.
@@ -312,6 +324,12 @@ enum Payload {
     /// secret in it: `hipc support tickets messages attach` refuses a file that holds the
     /// token or an access key before it builds the form.
     Form(FileForm),
+    /// Raw bytes sent as `application/octet-stream`, cleared when dropped, with `shown` printed
+    /// in place of the bytes under `--dry-run`.
+    Bytes {
+        bytes: Zeroizing<Vec<u8>>,
+        shown: Value,
+    },
 }
 
 impl fmt::Debug for Payload {
@@ -319,6 +337,9 @@ impl fmt::Debug for Payload {
         match self {
             Self::Json(bytes) => f.debug_struct("Json").field("len", &bytes.len()).finish(),
             Self::Form(form) => f.debug_tuple("Form").field(form).finish(),
+            Self::Bytes { bytes, .. } => {
+                f.debug_struct("Bytes").field("len", &bytes.len()).finish()
+            }
         }
     }
 }
@@ -327,17 +348,17 @@ impl Payload {
     /// The bytes sent.
     fn bytes(&self) -> &[u8] {
         match self {
-            Self::Json(bytes) => bytes,
+            Self::Json(bytes) | Self::Bytes { bytes, .. } => bytes,
             Self::Form(form) => form.body(),
         }
     }
 
     /// The bytes of a JSON body, which a route rule and the redaction of an error read; a
-    /// form is no JSON, and sets no key a rule reads.
+    /// form or binary stream is no JSON, and sets no key a rule reads.
     fn json(&self) -> Option<&[u8]> {
         match self {
             Self::Json(bytes) => Some(bytes),
-            Self::Form(_) => None,
+            Self::Form(_) | Self::Bytes { .. } => None,
         }
     }
 }
@@ -1200,6 +1221,7 @@ impl Client {
             None => Value::Null,
             Some(Payload::Json(bytes)) => parse_json(bytes).unwrap_or(Value::Null),
             Some(Payload::Form(form)) => form.shown(),
+            Some(Payload::Bytes { shown, .. }) => shown.clone(),
         };
         let mut doc = serde_json::json!({
             "dry_run": true,
@@ -1223,8 +1245,10 @@ impl Client {
         }
         // Every other body is JSON; a file upload says it is not, and its `body` shows the
         // file in place of its bytes.
-        if let Some(Payload::Form(_)) = &request.body {
-            doc["content_type"] = "multipart/form-data".into();
+        match &request.body {
+            Some(Payload::Form(_)) => doc["content_type"] = "multipart/form-data".into(),
+            Some(Payload::Bytes { .. }) => doc["content_type"] = "application/octet-stream".into(),
+            None | Some(Payload::Json(_)) => {}
         }
         Ok(doc)
     }
@@ -1285,6 +1309,9 @@ impl Client {
         let body: Option<(&[u8], String)> = match &request.body {
             Some(Payload::Json(bytes)) => Some((bytes, json())),
             Some(Payload::Form(form)) => Some((form.body(), form.content_type())),
+            Some(Payload::Bytes { bytes, .. }) => {
+                Some((bytes, "application/octet-stream".to_owned()))
+            }
             None if request.method.always_has_body() => Some((&[], json())),
             None => None,
         };
@@ -1293,6 +1320,8 @@ impl Client {
             .expect("a resolved URL is an origin and a path");
         let attempt = Attempt {
             action: request.action(),
+            method: request.method,
+            api_path: resolved.target.api_path(),
             host: host.split_once("://").map_or(host.as_str(), |(_, h)| h),
             member: resolved.account_header.is_some(),
             project: resolved.project_header.is_some(),
@@ -1818,6 +1847,7 @@ fn status_error(answer: &StatusAnswer<'_>) -> Error {
         }
     };
     let code = error.code();
+    let scope_hint = insufficient_scope_hint(status, answer.attempt, details.as_ref());
     let mut error = error.with_http(status, answer.request_id.clone());
     if let Some(details) = details {
         error = error.with_details(details);
@@ -1837,9 +1867,15 @@ fn status_error(answer: &StatusAnswer<'_>) -> Error {
         answer.write && (answer.status >= 500 || (300..400).contains(&answer.status)) && !not_done;
     if matches!(code, Code::Unavailable | Code::RateLimited) && !maybe_done {
         error = error.retryable(answer.retry_after.and_then(retry_after_ms));
+        if answer.retry_after.is_some_and(retry_after_exceeds_limit) {
+            error = error.with_retry_after_over_limit();
+        }
     }
     if maybe_done {
         error = error.with_side_effects(SideEffects::Partial);
+    }
+    if let Some(hint) = scope_hint {
+        return error.with_hint(hint);
     }
     // The route this `hipc` sends is gone from the API (tenet 15); a newer release sends the
     // one it serves now.
@@ -1983,6 +2019,10 @@ fn unscoped_refusal_hint(selector: Selector) -> String {
 struct Attempt<'a> {
     /// [`Request::action`].
     action: String,
+    /// HTTP method sent.
+    method: Method,
+    /// Path on the API origin, without query string.
+    api_path: &'a str,
     /// The host the request went to, such as `api.hippius.com`.
     host: &'a str,
     /// The request carries `X-Hippius-Account`, so a refusal may be about that account's
@@ -1996,6 +2036,102 @@ struct Attempt<'a> {
     listed_by: Option<&'a str>,
     /// Where the token came from, so a 401 names the fix that applies.
     token: TokenFrom,
+}
+
+/// Safe metadata reads on `/api/compute/sandboxes/` that accept `sandbox:read` (or `sandbox`).
+/// Every other sandbox control-plane route (`POST`, `DELETE`) requires `sandbox` — never
+/// `compute` or `read`.
+const SANDBOX_METADATA_READ_SCOPES: &[(Method, &str, &str)] = &[
+    (Method::Get, "/api/compute/sandboxes/", "sandbox:read"),
+    (Method::Head, "/api/compute/sandboxes/", "sandbox:read"),
+    (
+        Method::Get,
+        "/api/compute/sandboxes/{sandbox_id}/",
+        "sandbox:read",
+    ),
+    (
+        Method::Head,
+        "/api/compute/sandboxes/{sandbox_id}/",
+        "sandbox:read",
+    ),
+];
+
+/// Required PAT scope for `/api/compute/sandboxes/*`, or `None` when `api_path` is not a sandbox
+/// route. Points strictly to `"sandbox"` or `"sandbox:read"`, never `"compute"` or `"read"`.
+pub(crate) fn sandbox_route_scope(method: Method, api_path: &str) -> Option<&'static str> {
+    if let Some(&scope) = account::first_listed(SANDBOX_METADATA_READ_SCOPES, method, api_path) {
+        return Some(scope);
+    }
+    let any_sandbox = [
+        (method, "/api/compute/sandboxes/", "sandbox"),
+        (method, "/api/compute/sandboxes/{..}/", "sandbox"),
+    ];
+    account::first_listed(&any_sandbox, method, api_path).copied()
+}
+
+fn is_insufficient_token_scope(details: Option<&Value>) -> bool {
+    let Some(obj) = details.and_then(Value::as_object) else {
+        return false;
+    };
+    obj.get("error").and_then(Value::as_str) == Some("insufficient_token_scope")
+        || obj.get("code").and_then(Value::as_str) == Some("insufficient_token_scope")
+}
+
+fn valid_scope_slug(raw: &str) -> Option<&str> {
+    let ok = !raw.is_empty()
+        && raw.len() <= 64
+        && raw.bytes().all(|b| {
+            b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b':' | b'_' | b'-')
+        });
+    ok.then_some(raw)
+}
+
+fn insufficient_scope_hint(
+    status: u16,
+    attempt: &Attempt<'_>,
+    details: Option<&Value>,
+) -> Option<String> {
+    if status != 403 || !is_insufficient_token_scope(details) {
+        return None;
+    }
+    if let Some(sandbox_scope) = sandbox_route_scope(attempt.method, attempt.api_path) {
+        return Some(match (sandbox_scope, &attempt.token) {
+            ("sandbox:read", TokenFrom::Variable) => {
+                "set `HIPPIUS_TOKEN` to a token with the `sandbox:read` or `sandbox` scope, or \
+                 unset `HIPPIUS_TOKEN` and run `hipc auth login --web --scopes \
+                 billing,compute,read,registry,storage,sandbox:read`"
+                    .to_owned()
+            }
+            ("sandbox:read", TokenFrom::Stored) => "run `hipc auth login --web --scopes \
+                 billing,compute,read,registry,storage,sandbox:read` (or `...,sandbox` for full \
+                 sandbox access) to sign in with the opt-in `sandbox:read` scope"
+                .to_owned(),
+            (_, TokenFrom::Variable) => {
+                "set `HIPPIUS_TOKEN` to a token with the `sandbox` scope, or unset \
+                 `HIPPIUS_TOKEN` and run `hipc auth login --web --scopes \
+                 billing,compute,read,registry,storage,sandbox`"
+                    .to_owned()
+            }
+            (_, TokenFrom::Stored) => "run `hipc auth login --web --scopes \
+                 billing,compute,read,registry,storage,sandbox` to sign in with the opt-in \
+                 `sandbox` scope"
+                .to_owned(),
+        });
+    }
+    let req = details?
+        .get("required_scope")
+        .and_then(Value::as_str)
+        .and_then(valid_scope_slug)?;
+    Some(match attempt.token {
+        TokenFrom::Variable => format!(
+            "set `HIPPIUS_TOKEN` to a token that includes the `{req}` scope, or unset \
+             `HIPPIUS_TOKEN` and run `hipc auth login --web --scopes {req}`"
+        ),
+        TokenFrom::Stored => format!(
+            "run `hipc auth login --web --scopes {req}` to sign in with a token that includes \
+             the `{req}` scope"
+        ),
+    })
 }
 
 /// Where the token a request carried came from: `HIPPIUS_TOKEN`, which wins over a stored
@@ -2230,6 +2366,17 @@ fn retry_after_ms(value: &str) -> Option<u64> {
 
 /// The longest `Retry-After` taken, in seconds: a day.
 const MAX_RETRY_AFTER_SECS: u64 = 24 * 60 * 60;
+
+/// Whether `value` is a positive integer delay-seconds `Retry-After` exceeding
+/// [`MAX_RETRY_AFTER_SECS`] (including integers past `u64::MAX`), so short-window retry loops do
+/// not mistake the omitted [`retry_after_ms`] for a missing header.
+fn retry_after_exceeds_limit(value: &str) -> bool {
+    let trimmed = value.trim();
+    let digits = trimmed.strip_prefix('+').unwrap_or(trimmed);
+    !digits.is_empty()
+        && digits.bytes().all(|b| b.is_ascii_digit())
+        && retry_after_ms(trimmed).is_none()
+}
 
 /// The error for a request that got no complete answer.
 ///
