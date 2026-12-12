@@ -142,7 +142,7 @@ pub struct WsByteStream {
     raw_sock: TcpStream,
     deadline: Instant,
     heartbeat_interval: Duration,
-    last_client_frame_sent: Instant,
+    last_activity_sent: Instant,
     raw_read_buf: Vec<u8>,
     pending_binary: Vec<u8>,
     pending_offset: usize,
@@ -172,8 +172,31 @@ impl WsByteStream {
     pub fn connect(ws_url: &str, ticket: &str, deadline: Instant) -> Result<Self> {
         let config = ureq::config::Config::default();
         Self::connect_with_config(
-            ws_url,
-            ticket,
+            (ws_url, ticket, None),
+            deadline,
+            &config,
+            DEFAULT_WS_HEARTBEAT_INTERVAL,
+        )
+    }
+
+    /// Connects to `ws_url` enforcing scheme and host parity against `api_origin_url` (an
+    /// `https://` API origin requires `wss://` on the same bare host; plain `ws://` loopback is
+    /// permitted only when `api_origin_url` is `http://` loopback).
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`Failure::Validation`] error if `ws_url` downgrades `https://` to `ws://` or
+    /// points to a different host than `api_origin_url`, or an auth/rate-limit/timeout/unavailable
+    /// [`Error`] if TLS, HTTP upgrade, or server readiness fails.
+    pub fn connect_for_api(
+        ws_url: &str,
+        ticket: &str,
+        api_origin_url: &str,
+        deadline: Instant,
+    ) -> Result<Self> {
+        let config = ureq::config::Config::default();
+        Self::connect_with_config(
+            (ws_url, ticket, Some(api_origin_url)),
             deadline,
             &config,
             DEFAULT_WS_HEARTBEAT_INTERVAL,
@@ -181,20 +204,19 @@ impl WsByteStream {
     }
 
     pub(crate) fn connect_with_config(
-        ws_url: &str,
-        ticket: &str,
+        (ws_url, ticket, api_origin_url): (&str, &str, Option<&str>),
         deadline: Instant,
         tls_ureq_config: &ureq::config::Config,
         heartbeat_interval: Duration,
     ) -> Result<Self> {
-        let parsed = parse_ws_url(ws_url, ticket)?;
+        let parsed = parse_ws_url_for_api(ws_url, ticket, api_origin_url)?;
         let (transport, raw_sock) = connect_outer(&parsed, deadline, tls_ureq_config)?;
         let mut stream = Self {
             transport,
             raw_sock,
             deadline,
             heartbeat_interval,
-            last_client_frame_sent: Instant::now(),
+            last_activity_sent: Instant::now(),
             raw_read_buf: Vec::new(),
             pending_binary: Vec::new(),
             pending_offset: 0,
@@ -251,7 +273,7 @@ impl WsByteStream {
             .write_all(request.as_bytes())
             .and_then(|()| self.transport.flush())
             .map_err(map_upgrade_io_err)?;
-        self.last_client_frame_sent = Instant::now();
+        self.last_activity_sent = Instant::now();
 
         let mut buf = Vec::new();
         let mut chunk = [0_u8; 2048];
@@ -321,6 +343,7 @@ impl WsByteStream {
                 }
                 OPCODE_PING => {
                     self.write_masked_frame(OPCODE_PONG, &payload)
+                        .and_then(|()| self.maybe_send_idle_ping())
                         .map_err(map_upgrade_io_err)?;
                 }
                 OPCODE_PONG => {}
@@ -368,7 +391,18 @@ impl WsByteStream {
         self.arm_write()?;
         self.transport.write_all(&frame)?;
         self.transport.flush()?;
-        self.last_client_frame_sent = Instant::now();
+        if opcode != OPCODE_PONG {
+            self.last_activity_sent = Instant::now();
+        }
+        Ok(())
+    }
+
+    fn maybe_send_idle_ping(&mut self) -> io::Result<()> {
+        if Instant::now().saturating_duration_since(self.last_activity_sent)
+            >= self.heartbeat_interval
+        {
+            self.write_masked_frame(OPCODE_TEXT, b"{\"type\":\"ping\"}")?;
+        }
         Ok(())
     }
 
@@ -382,7 +416,19 @@ impl WsByteStream {
                     format!("sandbox tunnel read {IO_TIMED_OUT}"),
                 ));
             }
-            let wait = left.min(self.heartbeat_interval);
+            if at_frame_boundary {
+                self.maybe_send_idle_ping()?;
+            }
+            let elapsed_hb = Instant::now().saturating_duration_since(self.last_activity_sent);
+            let rem_hb = self
+                .heartbeat_interval
+                .saturating_sub(elapsed_hb)
+                .max(Duration::from_millis(1));
+            let wait = if at_frame_boundary {
+                left.min(rem_hb)
+            } else {
+                left
+            };
             self.raw_sock.set_read_timeout(Some(wait))?;
             match self.transport.read(&mut tmp) {
                 Ok(0) => return Ok(0),
@@ -461,18 +507,18 @@ impl WsByteStream {
             let mut raw_len = [0_u8; 8];
             raw_len.copy_from_slice(&self.raw_read_buf[2..10]);
             let len64 = u64::from_be_bytes(raw_len);
-            if len64 > MAX_WS_SERVER_FRAME_BYTES as u64 {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    format!(
-                        "sandbox tunnel frame length `{len64}` exceeds `{MAX_WS_SERVER_FRAME_BYTES}` \
-                         bytes"
-                    ),
-                ));
-            }
-            let ext = usize::try_from(len64).expect("len64 <= 131_072 fits usize");
+            let ext = usize::try_from(len64).unwrap_or(usize::MAX);
             (10, ext)
         };
+        if payload_len > MAX_WS_SERVER_FRAME_BYTES {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!(
+                    "sandbox tunnel frame length `{payload_len}` exceeds \
+                     `{MAX_WS_SERVER_FRAME_BYTES}` bytes"
+                ),
+            ));
+        }
         if opcode >= 0x08 && payload_len > MAX_WS_CONTROL_FRAME_BYTES {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
@@ -572,6 +618,7 @@ impl Read for WsByteStream {
                 }
                 OPCODE_PING => {
                     self.write_masked_frame(OPCODE_PONG, &payload)?;
+                    self.maybe_send_idle_ping()?;
                 }
                 OPCODE_PONG => {}
                 OPCODE_CLOSE => {
@@ -749,23 +796,96 @@ fn parse_optional_port(rest: &str, default_port: u16, redacted_url: &str) -> Res
     }
 }
 
-fn select_tunnel_addr(addrs: &[SocketAddr], use_tls: bool, bare_host: &str) -> Result<SocketAddr> {
-    let Some(&addr) = addrs.first() else {
+fn parse_ws_url_for_api(
+    ws_url: &str,
+    ticket: &str,
+    api_origin_url: Option<&str>,
+) -> Result<ParsedWsUrl> {
+    let parsed = parse_ws_url(ws_url, ticket)?;
+    let Some(api_origin) = api_origin_url else {
+        return Ok(parsed);
+    };
+    let redacted_api = without_query_values(api_origin);
+    let Some((api_scheme, api_rest)) = api_origin.split_once("://") else {
+        return Err(Error::new(
+            Failure::Validation,
+            format!("invalid API origin URL `{redacted_api}`"),
+        ));
+    };
+    let split = api_rest.find(['/', '?']).unwrap_or(api_rest.len());
+    let api_authority = &api_rest[..split];
+    let (api_bare_host, _, _) = parse_authority(api_authority, 443, &redacted_api)?;
+    if api_scheme.eq_ignore_ascii_case("https") {
+        if !parsed.use_tls {
+            return Err(Error::new(
+                Failure::Validation,
+                format!(
+                    "refusing `ws://` sandbox tunnel downgrade for `https://` API origin \
+                     `{redacted_api}`; expected `wss://`"
+                ),
+            ));
+        }
+        if !parsed.bare_host.eq_ignore_ascii_case(&api_bare_host) {
+            return Err(Error::new(
+                Failure::Validation,
+                format!(
+                    "sandbox tunnel host `{}` does not match configured API host `{api_bare_host}`",
+                    parsed.bare_host
+                ),
+            ));
+        }
+        return Ok(parsed);
+    }
+    if api_scheme.eq_ignore_ascii_case("http")
+        && is_allowed_plain_ws_host(&api_bare_host)
+        && is_allowed_plain_ws_host(&parsed.bare_host)
+    {
+        return Ok(parsed);
+    }
+    Err(Error::new(
+        Failure::Validation,
+        format!("refusing sandbox tunnel URL incompatible with API origin `{redacted_api}`"),
+    ))
+}
+
+fn validate_resolved_addrs(addrs: &[SocketAddr], use_tls: bool, bare_host: &str) -> Result<()> {
+    if addrs.is_empty() {
         return Err(Error::new(
             Failure::Unavailable,
             format!("sandbox tunnel host `{bare_host}` resolved to no socket addresses"),
         ));
-    };
-    if !use_tls && !addr.ip().is_loopback() {
+    }
+    if !use_tls && let Some(bad) = addrs.iter().find(|a| !a.ip().is_loopback()) {
         return Err(Error::new(
             Failure::Validation,
             format!(
                 "refusing unencrypted `ws://` sandbox tunnel to non-loopback address `{}`",
-                addr.ip()
+                bad.ip()
             ),
         ));
     }
-    Ok(addr)
+    Ok(())
+}
+
+fn connect_first_reachable(
+    addrs: &[SocketAddr],
+    deadline: Instant,
+    host_header: &str,
+) -> Result<(TcpStream, SocketAddr)> {
+    let mut last_detail = "no reachable address".to_owned();
+    for (idx, &addr) in addrs.iter().enumerate() {
+        let left = remaining_deadline(deadline)?;
+        let rem_addrs = u32::try_from(addrs.len() - idx).unwrap_or(1);
+        let attempt = (left / rem_addrs).max(Duration::from_millis(50)).min(left);
+        match TcpStream::connect_timeout(&addr, attempt) {
+            Ok(sock) => return Ok((sock, addr)),
+            Err(err) => last_detail = err.to_string(),
+        }
+    }
+    Err(Error::new(
+        Failure::Unavailable,
+        format!("cannot connect to sandbox tunnel at `{host_header}`: {last_detail}"),
+    ))
 }
 
 fn connect_outer(
@@ -785,17 +905,8 @@ fn connect_outer(
             )
         })?
         .collect();
-    let addr = select_tunnel_addr(&resolved, parsed.use_tls, &parsed.bare_host)?;
-    let left = remaining_deadline(deadline)?;
-    let sock = TcpStream::connect_timeout(&addr, left).map_err(|err| {
-        Error::new(
-            Failure::Unavailable,
-            format!(
-                "cannot connect to sandbox tunnel at `{}`: {err}",
-                parsed.host_header
-            ),
-        )
-    })?;
+    validate_resolved_addrs(&resolved, parsed.use_tls, &parsed.bare_host)?;
+    let (sock, addr) = connect_first_reachable(&resolved, deadline, &parsed.host_header)?;
     drop(sock.set_nodelay(true));
     let raw_sock = sock.try_clone().map_err(map_upgrade_io_err)?;
     let left = remaining_deadline(deadline)?;

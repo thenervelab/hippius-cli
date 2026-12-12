@@ -156,7 +156,12 @@ fn mint_and_connect_ws_tunnel(
     let ticket_view: SandboxTunnelTicketView = serde_json::from_value(doc).map_err(|_| {
         resp.refused("a `tunnel-ticket` body missing `ticket`, `ws_url`, or `expires_in`")
     })?;
-    WsByteStream::connect(&ticket_view.ws_url, &ticket_view.ticket, deadline)
+    WsByteStream::connect_for_api(
+        &ticket_view.ws_url,
+        &ticket_view.ticket,
+        client.origin_str(),
+        deadline,
+    )
 }
 
 /// Fetches `GET /api/compute/sandboxes/<id>/`, verifies the SEV-SNP attestation chain and

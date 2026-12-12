@@ -304,16 +304,70 @@ fn parse_ws_url_enforces_wss_and_loopback_only_ws_and_encodes_ticket() {
     }
 
     assert_eq!(
-        select_tunnel_addr(&[], true, "api.hippius.com")
+        validate_resolved_addrs(&[], true, "api.hippius.com")
             .unwrap_err()
             .code(),
         Code::Unavailable
     );
     assert_eq!(
-        select_tunnel_addr(
-            &[SocketAddr::new(IpAddr::V4(Ipv4Addr::new(8, 8, 8, 8)), 80)],
+        validate_resolved_addrs(
+            &[
+                SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 80),
+                SocketAddr::new(IpAddr::V4(Ipv4Addr::new(8, 8, 8, 8)), 80),
+            ],
             false,
             "localhost",
+        )
+        .unwrap_err()
+        .code(),
+        Code::Validation
+    );
+}
+
+#[test]
+fn parse_ws_url_for_api_rejects_https_downgrades_and_cross_origin_ssrf() {
+    assert!(
+        parse_ws_url_for_api(
+            "wss://api.hippius.com/ws/sandboxes/sbx_1/tunnel",
+            "tkt",
+            Some("https://API.HIPPIUS.COM"),
+        )
+        .is_ok()
+    );
+    assert!(
+        parse_ws_url_for_api(
+            "ws://127.0.0.1:9001/ws/tunnel",
+            "tkt",
+            Some("http://127.0.0.1:8000"),
+        )
+        .is_ok()
+    );
+    for (ws_candidate, api_origin) in [
+        (
+            "ws://127.0.0.1:9222/devtools/browser",
+            "https://api.hippius.com",
+        ),
+        ("ws://localhost:8080/ws", "https://api.hippius.com"),
+        ("wss://evil.example.com/ws", "https://api.hippius.com"),
+        ("wss://evil.example.com/ws", "http://evil.example.com"),
+        ("ws://127.0.0.1:9001/ws", "http://evil.example.com"),
+        ("wss://api.hippius.com/ws", "not-an-origin"),
+        ("wss://api.hippius.com/ws", "ftp://127.0.0.1"),
+    ] {
+        assert_eq!(
+            parse_ws_url_for_api(ws_candidate, "tkt", Some(api_origin))
+                .unwrap_err()
+                .code(),
+            Code::Validation,
+            "ws={ws_candidate}, api={api_origin}"
+        );
+    }
+    assert_eq!(
+        WsByteStream::connect_for_api(
+            "ws://127.0.0.1:9222/ws",
+            "tkt",
+            "https://api.hippius.com",
+            Instant::now() + Duration::from_secs(2),
         )
         .unwrap_err()
         .code(),
@@ -406,8 +460,7 @@ fn ws_byte_stream_streams_binary_acks_256k_handles_control_frames_and_heartbeats
     let cfg = ureq::config::Config::default();
     let deadline = Instant::now() + Duration::from_secs(5);
     let mut ws = WsByteStream::connect_with_config(
-        &format!("ws://127.0.0.1:{port}/ws/sbx"),
-        "tkt_live",
+        (&format!("ws://127.0.0.1:{port}/ws/sbx"), "tkt_live", None),
         deadline,
         &cfg,
         Duration::from_millis(25),
@@ -485,8 +538,11 @@ fn wss_outer_tls_connects_and_streams_with_trusted_root_and_rejects_untrusted_ro
         )
         .build();
     let mut ws = WsByteStream::connect_with_config(
-        &format!("wss://localhost:{port}/ws/tunnel"),
-        "tkt_wss",
+        (
+            &format!("wss://localhost:{port}/ws/tunnel"),
+            "tkt_wss",
+            Some("https://localhost"),
+        ),
         Instant::now() + Duration::from_secs(5),
         &trusted_cfg,
         Duration::from_secs(25),
@@ -541,8 +597,11 @@ fn wss_outer_tls_connects_and_streams_with_trusted_root_and_rejects_untrusted_ro
         tls.sock.write_all(b"\x17\x03\x03\x00\x05corrupt").unwrap();
     });
     let mut corrupt_ws = WsByteStream::connect_with_config(
-        &format!("wss://localhost:{corrupt_port}/ws/tunnel"),
-        "tkt_corrupt",
+        (
+            &format!("wss://localhost:{corrupt_port}/ws/tunnel"),
+            "tkt_corrupt",
+            None,
+        ),
         Instant::now() + Duration::from_secs(5),
         &trusted_cfg,
         Duration::from_secs(25),
@@ -857,8 +916,7 @@ fn ws_upgrade_readiness_and_frame_validation_reject_every_malformed_or_error_cas
             action(sock);
         });
         let res = WsByteStream::connect_with_config(
-            &format!("ws://127.0.0.1:{port}/ws"),
-            "tkt_err",
+            (&format!("ws://127.0.0.1:{port}/ws"), "tkt_err", None),
             Instant::now() + Duration::from_secs(3),
             &cfg,
             Duration::from_secs(25),
@@ -993,8 +1051,7 @@ fn timeout_and_transport_helper_error_branches_are_covered() {
     assert!(noop_register_shutdown(dummy_weak as Weak<dyn ShutdownHandle>).is_ok());
 
     let mut ws = WsByteStream::connect_with_config(
-        &format!("ws://127.0.0.1:{port}/ws"),
-        "tkt_to",
+        (&format!("ws://127.0.0.1:{port}/ws"), "tkt_to", None),
         Instant::now() + Duration::from_secs(2),
         &cfg,
         Duration::from_millis(30),
@@ -1018,5 +1075,119 @@ fn timeout_and_transport_helper_error_branches_are_covered() {
         io::ErrorKind::TimedOut
     );
 
+    handle.join().unwrap();
+}
+
+#[test]
+fn periodic_server_opcode_pings_do_not_starve_client_text_heartbeats_and_multi_addr_dials_fallback()
+{
+    // BLOCK 3: Multi-address dial fallback when first resolved address refuses connection
+    let dead_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let dead_addr = dead_listener.local_addr().unwrap();
+    drop(dead_listener);
+
+    let live_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let live_addr = live_listener.local_addr().unwrap();
+    let accept_handle = std::thread::spawn(move || {
+        let (_sock, _) = live_listener.accept().unwrap();
+    });
+    let (sock, connected_addr) = connect_first_reachable(
+        &[dead_addr, live_addr],
+        Instant::now() + Duration::from_secs(2),
+        "localhost",
+    )
+    .unwrap();
+    drop(sock);
+    assert_eq!(connected_addr, live_addr);
+    accept_handle.join().unwrap();
+    assert_eq!(
+        connect_first_reachable(
+            &[dead_addr],
+            Instant::now() + Duration::from_secs(1),
+            "localhost"
+        )
+        .unwrap_err()
+        .code(),
+        Code::Unavailable
+    );
+
+    // BLOCK 1: Server sends frequent OPCODE_PING frames faster than `heartbeat_interval` (40ms)
+    // without sending BINARY data; client must NOT reset `last_activity_sent` on OPCODE_PONG and
+    // MUST still emit `{"type":"ping"}` TEXT heartbeats!
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let handle = std::thread::spawn(move || {
+        let (mut sock, _) = listener.accept().unwrap();
+        let (_line, key) = read_client_upgrade_and_extract_key(&mut sock);
+        let acc = compute_ws_accept(&key);
+        let h = format!(
+            "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {acc}\r\n\r\n"
+        );
+        sock.write_all(h.as_bytes()).unwrap();
+        sock.write_all(&encode_server_frame(OPCODE_TEXT, br#"{"type":"ready"}"#))
+            .unwrap();
+
+        // First: caller sleeps >= heartbeat_interval before calling `ws.read`, exercising
+        // `at_frame_boundary && rem_hb.is_zero()` pre-read ping in `fill_raw_bytes`!
+        let (pre_op, pre_body) = read_masked_client_frame(&mut sock);
+        assert_eq!(
+            (pre_op, pre_body.as_slice()),
+            (OPCODE_TEXT, br#"{"type":"ping"}"#.as_slice())
+        );
+
+        // Next: server sends OPCODE_PING every 15ms (faster than 40ms heartbeat_interval) so socket
+        // read never times out; client must reply OPCODE_PONG AND emit `{"type":"ping"}` once
+        // 40ms elapses!
+        let mut saw_text_ping = false;
+        for _ in 0..6 {
+            std::thread::sleep(Duration::from_millis(15));
+            sock.write_all(&encode_server_frame(OPCODE_PING, b"k"))
+                .unwrap();
+            let (op, body) = read_masked_client_frame(&mut sock);
+            assert_eq!((op, body.as_slice()), (OPCODE_PONG, b"k".as_slice()));
+            sock.set_read_timeout(Some(Duration::from_millis(5)))
+                .unwrap();
+            let mut hdr = [0_u8; 2];
+            if sock.read_exact(&mut hdr).is_ok() {
+                let len = (hdr[1] & 0x7f) as usize;
+                let mut mask = [0_u8; 4];
+                sock.read_exact(&mut mask).unwrap();
+                let mut payload = vec![0_u8; len];
+                sock.read_exact(&mut payload).unwrap();
+                for (i, b) in payload.iter_mut().enumerate() {
+                    *b ^= mask[i & 3];
+                }
+                assert_eq!(hdr[0] & 0x0f, OPCODE_TEXT);
+                assert_eq!(payload, br#"{"type":"ping"}"#);
+                saw_text_ping = true;
+                break;
+            }
+        }
+        assert!(
+            saw_text_ping,
+            "client failed to send TEXT ping under frequent server OPCODE_PINGs"
+        );
+        sock.write_all(&encode_server_frame(OPCODE_BINARY, b"done"))
+            .unwrap();
+        sock.write_all(&encode_server_frame(OPCODE_CLOSE, b""))
+            .unwrap();
+    });
+
+    let cfg = ureq::config::Config::default();
+    let mut ws = WsByteStream::connect_with_config(
+        (
+            &format!("ws://127.0.0.1:{port}/ws"),
+            "tkt_hb",
+            Some("http://127.0.0.1:8000"),
+        ),
+        Instant::now() + Duration::from_secs(5),
+        &cfg,
+        Duration::from_millis(40),
+    )
+    .unwrap();
+    std::thread::sleep(Duration::from_millis(45));
+    let mut out = Vec::new();
+    ws.read_to_end(&mut out).unwrap();
+    assert_eq!(out, b"done");
     handle.join().unwrap();
 }
