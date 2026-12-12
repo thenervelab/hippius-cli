@@ -1564,10 +1564,9 @@ confirmation_required|POST|-|{"subject":"hipc-release-check","description":"rele
 confirmation_required|POST|7 3|{"file":{"filename":"message","content_type":"text/plain; charset=utf-8","bytes":22}}|support tickets messages attach 7 3 --file @DIR@/message
 -|POST|-|{"name":"hipc-release-check"}|account referrals create --name hipc-release-check
 -|PATCH|4|{"name":"hipc-release-check"}|account referrals update 4 --name hipc-release-check
-confirmation_required|POST|-|{"template":"python-3.12","flavor":"medium"}|sandbox create --template python-3.12 --flavor medium
--|POST|sbx_0123456789abcdef01234567|{"cmd":["uname","-a"]}|sandbox exec sbx_0123456789abcdef01234567 -- uname -a
+confirmation_required|POST|-|{"owner_ed25519_pk":"3b6a27bcceb6a42d62a3a8d02a6f0d73653215771de243a63ac048a18b59da29","template":"python-3.12","flavor":"medium"}|sandbox create --template python-3.12 --flavor medium --owner-key-file @DIR@/sandbox-owner.key
 confirmation_required|POST|sbx_0123456789abcdef01234567|{"ttl_seconds":600}|sandbox extend sbx_0123456789abcdef01234567 --ttl 600
-confirmation_required|DELETE|sbx_0123456789abcdef01234567|null|sandbox kill sbx_0123456789abcdef01234567
+confirmation_required|DELETE|sbx_0123456789abcdef01234567|null|sandbox delete sbx_0123456789abcdef01234567
 EOF
 }
 
@@ -1753,6 +1752,8 @@ dry_run_checks() {
   # hotkey link's dry run reads it only to name the hotkey.
   (umask 077 && printf 'bottom drive obey lake curtain smoke basket hold race lonely fit walk\n' \
     >"$dir/hotkey")
+  (umask 077 && printf '0000000000000000000000000000000000000000000000000000000000000000\n' \
+    >"$dir/sandbox-owner.key")
   local refusal method values body line path
   while IFS='|' read -r refusal method values body line; do
     path=""
@@ -1810,15 +1811,26 @@ dry_run_checks() {
   offline "sandbox get --dry-run" 0 --dry-run sandbox get sbx_0123456789abcdef01234567
   expect_requests "sandbox get is one GET" \
     "GET $(route "sandbox get" GET sbx_0123456789abcdef01234567)"
-  offline "sandbox ls --dry-run" 0 --dry-run sandbox ls sbx_0123456789abcdef01234567
-  expect_requests "sandbox ls defaults to /workspace" \
-    "GET $(route "sandbox ls" GET sbx_0123456789abcdef01234567)?path=%2Fworkspace"
+  offline "sandbox exec --dry-run" 0 --dry-run sandbox exec sbx_0123456789abcdef01234567 \
+    --owner-key-file "$dir/sandbox-owner.key" -- uname -a
+  expect_requests "sandbox exec dry-run fetches sandbox for mTLS attestation" \
+    "GET $(route "sandbox exec" GET sbx_0123456789abcdef01234567)"
+  offline "sandbox ls --dry-run" 0 --dry-run sandbox ls sbx_0123456789abcdef01234567 \
+    --owner-key-file "$dir/sandbox-owner.key"
+  expect_requests "sandbox ls dry-run fetches sandbox for mTLS attestation" \
+    "GET $(route "sandbox ls" GET sbx_0123456789abcdef01234567)"
+  offline "sandbox rm --dry-run" 0 --dry-run sandbox rm sbx_0123456789abcdef01234567 \
+    /workspace/tmp.txt --owner-key-file "$dir/sandbox-owner.key"
+  expect_requests "sandbox rm dry-run fetches sandbox for mTLS attestation" \
+    "GET $(route "sandbox rm" GET sbx_0123456789abcdef01234567)"
   offline "sandbox cp upload --dry-run" 0 --dry-run sandbox cp "$dir/message" \
-    sbx_0123456789abcdef01234567:/workspace/message.txt --mode 0644
-  expect_dry_run "sandbox cp upload is octet-stream PUT" \
-    '.method == "PUT" and .content_type == "application/octet-stream" and .body.bytes == 22'
+    sbx_0123456789abcdef01234567:/workspace/message.txt --mode 0644 \
+    --owner-key-file "$dir/sandbox-owner.key"
+  expect_requests "sandbox cp upload dry-run fetches sandbox for mTLS attestation" \
+    "GET $(route "sandbox cp" GET sbx_0123456789abcdef01234567)"
   offline "sandbox cp download --dry-run" 0 --dry-run sandbox cp \
-    sbx_0123456789abcdef01234567:/workspace/out.txt "$dir/sandbox-dl.txt"
+    sbx_0123456789abcdef01234567:/workspace/out.txt "$dir/sandbox-dl.txt" \
+    --owner-key-file "$dir/sandbox-owner.key"
   check "sandbox cp dry-run writes no file" "$dir/sandbox-dl.txt" test ! -e "$dir/sandbox-dl.txt"
   offline "hub subscribe --replace --dry-run" 0 --dry-run hub subscription subscribe --plan 1 --replace
   expect "replace may cancel first" '.may_cancel_first.method == "DELETE"'
