@@ -380,7 +380,7 @@ impl VerifiedSandboxEndpoint {
         }
         if !is_netbird_cgnat_v4(self.wt0_ip) {
             return Err(attestation_err(format!(
-                "refusing connection to non-NetBird IP `{}`",
+                "refusing connection to non-private-network IP `{}`",
                 self.wt0_ip
             )));
         }
@@ -622,7 +622,7 @@ fn resolve_agent_wt0_ip(view: &SandboxView) -> Result<Ipv4Addr> {
     })?;
     if !is_netbird_cgnat_v4(ip) {
         return Err(attestation_err(format!(
-            "`wt0_ip` `{ip}` is outside the NetBird CGNAT range `100.64.0.0/10`"
+            "`wt0_ip` `{ip}` is outside the private network CGNAT range `100.64.0.0/10`"
         )));
     }
     if let Some(endpoint) = view.agent_endpoint.as_deref().filter(|s| !s.is_empty()) {

@@ -54,7 +54,6 @@ const OPCODE_CLOSE: u8 = 0x08;
 const OPCODE_PING: u8 = 0x09;
 const OPCODE_PONG: u8 = 0x0a;
 
-#[derive(Debug)]
 struct ParsedWsUrl {
     use_tls: bool,
     bare_host: String,
@@ -278,7 +277,11 @@ impl WsByteStream {
         let mut buf = Vec::new();
         let mut chunk = [0_u8; 2048];
         let header_end = loop {
-            if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+            if let Some(pos) = buf
+                .windows(4)
+                .take(MAX_WS_UPGRADE_HEADER_BYTES + 1)
+                .position(|w| w == b"\r\n\r\n")
+            {
                 break pos;
             }
             if buf.len() > MAX_WS_UPGRADE_HEADER_BYTES {
@@ -726,8 +729,11 @@ fn parse_ws_url(ws_url: &str, ticket: &str) -> Result<ParsedWsUrl> {
         format!("/{tail}")
     };
     let sep = if base_path.contains('?') { '&' } else { '?' };
-    let request_target =
-        Zeroizing::new(format!("{base_path}{sep}ticket={}", percent_encode(ticket)));
+    let encoded_ticket = Zeroizing::new(percent_encode(ticket));
+    let request_target = Zeroizing::new(format!(
+        "{base_path}{sep}ticket={}",
+        encoded_ticket.as_str()
+    ));
     let https_scheme = if use_tls { "https" } else { "http" };
     let origin_uri = format!("{https_scheme}://{host_header}/");
     Ok(ParsedWsUrl {

@@ -297,7 +297,7 @@ fn parse_ws_url_enforces_wss_and_loopback_only_ws_and_encodes_ticket() {
         ("ws://a:b:c/ws", "tkt"),
     ] {
         assert_eq!(
-            parse_ws_url(bad_url, bad_ticket).unwrap_err().code(),
+            parse_ws_url(bad_url, bad_ticket).err().unwrap().code(),
             Code::Validation,
             "url={bad_url}, ticket={bad_ticket}"
         );
@@ -356,7 +356,8 @@ fn parse_ws_url_for_api_rejects_https_downgrades_and_cross_origin_ssrf() {
     ] {
         assert_eq!(
             parse_ws_url_for_api(ws_candidate, "tkt", Some(api_origin))
-                .unwrap_err()
+                .err()
+                .unwrap()
                 .code(),
             Code::Validation,
             "ws={ws_candidate}, api={api_origin}"
