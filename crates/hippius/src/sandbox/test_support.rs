@@ -86,7 +86,7 @@ where
                 .to_owned();
             let body = &req_buf[pos + 4..];
             let resp = handler(&first_line, body);
-            tls.write_all(resp.as_bytes()).expect("write response");
+            drop(tls.write_all(resp.as_bytes()));
             tls.conn.send_close_notify();
             drop(tls.flush());
             drop(tls.sock.shutdown(std::net::Shutdown::Write));
@@ -110,7 +110,7 @@ fn write_unmasked_ws_frame(sock: &mut TcpStream, opcode: u8, payload: &[u8]) {
         frame.extend_from_slice(&len16.to_be_bytes());
     }
     frame.extend_from_slice(payload);
-    sock.write_all(&frame).expect("write ws server frame");
+    drop(sock.write_all(&frame));
 }
 
 fn read_masked_ws_frame(sock: &mut TcpStream) -> Option<(u8, Vec<u8>)> {
@@ -183,7 +183,7 @@ pub fn spawn_mock_ws_tunnel_bridge(
                  Connection: Upgrade\r\n\
                  Sec-WebSocket-Accept: {accept}\r\n\r\n"
             );
-            ws_sock.write_all(upgrade.as_bytes()).expect("write 101");
+            drop(ws_sock.write_all(upgrade.as_bytes()));
             write_unmasked_ws_frame(&mut ws_sock, 0x01, br#"{"type":"ready","window":2097152}"#);
 
             let agent_tcp = TcpStream::connect(agent_addr).expect("connect mock agent");
