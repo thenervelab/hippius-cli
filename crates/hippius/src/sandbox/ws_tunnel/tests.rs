@@ -1080,9 +1080,7 @@ fn timeout_and_transport_helper_error_branches_are_covered() {
 }
 
 #[test]
-fn periodic_server_opcode_pings_do_not_starve_client_text_heartbeats_and_multi_addr_dials_fallback()
-{
-    // BLOCK 3: Multi-address dial fallback when first resolved address refuses connection
+fn multi_addr_dial_falls_back_from_closed_to_listening_address() {
     let dead_listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let dead_addr = dead_listener.local_addr().unwrap();
     drop(dead_listener);
@@ -1111,10 +1109,10 @@ fn periodic_server_opcode_pings_do_not_starve_client_text_heartbeats_and_multi_a
         .code(),
         Code::Unavailable
     );
+}
 
-    // BLOCK 1: Server sends frequent OPCODE_PING frames faster than `heartbeat_interval` (40ms)
-    // without sending BINARY data; client must NOT reset `last_activity_sent` on OPCODE_PONG and
-    // MUST still emit `{"type":"ping"}` TEXT heartbeats!
+#[test]
+fn periodic_server_opcode_pings_do_not_starve_client_text_heartbeats() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
     let handle = std::thread::spawn(move || {
@@ -1136,20 +1134,24 @@ fn periodic_server_opcode_pings_do_not_starve_client_text_heartbeats_and_multi_a
             (OPCODE_TEXT, br#"{"type":"ping"}"#.as_slice())
         );
 
-        // Next: server sends OPCODE_PING every 15ms (faster than 40ms heartbeat_interval) so socket
-        // read never times out; client must reply OPCODE_PONG AND emit `{"type":"ping"}` once
-        // 40ms elapses!
+        // Next: server sends OPCODE_PING every 15ms (faster than 80ms heartbeat_interval) so a
+        // naive read timeout would never fire; accept OPCODE_PONG and `{"type":"ping"}` in any
+        // arrival order so OS thread scheduling jitter on loaded CI runners cannot race.
+        let mut pong_count = 0_usize;
         let mut saw_text_ping = false;
-        for _ in 0..6 {
-            std::thread::sleep(Duration::from_millis(15));
-            sock.write_all(&encode_server_frame(OPCODE_PING, b"k"))
-                .unwrap();
-            let (op, body) = read_masked_client_frame(&mut sock);
-            assert_eq!((op, body.as_slice()), (OPCODE_PONG, b"k".as_slice()));
-            sock.set_read_timeout(Some(Duration::from_millis(5)))
-                .unwrap();
+        let loop_deadline = Instant::now() + Duration::from_secs(5);
+        sock.set_read_timeout(Some(Duration::from_millis(15)))
+            .unwrap();
+        sock.write_all(&encode_server_frame(OPCODE_PING, b"k"))
+            .unwrap();
+        while !(pong_count >= 2 && saw_text_ping) {
+            assert!(
+                Instant::now() < loop_deadline,
+                "timed out waiting for PONGs and TEXT ping"
+            );
             let mut hdr = [0_u8; 2];
             if sock.read_exact(&mut hdr).is_ok() {
+                sock.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
                 let len = (hdr[1] & 0x7f) as usize;
                 let mut mask = [0_u8; 4];
                 sock.read_exact(&mut mask).unwrap();
@@ -1158,16 +1160,22 @@ fn periodic_server_opcode_pings_do_not_starve_client_text_heartbeats_and_multi_a
                 for (i, b) in payload.iter_mut().enumerate() {
                     *b ^= mask[i & 3];
                 }
-                assert_eq!(hdr[0] & 0x0f, OPCODE_TEXT);
-                assert_eq!(payload, br#"{"type":"ping"}"#);
-                saw_text_ping = true;
-                break;
+                let opcode = hdr[0] & 0x0f;
+                if opcode == OPCODE_PONG {
+                    assert_eq!(payload, b"k");
+                    pong_count += 1;
+                } else {
+                    assert_eq!(opcode, OPCODE_TEXT);
+                    assert_eq!(payload, br#"{"type":"ping"}"#);
+                    saw_text_ping = true;
+                }
+                sock.set_read_timeout(Some(Duration::from_millis(15)))
+                    .unwrap();
+            } else {
+                sock.write_all(&encode_server_frame(OPCODE_PING, b"k"))
+                    .unwrap();
             }
         }
-        assert!(
-            saw_text_ping,
-            "client failed to send TEXT ping under frequent server OPCODE_PINGs"
-        );
         sock.write_all(&encode_server_frame(OPCODE_BINARY, b"done"))
             .unwrap();
         sock.write_all(&encode_server_frame(OPCODE_CLOSE, b""))
@@ -1183,10 +1191,10 @@ fn periodic_server_opcode_pings_do_not_starve_client_text_heartbeats_and_multi_a
         ),
         Instant::now() + Duration::from_secs(5),
         &cfg,
-        Duration::from_millis(40),
+        Duration::from_millis(80),
     )
     .unwrap();
-    std::thread::sleep(Duration::from_millis(45));
+    std::thread::sleep(Duration::from_millis(90));
     let mut out = Vec::new();
     ws.read_to_end(&mut out).unwrap();
     assert_eq!(out, b"done");
