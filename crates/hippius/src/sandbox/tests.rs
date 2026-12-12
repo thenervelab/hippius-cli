@@ -1131,18 +1131,25 @@ fn spawn_scripted_mtls_server(
                     }
                 }
             }
+            let mut skip_close_notify = false;
             for chunk in chunks {
                 if chunk.is_empty() {
                     // Empty chunk sentinel: stall briefly so client read times out.
-                    std::thread::sleep(Duration::from_millis(120));
+                    std::thread::sleep(Duration::from_millis(200));
+                    continue;
+                }
+                if chunk == b"__NO_CLOSE_NOTIFY__" {
+                    skip_close_notify = true;
                     continue;
                 }
                 drop(tls.write_all(&chunk));
                 drop(tls.flush());
                 std::thread::sleep(Duration::from_millis(15));
             }
-            tls.conn.send_close_notify();
-            drop(tls.flush());
+            if !skip_close_notify {
+                tls.conn.send_close_notify();
+                drop(tls.flush());
+            }
             drop(tls.sock.shutdown(std::net::Shutdown::Write));
             drop(tls.sock.set_read_timeout(Some(Duration::from_millis(500))));
             let mut drain = [0_u8; 256];
@@ -1275,6 +1282,11 @@ fn mtls_client_http_framing_and_error_paths_are_covered() {
         vec![b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n\xff\r\n".to_vec()],
         // 31: read_chunked invalid hex chunk size
         vec![b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nZZZ\r\n".to_vec()],
+        // 32: close-delimited response closed without TLS close_notify (covers fill_raw UnexpectedEof)
+        vec![
+            b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n{\"ok\":true}".to_vec(),
+            b"__NO_CLOSE_NOTIFY__".to_vec(),
+        ],
     ];
 
     let (port, handle) = spawn_scripted_mtls_server(server_cfg, replies);
@@ -1441,11 +1453,25 @@ fn mtls_client_http_framing_and_error_paths_are_covered() {
     assert_eq!(reader.read_chunk(&mut tmp).unwrap(), 0);
     assert_eq!(reader.read_chunk(&mut tmp).unwrap(), 0);
 
-    // 26: stalled body read triggers fill_raw Err(TimedOut)
-    let short_client =
-        SandboxAgentClient::new(client.endpoint().clone(), &owner, Duration::from_millis(50));
+    // 26: stalled body read triggers fill_raw Err(TimedOut) deterministically after headers arrive
+    let mut s26 = client.connect_mtls(deadline).unwrap();
+    write_http_post(
+        &mut s26,
+        ("127.0.0.1", "/v1/files/list", "application/json"),
+        b"{}",
+        deadline,
+    )
+    .unwrap();
+    let head26 = read_http_head(&mut s26, deadline).unwrap();
+    let mut reader26 = HttpBodyReader::new(
+        &mut s26,
+        Instant::now() + Duration::from_millis(25),
+        head26.chunked,
+        head26.content_length,
+        head26.leftover,
+    );
     assert_eq!(
-        short_client.file_list("/workspace").unwrap_err().code(),
+        reader26.read_chunk(&mut tmp).unwrap_err().code(),
         crate::Code::Timeout
     );
 
@@ -1456,6 +1482,9 @@ fn mtls_client_http_framing_and_error_paths_are_covered() {
             crate::Code::Internal
         );
     }
+
+    // 32: close-delimited TCP EOF without TLS close_notify -> fill_raw UnexpectedEof => Ok(0)
+    assert_eq!(client.file_list("/workspace").unwrap()["ok"], json!(true));
 
     handle.join().unwrap();
 }
