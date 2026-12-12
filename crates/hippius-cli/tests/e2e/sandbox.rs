@@ -1,7 +1,7 @@
 //! End-to-end tests for `hipc sandbox`: control-plane lifecycle (`create` with auto-generated
-//! Ed25519 owner key, `NetBird` enrollment guidance, and wait polling; `list`; `get`; `extend`;
-//! `delete`) and direct `NetBird` RA-TLS mTLS preflight/attestation gating (`exec`, `cp`, `ls`,
-//! `rm`).
+//! Ed25519 owner key, conditional private-network setup guidance, and wait polling; `list`; `get`;
+//! `extend`; `delete`), zero-install L4 WebSocket tunnel + `--direct` dry-run planning, and local
+//! SEV-SNP RA-TLS mTLS attestation gating (`exec`, `cp`, `ls`, `rm`).
 
 use std::fmt::Write as _;
 use std::os::unix::fs::PermissionsExt as _;
@@ -77,7 +77,7 @@ fn write_owner_key(home: &Home, name: &str, seed: [u8; 32]) -> (std::path::PathB
 }
 
 #[test]
-fn create_confirms_dry_runs_auto_generates_owner_key_and_polls_until_ready() {
+fn create_confirms_and_dry_runs_tunnel_and_direct_modes() {
     let home = Home::new();
     let empty_srv = Server::start(vec![]);
 
@@ -85,8 +85,9 @@ fn create_confirms_dry_runs_auto_generates_owner_key_and_polls_until_ready() {
         .run(&["sandbox", "create", "--template", "python-3.12"])
         .fails(2, "confirmation_required");
 
-    // Dry-run sends owner_ed25519_pk, NEVER sends --env to api.hippius.com, and does not write
-    // ~/.config/hippius/sandbox_owner.key.
+    // Dry-run with --env in default tunnel mode lists POST /api/compute/sandboxes/ followed by
+    // POST /api/compute/sandboxes/<the sandbox_id the launch returns>/tunnel-ticket/, NEVER sends
+    // --env secret values to api.hippius.com, and does not write sandbox_owner.key.
     let dry = Hipc::against(&home, &empty_srv)
         .run(&[
             "--dry-run",
@@ -106,8 +107,8 @@ fn create_confirms_dry_runs_auto_generates_owner_key_and_polls_until_ready() {
         ])
         .ok();
     assert_eq!(dry["confirmation"], true);
-    assert_eq!(dry["requests"].as_array().unwrap().len(), 1);
-    let dry_body = &draft(&dry)["body"];
+    assert_eq!(dry["requests"].as_array().unwrap().len(), 2);
+    let dry_body = &dry["requests"][0]["body"];
     assert_eq!(dry_body["template"], json!("python-3.12"));
     assert_eq!(dry_body["flavor"], json!("medium"));
     assert_eq!(dry_body["region"], json!("DE"));
@@ -115,6 +116,13 @@ fn create_confirms_dry_runs_auto_generates_owner_key_and_polls_until_ready() {
     assert_eq!(dry_body["request_netbird_setup_key"], json!(true));
     assert!(dry_body.get("env").is_none());
     assert_eq!(dry_body["owner_ed25519_pk"].as_str().unwrap().len(), 64);
+    assert!(
+        dry["requests"][1]["url"]
+            .as_str()
+            .unwrap()
+            .ends_with("/api/compute/sandboxes/<the sandbox_id the launch returns>/tunnel-ticket/")
+    );
+    assert_eq!(dry["requests"][1]["body"], json!({}));
     assert!(!dry.to_string().contains("never_sent_to_api"));
     assert!(
         !home
@@ -122,10 +130,28 @@ fn create_confirms_dry_runs_auto_generates_owner_key_and_polls_until_ready() {
             .join(".config/hippius/sandbox_owner.key")
             .exists()
     );
-    assert!(empty_srv.requests().is_empty());
 
-    // Real launch auto-generates ~/.config/hippius/sandbox_owner.key (0600), prints NetBird
-    // enrollment guidance when returned, and polls until ready.
+    // Dry-run with --env --direct lists ONLY POST /api/compute/sandboxes/ (no tunnel ticket).
+    let dry_direct = Hipc::against(&home, &empty_srv)
+        .run(&[
+            "--dry-run",
+            "sandbox",
+            "create",
+            "--env",
+            "SECRET_KEY=never_sent_to_api",
+            "--direct",
+        ])
+        .ok();
+    assert_eq!(dry_direct["requests"].as_array().unwrap().len(), 1);
+    assert!(empty_srv.requests().is_empty());
+}
+
+#[test]
+fn create_auto_generates_owner_key_polls_until_ready_and_gates_setup_notes() {
+    let home = Home::new();
+
+    // Default zero-install launch does NOT ask for a setup key and emits NO private-network
+    // setup warning even if the server includes `netbird_setup`.
     let mut pending_val: Value =
         serde_json::from_str(&sandbox_json(SBX, "pending", &"aa".repeat(32), false, "")).unwrap();
     pending_val["netbird_setup"] = json!({
@@ -135,6 +161,39 @@ fn create_confirms_dry_runs_auto_generates_owner_key_and_polls_until_ready() {
         "management_url": "https://netbird.hippius.com",
         "command": "netbird up --setup-key NB-ONE-TIME-KEY --management-url https://netbird.hippius.com",
     });
+    let default_srv = Server::start(vec![
+        route_of(
+            &sandboxes::SANDBOX_CREATE,
+            [],
+            Reply::json(201, &pending_val.to_string()),
+        ),
+        route_of(
+            &sandboxes::SANDBOX,
+            [&SBX],
+            Reply::json(200, &sandbox_json(SBX, "ready", &"aa".repeat(32), true, "")),
+        ),
+    ]);
+    let default_run = Hipc::against(&home, &default_srv).run(&[
+        "--output",
+        "text",
+        "sandbox",
+        "create",
+        "--template",
+        "python-3.12",
+        "--yes",
+    ]);
+    assert_eq!(default_run.code(), Some(0), "{}", default_run.stderr());
+    assert!(!default_run.stderr().contains("netbird up"));
+    let default_create_body: Value =
+        serde_json::from_slice(&default_srv.requests()[0].body).unwrap();
+    assert!(
+        default_create_body
+            .get("request_netbird_setup_key")
+            .is_none()
+    );
+
+    // Explicit --request-netbird-setup-key prints private-network enrollment guidance and polls
+    // until ready.
     let poll_srv = Server::start(vec![
         route_of(
             &sandboxes::SANDBOX_CREATE,
@@ -160,10 +219,15 @@ fn create_confirms_dry_runs_auto_generates_owner_key_and_polls_until_ready() {
         "create",
         "--template",
         "python-3.12",
+        "--request-netbird-setup-key",
         "--yes",
     ]);
     assert_eq!(text_run.code(), Some(0), "{}", text_run.stderr());
-    assert!(text_run.stderr().contains("enroll this device in NetBird"));
+    assert!(
+        text_run
+            .stderr()
+            .contains("enroll this device in the account's isolated private network")
+    );
     assert!(
         text_run
             .stderr()
@@ -280,7 +344,8 @@ fn direct_mtls_commands_dry_run_only_control_plane_get_and_fail_closed_on_bad_at
     let local_file = home.file("upload.txt", b"hello sandbox");
     let empty_srv = Server::start(vec![]);
 
-    // Dry-run of exec, cp, ls, rm shows ONLY GET /api/compute/sandboxes/<id>/ (no API relay).
+    // Default zero-install tunnel dry-run of exec, cp, ls, rm shows GET /api/compute/sandboxes/<id>/
+    // followed by POST /api/compute/sandboxes/<id>/tunnel-ticket/ (no plaintext payload).
     for argv in [
         vec![
             "--dry-run",
@@ -322,15 +387,52 @@ fn direct_mtls_commands_dry_run_only_control_plane_get_and_fail_closed_on_bad_at
         ],
     ] {
         let dry = Hipc::against(&home, &empty_srv).run(&argv).ok();
-        assert_eq!(dry["requests"].as_array().unwrap().len(), 1);
-        assert_eq!(draft(&dry)["method"], json!("GET"));
+        let reqs = dry["requests"].as_array().unwrap();
+        assert_eq!(reqs.len(), 2);
+        assert_eq!(reqs[0]["method"], json!("GET"));
         assert!(
-            draft(&dry)["url"]
+            reqs[0]["url"]
                 .as_str()
                 .unwrap()
                 .ends_with(&format!("/api/compute/sandboxes/{SBX}/"))
         );
+        assert_eq!(reqs[1]["method"], json!("POST"));
+        assert!(
+            reqs[1]["url"]
+                .as_str()
+                .unwrap()
+                .ends_with(&format!("/api/compute/sandboxes/{SBX}/tunnel-ticket/"))
+        );
+        assert_eq!(reqs[1]["body"], json!({}));
     }
+
+    // With --direct, dry-run shows ONLY GET /api/compute/sandboxes/<id>/.
+    let direct_dry = Hipc::against(&home, &empty_srv)
+        .run(&[
+            "--dry-run",
+            "sandbox",
+            "exec",
+            SBX,
+            "--direct",
+            "--owner-key-file",
+            key_path.to_str().unwrap(),
+            "--",
+            "python3",
+            "-V",
+        ])
+        .ok();
+    assert_eq!(direct_dry["requests"].as_array().unwrap().len(), 1);
+    assert_eq!(draft(&direct_dry)["method"], json!("GET"));
+
+    // Calling tunnel-ticket directly via `hipc api` requires `--reveal` because it returns a secret.
+    Hipc::against(&home, &empty_srv)
+        .run(&[
+            "api",
+            "POST",
+            &format!("/compute/sandboxes/{SBX}/tunnel-ticket/"),
+            "--yes",
+        ])
+        .fails(2, "reveal_required");
 
     // Missing owner key fails with usage error before any network call.
     Hipc::against(&home, &empty_srv)

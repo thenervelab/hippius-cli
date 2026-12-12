@@ -1,6 +1,7 @@
 //! `hipc sandbox cp`: chunked file upload (`POST /v1/files/write`, `append=false` then
-//! `append=true`) and file download (`POST /v1/files/read`) directly between the local machine
-//! and a ready confidential sandbox over `NetBird` (`https://<wt0_ip>:8443`) TLS 1.3 mTLS.
+//! `append=true`) and file download (`POST /v1/files/read`) end-to-end encrypted between the local
+//! machine and a ready confidential sandbox over TLS 1.3 mTLS (via the zero-install L4 byte tunnel
+//! by default, or `https://<wt0_ip>:8443` with `--direct`).
 
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -10,7 +11,7 @@ use hippius::sandbox::{AgentFileWriteRequest, SandboxAgentClient};
 use hippius::{Error, Result, SideEffects, phrase};
 use serde_json::json;
 
-use super::{AgentConnect, AgentStep, connect_verified_agent};
+use super::{AgentConnect, AgentOptions, AgentStep, connect_verified_agent};
 use crate::cli::sandbox::guest_path;
 use crate::cli::{SandboxCp, SandboxId};
 use crate::commands::files::{self, NewFileError};
@@ -46,7 +47,11 @@ pub(super) fn run_with_connect(
             ctx,
             &local_src,
             (&sandbox_id, &path),
-            (args.mode.as_deref(), args.owner_key_file.as_deref()),
+            (
+                args.mode.as_deref(),
+                args.owner_key_file.as_deref(),
+                args.direct,
+            ),
             connect,
         ),
         (Endpoint::Remote { sandbox_id, path }, Endpoint::Local(local_dst)) => {
@@ -61,7 +66,7 @@ pub(super) fn run_with_connect(
                 ctx,
                 (&sandbox_id, &path),
                 &local_dst,
-                args.owner_key_file.as_deref(),
+                (args.owner_key_file.as_deref(), args.direct),
                 connect,
             )
         }
@@ -122,7 +127,7 @@ fn upload(
     ctx: &Context<'_>,
     local_src: &Path,
     (sandbox_id, remote_path): (&SandboxId, &str),
-    (mode, owner_key_file): (Option<&str>, Option<&Path>),
+    (mode, owner_key_file, direct): (Option<&str>, Option<&Path>, bool),
     connect: &AgentConnect<'_>,
 ) -> Result<Printed> {
     let input = Input {
@@ -133,13 +138,12 @@ fn upload(
     let mut file = input.open_regular_file()?;
     let initial_len = file.metadata().map_or(0, |m| m.len());
     check_upload_size(&input, initial_len, 0, MAX_UPLOAD_BYTES)?;
-    let agent = match connect_verified_agent(
-        ctx,
-        sandbox_id,
+    let opts = AgentOptions {
         owner_key_file,
-        ctx.request_timeout(),
-        connect,
-    )? {
+        direct,
+        timeout: ctx.request_timeout(),
+    };
+    let agent = match connect_verified_agent(ctx, sandbox_id, opts, connect)? {
         AgentStep::DryRun(printed) => return Ok(printed),
         AgentStep::Connected(agent) => agent,
     };
@@ -147,7 +151,7 @@ fn upload(
 }
 
 pub(super) fn send_upload_chunks(
-    agent: &SandboxAgentClient,
+    agent: &SandboxAgentClient<'_>,
     (input, reader): (&Input<'_>, &mut dyn Read),
     (sandbox_id, remote_path, mode): (&SandboxId, &str, Option<&str>),
 ) -> Result<Printed> {
@@ -228,17 +232,16 @@ fn download(
     ctx: &Context<'_>,
     (sandbox_id, remote_path): (&SandboxId, &str),
     local_dst: &Path,
-    owner_key_file: Option<&Path>,
+    (owner_key_file, direct): (Option<&Path>, bool),
     connect: &AgentConnect<'_>,
 ) -> Result<Printed> {
     check_download_target(local_dst)?;
-    let agent = match connect_verified_agent(
-        ctx,
-        sandbox_id,
+    let opts = AgentOptions {
         owner_key_file,
-        ctx.request_timeout(),
-        connect,
-    )? {
+        direct,
+        timeout: ctx.request_timeout(),
+    };
+    let agent = match connect_verified_agent(ctx, sandbox_id, opts, connect)? {
         AgentStep::DryRun(printed) => return Ok(printed),
         AgentStep::Connected(agent) => agent,
     };

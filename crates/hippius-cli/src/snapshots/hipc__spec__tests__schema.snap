@@ -14340,7 +14340,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": true,
           "possible_values": [],
           "default": null,
-          "help": "Environment variable KEY=VALUE delivered directly to the attested sandbox via POST /v1/secrets over mTLS (never sent to api.hippius.com), repeatable up to 64 entries"
+          "help": "Environment variable KEY=VALUE delivered end-to-end encrypted to the attested sandbox via POST /v1/secrets over mTLS, repeatable up to 64 entries"
         },
         {
           "name": "--owner-key-file",
@@ -14352,13 +14352,22 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "help": "Mode-0600 Ed25519 owner key file (default ~/.config/hippius/sandbox_owner.key, auto-generated if missing)"
         },
         {
+          "name": "--direct",
+          "value_name": null,
+          "required": false,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "Connect directly over this device's enrolled isolated private network (https://<wt0_ip>:8443) when delivering --env secrets instead of the default zero-install encrypted L4 byte tunnel"
+        },
+        {
           "name": "--request-netbird-setup-key",
           "value_name": null,
           "required": false,
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "Ask the control plane to mint a short-lived NetBird setup key for enrolling this device"
+          "help": "Ask the control plane to mint a short-lived setup key for enrolling this device in the account's isolated private network for --direct access"
         },
         {
           "name": "--wait",
@@ -14397,6 +14406,10 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
         {
           "method": "GET",
           "path": "/api/compute/sandboxes/{sandbox_id}/"
+        },
+        {
+          "method": "POST",
+          "path": "/api/compute/sandboxes/{sandbox_id}/tunnel-ticket/"
         }
       ]
     },
@@ -14456,7 +14469,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
         "sandbox",
         "get"
       ],
-      "about": "One confidential sandbox, with its status, NetBird endpoint, SEV-SNP attestation, and cost",
+      "about": "One confidential sandbox, with its status, private-network endpoint, SEV-SNP attestation, and cost",
       "effect": "read_only",
       "confirmation": false,
       "reveal": false,
@@ -14490,7 +14503,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
         "sandbox",
         "exec"
       ],
-      "about": "Run a command directly inside a ready confidential sandbox over NetBird RA-TLS mTLS",
+      "about": "Run a command inside a ready confidential sandbox over end-to-end RA-TLS mTLS",
       "effect": "non_idempotent",
       "confirmation": false,
       "reveal": false,
@@ -14557,6 +14570,15 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "help": "Run CMD as a shell string under /bin/bash -lc instead of a direct argv vector"
         },
         {
+          "name": "--direct",
+          "value_name": null,
+          "required": false,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "Connect directly over this device's enrolled isolated private network (https://<wt0_ip>:8443) instead of the default zero-install encrypted L4 byte tunnel"
+        },
+        {
           "name": "--owner-key-file",
           "value_name": "PATH",
           "required": false,
@@ -14571,6 +14593,10 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
         {
           "method": "GET",
           "path": "/api/compute/sandboxes/{sandbox_id}/"
+        },
+        {
+          "method": "POST",
+          "path": "/api/compute/sandboxes/{sandbox_id}/tunnel-ticket/"
         }
       ]
     },
@@ -14579,7 +14605,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
         "sandbox",
         "cp"
       ],
-      "about": "Copy a file directly between the local machine and a ready confidential sandbox over RA-TLS",
+      "about": "Copy a file between the local machine and a ready confidential sandbox over end-to-end RA-TLS",
       "effect": "idempotent",
       "confirmation": false,
       "reveal": false,
@@ -14619,6 +14645,15 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "help": "File permissions in octal (0000 to 7777, such as 0644 or 0755) when uploading to a sandbox"
         },
         {
+          "name": "--direct",
+          "value_name": null,
+          "required": false,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "Connect directly over this device's enrolled isolated private network (https://<wt0_ip>:8443) instead of the default zero-install encrypted L4 byte tunnel"
+        },
+        {
           "name": "--owner-key-file",
           "value_name": "PATH",
           "required": false,
@@ -14633,6 +14668,10 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
         {
           "method": "GET",
           "path": "/api/compute/sandboxes/{sandbox_id}/"
+        },
+        {
+          "method": "POST",
+          "path": "/api/compute/sandboxes/{sandbox_id}/tunnel-ticket/"
         }
       ]
     },
@@ -14641,7 +14680,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
         "sandbox",
         "ls"
       ],
-      "about": "List a directory directly inside a ready confidential sandbox over NetBird RA-TLS mTLS",
+      "about": "List a directory inside a ready confidential sandbox over end-to-end RA-TLS mTLS",
       "effect": "read_only",
       "confirmation": false,
       "reveal": false,
@@ -14672,6 +14711,15 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
       ],
       "flags": [
         {
+          "name": "--direct",
+          "value_name": null,
+          "required": false,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "Connect directly over this device's enrolled isolated private network (https://<wt0_ip>:8443) instead of the default zero-install encrypted L4 byte tunnel"
+        },
+        {
           "name": "--owner-key-file",
           "value_name": "PATH",
           "required": false,
@@ -14686,6 +14734,10 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
         {
           "method": "GET",
           "path": "/api/compute/sandboxes/{sandbox_id}/"
+        },
+        {
+          "method": "POST",
+          "path": "/api/compute/sandboxes/{sandbox_id}/tunnel-ticket/"
         }
       ]
     },
@@ -14694,7 +14746,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
         "sandbox",
         "rm"
       ],
-      "about": "Delete a file directly inside a ready confidential sandbox over NetBird RA-TLS mTLS",
+      "about": "Delete a file inside a ready confidential sandbox over end-to-end RA-TLS mTLS",
       "effect": "idempotent",
       "confirmation": false,
       "reveal": false,
@@ -14725,6 +14777,15 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
       ],
       "flags": [
         {
+          "name": "--direct",
+          "value_name": null,
+          "required": false,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "Connect directly over this device's enrolled isolated private network (https://<wt0_ip>:8443) instead of the default zero-install encrypted L4 byte tunnel"
+        },
+        {
           "name": "--owner-key-file",
           "value_name": "PATH",
           "required": false,
@@ -14739,6 +14800,10 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
         {
           "method": "GET",
           "path": "/api/compute/sandboxes/{sandbox_id}/"
+        },
+        {
+          "method": "POST",
+          "path": "/api/compute/sandboxes/{sandbox_id}/tunnel-ticket/"
         }
       ]
     },

@@ -1,5 +1,6 @@
 //! The grammar of `hipc sandbox`: single-use confidential AMD SEV-SNP agent sandboxes over
-//! direct NetBird (`wt0:8443`) TLS 1.3 mTLS.
+//! end-to-end RA-TLS TLS 1.3 mTLS (zero-install L4 byte tunnel by default, or `--direct` over
+//! `wt0:8443`).
 
 use std::path::PathBuf;
 
@@ -22,13 +23,16 @@ pub(crate) enum Sandbox {
     /// request. Eligible accounts must have a settled credit purchase or staff approval.
     ///
     /// Unless --no-wait is passed, hipc polls GET /api/compute/sandboxes/<sandbox_id>/ every 1.5
-    /// seconds up to --wait-timeout (default 180 seconds) until status reaches ready. If the
-    /// account is not yet enrolled in NetBird (or --request-netbird-setup-key is passed), hipc
-    /// prints enrollment guidance so this device can join the overlay while the VM boots.
+    /// seconds up to --wait-timeout (default 180 seconds) until status reaches ready. By default,
+    /// later commands connect immediately over the zero-install encrypted L4 byte tunnel with no
+    /// local network client setup; pass --request-netbird-setup-key or --direct for setup guidance
+    /// to enroll this device in the account's isolated private network.
     ///
-    /// If --env entries are passed, hipc never sends them to api.hippius.com; once the sandbox is
-    /// ready, hipc verifies the SEV-SNP attestation chain locally and delivers them directly to
-    /// POST /v1/secrets over TLS 1.3 mTLS at https://<wt0_ip>:8443.
+    /// If --env entries are passed, hipc never sends secret values in plaintext to api.hippius.com;
+    /// once the sandbox is ready, hipc verifies the SEV-SNP attestation chain locally and delivers
+    /// them end-to-end encrypted to POST /v1/secrets over TLS 1.3 mTLS (through a single-use
+    /// POST /api/compute/sandboxes/<sandbox_id>/tunnel-ticket/ L4 byte tunnel by default, or
+    /// directly to https://<wt0_ip>:8443 with --direct).
     #[command(after_help = examples(&[
         "hipc sandbox create --yes",
         "hipc sandbox create --template python-3.12 --flavor medium --region DE --ttl 900 --yes",
@@ -45,7 +49,7 @@ pub(crate) enum Sandbox {
         "hipc sandbox list --status ready --limit 20",
     ]))]
     List(SandboxList),
-    /// One confidential sandbox, with its status, NetBird endpoint, SEV-SNP attestation, and cost
+    /// One confidential sandbox, with its status, private-network endpoint, SEV-SNP attestation, and cost
     ///
     /// GET /api/compute/sandboxes/<sandbox_id>/: prints the sandbox object, including phases,
     /// phase_durations, wt0_ip, agent_endpoint, owner_ed25519_pk, attestation (verified, verdict,
@@ -55,13 +59,16 @@ pub(crate) enum Sandbox {
         "hipc sandbox get sbx_0123456789abcdef01234567",
     ]))]
     Get(SandboxTarget),
-    /// Run a command directly inside a ready confidential sandbox over NetBird RA-TLS mTLS
+    /// Run a command inside a ready confidential sandbox over end-to-end RA-TLS mTLS
     ///
     /// Fetches GET /api/compute/sandboxes/<sandbox_id>/, locally verifies the AMD SEV-SNP
     /// attestation chain (ARK -> ASK -> VCEK -> report), REPORT_DATA binding to ratls_spki_sha256,
-    /// and hippius.sandbox_owner_pk in measured_cmdline, then connects directly to
-    /// https://<wt0_ip>:8443 over TLS 1.3 mTLS and streams NDJSON from POST /v1/exec. Commands,
-    /// environment variables, and output never pass through api.hippius.com.
+    /// and hippius.sandbox_owner_pk in measured_cmdline, then opens an end-to-end TLS 1.3 mTLS
+    /// session to the guest agent (over a single-use L4 byte tunnel minted via
+    /// POST /api/compute/sandboxes/<sandbox_id>/tunnel-ticket/ by default, or directly to
+    /// https://<wt0_ip>:8443 over the account's enrolled isolated private network with --direct) and
+    /// streams NDJSON from POST /v1/exec. Commands, environment variables, and output are
+    /// encrypted end-to-end to the attested guest key.
     ///
     /// By default the words after -- are sent as an executable and argv vector without a shell;
     /// with --shell they are joined by spaces and executed under /bin/bash -lc. In JSON mode, a
@@ -73,16 +80,18 @@ pub(crate) enum Sandbox {
     #[command(after_help = examples(&[
         "hipc sandbox exec sbx_0123456789abcdef01234567 -- python3 -V",
         "hipc sandbox exec sbx_0123456789abcdef01234567 --cwd /workspace -- pytest -q",
-        "hipc sandbox exec sbx_0123456789abcdef01234567 --shell -- uname -a",
+        "hipc sandbox exec sbx_0123456789abcdef01234567 --direct --shell -- uname -a",
     ]))]
     Exec(SandboxExec),
-    /// Copy a file directly between the local machine and a ready confidential sandbox over RA-TLS
+    /// Copy a file between the local machine and a ready confidential sandbox over end-to-end RA-TLS
     ///
     /// Exactly one of SRC or DST must be <sandbox_id>:/abs/path (confined to /workspace,
     /// /home/sandbox, or /tmp) and the other a local file path. hipc fetches
     /// GET /api/compute/sandboxes/<sandbox_id>/, verifies the SEV-SNP attestation locally, and
-    /// transfers file bytes directly over TLS 1.3 mTLS at https://<wt0_ip>:8443 without passing
-    /// file contents through api.hippius.com.
+    /// transfers file bytes end-to-end encrypted over TLS 1.3 mTLS (through the zero-install L4
+    /// byte tunnel minted via POST /api/compute/sandboxes/<sandbox_id>/tunnel-ticket/ by default,
+    /// or directly to https://<wt0_ip>:8443 over the account's enrolled isolated private network with
+    /// --direct).
     ///
     /// Upload (local SRC to sandbox DST): reads a regular local file of at most 512 MiB (never
     /// following a symbolic link, including in parent directories, and refusing the hipc config
@@ -97,22 +106,26 @@ pub(crate) enum Sandbox {
         "hipc sandbox cp sbx_0123456789abcdef01234567:/workspace/out.txt downloaded.txt",
     ]))]
     Cp(SandboxCp),
-    /// List a directory directly inside a ready confidential sandbox over NetBird RA-TLS mTLS
+    /// List a directory inside a ready confidential sandbox over end-to-end RA-TLS mTLS
     ///
     /// Fetches GET /api/compute/sandboxes/<sandbox_id>/, verifies the SEV-SNP attestation locally,
-    /// and calls POST /v1/files/list directly over TLS 1.3 mTLS at https://<wt0_ip>:8443 (default
-    /// /workspace, confined to /workspace, /home/sandbox, or /tmp). Prints directory entries in
-    /// the list envelope with path beside items and next_page_token null.
+    /// and calls POST /v1/files/list over end-to-end TLS 1.3 mTLS (through the zero-install L4
+    /// byte tunnel minted via POST /api/compute/sandboxes/<sandbox_id>/tunnel-ticket/ by default,
+    /// or directly to https://<wt0_ip>:8443 over the account's enrolled isolated private network with
+    /// --direct; default /workspace, confined to /workspace, /home/sandbox, or /tmp). Prints
+    /// directory entries in the list envelope with path beside items and next_page_token null.
     #[command(after_help = examples(&[
         "hipc sandbox ls sbx_0123456789abcdef01234567",
         "hipc sandbox ls sbx_0123456789abcdef01234567 /workspace/src",
     ]))]
     Ls(SandboxLs),
-    /// Delete a file directly inside a ready confidential sandbox over NetBird RA-TLS mTLS
+    /// Delete a file inside a ready confidential sandbox over end-to-end RA-TLS mTLS
     ///
     /// Fetches GET /api/compute/sandboxes/<sandbox_id>/, verifies the SEV-SNP attestation locally,
-    /// and calls POST /v1/files/delete directly over TLS 1.3 mTLS at https://<wt0_ip>:8443 for
-    /// PATH (confined to /workspace, /home/sandbox, or /tmp).
+    /// and calls POST /v1/files/delete over end-to-end TLS 1.3 mTLS (through the zero-install L4
+    /// byte tunnel minted via POST /api/compute/sandboxes/<sandbox_id>/tunnel-ticket/ by default,
+    /// or directly to https://<wt0_ip>:8443 over the account's enrolled isolated private network with
+    /// --direct) for PATH (confined to /workspace, /home/sandbox, or /tmp).
     #[command(after_help = examples(&[
         "hipc sandbox rm sbx_0123456789abcdef01234567 /workspace/tmp.txt",
     ]))]
@@ -139,6 +152,10 @@ pub(crate) enum Sandbox {
 
 /// Flags of `hipc sandbox create`.
 #[derive(Debug, Args)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each bool is one independent command-line switch parsed by clap"
+)]
 pub(crate) struct SandboxCreate {
     /// Base image template, such as ubuntu-24.04, python-3.12, or node-22 (server default
     /// ubuntu-24.04)
@@ -168,8 +185,8 @@ pub(crate) struct SandboxCreate {
         value_parser = clap::value_parser!(u64).range(60..=86400)
     )]
     pub(crate) ttl: Option<u64>,
-    /// Environment variable KEY=VALUE delivered directly to the attested sandbox via POST
-    /// /v1/secrets over mTLS (never sent to api.hippius.com), repeatable up to 64 entries
+    /// Environment variable KEY=VALUE delivered end-to-end encrypted to the attested sandbox via
+    /// POST /v1/secrets over mTLS, repeatable up to 64 entries
     #[arg(
         long = "env",
         value_name = "KEY=VALUE",
@@ -181,7 +198,12 @@ pub(crate) struct SandboxCreate {
     /// auto-generated if missing)
     #[arg(long, value_name = "PATH")]
     pub(crate) owner_key_file: Option<PathBuf>,
-    /// Ask the control plane to mint a short-lived NetBird setup key for enrolling this device
+    /// Connect directly over this device's enrolled isolated private network (https://<wt0_ip>:8443)
+    /// when delivering --env secrets instead of the default zero-install encrypted L4 byte tunnel
+    #[arg(long)]
+    pub(crate) direct: bool,
+    /// Ask the control plane to mint a short-lived setup key for enrolling this device in the
+    /// account's isolated private network for --direct access
     #[arg(long)]
     pub(crate) request_netbird_setup_key: bool,
     /// Wait until status is ready (the default unless --no-wait is passed)
@@ -263,6 +285,10 @@ pub(crate) struct SandboxExec {
     /// Run CMD as a shell string under /bin/bash -lc instead of a direct argv vector
     #[arg(long)]
     pub(crate) shell: bool,
+    /// Connect directly over this device's enrolled isolated private network (https://<wt0_ip>:8443)
+    /// instead of the default zero-install encrypted L4 byte tunnel
+    #[arg(long)]
+    pub(crate) direct: bool,
     /// Mode-0600 Ed25519 owner key file (default ~/.config/hippius/sandbox_owner.key)
     #[arg(long, value_name = "PATH")]
     pub(crate) owner_key_file: Option<PathBuf>,
@@ -285,6 +311,10 @@ pub(crate) struct SandboxCp {
     /// File permissions in octal (0000 to 7777, such as 0644 or 0755) when uploading to a sandbox
     #[arg(long, value_name = "OCTAL", value_parser = octal_mode)]
     pub(crate) mode: Option<String>,
+    /// Connect directly over this device's enrolled isolated private network (https://<wt0_ip>:8443)
+    /// instead of the default zero-install encrypted L4 byte tunnel
+    #[arg(long)]
+    pub(crate) direct: bool,
     /// Mode-0600 Ed25519 owner key file (default ~/.config/hippius/sandbox_owner.key)
     #[arg(long, value_name = "PATH")]
     pub(crate) owner_key_file: Option<PathBuf>,
@@ -298,6 +328,10 @@ pub(crate) struct SandboxLs {
     /// Absolute directory path inside the sandbox, under /workspace, /home/sandbox, or /tmp
     #[arg(default_value = "/workspace", value_name = "PATH", value_parser = guest_path)]
     pub(crate) path: String,
+    /// Connect directly over this device's enrolled isolated private network (https://<wt0_ip>:8443)
+    /// instead of the default zero-install encrypted L4 byte tunnel
+    #[arg(long)]
+    pub(crate) direct: bool,
     /// Mode-0600 Ed25519 owner key file (default ~/.config/hippius/sandbox_owner.key)
     #[arg(long, value_name = "PATH")]
     pub(crate) owner_key_file: Option<PathBuf>,
@@ -311,6 +345,10 @@ pub(crate) struct SandboxRm {
     /// Absolute file path inside the sandbox, under /workspace, /home/sandbox, or /tmp
     #[arg(value_name = "PATH", value_parser = guest_path)]
     pub(crate) path: String,
+    /// Connect directly over this device's enrolled isolated private network (https://<wt0_ip>:8443)
+    /// instead of the default zero-install encrypted L4 byte tunnel
+    #[arg(long)]
+    pub(crate) direct: bool,
     /// Mode-0600 Ed25519 owner key file (default ~/.config/hippius/sandbox_owner.key)
     #[arg(long, value_name = "PATH")]
     pub(crate) owner_key_file: Option<PathBuf>,

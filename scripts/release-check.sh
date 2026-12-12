@@ -1813,21 +1813,29 @@ dry_run_checks() {
     "GET $(route "sandbox get" GET sbx_0123456789abcdef01234567)"
   offline "sandbox exec --dry-run" 0 --dry-run sandbox exec sbx_0123456789abcdef01234567 \
     --owner-key-file "$dir/sandbox-owner.key" -- uname -a
-  expect_requests "sandbox exec dry-run fetches sandbox for mTLS attestation" \
+  expect_requests "sandbox exec dry-run fetches sandbox and mints tunnel ticket" \
+    "GET $(route "sandbox exec" GET sbx_0123456789abcdef01234567)" \
+    "POST $(route_ending "sandbox exec" POST /tunnel-ticket/ sbx_0123456789abcdef01234567)"
+  offline "sandbox exec --direct --dry-run" 0 --dry-run sandbox exec sbx_0123456789abcdef01234567 \
+    --direct --owner-key-file "$dir/sandbox-owner.key" -- uname -a
+  expect_requests "sandbox exec --direct dry-run fetches sandbox for direct mTLS attestation" \
     "GET $(route "sandbox exec" GET sbx_0123456789abcdef01234567)"
   offline "sandbox ls --dry-run" 0 --dry-run sandbox ls sbx_0123456789abcdef01234567 \
     --owner-key-file "$dir/sandbox-owner.key"
-  expect_requests "sandbox ls dry-run fetches sandbox for mTLS attestation" \
-    "GET $(route "sandbox ls" GET sbx_0123456789abcdef01234567)"
+  expect_requests "sandbox ls dry-run fetches sandbox and mints tunnel ticket" \
+    "GET $(route "sandbox ls" GET sbx_0123456789abcdef01234567)" \
+    "POST $(route_ending "sandbox ls" POST /tunnel-ticket/ sbx_0123456789abcdef01234567)"
   offline "sandbox rm --dry-run" 0 --dry-run sandbox rm sbx_0123456789abcdef01234567 \
     /workspace/tmp.txt --owner-key-file "$dir/sandbox-owner.key"
-  expect_requests "sandbox rm dry-run fetches sandbox for mTLS attestation" \
-    "GET $(route "sandbox rm" GET sbx_0123456789abcdef01234567)"
+  expect_requests "sandbox rm dry-run fetches sandbox and mints tunnel ticket" \
+    "GET $(route "sandbox rm" GET sbx_0123456789abcdef01234567)" \
+    "POST $(route_ending "sandbox rm" POST /tunnel-ticket/ sbx_0123456789abcdef01234567)"
   offline "sandbox cp upload --dry-run" 0 --dry-run sandbox cp "$dir/message" \
     sbx_0123456789abcdef01234567:/workspace/message.txt --mode 0644 \
     --owner-key-file "$dir/sandbox-owner.key"
-  expect_requests "sandbox cp upload dry-run fetches sandbox for mTLS attestation" \
-    "GET $(route "sandbox cp" GET sbx_0123456789abcdef01234567)"
+  expect_requests "sandbox cp upload dry-run fetches sandbox and mints tunnel ticket" \
+    "GET $(route "sandbox cp" GET sbx_0123456789abcdef01234567)" \
+    "POST $(route_ending "sandbox cp" POST /tunnel-ticket/ sbx_0123456789abcdef01234567)"
   offline "sandbox cp download --dry-run" 0 --dry-run sandbox cp \
     sbx_0123456789abcdef01234567:/workspace/out.txt "$dir/sandbox-dl.txt" \
     --owner-key-file "$dir/sandbox-owner.key"

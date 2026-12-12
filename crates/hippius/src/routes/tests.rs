@@ -749,6 +749,7 @@ const WRITTEN_OUT: &[(&str, &str)] = &[
     ("GET", "/api/compute/sandboxes/{sandbox_id}/"),
     ("DELETE", "/api/compute/sandboxes/{sandbox_id}/"),
     ("POST", "/api/compute/sandboxes/{sandbox_id}/extend/"),
+    ("POST", "/api/compute/sandboxes/{sandbox_id}/tunnel-ticket/"),
     // support
     ("GET", "/api/support/tickets/"),
     ("POST", "/api/support/tickets/"),

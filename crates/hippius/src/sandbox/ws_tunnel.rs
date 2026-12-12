@@ -1,0 +1,1078 @@
+//! Minimal RFC 6455 WebSocket L4 byte-stream transport for confidential sandbox RA-TLS mTLS
+//! tunneling (`POST /api/compute/sandboxes/<id>/tunnel-ticket/` -> `WsByteStream`).
+//!
+//! `WsByteStream` carries opaque encrypted TLS 1.3 mTLS bytes between `SandboxAgentClient` and the
+//! guest agent inside the SEV-SNP VM without terminating or inspecting inner TLS on the bridge.
+
+#![forbid(unsafe_code)]
+
+use std::fmt;
+use std::io::{self, Read, Write};
+use std::net::{IpAddr, SocketAddr, TcpStream, ToSocketAddrs as _};
+use std::sync::{Arc, Weak};
+use std::time::{Duration, Instant};
+
+use base64ct::{Base64, Encoding as _};
+use ring::digest::{SHA1_FOR_LEGACY_USE_ONLY, digest};
+use serde::Deserialize;
+use ureq::unversioned::resolver::{DefaultResolver, ResolvedSocketAddrs};
+use ureq::unversioned::transport::time::Instant as UreqInstant;
+use ureq::unversioned::transport::{
+    Buffers, ConnectionDetails, Connector as _, Either, LazyBuffers, NextTimeout, RustlsConnector,
+    ShutdownHandle, Transport, TransportAdapter,
+};
+use zeroize::Zeroizing;
+
+use crate::app_verify::ratls::IO_TIMED_OUT;
+use crate::encode::percent_encode;
+use crate::error::{Error, Failure, Result};
+use crate::url::without_query_values;
+
+const WS_GUID: &[u8] = b"258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
+
+/// Maximum HTTP/1.1 `101 Switching Protocols` response header bytes accepted on WebSocket upgrade.
+pub const MAX_WS_UPGRADE_HEADER_BYTES: usize = 8192;
+
+/// Maximum plaintext bytes packed into one client-masked `BINARY` WebSocket frame (`64 KiB`).
+pub const MAX_WS_WRITE_CHUNK_BYTES: usize = 65_536;
+
+/// Hard upper bound on an incoming server WebSocket frame payload (`128 KiB`).
+pub const MAX_WS_SERVER_FRAME_BYTES: usize = 131_072;
+
+/// Maximum RFC 6455 control frame payload (`PING`, `PONG`, `CLOSE`).
+pub const MAX_WS_CONTROL_FRAME_BYTES: usize = 125;
+
+/// Downlink byte threshold at which `WsByteStream` emits `{"type":"ack","bytes":<n>}` (`256 KiB`).
+pub const WS_ACK_THRESHOLD_BYTES: u64 = 262_144;
+
+/// Client idle heartbeat interval (`25s`), well below the bridge's `60s` idle timer.
+pub const DEFAULT_WS_HEARTBEAT_INTERVAL: Duration = Duration::from_secs(25);
+
+const OPCODE_TEXT: u8 = 0x01;
+const OPCODE_BINARY: u8 = 0x02;
+const OPCODE_CLOSE: u8 = 0x08;
+const OPCODE_PING: u8 = 0x09;
+const OPCODE_PONG: u8 = 0x0a;
+
+#[derive(Debug)]
+struct ParsedWsUrl {
+    use_tls: bool,
+    bare_host: String,
+    port: u16,
+    host_header: String,
+    request_target: Zeroizing<String>,
+    origin_uri: String,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct WsControlMessage {
+    #[serde(rename = "type")]
+    kind: Option<String>,
+    #[serde(default)]
+    code: Option<String>,
+}
+
+/// Thin `ureq` transport over an already-connected `TcpStream` that forwards raw `io::Error`s
+/// untouched (preserving `TimedOut` / `WouldBlock` for heartbeat polling).
+#[derive(Debug)]
+struct RawTcpTransport {
+    sock: TcpStream,
+    buffers: LazyBuffers,
+}
+
+impl Transport for RawTcpTransport {
+    fn buffers(&mut self) -> &mut dyn Buffers {
+        &mut self.buffers
+    }
+
+    fn transmit_output(
+        &mut self,
+        amount: usize,
+        _timeout: NextTimeout,
+    ) -> std::result::Result<(), ureq::Error> {
+        self.sock.write_all(&self.buffers.output()[..amount])?;
+        Ok(())
+    }
+
+    fn await_input(&mut self, _timeout: NextTimeout) -> std::result::Result<bool, ureq::Error> {
+        let amount = self.sock.read(self.buffers.input_append_buf())?;
+        self.buffers.input_appended(amount);
+        Ok(amount > 0)
+    }
+
+    fn is_open(&mut self) -> bool {
+        true
+    }
+}
+
+enum OuterIo {
+    Plain(TcpStream),
+    Tls(Box<TransportAdapter>),
+}
+
+impl Read for OuterIo {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        match self {
+            Self::Plain(tcp) => tcp.read(buf),
+            Self::Tls(tls) => tls.read(buf),
+        }
+    }
+}
+
+impl Write for OuterIo {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        match self {
+            Self::Plain(tcp) => tcp.write(buf),
+            Self::Tls(tls) => tls.write(buf),
+        }
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        match self {
+            Self::Plain(tcp) => tcp.flush(),
+            Self::Tls(tls) => tls.flush(),
+        }
+    }
+}
+
+/// Minimal RFC 6455 WebSocket byte-stream adapter implementing [`Read`] and [`Write`] for carrying
+/// end-to-end RA-TLS mTLS bytes to a confidential sandbox guest agent.
+pub struct WsByteStream {
+    transport: OuterIo,
+    raw_sock: TcpStream,
+    deadline: Instant,
+    heartbeat_interval: Duration,
+    last_client_frame_sent: Instant,
+    raw_read_buf: Vec<u8>,
+    pending_binary: Vec<u8>,
+    pending_offset: usize,
+    unacked_down: u64,
+    remote_eof: bool,
+}
+
+impl fmt::Debug for WsByteStream {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("WsByteStream")
+            .field("unacked_down", &self.unacked_down)
+            .field("remote_eof", &self.remote_eof)
+            .finish_non_exhaustive()
+    }
+}
+
+impl WsByteStream {
+    /// Connects to `ws_url` (`wss://...`, or loopback `ws://127.0.0.1|localhost|[::1]`), appends
+    /// `?ticket=<url_encoded_ticket>`, completes the RFC 6455 HTTP/1.1 `101` upgrade using
+    /// `WebPKI` root certificates, and waits for the server's `{"type":"ready"}` control frame.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`Failure::Validation`] error on malformed or non-loopback `ws://` URLs, or an
+    /// auth/rate-limit/timeout/unavailable [`Error`] if TLS, HTTP upgrade, or server readiness
+    /// fails.
+    pub fn connect(ws_url: &str, ticket: &str, deadline: Instant) -> Result<Self> {
+        let config = ureq::config::Config::default();
+        Self::connect_with_config(
+            ws_url,
+            ticket,
+            deadline,
+            &config,
+            DEFAULT_WS_HEARTBEAT_INTERVAL,
+        )
+    }
+
+    pub(crate) fn connect_with_config(
+        ws_url: &str,
+        ticket: &str,
+        deadline: Instant,
+        tls_ureq_config: &ureq::config::Config,
+        heartbeat_interval: Duration,
+    ) -> Result<Self> {
+        let parsed = parse_ws_url(ws_url, ticket)?;
+        let (transport, raw_sock) = connect_outer(&parsed, deadline, tls_ureq_config)?;
+        let mut stream = Self {
+            transport,
+            raw_sock,
+            deadline,
+            heartbeat_interval,
+            last_client_frame_sent: Instant::now(),
+            raw_read_buf: Vec::new(),
+            pending_binary: Vec::new(),
+            pending_offset: 0,
+            unacked_down: 0,
+            remote_eof: false,
+        };
+        stream.perform_ws_upgrade(&parsed)?;
+        stream.await_server_ready()?;
+        Ok(stream)
+    }
+
+    /// Updates the overall operation deadline enforced across underlying reads and writes.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`Failure::Timeout`] error if `deadline` has already expired.
+    pub fn set_deadline(&mut self, deadline: Instant) -> Result<()> {
+        let _left = remaining_deadline(deadline)?;
+        self.deadline = deadline;
+        Ok(())
+    }
+
+    fn arm_write(&self) -> io::Result<()> {
+        let left = self.deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                format!("sandbox tunnel write {IO_TIMED_OUT}"),
+            ));
+        }
+        self.raw_sock.set_write_timeout(Some(left))
+    }
+
+    fn perform_ws_upgrade(&mut self, parsed: &ParsedWsUrl) -> Result<()> {
+        let mut key_bytes = [0_u8; 16];
+        getrandom::getrandom(&mut key_bytes).map_err(ws_random_err)?;
+        let sec_ws_key = Base64::encode_string(&key_bytes);
+        let expected_accept = compute_ws_accept(&sec_ws_key);
+
+        let request = Zeroizing::new(format!(
+            "GET {} HTTP/1.1\r\n\
+             Host: {}\r\n\
+             Upgrade: websocket\r\n\
+             Connection: Upgrade\r\n\
+             Sec-WebSocket-Key: {sec_ws_key}\r\n\
+             Sec-WebSocket-Version: 13\r\n\
+             User-Agent: hipc/{}\r\n\r\n",
+            parsed.request_target.as_str(),
+            parsed.host_header,
+            env!("CARGO_PKG_VERSION"),
+        ));
+        self.arm_write().map_err(map_upgrade_io_err)?;
+        self.transport
+            .write_all(request.as_bytes())
+            .and_then(|()| self.transport.flush())
+            .map_err(map_upgrade_io_err)?;
+        self.last_client_frame_sent = Instant::now();
+
+        let mut buf = Vec::new();
+        let mut chunk = [0_u8; 2048];
+        let header_end = loop {
+            if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                break pos;
+            }
+            if buf.len() > MAX_WS_UPGRADE_HEADER_BYTES {
+                return Err(Error::new(
+                    Failure::Unavailable,
+                    "sandbox tunnel WebSocket upgrade headers exceeded 8 KiB",
+                ));
+            }
+            let left = remaining_deadline(self.deadline)?;
+            self.raw_sock
+                .set_read_timeout(Some(left))
+                .map_err(map_upgrade_io_err)?;
+            let n = self
+                .transport
+                .read(&mut chunk)
+                .map_err(map_upgrade_io_err)?;
+            if n == 0 {
+                return Err(Error::new(
+                    Failure::Unavailable,
+                    "sandbox tunnel closed the connection before completing WebSocket upgrade",
+                ));
+            }
+            buf.extend_from_slice(&chunk[..n]);
+        };
+        verify_upgrade_headers(&buf[..header_end], &expected_accept)?;
+        self.raw_read_buf.extend_from_slice(&buf[header_end + 4..]);
+        Ok(())
+    }
+
+    fn await_server_ready(&mut self) -> Result<()> {
+        loop {
+            let Some((opcode, payload)) = self.read_server_frame().map_err(map_upgrade_io_err)?
+            else {
+                return Err(Error::new(
+                    Failure::Unavailable,
+                    "sandbox tunnel closed before sending `ready`",
+                )
+                .with_hint("run `hipc sandbox list` to check the sandbox's status, then retry"));
+            };
+            match opcode {
+                OPCODE_TEXT => {
+                    let msg: WsControlMessage = serde_json::from_slice(&payload).map_err(|_| {
+                        Error::new(
+                            Failure::Unavailable,
+                            "sandbox tunnel sent malformed JSON before `ready`",
+                        )
+                    })?;
+                    return match msg.kind.as_deref() {
+                        Some("ready") => Ok(()),
+                        Some("error") => Err(map_tunnel_error_code(
+                            msg.code.as_deref().unwrap_or("unknown"),
+                        )),
+                        other => Err(Error::new(
+                            Failure::Unavailable,
+                            format!(
+                                "sandbox tunnel sent unexpected initial frame `{}` instead of \
+                                 `ready`",
+                                other.unwrap_or("unknown")
+                            ),
+                        )),
+                    };
+                }
+                OPCODE_PING => {
+                    self.write_masked_frame(OPCODE_PONG, &payload)
+                        .map_err(map_upgrade_io_err)?;
+                }
+                OPCODE_PONG => {}
+                OPCODE_CLOSE => {
+                    return Err(Error::new(
+                        Failure::Unavailable,
+                        "sandbox tunnel closed before becoming `ready`",
+                    )
+                    .with_hint(
+                        "run `hipc sandbox list` to check the sandbox's status, then retry",
+                    ));
+                }
+                other => {
+                    return Err(Error::new(
+                        Failure::Unavailable,
+                        format!(
+                            "sandbox tunnel sent unexpected opcode `0x{other:02x}` before `ready`"
+                        ),
+                    ));
+                }
+            }
+        }
+    }
+
+    fn write_masked_frame(&mut self, opcode: u8, payload: &[u8]) -> io::Result<()> {
+        let mut mask = [0_u8; 4];
+        getrandom::getrandom(&mut mask).map_err(ws_random_io_err)?;
+        let len = payload.len();
+        let mut frame = Vec::with_capacity(14 + len);
+        frame.push(0x80 | (opcode & 0x0f));
+        if len <= 125 {
+            let len_u8 = u8::try_from(len).expect("len <= 125 fits u8");
+            frame.push(0x80 | len_u8);
+        } else if let Ok(len_u16) = u16::try_from(len) {
+            frame.push(0x80 | 0x7e);
+            frame.extend_from_slice(&len_u16.to_be_bytes());
+        } else {
+            frame.push(0x80 | 0x7f);
+            frame.extend_from_slice(&(len as u64).to_be_bytes());
+        }
+        frame.extend_from_slice(&mask);
+        for (i, &byte) in payload.iter().enumerate() {
+            frame.push(byte ^ mask[i & 3]);
+        }
+        self.arm_write()?;
+        self.transport.write_all(&frame)?;
+        self.transport.flush()?;
+        self.last_client_frame_sent = Instant::now();
+        Ok(())
+    }
+
+    fn fill_raw_bytes(&mut self, at_frame_boundary: bool) -> io::Result<usize> {
+        let mut tmp = [0_u8; 16 * 1024];
+        loop {
+            let left = self.deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    format!("sandbox tunnel read {IO_TIMED_OUT}"),
+                ));
+            }
+            let wait = left.min(self.heartbeat_interval);
+            self.raw_sock.set_read_timeout(Some(wait))?;
+            match self.transport.read(&mut tmp) {
+                Ok(0) => return Ok(0),
+                Ok(n) => {
+                    self.raw_read_buf.extend_from_slice(&tmp[..n]);
+                    return Ok(n);
+                }
+                Err(err) => {
+                    let is_timeout = matches!(
+                        err.kind(),
+                        io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock
+                    );
+                    if !is_timeout {
+                        return Err(err);
+                    }
+                    if at_frame_boundary && Instant::now() < self.deadline {
+                        self.write_masked_frame(OPCODE_TEXT, b"{\"type\":\"ping\"}")?;
+                        continue;
+                    }
+                    return Err(io::Error::new(
+                        io::ErrorKind::TimedOut,
+                        format!("sandbox tunnel read {IO_TIMED_OUT}"),
+                    ));
+                }
+            }
+        }
+    }
+
+    fn ensure_raw_bytes(&mut self, needed: usize, allow_clean_eof: bool) -> io::Result<bool> {
+        while self.raw_read_buf.len() < needed {
+            let at_boundary = allow_clean_eof && self.raw_read_buf.is_empty();
+            let n = self.fill_raw_bytes(at_boundary)?;
+            if n == 0 {
+                if at_boundary {
+                    return Ok(false);
+                }
+                return Err(io::Error::new(
+                    io::ErrorKind::UnexpectedEof,
+                    "sandbox tunnel closed mid-frame",
+                ));
+            }
+        }
+        Ok(true)
+    }
+
+    fn read_server_frame(&mut self) -> io::Result<Option<(u8, Vec<u8>)>> {
+        if !self.ensure_raw_bytes(2, true)? {
+            return Ok(None);
+        }
+        let b0 = self.raw_read_buf[0];
+        let b1 = self.raw_read_buf[1];
+        let fin = (b0 & 0x80) != 0;
+        let rsv = b0 & 0x70;
+        let opcode = b0 & 0x0f;
+        if rsv != 0 || !fin {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "sandbox tunnel sent invalid WebSocket FIN/RSV header bits",
+            ));
+        }
+        if (b1 & 0x80) != 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "sandbox tunnel server sent a masked WebSocket frame",
+            ));
+        }
+        let len7 = (b1 & 0x7f) as usize;
+        let (header_len, payload_len) = if len7 <= 125 {
+            (2, len7)
+        } else if len7 == 126 {
+            let _present = self.ensure_raw_bytes(4, false)?;
+            let ext = u16::from_be_bytes([self.raw_read_buf[2], self.raw_read_buf[3]]) as usize;
+            (4, ext)
+        } else {
+            let _present = self.ensure_raw_bytes(10, false)?;
+            let mut raw_len = [0_u8; 8];
+            raw_len.copy_from_slice(&self.raw_read_buf[2..10]);
+            let len64 = u64::from_be_bytes(raw_len);
+            if len64 > MAX_WS_SERVER_FRAME_BYTES as u64 {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!(
+                        "sandbox tunnel frame length `{len64}` exceeds `{MAX_WS_SERVER_FRAME_BYTES}` \
+                         bytes"
+                    ),
+                ));
+            }
+            let ext = usize::try_from(len64).expect("len64 <= 131_072 fits usize");
+            (10, ext)
+        };
+        if opcode >= 0x08 && payload_len > MAX_WS_CONTROL_FRAME_BYTES {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "sandbox tunnel control frame exceeds 125 bytes",
+            ));
+        }
+        let total_len = header_len + payload_len;
+        let _present = self.ensure_raw_bytes(total_len, false)?;
+        let payload = self.raw_read_buf[header_len..total_len].to_vec();
+        self.raw_read_buf.drain(..total_len);
+        Ok(Some((opcode, payload)))
+    }
+}
+
+impl Write for WsByteStream {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        if buf.is_empty() {
+            return Ok(0);
+        }
+        let chunk = &buf[..buf.len().min(MAX_WS_WRITE_CHUNK_BYTES)];
+        self.write_masked_frame(OPCODE_BINARY, chunk)?;
+        Ok(chunk.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.transport.flush()
+    }
+}
+
+impl Read for WsByteStream {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if buf.is_empty() {
+            return Ok(0);
+        }
+        if self.pending_offset < self.pending_binary.len() {
+            let avail = &self.pending_binary[self.pending_offset..];
+            let take = avail.len().min(buf.len());
+            buf[..take].copy_from_slice(&avail[..take]);
+            self.pending_offset += take;
+            if self.pending_offset >= self.pending_binary.len() {
+                self.pending_binary.clear();
+                self.pending_offset = 0;
+            }
+            return Ok(take);
+        }
+        if self.remote_eof {
+            return Ok(0);
+        }
+        loop {
+            let Some((opcode, payload)) = self.read_server_frame()? else {
+                self.remote_eof = true;
+                return Ok(0);
+            };
+            match opcode {
+                OPCODE_BINARY => {
+                    if payload.is_empty() {
+                        continue;
+                    }
+                    self.unacked_down = self.unacked_down.saturating_add(payload.len() as u64);
+                    if self.unacked_down >= WS_ACK_THRESHOLD_BYTES {
+                        let ack = format!("{{\"type\":\"ack\",\"bytes\":{}}}", self.unacked_down);
+                        self.write_masked_frame(OPCODE_TEXT, ack.as_bytes())?;
+                        self.unacked_down = 0;
+                    }
+                    let take = payload.len().min(buf.len());
+                    buf[..take].copy_from_slice(&payload[..take]);
+                    if take < payload.len() {
+                        self.pending_binary = payload;
+                        self.pending_offset = take;
+                    }
+                    return Ok(take);
+                }
+                OPCODE_TEXT => {
+                    let msg: WsControlMessage = serde_json::from_slice(&payload).map_err(|_| {
+                        io::Error::new(
+                            io::ErrorKind::InvalidData,
+                            "sandbox tunnel sent invalid JSON control frame",
+                        )
+                    })?;
+                    match msg.kind.as_deref() {
+                        Some("closed") => {
+                            self.remote_eof = true;
+                            return Ok(0);
+                        }
+                        Some("error") => {
+                            let code = msg.code.as_deref().unwrap_or("unknown");
+                            return Err(io::Error::new(
+                                io::ErrorKind::ConnectionAborted,
+                                format!(
+                                    "sandbox tunnel error (`{code}`): {}",
+                                    tunnel_error_summary(code)
+                                ),
+                            ));
+                        }
+                        _ => {}
+                    }
+                }
+                OPCODE_PING => {
+                    self.write_masked_frame(OPCODE_PONG, &payload)?;
+                }
+                OPCODE_PONG => {}
+                OPCODE_CLOSE => {
+                    self.remote_eof = true;
+                    return Ok(0);
+                }
+                other => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        format!("sandbox tunnel sent unsupported WebSocket opcode `0x{other:02x}`"),
+                    ));
+                }
+            }
+        }
+    }
+}
+
+/// Computes `Base64(SHA-1(sec_ws_key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"))` per RFC 6455.
+pub fn compute_ws_accept(sec_ws_key: &str) -> String {
+    let mut input = Vec::with_capacity(sec_ws_key.len() + WS_GUID.len());
+    input.extend_from_slice(sec_ws_key.as_bytes());
+    input.extend_from_slice(WS_GUID);
+    let sha1 = digest(&SHA1_FOR_LEGACY_USE_ONLY, &input);
+    Base64::encode_string(sha1.as_ref())
+}
+
+fn ct_eq_bytes(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0_u8;
+    for (&lhs, &rhs) in a.iter().zip(b.iter()) {
+        diff |= lhs ^ rhs;
+    }
+    diff == 0
+}
+
+fn is_allowed_plain_ws_host(bare_host: &str) -> bool {
+    bare_host == "127.0.0.1" || bare_host == "::1" || bare_host.eq_ignore_ascii_case("localhost")
+}
+
+fn parse_ws_url(ws_url: &str, ticket: &str) -> Result<ParsedWsUrl> {
+    if ticket.is_empty() || ticket.chars().any(char::is_control) {
+        return Err(Error::new(
+            Failure::Validation,
+            "sandbox tunnel ticket is empty or holds control characters",
+        ));
+    }
+    let redacted_url = without_query_values(ws_url);
+    if ws_url.is_empty()
+        || ws_url.contains('#')
+        || ws_url.chars().any(|c| c.is_whitespace() || c.is_control())
+    {
+        return Err(Error::new(
+            Failure::Validation,
+            format!("invalid sandbox tunnel URL `{redacted_url}`"),
+        ));
+    }
+    let Some((scheme_raw, rest)) = ws_url.split_once("://") else {
+        return Err(Error::new(
+            Failure::Validation,
+            format!("invalid sandbox tunnel URL `{redacted_url}`: missing scheme"),
+        ));
+    };
+    let use_tls = match scheme_raw.to_ascii_lowercase().as_str() {
+        "wss" => true,
+        "ws" => false,
+        _ => {
+            return Err(Error::new(
+                Failure::Validation,
+                format!("unsupported sandbox tunnel scheme in `{redacted_url}`: expected `wss://`"),
+            ));
+        }
+    };
+    let split = rest.find(['/', '?']).unwrap_or(rest.len());
+    let (authority, tail) = rest.split_at(split);
+    if authority.is_empty() || authority.contains('@') {
+        return Err(Error::new(
+            Failure::Validation,
+            format!("invalid sandbox tunnel authority in `{redacted_url}`"),
+        ));
+    }
+    let default_port = if use_tls { 443 } else { 80 };
+    let (bare_host, port, formatted_host) =
+        parse_authority(authority, default_port, &redacted_url)?;
+    if !use_tls && !is_allowed_plain_ws_host(&bare_host) {
+        return Err(Error::new(
+            Failure::Validation,
+            format!(
+                "refusing unencrypted `ws://` sandbox tunnel URL `{redacted_url}`; non-loopback \
+                 tunnel endpoints must use `wss://`"
+            ),
+        ));
+    }
+    let host_header = if port == default_port {
+        formatted_host
+    } else {
+        format!("{formatted_host}:{port}")
+    };
+    let base_path = if tail.is_empty() {
+        "/".to_owned()
+    } else if tail.starts_with('/') {
+        tail.to_owned()
+    } else {
+        format!("/{tail}")
+    };
+    let sep = if base_path.contains('?') { '&' } else { '?' };
+    let request_target =
+        Zeroizing::new(format!("{base_path}{sep}ticket={}", percent_encode(ticket)));
+    let https_scheme = if use_tls { "https" } else { "http" };
+    let origin_uri = format!("{https_scheme}://{host_header}/");
+    Ok(ParsedWsUrl {
+        use_tls,
+        bare_host,
+        port,
+        host_header,
+        request_target,
+        origin_uri,
+    })
+}
+
+fn parse_authority(
+    authority: &str,
+    default_port: u16,
+    redacted_url: &str,
+) -> Result<(String, u16, String)> {
+    if let Some(after_open) = authority.strip_prefix('[') {
+        let Some((ipv6_host, rest)) = after_open.split_once(']') else {
+            return Err(Error::new(
+                Failure::Validation,
+                format!("unclosed IPv6 literal in sandbox tunnel URL `{redacted_url}`"),
+            ));
+        };
+        if ipv6_host.is_empty() || ipv6_host.parse::<IpAddr>().is_err() {
+            return Err(Error::new(
+                Failure::Validation,
+                format!("invalid IPv6 literal in sandbox tunnel URL `{redacted_url}`"),
+            ));
+        }
+        let port = parse_optional_port(rest, default_port, redacted_url)?;
+        return Ok((ipv6_host.to_owned(), port, format!("[{ipv6_host}]")));
+    }
+    let (host, port) = match authority.rsplit_once(':') {
+        Some((h, p)) if !h.contains(':') => (
+            h,
+            parse_optional_port(&format!(":{p}"), default_port, redacted_url)?,
+        ),
+        _ => (authority, default_port),
+    };
+    if host.is_empty() || host.contains(':') {
+        return Err(Error::new(
+            Failure::Validation,
+            format!("invalid host in sandbox tunnel URL `{redacted_url}`"),
+        ));
+    }
+    Ok((host.to_owned(), port, host.to_owned()))
+}
+
+fn parse_optional_port(rest: &str, default_port: u16, redacted_url: &str) -> Result<u16> {
+    if rest.is_empty() {
+        return Ok(default_port);
+    }
+    let Some(digits) = rest.strip_prefix(':') else {
+        return Err(Error::new(
+            Failure::Validation,
+            format!("invalid port in sandbox tunnel URL `{redacted_url}`"),
+        ));
+    };
+    match digits.parse::<u16>() {
+        Ok(port) if port > 0 => Ok(port),
+        _ => Err(Error::new(
+            Failure::Validation,
+            format!("invalid port in sandbox tunnel URL `{redacted_url}`"),
+        )),
+    }
+}
+
+fn select_tunnel_addr(addrs: &[SocketAddr], use_tls: bool, bare_host: &str) -> Result<SocketAddr> {
+    let Some(&addr) = addrs.first() else {
+        return Err(Error::new(
+            Failure::Unavailable,
+            format!("sandbox tunnel host `{bare_host}` resolved to no socket addresses"),
+        ));
+    };
+    if !use_tls && !addr.ip().is_loopback() {
+        return Err(Error::new(
+            Failure::Validation,
+            format!(
+                "refusing unencrypted `ws://` sandbox tunnel to non-loopback address `{}`",
+                addr.ip()
+            ),
+        ));
+    }
+    Ok(addr)
+}
+
+fn connect_outer(
+    parsed: &ParsedWsUrl,
+    deadline: Instant,
+    tls_ureq_config: &ureq::config::Config,
+) -> Result<(OuterIo, TcpStream)> {
+    let resolved: Vec<SocketAddr> = (parsed.bare_host.as_str(), parsed.port)
+        .to_socket_addrs()
+        .map_err(|err| {
+            Error::new(
+                Failure::Unavailable,
+                format!(
+                    "cannot resolve sandbox tunnel host `{}`: {err}",
+                    parsed.bare_host
+                ),
+            )
+        })?
+        .collect();
+    let addr = select_tunnel_addr(&resolved, parsed.use_tls, &parsed.bare_host)?;
+    let left = remaining_deadline(deadline)?;
+    let sock = TcpStream::connect_timeout(&addr, left).map_err(|err| {
+        Error::new(
+            Failure::Unavailable,
+            format!(
+                "cannot connect to sandbox tunnel at `{}`: {err}",
+                parsed.host_header
+            ),
+        )
+    })?;
+    drop(sock.set_nodelay(true));
+    let raw_sock = sock.try_clone().map_err(map_upgrade_io_err)?;
+    let left = remaining_deadline(deadline)?;
+    raw_sock
+        .set_read_timeout(Some(left))
+        .and_then(|()| raw_sock.set_write_timeout(Some(left)))
+        .map_err(map_upgrade_io_err)?;
+    if !parsed.use_tls {
+        return Ok((OuterIo::Plain(sock), raw_sock));
+    }
+    let tls_adapter = wrap_ureq_rustls(sock, addr, &parsed.origin_uri, tls_ureq_config)?;
+    Ok((OuterIo::Tls(Box::new(tls_adapter)), raw_sock))
+}
+
+fn unused_run_connector(
+    _details: &ConnectionDetails<'_>,
+) -> std::result::Result<Box<dyn Transport>, ureq::Error> {
+    Err(ureq::Error::ConnectionFailed)
+}
+
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "matches ureq ConnectionDetails::register_shutdown signature"
+)]
+fn noop_register_shutdown(
+    _handle: Weak<dyn ShutdownHandle>,
+) -> std::result::Result<(), ureq::Error> {
+    Ok(())
+}
+
+fn wrap_ureq_rustls(
+    sock: TcpStream,
+    addr: SocketAddr,
+    origin_uri: &str,
+    config: &ureq::config::Config,
+) -> Result<TransportAdapter> {
+    let uri: ureq::http::Uri = origin_uri.try_into().map_err(|err| {
+        Error::new(
+            Failure::Validation,
+            format!("invalid sandbox tunnel TLS URI: {err}"),
+        )
+    })?;
+    let resolver = DefaultResolver::default();
+    let mut addrs = ResolvedSocketAddrs::from_fn(|_| addr);
+    addrs.push(addr);
+    let current_time: Arc<dyn Fn() -> UreqInstant + Send + Sync> = Arc::new(UreqInstant::now);
+    let details = ConnectionDetails {
+        uri: &uri,
+        addrs,
+        config,
+        request_level: false,
+        resolver: &resolver,
+        now: UreqInstant::now(),
+        timeout: NextTimeout::default(),
+        current_time: Arc::clone(&current_time),
+        run_connector: Arc::new(unused_run_connector),
+        register_shutdown: Arc::new(noop_register_shutdown),
+    };
+    let raw_tcp = RawTcpTransport {
+        sock,
+        buffers: LazyBuffers::new(16 * 1024, 16 * 1024),
+    };
+    let connector = RustlsConnector::default();
+    match connector.connect(&details, Some(raw_tcp)) {
+        Ok(Some(Either::B(tls_transport))) => {
+            Ok(TransportAdapter::new(tls_transport.boxed(), current_time))
+        }
+        Ok(Some(Either::A(_)) | None) => Err(Error::new(
+            Failure::Unavailable,
+            "sandbox tunnel failed to negotiate outer TLS",
+        )),
+        Err(err) => Err(map_outer_tls_err(err)),
+    }
+}
+
+fn map_outer_tls_err(err: ureq::Error) -> Error {
+    match err {
+        ureq::Error::Io(io_err) => map_upgrade_io_err(io_err),
+        other => Error::new(
+            Failure::Unavailable,
+            format!("sandbox tunnel outer TLS handshake failed: {other}"),
+        ),
+    }
+}
+
+fn verify_upgrade_headers(head_bytes: &[u8], expected_accept: &str) -> Result<()> {
+    let head = std::str::from_utf8(head_bytes).map_err(|_| {
+        Error::new(
+            Failure::Unavailable,
+            "sandbox tunnel WebSocket upgrade response headers are not UTF-8",
+        )
+    })?;
+    let mut lines = head.split("\r\n");
+    let status_line = lines.next().unwrap_or_default();
+    let code_str = status_line.split(' ').nth(1).unwrap_or_default();
+    let status: u16 = match (status_line.starts_with("HTTP/1.1 "), code_str.parse()) {
+        (true, Ok(code)) if code_str.len() == 3 && (100..600).contains(&code) => code,
+        _ => {
+            return Err(Error::new(
+                Failure::Unavailable,
+                format!("malformed HTTP upgrade status from sandbox tunnel: {status_line:?}"),
+            ));
+        }
+    };
+    if status != 101 {
+        return Err(map_upgrade_status_error(status));
+    }
+    let mut has_upgrade = false;
+    let mut has_connection_upgrade = false;
+    let mut accept_ok = false;
+    for line in lines {
+        let Some((name, val)) = line.split_once(':') else {
+            return Err(Error::new(
+                Failure::Unavailable,
+                "malformed HTTP header in sandbox tunnel upgrade response",
+            ));
+        };
+        let key = name.trim();
+        let value = val.trim();
+        if key.eq_ignore_ascii_case("upgrade") && value.eq_ignore_ascii_case("websocket") {
+            has_upgrade = true;
+        } else if key.eq_ignore_ascii_case("connection")
+            && value
+                .split(',')
+                .any(|tok| tok.trim().eq_ignore_ascii_case("upgrade"))
+        {
+            has_connection_upgrade = true;
+        } else if key.eq_ignore_ascii_case("sec-websocket-accept") {
+            accept_ok = ct_eq_bytes(value.as_bytes(), expected_accept.as_bytes());
+        }
+    }
+    if !has_upgrade || !has_connection_upgrade {
+        return Err(Error::new(
+            Failure::Unavailable,
+            "sandbox tunnel `101` response is missing `Upgrade: websocket` or `Connection: Upgrade`",
+        ));
+    }
+    if !accept_ok {
+        return Err(Error::new(
+            Failure::Unavailable,
+            "sandbox tunnel `101` response carried an invalid `Sec-WebSocket-Accept` digest",
+        ));
+    }
+    Ok(())
+}
+
+fn map_upgrade_status_error(status: u16) -> Error {
+    let (failure, hint) = match status {
+        401 => (
+            Failure::Auth,
+            "run the sandbox command again to request a fresh single-use tunnel ticket",
+        ),
+        403 => (
+            Failure::Permission,
+            "check `hipc sandbox get` and verify the token has `sandbox` access",
+        ),
+        404 => (
+            Failure::NotFound,
+            "run `hipc sandbox list` to check whether the sandbox still exists",
+        ),
+        429 => (
+            Failure::RateLimited,
+            "wait for active sandbox tunnel sessions to finish, then retry",
+        ),
+        400 | 410 | 422 => (
+            Failure::Validation,
+            "run `hipc sandbox list` to check whether the sandbox is still `ready`",
+        ),
+        _ => (
+            Failure::Unavailable,
+            "retry the sandbox command, or check `hipc status` if the tunnel bridge is unavailable",
+        ),
+    };
+    Error::new(
+        failure,
+        format!("sandbox tunnel rejected WebSocket upgrade with HTTP `{status}`"),
+    )
+    .with_hint(hint)
+}
+
+/// Maps a bridge `{"type":"error","code":"..."}` frame to a typed [`Error`] with an actionable
+/// hint.
+pub fn map_tunnel_error_code(code: &str) -> Error {
+    let summary = tunnel_error_summary(code);
+    let (failure, hint) = match code {
+        "unreachable" => (
+            Failure::Unavailable,
+            "run `hipc sandbox list` to verify the sandbox is still `ready`, then retry",
+        ),
+        "not-ready" => (
+            Failure::Validation,
+            "wait until `hipc sandbox get` reports status `ready`, then retry",
+        ),
+        "too-many" => (
+            Failure::RateLimited,
+            "wait for another active command on this sandbox to finish, then retry",
+        ),
+        "revoked" => (
+            Failure::Auth,
+            "run the sandbox command again to mint a fresh single-use tunnel ticket",
+        ),
+        "idle" => (
+            Failure::Timeout,
+            "run the sandbox command again to open a new tunnel session",
+        ),
+        "session-limit" => (
+            Failure::Timeout,
+            "run a new command to open a fresh tunnel session",
+        ),
+        "overflow" => (
+            Failure::Unavailable,
+            "retry the sandbox command; flow-control window limits were exceeded",
+        ),
+        _ => (
+            Failure::Unavailable,
+            "run `hipc sandbox list` to check the sandbox's status, then retry",
+        ),
+    };
+    Error::new(
+        failure,
+        format!("sandbox tunnel failed (`{code}`): {summary}"),
+    )
+    .with_hint(hint)
+}
+
+pub(crate) fn tunnel_error_summary(code: &str) -> &'static str {
+    match code {
+        "unreachable" => "the tunnel bridge could not reach the sandbox guest agent",
+        "not-ready" => "the sandbox is not in `ready` state",
+        "too-many" => "too many concurrent tunnel sessions are open for this sandbox",
+        "revoked" => "the single-use tunnel ticket expired or was already used",
+        "idle" => "the tunnel session closed after prolonged inactivity",
+        "overflow" => "the tunnel flow-control window overflowed",
+        "session-limit" => "the tunnel session reached its maximum duration",
+        _ => "the tunnel bridge closed the session",
+    }
+}
+
+fn remaining_deadline(deadline: Instant) -> Result<Duration> {
+    let left = deadline.saturating_duration_since(Instant::now());
+    if left.is_zero() {
+        return Err(Error::new(
+            Failure::Timeout,
+            format!("sandbox tunnel connection {IO_TIMED_OUT}"),
+        ));
+    }
+    Ok(left)
+}
+
+fn ws_random_err(err: getrandom::Error) -> Error {
+    Error::internal(format!("cannot generate WebSocket key randomness: {err}"))
+}
+
+fn ws_random_io_err(err: getrandom::Error) -> io::Error {
+    io::Error::other(format!("cannot generate WebSocket frame mask: {err}"))
+}
+
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "passed directly as a function pointer to Result::map_err"
+)]
+fn map_upgrade_io_err(err: io::Error) -> Error {
+    if matches!(
+        err.kind(),
+        io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock
+    ) {
+        Error::new(
+            Failure::Timeout,
+            format!("sandbox tunnel connection {IO_TIMED_OUT}"),
+        )
+    } else {
+        Error::new(
+            Failure::Unavailable,
+            format!("sandbox tunnel connection failed: {err}"),
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests;

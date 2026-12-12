@@ -1,13 +1,16 @@
 //! Single-use confidential AMD SEV-SNP sandboxes: control-plane lifecycle routes (`list`,
-//! `create`, `get`, `extend`, `delete`).
+//! `create`, `get`, `extend`, `delete`, and single-use L4 `tunnel-ticket` minting).
 //!
-//! Workload operations (`exec`, file transfer/listing/deletion, and `--env` secret delivery) do
-//! not transit `api.hippius.com`; they connect directly to the guest agent over `NetBird`
-//! (`https://<wt0_ip>:8443`) using TLS 1.3 mTLS pinned to the SEV-SNP attestation report.
+//! Workload operations (`exec`, file transfer/listing/deletion, and `--env` secret delivery) never
+//! send plaintext commands, files, or secrets through `api.hippius.com`; they verify the SEV-SNP
+//! attestation report locally and establish end-to-end TLS 1.3 mTLS with the guest agent (over the
+//! zero-install WebSocket L4 byte tunnel by default, or directly over the private network at
+//! `https://<wt0_ip>:8443` with `--direct`).
 
 use std::fmt;
 
 use serde::{Deserialize, Serialize};
+use zeroize::Zeroize as _;
 
 use crate::routes::Route;
 use crate::view::field;
@@ -19,7 +22,7 @@ routes! {
     /// Launches a confidential sandbox.
     SANDBOX_CREATE: 0 = Route::post("/api/compute/sandboxes/").scoped().project();
 
-    /// Reads one confidential sandbox, with its phases, `NetBird` endpoint, attestation, and cost.
+    /// Reads one confidential sandbox, with its phases, private-network endpoint, attestation, and cost.
     SANDBOX: 1 = Route::get("/api/compute/sandboxes/{sandbox_id}/").scoped().project();
 
     /// Destroys a confidential sandbox at once and erases its disk key.
@@ -29,6 +32,12 @@ routes! {
     SANDBOX_EXTEND: 1 = Route::post("/api/compute/sandboxes/{sandbox_id}/extend/")
         .scoped()
         .project();
+
+    /// Mints a short-lived single-use L4 WebSocket byte-tunnel ticket for a ready sandbox.
+    SANDBOX_TUNNEL_TICKET: 1 = Route::post("/api/compute/sandboxes/{sandbox_id}/tunnel-ticket/")
+        .scoped()
+        .project()
+        .reveals();
 }
 
 /// The body of [`SANDBOX_CREATE`]: sends the client's Ed25519 public key and only the launch
@@ -203,6 +212,35 @@ impl SandboxView {
     }
 }
 
+/// Short-lived single-use L4 WebSocket tunnel ticket returned by [`SANDBOX_TUNNEL_TICKET`].
+///
+/// `Debug` redacts `ticket` and `Drop` clears its bytes in memory.
+#[derive(Deserialize)]
+pub struct SandboxTunnelTicketView {
+    /// Single-use bearer ticket sent as `?ticket=<ticket>` on the WebSocket upgrade.
+    pub ticket: String,
+    /// WebSocket bridge URL (`wss://...`, or loopback `ws://127.0.0.1:...` in local tests).
+    pub ws_url: String,
+    /// Lifetime of `ticket` in seconds.
+    pub expires_in: u64,
+}
+
+impl fmt::Debug for SandboxTunnelTicketView {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SandboxTunnelTicketView")
+            .field("ticket", &"[REDACTED]")
+            .field("ws_url", &self.ws_url)
+            .field("expires_in", &self.expires_in)
+            .finish()
+    }
+}
+
+impl Drop for SandboxTunnelTicketView {
+    fn drop(&mut self) {
+        self.ticket.zeroize();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use serde_json::json;
@@ -301,5 +339,20 @@ mod tests {
 
         let missing: SandboxView = view_of(&json!({}));
         assert_eq!(missing.resolved_id(), None);
+
+        let ticket: SandboxTunnelTicketView = serde_json::from_value(json!({
+            "ticket": "tkt_secret_value_123",
+            "ws_url": "wss://api.hippius.com/ws/sandboxes/sbx_primary/tunnel",
+            "expires_in": 60,
+            "extra_ignored": true,
+        }))
+        .unwrap();
+        assert_eq!(
+            ticket.ws_url,
+            "wss://api.hippius.com/ws/sandboxes/sbx_primary/tunnel"
+        );
+        assert_eq!(ticket.expires_in, 60);
+        let ticket_dbg = format!("{ticket:?}");
+        assert!(!ticket_dbg.contains("tkt_secret_value_123"), "{ticket_dbg}");
     }
 }

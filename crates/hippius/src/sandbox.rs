@@ -1,20 +1,25 @@
-//! Direct `NetBird` (`wt0:8443`) RA-TLS mTLS client, Ed25519 owner identity, and local AMD SEV-SNP
-//! attestation verification for confidential sandboxes.
+//! Confidential sandbox RA-TLS mTLS client (over the zero-install WebSocket L4 byte tunnel or
+//! direct private-network `wt0:8443`), Ed25519 owner identity, and local AMD SEV-SNP attestation
+//! verification.
 //!
 //! Every workload operation (`exec`, `files/{write,read,list,delete}`, and `secrets`) verifies
 //! the sandbox's AMD SEV-SNP attestation chain (`ARK -> ASK -> VCEK -> report`), `REPORT_DATA`
 //! binding to `ratls_spki_sha256`, and `hippius.sandbox_owner_pk` in `measured_cmdline` locally
-//! before opening a TLS 1.3 mTLS connection pinned to `ratls_spki_sha256`.
+//! before opening an end-to-end TLS 1.3 mTLS connection pinned to `ratls_spki_sha256`.
 
 #![forbid(unsafe_code)]
 
+pub mod ws_tunnel;
+
 use std::collections::BTreeMap;
 use std::fmt;
-use std::io::{self, Read as _, Write as _};
+use std::io::{self, Read, Write};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+
+pub use self::ws_tunnel::{WsByteStream, compute_ws_accept, map_tunnel_error_code};
 
 use base64ct::{Base64, Encoding as _};
 use ed25519_dalek::{Signer as _, SigningKey};
@@ -387,6 +392,9 @@ impl VerifiedSandboxEndpoint {
         if let Some(addr) = self.test_override {
             return addr.ip().to_string();
         }
+        if self.wt0_ip.is_unspecified() {
+            return "127.0.0.1".to_owned();
+        }
         self.wt0_ip.to_string()
     }
 }
@@ -491,7 +499,8 @@ pub fn verify_sandbox_attestation(
 }
 
 /// Locally verifies a sandbox's SEV-SNP attestation material with an explicit
-/// [`SandboxAttestationPolicy`] (measurement and/or `dm-verity.root` pinning).
+/// [`SandboxAttestationPolicy`] (measurement and/or `dm-verity.root` pinning) for direct
+/// `https://<wt0_ip>:8443` access (`--direct`).
 ///
 /// # Errors
 ///
@@ -503,6 +512,53 @@ pub fn verify_sandbox_attestation_with_policy(
     roots: &TrustRoots,
     policy: &SandboxAttestationPolicy,
 ) -> Result<VerifiedSandboxEndpoint> {
+    verify_sandbox_attestation_inner(view, owner_pk_hex, roots, policy, true)
+}
+
+/// Locally verifies a sandbox's SEV-SNP attestation material before connecting over the
+/// zero-install WebSocket L4 byte tunnel.
+///
+/// Runs the identical AMD `ARK -> ASK -> VCEK -> report` chain, TCB floor, `measured_cmdline`
+/// `owner`, `nonce`, and `vm_id` binding, and `REPORT_DATA` binding to `ratls_spki_sha256` as
+/// [`verify_sandbox_attestation`], while permitting `wt0_ip` and `agent_endpoint` to be omitted
+/// when routing over the tunnel (still validating them fail-closed when present).
+///
+/// # Errors
+///
+/// Returns a [`Failure::Validation`] error if the sandbox is not ready or fails any attestation
+/// or ownership check.
+pub fn verify_sandbox_tunnel_attestation(
+    view: &SandboxView,
+    owner_pk_hex: &str,
+    roots: &TrustRoots,
+) -> Result<VerifiedSandboxEndpoint> {
+    let policy = SandboxAttestationPolicy::from_env()?;
+    verify_sandbox_tunnel_attestation_with_policy(view, owner_pk_hex, roots, &policy)
+}
+
+/// Locally verifies a sandbox's SEV-SNP attestation material for WebSocket L4 tunnel access with
+/// an explicit [`SandboxAttestationPolicy`].
+///
+/// # Errors
+///
+/// Returns a [`Failure::Validation`] error if the sandbox is not ready or fails any attestation
+/// or policy check.
+pub fn verify_sandbox_tunnel_attestation_with_policy(
+    view: &SandboxView,
+    owner_pk_hex: &str,
+    roots: &TrustRoots,
+    policy: &SandboxAttestationPolicy,
+) -> Result<VerifiedSandboxEndpoint> {
+    verify_sandbox_attestation_inner(view, owner_pk_hex, roots, policy, false)
+}
+
+fn verify_sandbox_attestation_inner(
+    view: &SandboxView,
+    owner_pk_hex: &str,
+    roots: &TrustRoots,
+    policy: &SandboxAttestationPolicy,
+    require_wt0_ip: bool,
+) -> Result<VerifiedSandboxEndpoint> {
     if view.status != Some(SandboxStatus::Ready) {
         let state = view
             .status
@@ -510,12 +566,16 @@ pub fn verify_sandbox_attestation_with_policy(
             .map_or("unknown", SandboxStatus::as_str);
         return Err(Error::new(
             Failure::Validation,
-            format!(
-                "sandbox is in status `{state}`, not `ready`, so direct agent calls cannot proceed"
-            ),
+            format!("sandbox is in status `{state}`, not `ready`, so agent calls cannot proceed"),
         ));
     }
-    let wt0_ip = resolve_agent_wt0_ip(view)?;
+    let has_wt0 = matches!(view.wt0_ip.as_deref(), Some(s) if !s.is_empty())
+        || matches!(view.agent_endpoint.as_deref(), Some(s) if !s.is_empty());
+    let wt0_ip = if require_wt0_ip || has_wt0 {
+        resolve_agent_wt0_ip(view)?
+    } else {
+        Ipv4Addr::UNSPECIFIED
+    };
     if let Some(bound_pk) = view.owner_ed25519_pk.as_deref()
         && !bound_pk.eq_ignore_ascii_case(owner_pk_hex)
     {
@@ -1028,15 +1088,60 @@ struct NdjsonEvent {
     duration_ms: Option<u64>,
 }
 
-/// Direct TLS 1.3 mTLS client to a verified sandbox agent at `https://<wt0_ip>:8443`.
-#[derive(Clone)]
-pub struct SandboxAgentClient {
+enum SandboxTransportStream {
+    Direct(TcpStream),
+    Tunnel(Box<WsByteStream>),
+}
+
+impl SandboxTransportStream {
+    fn arm(&mut self, deadline: Instant) -> Result<()> {
+        match self {
+            Self::Direct(sock) => arm(sock, deadline),
+            Self::Tunnel(ws) => ws.set_deadline(deadline),
+        }
+    }
+}
+
+impl Read for SandboxTransportStream {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        match self {
+            Self::Direct(sock) => sock.read(buf),
+            Self::Tunnel(ws) => ws.read(buf),
+        }
+    }
+}
+
+impl Write for SandboxTransportStream {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        match self {
+            Self::Direct(sock) => sock.write(buf),
+            Self::Tunnel(ws) => ws.write(buf),
+        }
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        match self {
+            Self::Direct(sock) => sock.flush(),
+            Self::Tunnel(ws) => ws.flush(),
+        }
+    }
+}
+
+enum AgentTransport<'a> {
+    Direct,
+    Tunnel(Box<dyn Fn(Instant) -> Result<WsByteStream> + 'a>),
+}
+
+/// End-to-end TLS 1.3 mTLS client to a verified sandbox agent (over the zero-install WebSocket L4
+/// byte tunnel or direct `https://<wt0_ip>:8443`).
+pub struct SandboxAgentClient<'a> {
     endpoint: VerifiedSandboxEndpoint,
     tls_config: Arc<ClientConfig>,
     timeout: Duration,
+    transport: AgentTransport<'a>,
 }
 
-impl fmt::Debug for SandboxAgentClient {
+impl fmt::Debug for SandboxAgentClient<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("SandboxAgentClient")
             .field("endpoint", &self.endpoint)
@@ -1045,35 +1150,65 @@ impl fmt::Debug for SandboxAgentClient {
     }
 }
 
-impl SandboxAgentClient {
-    /// Builds a direct mTLS client pinned to `endpoint.ratls_spki_sha256` and authenticating with
-    /// `owner_key`'s self-signed Ed25519 X.509 client certificate.
+fn build_mtls_config(
+    expected_spki_sha256: [u8; 32],
+    owner_key: &SandboxOwnerKey,
+) -> Arc<ClientConfig> {
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let algs = provider.signature_verification_algorithms;
+    let verifier = Arc::new(PinnedRaTlsVerifier {
+        algs,
+        expected_spki_sha256,
+    });
+    let cert = owner_key.self_signed_client_cert_der();
+    let key = owner_key.pkcs8_private_key_der();
+    let mut cfg = ClientConfig::builder_with_provider(provider)
+        .with_protocol_versions(&[&rustls::version::TLS13])
+        .expect("ring provider supports TLS 1.3")
+        .dangerous()
+        .with_custom_certificate_verifier(verifier)
+        .with_client_auth_cert(vec![cert], key)
+        .expect("self-signed Ed25519 client cert matches its own PKCS#8 key");
+    cfg.resumption = Resumption::disabled();
+    cfg.enable_early_data = false;
+    Arc::new(cfg)
+}
+
+impl SandboxAgentClient<'static> {
+    /// Builds a direct mTLS client (`https://<wt0_ip>:8443`) pinned to
+    /// `endpoint.ratls_spki_sha256` and authenticating with `owner_key`'s self-signed Ed25519
+    /// X.509 client certificate.
     pub fn new(
         endpoint: VerifiedSandboxEndpoint,
         owner_key: &SandboxOwnerKey,
         timeout: Duration,
     ) -> Self {
-        let provider = Arc::new(rustls::crypto::ring::default_provider());
-        let algs = provider.signature_verification_algorithms;
-        let verifier = Arc::new(PinnedRaTlsVerifier {
-            algs,
-            expected_spki_sha256: endpoint.ratls_spki_sha256,
-        });
-        let cert = owner_key.self_signed_client_cert_der();
-        let key = owner_key.pkcs8_private_key_der();
-        let mut cfg = ClientConfig::builder_with_provider(provider)
-            .with_protocol_versions(&[&rustls::version::TLS13])
-            .expect("ring provider supports TLS 1.3")
-            .dangerous()
-            .with_custom_certificate_verifier(verifier)
-            .with_client_auth_cert(vec![cert], key)
-            .expect("self-signed Ed25519 client cert matches its own PKCS#8 key");
-        cfg.resumption = Resumption::disabled();
-        cfg.enable_early_data = false;
+        let tls_config = build_mtls_config(endpoint.ratls_spki_sha256, owner_key);
         Self {
             endpoint,
-            tls_config: Arc::new(cfg),
+            tls_config,
             timeout,
+            transport: AgentTransport::Direct,
+        }
+    }
+}
+
+impl<'a> SandboxAgentClient<'a> {
+    /// Builds a zero-install WebSocket L4 byte-tunneled mTLS client pinned to
+    /// `endpoint.ratls_spki_sha256` and authenticating with `owner_key`'s self-signed Ed25519
+    /// X.509 client certificate. `dial` opens one authenticated [`WsByteStream`] per connection.
+    pub fn new_tunnel(
+        endpoint: VerifiedSandboxEndpoint,
+        owner_key: &SandboxOwnerKey,
+        timeout: Duration,
+        dial: Box<dyn Fn(Instant) -> Result<WsByteStream> + 'a>,
+    ) -> Self {
+        let tls_config = build_mtls_config(endpoint.ratls_spki_sha256, owner_key);
+        Self {
+            endpoint,
+            tls_config,
+            timeout,
+            transport: AgentTransport::Tunnel(dial),
         }
     }
 
@@ -1225,30 +1360,46 @@ impl SandboxAgentClient {
             .map_err(|err| Error::internal(format!("sandbox agent returned invalid JSON: {err}")))
     }
 
-    fn connect_mtls(&self, deadline: Instant) -> Result<StreamOwned<ClientConnection, TcpStream>> {
-        let addr = self.endpoint.connect_addr()?;
-        let left = remaining(deadline)?;
-        let sock = TcpStream::connect_timeout(&addr, left).map_err(|err| {
-            Error::new(
-                Failure::Unavailable,
-                format!("cannot connect to sandbox agent at {addr}: {err}"),
-            )
-            .with_hint(
-                "ensure this device is connected to NetBird (`netbird status`) so the `wt0` \
-                 overlay IP is reachable",
-            )
-        })?;
-        arm(&sock, deadline)?;
-        let sni = ServerName::IpAddress(addr.ip().into());
+    fn connect_mtls(
+        &self,
+        deadline: Instant,
+    ) -> Result<StreamOwned<ClientConnection, SandboxTransportStream>> {
+        let (mut sock, peer_label) = match &self.transport {
+            AgentTransport::Direct => {
+                let addr = self.endpoint.connect_addr()?;
+                let left = remaining(deadline)?;
+                let tcp = TcpStream::connect_timeout(&addr, left).map_err(|err| {
+                    Error::new(
+                        Failure::Unavailable,
+                        format!("cannot connect to sandbox agent at {addr}: {err}"),
+                    )
+                    .with_hint(
+                        "omit `--direct` to connect through the encrypted tunnel, or ensure this \
+                         device is connected to the account's private network so the `wt0` \
+                         address is reachable",
+                    )
+                })?;
+                (SandboxTransportStream::Direct(tcp), addr.to_string())
+            }
+            AgentTransport::Tunnel(dial) => {
+                let ws = dial(deadline)?;
+                (
+                    SandboxTransportStream::Tunnel(Box::new(ws)),
+                    "sandbox tunnel".to_owned(),
+                )
+            }
+        };
+        sock.arm(deadline)?;
+        let sni = ServerName::IpAddress(IpAddr::V4(self.endpoint.wt0_ip).into());
         let mut conn = ClientConnection::new(Arc::clone(&self.tls_config), sni)
             .expect("valid TLS 1.3 ClientConfig and IP ServerName");
         let mut stream = StreamOwned::new(conn, sock);
         while stream.conn.is_handshaking() {
-            arm(&stream.sock, deadline)?;
+            stream.sock.arm(deadline)?;
             stream
                 .conn
                 .complete_io(&mut stream.sock)
-                .map_err(|err| map_tls_io_err(&err, addr))?;
+                .map_err(|err| map_tls_io_err(&err, &peer_label))?;
         }
         conn = stream.conn;
         check_tls_handshake(conn.protocol_version(), conn.handshake_kind())?;
@@ -1301,14 +1452,14 @@ fn socket_timeout_err(err: io::Error) -> Error {
     Error::new(Failure::Unavailable, format!("socket timeout error: {err}"))
 }
 
-fn map_tls_io_err(err: &io::Error, addr: SocketAddr) -> Error {
+fn map_tls_io_err(err: &io::Error, peer: impl fmt::Display) -> Error {
     if matches!(
         err.kind(),
         io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock
     ) {
         return Error::new(
             Failure::Timeout,
-            format!("sandbox agent at {addr} {IO_TIMED_OUT}"),
+            format!("sandbox agent at {peer} {IO_TIMED_OUT}"),
         );
     }
     let text = err.to_string();
@@ -1317,7 +1468,7 @@ fn map_tls_io_err(err: &io::Error, addr: SocketAddr) -> Error {
     }
     Error::new(
         Failure::Unavailable,
-        format!("TLS 1.3 mTLS handshake with sandbox agent at {addr} failed: {text}"),
+        format!("TLS 1.3 mTLS handshake with sandbox agent at {peer} failed: {text}"),
     )
 }
 
@@ -1330,7 +1481,7 @@ fn format_host_header(host: &str) -> String {
 }
 
 fn write_http_post(
-    stream: &mut StreamOwned<ClientConnection, TcpStream>,
+    stream: &mut StreamOwned<ClientConnection, SandboxTransportStream>,
     (host, path, accept): (&str, &str, &str),
     body: &[u8],
     deadline: Instant,
@@ -1341,7 +1492,7 @@ fn write_http_post(
          application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
         body.len()
     );
-    arm(&stream.sock, deadline)?;
+    stream.sock.arm(deadline)?;
     stream
         .write_all(head.as_bytes())
         .and_then(|()| stream.write_all(body))
@@ -1364,7 +1515,7 @@ struct HttpResponse {
 }
 
 fn read_http_head(
-    stream: &mut StreamOwned<ClientConnection, TcpStream>,
+    stream: &mut StreamOwned<ClientConnection, SandboxTransportStream>,
     deadline: Instant,
 ) -> Result<HttpHead> {
     let mut buf = Vec::new();
@@ -1378,7 +1529,7 @@ fn read_http_head(
                 "sandbox agent response headers exceed 16 KiB",
             ));
         }
-        arm(&stream.sock, deadline)?;
+        stream.sock.arm(deadline)?;
         let n = stream.read(&mut chunk).map_err(map_stream_io_err)?;
         if n == 0 {
             return Err(Error::new(
@@ -1433,7 +1584,7 @@ fn read_http_head(
 }
 
 fn read_http_response(
-    stream: &mut StreamOwned<ClientConnection, TcpStream>,
+    stream: &mut StreamOwned<ClientConnection, SandboxTransportStream>,
     deadline: Instant,
     limit: usize,
 ) -> Result<HttpResponse> {
@@ -1467,7 +1618,7 @@ fn read_http_response(
 }
 
 fn read_ndjson_exec(
-    stream: &mut StreamOwned<ClientConnection, TcpStream>,
+    stream: &mut StreamOwned<ClientConnection, SandboxTransportStream>,
     deadline: Instant,
     on_stdout: &mut dyn FnMut(&[u8]),
     on_stderr: &mut dyn FnMut(&[u8]),
@@ -1482,7 +1633,7 @@ fn read_ndjson_exec(
 }
 
 fn read_ndjson_exec_with_limit(
-    stream: &mut StreamOwned<ClientConnection, TcpStream>,
+    stream: &mut StreamOwned<ClientConnection, SandboxTransportStream>,
     deadline: Instant,
     max_line_bytes: usize,
     on_stdout: &mut dyn FnMut(&[u8]),
@@ -1613,7 +1764,7 @@ fn process_ndjson_line(
 /// Incremental HTTP/1.1 body reader supporting `Transfer-Encoding: chunked`, `Content-Length`,
 /// and close-delimited responses.
 struct HttpBodyReader<'a> {
-    stream: &'a mut StreamOwned<ClientConnection, TcpStream>,
+    stream: &'a mut StreamOwned<ClientConnection, SandboxTransportStream>,
     deadline: Instant,
     chunked: bool,
     remaining_fixed: Option<usize>,
@@ -1625,7 +1776,7 @@ struct HttpBodyReader<'a> {
 
 impl<'a> HttpBodyReader<'a> {
     fn new(
-        stream: &'a mut StreamOwned<ClientConnection, TcpStream>,
+        stream: &'a mut StreamOwned<ClientConnection, SandboxTransportStream>,
         deadline: Instant,
         chunked: bool,
         content_length: Option<usize>,
@@ -1655,14 +1806,11 @@ impl<'a> HttpBodyReader<'a> {
                 self.eof = true;
                 return Ok(0);
             }
-            if self.buf.is_empty() {
-                let n = self.fill_raw(out.len().min(rem))?;
-                if n == 0 {
-                    return Err(Error::new(
-                        Failure::Unavailable,
-                        "sandbox agent response body was truncated",
-                    ));
-                }
+            if self.buf.is_empty() && self.fill_raw(out.len().min(rem))? == 0 {
+                return Err(Error::new(
+                    Failure::Unavailable,
+                    "sandbox agent response body was truncated",
+                ));
             }
             let take = self.buf.len().min(out.len()).min(rem);
             out[..take].copy_from_slice(&self.buf[..take]);
@@ -1670,12 +1818,9 @@ impl<'a> HttpBodyReader<'a> {
             self.remaining_fixed = Some(rem - take);
             return Ok(take);
         }
-        if self.buf.is_empty() {
-            let n = self.fill_raw(out.len())?;
-            if n == 0 {
-                self.eof = true;
-                return Ok(0);
-            }
+        if self.buf.is_empty() && self.fill_raw(out.len())? == 0 {
+            self.eof = true;
+            return Ok(0);
         }
         let take = self.buf.len().min(out.len());
         out[..take].copy_from_slice(&self.buf[..take]);
@@ -1747,7 +1892,7 @@ impl<'a> HttpBodyReader<'a> {
     fn fill_raw(&mut self, max: usize) -> Result<usize> {
         let mut tmp = [0_u8; 8192];
         let want = max.clamp(1, tmp.len());
-        arm(&self.stream.sock, self.deadline)?;
+        self.stream.sock.arm(self.deadline)?;
         match self.stream.read(&mut tmp[..want]) {
             Ok(0) => Ok(0),
             Ok(n) => {
@@ -1811,7 +1956,7 @@ fn agent_http_error(status: u16, body: &[u8]) -> Error {
     }
 }
 
-#[cfg(feature = "test-support")]
+#[cfg(any(test, feature = "test-support"))]
 pub mod test_support;
 
 #[cfg(test)]

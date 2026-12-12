@@ -489,9 +489,10 @@ pub(crate) enum Command {
     /// per second from attested ready (60s minimum once ready) until its TTL expires or hipc
     /// sandbox delete destroys it and erases its disk key. A suspended sandbox remains billed
     /// until its end with no automatic refund or credit; contact support to review a manual credit
-    /// request. Commands, files, and --env secrets go directly to the guest agent over NetBird
-    /// (https://<wt0_ip>:8443) via TLS 1.3 mTLS after local AMD SEV-SNP attestation verification,
-    /// never through api.hippius.com.
+    /// request. Commands, files, and --env secrets go end-to-end encrypted to the guest agent via
+    /// TLS 1.3 mTLS after local AMD SEV-SNP attestation verification (over the zero-install L4
+    /// byte tunnel by default, or directly over the account's enrolled isolated private network at
+    /// https://<wt0_ip>:8443 with --direct).
     #[command(subcommand)]
     #[command(after_help = examples_with_guide(SANDBOX_EXAMPLES, "/use/compute/sandboxes"))]
     Sandbox(Sandbox),

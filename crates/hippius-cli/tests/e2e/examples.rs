@@ -615,8 +615,16 @@ fn assert_one_dry_run_shape(doc: &Value, example: &str, path: &str, confirmation
     ) && example.contains("--backup-interval");
     // The browser sign-in starts the device flow, then polls it.
     let signs_in = path == "auth login" && doc.get("opens_browser").is_some();
+    // Sandbox workload commands (and `sandbox create --env`) mint a single-use L4 tunnel ticket
+    // unless `--direct` is passed.
+    let mints_tunnel_ticket = (matches!(
+        path,
+        "sandbox exec" | "sandbox cp" | "sandbox ls" | "sandbox rm"
+    ) || (path == "sandbox create" && example.contains("--env")))
+        && !example.contains("--direct");
     let several = MORE_THAN_ONE_REQUEST.contains(&path)
         || signs_in
+        || mints_tunnel_ticket
         || reads_the_intervals
         || reads_the_profile
         || opens_ports

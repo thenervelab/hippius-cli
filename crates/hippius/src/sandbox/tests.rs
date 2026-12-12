@@ -1488,3 +1488,146 @@ fn mtls_client_http_framing_and_error_paths_are_covered() {
 
     handle.join().unwrap();
 }
+
+#[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "end-to-end SEV-SNP attestation + WS L4 tunnel + RA-TLS mTLS + SPKI pin rejection test"
+)]
+fn tunneled_mtls_agent_client_verifies_snp_without_wt0_ip_and_streams_over_ws_l4() {
+    let owner = SandboxOwnerKey::generate().unwrap();
+    let agent = SandboxOwnerKey::generate().unwrap();
+    let (agent_addr, agent_spki, agent_handle) = super::test_support::spawn_mock_agent(
+        &agent,
+        3,
+        |first_line, _body| {
+            if first_line.starts_with("POST /v1/exec HTTP/1.1") {
+                let l1 = format!(
+                    "{{\"type\":\"stdout\",\"data_b64\":\"{}\"}}\n",
+                    Base64::encode_string(b"tunneled-ok\n")
+                );
+                let l2 =
+                    "{\"type\":\"done\",\"exit_code\":0,\"timed_out\":false,\"duration_ms\":4}\n";
+                let payload = format!("{l1}{l2}");
+                format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}",
+                    payload.len()
+                )
+            } else {
+                let body = r#"{"ok":true,"entries":[{"name":"ws.txt","size":2}]}"#;
+                format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+            }
+        },
+    );
+    let (ws_port, ws_handle) =
+        super::test_support::spawn_mock_ws_tunnel_bridge(agent_addr, "tkt_unit_", 3);
+
+    let amd = SyntheticAmd::new(Product::Genoa);
+    let vm_id = "vm-sbx-tunnel-1";
+    let kem_pk = [0x44_u8; 32];
+    let server_nonce = [0x55_u8; 32];
+    let measurement = [0xab_u8; 48];
+    let rd = compute_sandbox_report_data(
+        vm_id,
+        &agent.public_key_bytes(),
+        &agent_spki,
+        &kem_pk,
+        &server_nonce,
+    )
+    .unwrap();
+    let report = amd.sign_report(measurement, rd, 0x30000, 0);
+    let cmdline = format!(
+        "console=ttyS0 hippius.vm_id={vm_id} hippius.sandbox_owner_pk={} hippius.sandbox_nonce={}",
+        owner.public_key_hex(),
+        hex(&server_nonce)
+    );
+
+    // No `wt0_ip` or `agent_endpoint` on the document: direct mode rejects, tunnel mode succeeds!
+    let tunnel_only_doc = json!({
+        "sandbox_id": "sbx_tunnel_1",
+        "vm_id": vm_id,
+        "status": "ready",
+        "owner_ed25519_pk": owner.public_key_hex(),
+        "attestation": {
+            "verified": true,
+            "product": "Genoa",
+            "measurement": hex(&measurement),
+            "agent_ed25519_pk": agent.public_key_hex(),
+            "ratls_spki_sha256": hex(&agent_spki),
+            "secrets_kem_pk_b64": Base64::encode_string(&kem_pk),
+            "snp_report_b64": Base64::encode_string(&report),
+            "vcek_cert_b64": Base64::encode_string(&amd.vcek_der),
+            "measured_cmdline": cmdline,
+        }
+    });
+    let view: SandboxView = view_of(&tunnel_only_doc);
+    assert!(verify_sandbox_attestation(&view, &owner.public_key_hex(), &amd.roots).is_err());
+    let endpoint =
+        verify_sandbox_tunnel_attestation(&view, &owner.public_key_hex(), &amd.roots).unwrap();
+    assert!(endpoint.wt0_ip().is_unspecified());
+    assert_eq!(endpoint.host_header(), "127.0.0.1");
+    assert!(endpoint.connect_addr().is_err());
+
+    // Malformed `wt0_ip` when present is still rejected in tunnel mode.
+    let mut bad_wt0 = tunnel_only_doc;
+    bad_wt0["wt0_ip"] = json!("127.0.0.1");
+    assert!(
+        verify_sandbox_tunnel_attestation(&view_of(&bad_wt0), &owner.public_key_hex(), &amd.roots)
+            .is_err()
+    );
+
+    let ticket_seq = std::sync::atomic::AtomicUsize::new(0);
+    let ws_url = format!("ws://127.0.0.1:{ws_port}/ws/sandboxes/sbx_tunnel_1/tunnel");
+    let client = SandboxAgentClient::new_tunnel(
+        endpoint.clone(),
+        &owner,
+        Duration::from_secs(5),
+        Box::new(|deadline| {
+            let n = ticket_seq.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            WsByteStream::connect(&ws_url, &format!("tkt_unit_{n}"), deadline)
+        }),
+    );
+
+    let env = BTreeMap::new();
+    let exec_res = client
+        .exec(
+            &AgentExecRequest {
+                exec_id: None,
+                cmd: "echo",
+                args: &[],
+                cwd: None,
+                env: &env,
+                stdin_b64: None,
+                timeout_s: Some(10),
+            },
+            &mut |_| {},
+            &mut |_| {},
+        )
+        .unwrap();
+    assert_eq!(exec_res.stdout, b"tunneled-ok\n");
+    assert_eq!(
+        client.file_list("/workspace").unwrap()["entries"][0]["name"],
+        json!("ws.txt")
+    );
+
+    // Wrong SPKI pin is rejected over the WS L4 tunnel identically to direct TCP!
+    let wrong_ep = VerifiedSandboxEndpoint {
+        ratls_spki_sha256: [0xee_u8; 32],
+        ..endpoint
+    };
+    let bad_client = SandboxAgentClient::new_tunnel(
+        wrong_ep,
+        &owner,
+        Duration::from_secs(5),
+        Box::new(|deadline| WsByteStream::connect(&ws_url, "tkt_unit_bad", deadline)),
+    );
+    let pin_err = bad_client.file_list("/workspace").unwrap_err();
+    assert_eq!(pin_err.code(), crate::Code::Validation);
+    assert!(pin_err.message().contains("ratls_spki_sha256"));
+
+    ws_handle.join().unwrap();
+    agent_handle.join().unwrap();
+}

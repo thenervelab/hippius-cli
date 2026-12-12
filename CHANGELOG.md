@@ -6,6 +6,18 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the versio
 
 ## [Unreleased]
 
+## [0.23.0] - 2026-12-12
+
+### Added
+
+- `hipc sandbox` (`create --env`, `exec`, `cp`, `ls`, and `rm`) connects to ready confidential sandboxes over a zero-install WebSocket L4 byte tunnel (`POST /api/compute/sandboxes/<sandbox_id>/tunnel-ticket/`) by default, layering end-to-end AMD SEV-SNP locally verified RA-TLS TLS 1.3 Ed25519 mTLS over RFC 6455 binary frames (`WsByteStream`) with 256 KiB downlink flow-control ACKs and 25-second idle heartbeats so sandbox workloads run out of the box without installing or enrolling a local overlay network client.
+- `--direct` on `hipc sandbox create`, `exec`, `cp`, `ls`, and `rm` opts into connecting directly to `https://<wt0_ip>:8443` over the caller's enrolled isolated private network instead of the default zero-install L4 byte tunnel.
+
+### Changed
+
+- `hipc sandbox create` no longer requests a private-network setup key or prints enrollment notes by default; private-network setup guidance is printed only when `--request-netbird-setup-key` or `--direct` is passed.
+- `hipc api` treats `POST /api/compute/sandboxes/<sandbox_id>/tunnel-ticket/` as a secret-issuing route requiring `--reveal`.
+
 ## [0.22.0] - 2026-12-12
 
 ### Added
