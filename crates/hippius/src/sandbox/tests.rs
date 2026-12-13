@@ -1024,9 +1024,29 @@ fn client_helpers_ndjson_and_http_error_mapping_cover_every_branch() {
     let mut sinks = NdjsonSinks {
         on_stdout: &mut out_sink,
         on_stderr: &mut err_sink,
+        max_total_bytes: 4,
     };
     assert!(process_ndjson_line(b"   \r", (&mut out, &mut err_buf), &mut done, &mut sinks).is_ok());
     assert!(process_ndjson_line(b"{bad", (&mut out, &mut err_buf), &mut done, &mut sinks).is_err());
+    // Exceeding max_total_bytes on stdout or stderr fails closed before allocating unbounded RAM
+    assert!(
+        process_ndjson_line(
+            br#"{"type":"stdout","data_b64":"aGVsbG8="}"#,
+            (&mut out, &mut err_buf),
+            &mut done,
+            &mut sinks
+        )
+        .is_err()
+    );
+    assert!(
+        process_ndjson_line(
+            br#"{"type":"stderr","data_b64":"aGVsbG8="}"#,
+            (&mut out, &mut err_buf),
+            &mut done,
+            &mut sinks
+        )
+        .is_err()
+    );
     assert!(
         process_ndjson_line(
             br#"{"type":"stdout","data_b64":"!!!"}"#,
@@ -1427,7 +1447,7 @@ fn mtls_client_http_framing_and_error_paths_are_covered() {
     )
     .unwrap();
     assert_eq!(
-        read_ndjson_exec_with_limit(&mut s24, deadline, 16, &mut |_| {}, &mut |_| {})
+        read_ndjson_exec_with_limit(&mut s24, deadline, (16, 1024), &mut |_| {}, &mut |_| {})
             .unwrap_err()
             .code(),
         crate::Code::Internal

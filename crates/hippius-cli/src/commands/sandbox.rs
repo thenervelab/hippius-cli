@@ -640,7 +640,13 @@ fn exec_with_connect(
         AgentFullStep::Connected(boxed) => *boxed,
     };
     if args.detach {
-        return jobs::exec_detach(&agent, id, (&cmd_exe, &cmd_args), args.cwd.as_deref(), &env);
+        return jobs::exec_detach(
+            ctx,
+            &agent,
+            id,
+            (&cmd_exe, &cmd_args),
+            (args.cwd.as_deref(), &env),
+        );
     }
     let req = AgentExecRequest {
         exec_id: None,
@@ -652,6 +658,7 @@ fn exec_with_connect(
         timeout_s: Some(timeout_secs),
         max_output_bytes: None,
     };
+    ctx.mark_written();
     let result = agent.exec(&req, &mut noop_sink, &mut noop_sink)?;
     if let Some(receipt_path) = args.receipt_out.as_deref() {
         let mut full_argv = Vec::with_capacity(1 + cmd_args.len());
@@ -758,6 +765,7 @@ fn rm_with_connect(
         AgentStep::DryRun(printed) => return Ok(printed),
         AgentStep::Connected(agent) => agent,
     };
+    ctx.mark_written();
     let answer = agent.file_delete(&args.path)?;
     Ok(Printed::Document(answer))
 }
@@ -2074,9 +2082,23 @@ mod tests {
         let (agent_addr, agent_spki, agent_handle) =
             hippius::sandbox::test_support::spawn_mock_agent(
                 &agent_key,
-                21,
+                25,
                 move |_first_line, body| {
                     let n = step_srv.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    if (18..=23).contains(&n) {
+                        let err = r#"{"error":"agent 500"}"#;
+                        return format!(
+                            "HTTP/1.1 500 Internal Server Error\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{err}",
+                            err.len()
+                        );
+                    }
+                    if n == 24 {
+                        let trunc = "{\"type\":\"done\",\"exit_code\":0,\"timed_out\":false,\"truncated\":true,\"duration_ms\":1}\n";
+                        return format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{trunc}",
+                            trunc.len()
+                        );
+                    }
                     let req: Value = serde_json::from_slice(body).unwrap();
                     let (code, out): (i64, Vec<u8>) = match n {
                         // 1, 4: exec --detach non-zero / jobs list fail
@@ -2215,8 +2237,8 @@ mod tests {
 
         let ready_main = mk_ready_str(&agent_key, agent_spki);
         let ready_cp = mk_ready_str(&agent_key_cp, cp_spki);
-        // 20 control-plane GETs on main (0..=14 = 15 + 1 bind-collision forward + 1 prebound forward + 3 drain = 20) + 1 on cp
-        let mut ctrl_replies = vec![ready_main; 20];
+        // 24 control-plane GETs on main (17 + 7 error-branch calls) + 2 on cp
+        let mut ctrl_replies = vec![ready_main; 24];
         ctrl_replies.push(ready_cp.clone());
         ctrl_replies.push(ready_cp);
         let (ctrl_port, ctrl_handle) = spawn_mock_control_plane(ctrl_replies);
@@ -2459,7 +2481,7 @@ mod tests {
             // Conn 1: immediate EOF (empty request)
             drop(TcpStream::connect(fwd_addr).unwrap());
 
-            // Conn 2: oversized Content-Length -> local 413 without hitting guest
+            // Conn 2: oversized Content-Length -> local 400 without hitting guest
             let mut s2 = TcpStream::connect(fwd_addr).unwrap();
             s2.write_all(
                 b"POST /big HTTP/1.1\r\nHost: localhost\r\nContent-Length: 99999999\r\n\r\n",
@@ -2467,7 +2489,7 @@ mod tests {
             .unwrap();
             let mut r2 = String::new();
             s2.read_to_string(&mut r2).unwrap();
-            assert!(r2.starts_with("HTTP/1.1 413"), "{r2}");
+            assert!(r2.starts_with("HTTP/1.1 400"), "{r2}");
 
             // Conn 3: HTTP GET -> guest 200 OK (agent #15)
             let mut s3 = TcpStream::connect(fwd_addr).unwrap();
@@ -2503,10 +2525,34 @@ mod tests {
         assert_eq!(fwd_doc["connections_served"], json!(5));
         client_driver.join().unwrap();
 
-        // Drain the 3 spare slots on agent_handle (18..=20) so agent_handle joins cleanly
-        for _ in 0..3 {
-            drop(exec_with_connect(&ctx_yes, &detach_args, &connect));
-        }
+        // Exercise HTTP 500 transport errors on exec_detach, jobs list/get/logs/kill, and forward
+        // (slots 18..=23) plus truncated receipt refusal (slot 24)!
+        assert!(exec_with_connect(&ctx_yes, &detach_args, &connect).is_err());
+        assert!(jobs::run_with_connect(&ctx_yes, &list_cmd, &connect).is_err());
+        assert!(jobs::run_with_connect(&ctx_yes, &get_cmd, &connect).is_err());
+        assert!(jobs::run_with_connect(&ctx_yes, &logs_stdout, &connect).is_err());
+        assert!(jobs::run_with_connect(&ctx_yes, &kill_direct, &connect).is_err());
+        let prebound_500 = TcpListener::bind("127.0.0.1:0").unwrap();
+        let fwd_500_addr = prebound_500.local_addr().unwrap();
+        let drv_500 = std::thread::spawn(move || {
+            let mut s = TcpStream::connect(fwd_500_addr).unwrap();
+            let _w = s.write_all(b"GET / HTTP/1.1\r\nHost: localhost\r\n\r\n");
+        });
+        assert!(
+            forward::run_with_connect(&ctx_yes, &fwd_args, &connect, Some(prebound_500)).is_err()
+        );
+        drv_500.join().unwrap();
+        let trunc_exec = SandboxExec {
+            detach: false,
+            receipt_out: Some(dir.join("trunc-rcpt.json")),
+            ..detach_args
+        };
+        assert_eq!(
+            exec_with_connect(&ctx_yes, &trunc_exec, &connect)
+                .unwrap_err()
+                .code(),
+            Code::Validation
+        );
         agent_handle.join().unwrap();
 
         // Test cp download seamless `too_large` fallback via `cp::run_with_connect`!

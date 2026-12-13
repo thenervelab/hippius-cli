@@ -52,6 +52,9 @@ else
   nohup /bin/sh -c "$runner" _ "$dir" "$@" </dev/null >/dev/null 2>&1 &
 fi
 pid=$!
+if [ -r "/proc/$pid/stat" ]; then
+  awk -F') ' 'NR==1 { split($2, a, " "); print a[20] }' "/proc/$pid/stat" >"$dir/starttime" 2>/dev/null || true
+fi
 printf '%s\n' "$pid" >"$dir/pid"
 printf '%s\n' "$pid"
 "#;
@@ -64,9 +67,16 @@ for dir in /tmp/.hippius-jobs/job_*; do
   [ -d "$dir" ] || continue
   jid="${dir##*/}"
   pid=$(cat "$dir/pid" 2>/dev/null || printf '0')
-  alive=0
-  if [ "$pid" -gt 0 ] 2>/dev/null && kill -0 "$pid" 2>/dev/null; then alive=1; fi
   ec=$(cat "$dir/exit_code" 2>/dev/null || true)
+  alive=0
+  if [ -z "$ec" ] && [ "$pid" -gt 0 ] 2>/dev/null && kill -0 "$pid" 2>/dev/null; then
+    alive=1
+    if [ -s "$dir/starttime" ] && [ -r "/proc/$pid/stat" ]; then
+      cur_st=$(awk -F') ' 'NR==1 { split($2, a, " "); print a[20] }' "/proc/$pid/stat" 2>/dev/null || true)
+      want_st=$(cat "$dir/starttime" 2>/dev/null || true)
+      [ -n "$cur_st" ] && [ "$cur_st" != "$want_st" ] && alive=0
+    fi
+  fi
   killed=0
   [ -f "$dir/killed" ] && killed=1
   started=$(cat "$dir/started_at" 2>/dev/null || true)
@@ -85,9 +95,16 @@ jid="$1"
 dir="/tmp/.hippius-jobs/$jid"
 [ -d "$dir" ] || exit 44
 pid=$(cat "$dir/pid" 2>/dev/null || printf '0')
-alive=0
-if [ "$pid" -gt 0 ] 2>/dev/null && kill -0 "$pid" 2>/dev/null; then alive=1; fi
 ec=$(cat "$dir/exit_code" 2>/dev/null || true)
+alive=0
+if [ -z "$ec" ] && [ "$pid" -gt 0 ] 2>/dev/null && kill -0 "$pid" 2>/dev/null; then
+  alive=1
+  if [ -s "$dir/starttime" ] && [ -r "/proc/$pid/stat" ]; then
+    cur_st=$(awk -F') ' 'NR==1 { split($2, a, " "); print a[20] }' "/proc/$pid/stat" 2>/dev/null || true)
+    want_st=$(cat "$dir/starttime" 2>/dev/null || true)
+    [ -n "$cur_st" ] && [ "$cur_st" != "$want_st" ] && alive=0
+  fi
+fi
 killed=0
 [ -f "$dir/killed" ] && killed=1
 started=$(cat "$dir/started_at" 2>/dev/null || true)
@@ -112,15 +129,24 @@ else
 fi
 "#;
 
-/// POSIX `sh` process-group terminator for one `<job_id>` (exits `44` if absent).
+/// POSIX `sh` process-group terminator for one `<job_id>` (exits `44` if absent; verifies
+/// `exit_code` absence and `/proc/<pid>/stat` start time before signaling to avoid PID-reuse races).
 const JOB_KILL_SH: &str = r#"
 set -eu
 dir="/tmp/.hippius-jobs/$1"
 [ -d "$dir" ] || exit 44
 pid=$(cat "$dir/pid" 2>/dev/null || printf '0')
-if [ "$pid" -le 0 ] 2>/dev/null || ! kill -0 "$pid" 2>/dev/null; then
+if [ -f "$dir/exit_code" ] || [ "$pid" -le 0 ] 2>/dev/null || ! kill -0 "$pid" 2>/dev/null; then
   printf '%s\t1\n' "$pid"
   exit 0
+fi
+if [ -s "$dir/starttime" ] && [ -r "/proc/$pid/stat" ]; then
+  cur_st=$(awk -F') ' 'NR==1 { split($2, a, " "); print a[20] }' "/proc/$pid/stat" 2>/dev/null || true)
+  want_st=$(cat "$dir/starttime" 2>/dev/null || true)
+  if [ -n "$cur_st" ] && [ "$cur_st" != "$want_st" ]; then
+    printf '%s\t1\n' "$pid"
+    exit 0
+  fi
 fi
 : >"$dir/killed"
 kill -TERM -- "-$pid" 2>/dev/null || kill -TERM "$pid" 2>/dev/null || true
@@ -150,11 +176,11 @@ pub(super) fn run_with_connect(
 }
 
 pub(super) fn exec_detach(
+    ctx: &Context<'_>,
     agent: &SandboxAgentClient<'_>,
     sandbox_id: &SandboxId,
     (cmd_exe, cmd_args): (&str, &[String]),
-    cwd: Option<&str>,
-    env: &BTreeMap<String, String>,
+    (cwd, env): (Option<&str>, &BTreeMap<String, String>),
 ) -> Result<Printed> {
     let job_id = generate_job_id()?;
     let mut full_argv = Vec::with_capacity(1 + cmd_args.len());
@@ -174,6 +200,7 @@ pub(super) fn exec_detach(
     sh_args.push(job_id.clone());
     sh_args.extend(full_argv);
 
+    ctx.mark_written();
     let res = agent.exec(
         &AgentExecRequest {
             exec_id: None,
@@ -356,11 +383,12 @@ fn job_logs(
     if res.exit_code == Some(JOB_NOT_FOUND_EXIT) {
         return Err(job_not_found(id, &args.job_id));
     }
-    if res.timed_out || res.exit_code != Some(0) {
+    if res.timed_out || res.truncated || res.exit_code != Some(0) {
         return Err(Error::new(
             Failure::Unavailable,
             format!(
-                "cannot read logs of job `{}` in the sandbox `{id}`",
+                "cannot read logs of job `{}` in the sandbox `{id}` (use `--tail <LINES>` or `hipc \
+                 sandbox cp` for logs over 16 MiB)",
                 args.job_id
             ),
         ));
@@ -433,6 +461,7 @@ fn kill_job(
         "_".to_owned(),
         args.job_id.as_str().to_owned(),
     ];
+    ctx.mark_written();
     let res = agent.exec(
         &AgentExecRequest {
             exec_id: None,

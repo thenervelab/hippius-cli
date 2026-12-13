@@ -167,8 +167,9 @@ export class HipcError extends Error {
   public readonly retryable: boolean;
   public readonly sideEffects: string;
   public readonly details: unknown;
+  public readonly partialResult: unknown;
 
-  public constructor(shape: HipcErrorShape, exitCode: number) {
+  public constructor(shape: HipcErrorShape, exitCode: number, partialResult: unknown = null) {
     super(`[${shape.code}] ${shape.message}`);
     this.name = "HipcError";
     this.code = shape.code;
@@ -178,6 +179,7 @@ export class HipcError extends Error {
     this.retryable = shape.retryable;
     this.sideEffects = shape.side_effects;
     this.details = shape.details;
+    this.partialResult = partialResult;
   }
 }
 
@@ -185,7 +187,20 @@ function isRecord(val: unknown): val is Record<string, unknown> {
   return typeof val === "object" && val !== null && !Array.isArray(val);
 }
 
-function parseHipcError(stderr: string, exitCode: number): HipcError {
+function parsePartialStdout(stdout: string): unknown {
+  const trimmed = stdout.trim();
+  if (!trimmed) {
+    return null;
+  }
+  try {
+    return JSON.parse(trimmed);
+  } catch {
+    return trimmed;
+  }
+}
+
+function parseHipcError(stderr: string, exitCode: number, stdout = ""): HipcError {
+  const partialResult = parsePartialStdout(stdout);
   const lines = stderr.split(/\r?\n/).reverse();
   for (const line of lines) {
     const trimmed = line.trim();
@@ -207,6 +222,7 @@ function parseHipcError(stderr: string, exitCode: number): HipcError {
             details: err.details ?? null,
           },
           exitCode,
+          partialResult,
         );
       }
     } catch {
@@ -224,6 +240,7 @@ function parseHipcError(stderr: string, exitCode: number): HipcError {
       details: null,
     },
     exitCode,
+    partialResult,
   );
 }
 
@@ -249,11 +266,11 @@ async function runHipc(options: SandboxClientOptions, args: readonly string[]): 
 
   const env: NodeJS.ProcessEnv = { ...process.env };
   if (options.token !== undefined) {
-    // Never pass tokens on argv where `ps` exposes them (hipc Tenet 8).
+    // Never pass tokens on argv where `ps` exposes them (hipc Tenet 8), and always bind
+    // HIPPIUS_TOKEN_ORIGIN explicitly so an inherited HIPPIUS_API_URL/HIPPIUS_TOKEN_ORIGIN cannot
+    // redirect the programmatic token to another host.
     env.HIPPIUS_TOKEN = options.token;
-    if (options.apiUrl) {
-      env.HIPPIUS_TOKEN_ORIGIN = options.apiUrl;
-    }
+    env.HIPPIUS_TOKEN_ORIGIN = options.apiUrl ?? "https://api.hippius.com";
   }
 
   return await new Promise<unknown>((resolve, reject) => {
@@ -264,7 +281,7 @@ async function runHipc(options: SandboxClientOptions, args: readonly string[]): 
       (error, stdout, stderr) => {
         if (error) {
           const code = typeof error.code === "number" ? error.code : 1;
-          reject(parseHipcError(stderr, code));
+          reject(parseHipcError(stderr, code, stdout));
           return;
         }
         const trimmed = stdout.trim();

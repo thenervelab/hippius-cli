@@ -25,6 +25,7 @@ class HipcError(RuntimeError):
         retryable: bool = False,
         side_effects: str = "none",
         details: Any = None,
+        partial_result: Any = None,
     ) -> None:
         super().__init__(f"[{code}] {message}")
         self.code = code
@@ -35,6 +36,7 @@ class HipcError(RuntimeError):
         self.retryable = retryable
         self.side_effects = side_effects
         self.details = details
+        self.partial_result = partial_result
 
 
 @dataclass(frozen=True)
@@ -245,10 +247,11 @@ def _run_hipc(options: SandboxClientOptions, args: Sequence[str]) -> Any:
 
     child_env = os.environ.copy()
     if options.token is not None:
-        # Never pass tokens on argv where `ps` exposes them (hipc Tenet 8).
+        # Never pass tokens on argv where `ps` exposes them (hipc Tenet 8), and always bind the
+        # token origin explicitly so an inherited HIPPIUS_API_URL/HIPPIUS_TOKEN_ORIGIN cannot
+        # redirect the programmatic token to another host.
         child_env["HIPPIUS_TOKEN"] = options.token
-        if options.api_url:
-            child_env["HIPPIUS_TOKEN_ORIGIN"] = options.api_url
+        child_env["HIPPIUS_TOKEN_ORIGIN"] = options.api_url or "https://api.hippius.com"
 
     proc = subprocess.run(
         argv,
@@ -258,12 +261,23 @@ def _run_hipc(options: SandboxClientOptions, args: Sequence[str]) -> Any:
         env=child_env,
     )
     if proc.returncode != 0:
-        raise _parse_hipc_error(proc.stderr, proc.returncode)
+        raise _parse_hipc_error(proc.stderr, proc.returncode, proc.stdout)
     stdout = proc.stdout.strip()
     return json.loads(stdout) if stdout else {}
 
 
-def _parse_hipc_error(stderr: str, returncode: int) -> HipcError:
+def _parse_partial_stdout(stdout: str) -> Any:
+    stripped = stdout.strip()
+    if not stripped:
+        return None
+    try:
+        return json.loads(stripped)
+    except json.JSONDecodeError:
+        return stripped
+
+
+def _parse_hipc_error(stderr: str, returncode: int, stdout: str = "") -> HipcError:
+    partial = _parse_partial_stdout(stdout)
     for line in reversed(stderr.splitlines()):
         stripped = line.strip()
         if not stripped.startswith("{"):
@@ -283,11 +297,13 @@ def _parse_hipc_error(stderr: str, returncode: int) -> HipcError:
                 retryable=bool(err.get("retryable", False)),
                 side_effects=str(err.get("side_effects", "none")),
                 details=err.get("details"),
+                partial_result=partial,
             )
     return HipcError(
         code="internal",
         message=stderr.strip() or f"hipc exited with status {returncode}",
         exit_code=returncode,
+        partial_result=partial,
     )
 
 

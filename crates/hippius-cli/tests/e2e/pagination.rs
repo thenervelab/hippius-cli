@@ -221,6 +221,10 @@ const NOT_READ_WHOLE: &[(&str, &str)] = &[
         "sandbox list",
         "bounded newest-first slice (`?limit=`, no cursor or page token); prints the list envelope",
     ),
+    (
+        "sandbox jobs list",
+        "in-guest `/tmp/.hippius-jobs/` directory listing over verified RA-TLS mTLS; prints the list envelope",
+    ),
 ];
 
 /// The lists swagger pages, and so the only ones that take the page flags: by `page` and

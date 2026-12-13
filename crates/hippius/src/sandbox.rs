@@ -69,6 +69,8 @@ const MAX_HEADER_BYTES: usize = 16 * 1024;
 const MAX_JSON_RESPONSE_BYTES: usize = 16 * 1024 * 1024;
 const MAX_FILE_READ_RESPONSE_BYTES: usize = 32 * 1024 * 1024;
 const MAX_NDJSON_LINE_BYTES: usize = 24 * 1024 * 1024;
+const DEFAULT_MAX_EXEC_OUTPUT_BYTES: usize = 16 * 1024 * 1024;
+const HARD_MAX_EXEC_OUTPUT_BYTES: usize = 32 * 1024 * 1024;
 
 /// Returns the default path of the reusable sandbox Ed25519 owner key:
 /// `$HOME/.config/hippius/sandbox_owner.key`.
@@ -1243,13 +1245,18 @@ impl<'a> SandboxAgentClient<'a> {
         on_stdout: &mut dyn FnMut(&[u8]),
         on_stderr: &mut dyn FnMut(&[u8]),
     ) -> Result<AgentExecResult> {
+        let max_total_bytes = req
+            .max_output_bytes
+            .and_then(|n| usize::try_from(n).ok())
+            .unwrap_or(DEFAULT_MAX_EXEC_OUTPUT_BYTES)
+            .min(HARD_MAX_EXEC_OUTPUT_BYTES);
         let body = serde_json::to_vec(req).expect("AgentExecRequest serializes to JSON");
         let deadline = Instant::now() + self.timeout;
         let mut stream = self.connect_mtls(deadline)?;
         let host = self.endpoint.host_header();
         let target = (&*host, "/v1/exec", "application/x-ndjson, application/json");
         write_http_post(&mut stream, target, &body, deadline)?;
-        read_ndjson_exec(&mut stream, deadline, on_stdout, on_stderr)
+        read_ndjson_exec(&mut stream, deadline, max_total_bytes, on_stdout, on_stderr)
     }
 
     /// Cancels an in-flight command via `POST /v1/exec/{exec_id}/cancel`.
@@ -1634,13 +1641,14 @@ fn read_http_response(
 fn read_ndjson_exec(
     stream: &mut StreamOwned<ClientConnection, SandboxTransportStream>,
     deadline: Instant,
+    max_total_bytes: usize,
     on_stdout: &mut dyn FnMut(&[u8]),
     on_stderr: &mut dyn FnMut(&[u8]),
 ) -> Result<AgentExecResult> {
     read_ndjson_exec_with_limit(
         stream,
         deadline,
-        MAX_NDJSON_LINE_BYTES,
+        (MAX_NDJSON_LINE_BYTES, max_total_bytes),
         on_stdout,
         on_stderr,
     )
@@ -1649,7 +1657,7 @@ fn read_ndjson_exec(
 fn read_ndjson_exec_with_limit(
     stream: &mut StreamOwned<ClientConnection, SandboxTransportStream>,
     deadline: Instant,
-    max_line_bytes: usize,
+    (max_line_bytes, max_total_bytes): (usize, usize),
     on_stdout: &mut dyn FnMut(&[u8]),
     on_stderr: &mut dyn FnMut(&[u8]),
 ) -> Result<AgentExecResult> {
@@ -1688,6 +1696,7 @@ fn read_ndjson_exec_with_limit(
     let mut sinks = NdjsonSinks {
         on_stdout,
         on_stderr,
+        max_total_bytes,
     };
     loop {
         let n = reader.read_chunk(&mut chunk)?;
@@ -1733,6 +1742,21 @@ fn read_ndjson_exec_with_limit(
 struct NdjsonSinks<'a> {
     on_stdout: &'a mut dyn FnMut(&[u8]),
     on_stderr: &'a mut dyn FnMut(&[u8]),
+    max_total_bytes: usize,
+}
+
+fn check_ndjson_output_budget(
+    stdout_len: usize,
+    stderr_len: usize,
+    added: usize,
+    max_total_bytes: usize,
+) -> Result<()> {
+    if stdout_len.saturating_add(stderr_len).saturating_add(added) > max_total_bytes {
+        return Err(Error::internal(
+            "sandbox agent `/v1/exec` output exceeded client memory limit",
+        ));
+    }
+    Ok(())
 }
 
 fn process_ndjson_line(
@@ -1754,6 +1778,12 @@ fn process_ndjson_line(
                 let bytes = Base64::decode_vec(b64).map_err(|_| {
                     Error::internal("sandbox agent emitted invalid base64 in `stdout` event")
                 })?;
+                check_ndjson_output_budget(
+                    stdout.len(),
+                    stderr.len(),
+                    bytes.len(),
+                    sinks.max_total_bytes,
+                )?;
                 (sinks.on_stdout)(&bytes);
                 stdout.extend_from_slice(&bytes);
             }
@@ -1763,6 +1793,12 @@ fn process_ndjson_line(
                 let bytes = Base64::decode_vec(b64).map_err(|_| {
                     Error::internal("sandbox agent emitted invalid base64 in `stderr` event")
                 })?;
+                check_ndjson_output_budget(
+                    stdout.len(),
+                    stderr.len(),
+                    bytes.len(),
+                    sinks.max_total_bytes,
+                )?;
                 (sinks.on_stderr)(&bytes);
                 stderr.extend_from_slice(&bytes);
             }

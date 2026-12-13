@@ -37,6 +37,7 @@ if (sub === "create") {
   if (args.includes("--detach")) {
     process.stdout.write(JSON.stringify({ job_id: "job_ts_1", sandbox_id: "sbx_ts_1", pid: 9001, status: "running" }));
   } else if (args.includes("fail-cmd")) {
+    process.stdout.write(JSON.stringify({ sandbox_id: "sbx_ts_1", partial: true }));
     process.stderr.write(JSON.stringify({
       error: {
         code: "validation",
@@ -166,6 +167,7 @@ test("Sandbox TypeScript SDK covers lifecycle, jobs, files, receipts, AsyncDispo
     await assert.rejects(() => sbx.exec(["fail-cmd"]), (err) => {
       assert.ok(err instanceof HipcError);
       assert.equal(err.code, "validation");
+      assert.deepEqual(err.partialResult, { sandbox_id: "sbx_ts_1", partial: true });
       return true;
     });
     const unchecked = await sbx.exec(["fail-cmd"], { check: false });

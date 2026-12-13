@@ -104,9 +104,10 @@ fn render_verdict(ctx: &Context<'_>, verdict: &SandboxReceiptVerdict) -> Printed
             Printed::Document(doc)
         }
         output::Mode::Text => {
-            let exit_display = verdict
-                .exit_code
-                .map_or_else(|| "none".to_owned(), |c| c.to_string());
+            let exit_display = match verdict.exit_code {
+                Some(c) => c.to_string(),
+                None => "none".to_owned(),
+            };
             let summary = format!(
                 "verified      true\n\
                  schema        {}\n\
@@ -134,12 +135,13 @@ fn render_verdict(ctx: &Context<'_>, verdict: &SandboxReceiptVerdict) -> Printed
 
 #[cfg(test)]
 mod tests {
+    use clap::Parser as _;
     use hippius::Code;
 
     use super::*;
 
     #[test]
-    fn map_receipt_write_error_distinguishes_create_and_write() {
+    fn map_receipt_write_error_and_render_verdict_none_exit_code_are_covered() {
         assert_eq!(
             map_receipt_write_error(NewFileError::Create("exists".to_owned())).code(),
             Code::Usage
@@ -148,5 +150,36 @@ mod tests {
             map_receipt_write_error(NewFileError::Write("full".to_owned())).code(),
             Code::Internal
         );
+        let cli = crate::cli::Cli::try_parse_from(["hipc", "version"]).unwrap();
+        let terminal = crate::output::Terminal::detect();
+        let ctx = Context::new(
+            &cli.global,
+            &terminal,
+            crate::output::Mode::Text,
+            &[],
+            crate::spec::Asks::Never,
+        );
+        let verdict = SandboxReceiptVerdict {
+            verified: true,
+            schema: "hippius.sandbox-exec-receipt.v1".to_owned(),
+            sandbox_id: "sbx_1".to_owned(),
+            vm_id: "vm-1".to_owned(),
+            product: "Genoa".to_owned(),
+            measurement: "ab".repeat(48),
+            ratls_spki_sha256: "cd".repeat(32),
+            owner_public_key_hex: "ef".repeat(32),
+            argv: vec!["sleep".to_owned()],
+            cwd: None,
+            stdin_sha256: "00".repeat(32),
+            stdout_sha256: "11".repeat(32),
+            stderr_sha256: "22".repeat(32),
+            exit_code: None,
+            signal: Some("SIGTERM".to_owned()),
+            timed_out: false,
+            truncated: false,
+            duration_ms: 5,
+            executed_at: "2026-12-13T10:00:00Z".to_owned(),
+        };
+        assert!(matches!(render_verdict(&ctx, &verdict), Printed::Body(_)));
     }
 }

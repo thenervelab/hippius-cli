@@ -155,6 +155,7 @@ fn upload(
         AgentStep::DryRun(printed) => return Ok(printed),
         AgentStep::Connected(agent) => agent,
     };
+    ctx.mark_written();
     send_upload_chunks(&agent, (&input, &mut file), (sandbox_id, remote_path, mode))
 }
 
@@ -427,7 +428,7 @@ pub(super) fn download_chunked(
 ) -> Result<Printed> {
     let (expected_size, local_mode) = verify_remote_regular_file(agent, sandbox_id, remote_path)?;
     let empty_env = BTreeMap::new();
-    let (dir, mut part_file, part_name, dst_file_name) = open_part_file(local_dst)?;
+    let (dir, mut part_file, part_name, dst_file_name) = open_part_file(local_dst, local_mode)?;
     let mut guard = PartFileCleanup {
         dir: &dir,
         part_name: part_name.clone(),
@@ -463,8 +464,8 @@ pub(super) fn download_chunked(
                 timeout_s: Some(120),
                 max_output_bytes: Some(EXEC_CHUNK_MAX_OUTPUT_BYTES),
             },
-            &mut |_| {},
-            &mut |_| {},
+            &mut super::noop_sink,
+            &mut super::noop_sink,
         )?;
         if dd_res.timed_out
             || dd_res.truncated
@@ -485,10 +486,7 @@ pub(super) fn download_chunked(
         chunks += 1;
     }
 
-    part_file
-        .set_permissions(Permissions::from_mode(local_mode))
-        .and_then(|()| part_file.sync_all())
-        .map_err(|e| map_part_io_err(local_dst, e))?;
+    drop(part_file.sync_all());
     rustix::fs::linkat(&dir, &part_name, &dir, dst_file_name, AtFlags::empty()).map_err(|e| {
         Error::usage(
             format!(
@@ -566,13 +564,17 @@ fn parse_stat_output(stdout: &[u8], remote_path: &str) -> Result<(u64, u32)> {
     Ok((size, local_mode))
 }
 
-fn open_part_file(local_dst: &Path) -> Result<(File, File, String, &std::ffi::OsStr)> {
+fn open_part_file(
+    local_dst: &Path,
+    local_mode: u32,
+) -> Result<(File, File, String, &std::ffi::OsStr)> {
     let name = phrase::quote(local_dst.display());
     let dst_file_name = local_dst.file_name().unwrap_or_default();
+    let dot = Path::new(".");
     let parent = local_dst
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."));
+        .unwrap_or(dot);
     let (dir, metadata) = rustix::fs::open(
         parent,
         OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
@@ -599,6 +601,7 @@ fn open_part_file(local_dst: &Path) -> Result<(File, File, String, &std::ffi::Os
     let part_file = rustix::fs::openat(&dir, &part_name, flags, Mode::RUSR | Mode::WUSR)
         .map(File::from)
         .map_err(|e| map_part_io_err(local_dst, e.into()))?;
+    drop(part_file.set_permissions(Permissions::from_mode(local_mode)));
     Ok((dir, part_file, part_name, dst_file_name))
 }
 
@@ -786,6 +789,7 @@ mod tests {
                 .code(),
             Code::Internal
         );
+        std::io::Write::flush(&mut BrokenWriter).unwrap();
         assert!(is_file_too_large_error(&Error::new(
             Failure::Validation,
             "sandbox agent answered HTTP `413`: file exceeds max_bytes"
@@ -874,7 +878,41 @@ mod tests {
                 )
             },
         );
-        // Spawn a second tiny mock agent for the dd truncation/size-mismatch cleanup test (3 calls: realpath, stat, dd short)
+        // Spawn a third mock agent returning HTTP 500 on realpath, stat, and dd (covers ? branches!)
+        let agent_key3 = SandboxOwnerKey::generate().unwrap();
+        let seq3 = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let seq3_srv = std::sync::Arc::clone(&seq3);
+        let (agent_addr3, agent_spki3, handle3) = hippius::sandbox::test_support::spawn_mock_agent(
+            &agent_key3,
+            6,
+            move |_first_line, _body| {
+                let idx = seq3_srv.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                // 0: realpath 500; 1..=2: realpath 200, stat 500; 3..=5: realpath 200, stat 200, dd 500
+                let out: Option<&[u8]> = match idx {
+                    1 | 3 => Some(b"/tmp/e500.bin\n"),
+                    4 => Some(b"4:644:regular file\n"),
+                    _ => None,
+                };
+                if let Some(bytes) = out {
+                    let l1 = format!(
+                        "{{\"type\":\"stdout\",\"data_b64\":\"{}\"}}\n",
+                        to_b64(bytes)
+                    );
+                    let l2 = "{\"type\":\"done\",\"exit_code\":0,\"timed_out\":false,\"duration_ms\":1}\n";
+                    let ndjson = format!("{l1}{l2}");
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{ndjson}",
+                        ndjson.len()
+                    )
+                } else {
+                    let body = r#"{"error":"exec 500"}"#;
+                    format!(
+                        "HTTP/1.1 500 Internal Server Error\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    )
+                }
+            },
+        );
         let agent_key2 = SandboxOwnerKey::generate().unwrap();
         let (agent_addr2, agent_spki2, handle2) = hippius::sandbox::test_support::spawn_mock_agent(
             &agent_key2,
@@ -1026,9 +1064,25 @@ mod tests {
         assert!(entries.is_empty(), "{entries:?}");
         handle2.join().unwrap();
 
+        let client3 = mk_client(&agent_key3, agent_spki3, agent_addr3);
+        for k in 0..3 {
+            assert_eq!(
+                download_chunked(
+                    &client3,
+                    (&id, "/tmp/e500.bin"),
+                    &dir.join(format!("e500_{k}.bin")),
+                    8
+                )
+                .unwrap_err()
+                .code(),
+                Code::Unavailable
+            );
+        }
+        handle3.join().unwrap();
+
         // open_part_file missing parent, world-writable parent, and read-only parent errors
         assert_eq!(
-            open_part_file(&dir.join("nonexistent_sub/a.bin"))
+            open_part_file(&dir.join("nonexistent_sub/a.bin"), 0o600)
                 .unwrap_err()
                 .code(),
             Code::Usage
@@ -1037,19 +1091,21 @@ mod tests {
         std::fs::create_dir(&world_sub).unwrap();
         std::fs::set_permissions(&world_sub, Permissions::from_mode(0o777)).unwrap();
         assert_eq!(
-            open_part_file(&world_sub.join("a.bin")).unwrap_err().code(),
+            open_part_file(&world_sub.join("a.bin"), 0o600)
+                .unwrap_err()
+                .code(),
             Code::Usage
         );
-        if !rustix::process::geteuid().is_root() {
-            let ro_sub = dir.join("ro_sub");
-            std::fs::create_dir(&ro_sub).unwrap();
-            std::fs::set_permissions(&ro_sub, Permissions::from_mode(0o500)).unwrap();
-            assert_eq!(
-                open_part_file(&ro_sub.join("a.bin")).unwrap_err().code(),
-                Code::Internal
-            );
-            std::fs::set_permissions(&ro_sub, Permissions::from_mode(0o700)).unwrap();
-        }
+        let ro_sub = dir.join("ro_sub");
+        std::fs::create_dir(&ro_sub).unwrap();
+        std::fs::set_permissions(&ro_sub, Permissions::from_mode(0o500)).unwrap();
+        assert_eq!(
+            open_part_file(&ro_sub.join("a.bin"), 0o600)
+                .unwrap_err()
+                .code(),
+            Code::Internal
+        );
+        std::fs::set_permissions(&ro_sub, Permissions::from_mode(0o700)).unwrap();
 
         drop(std::fs::remove_dir_all(&dir));
     }

@@ -53,6 +53,7 @@ FAKE_HIPC_SCRIPT = textwrap.dedent(
         if "--detach" in args:
             print(json.dumps({"job_id": "job_abc123", "sandbox_id": "sbx_py_1", "pid": 4242, "status": "running"}))
         elif "fail-cmd" in args:
+            print(json.dumps({"sandbox_id": "sbx_py_1", "partial": True}))
             sys.stderr.write(json.dumps({
                 "error": {
                     "code": "validation",
@@ -235,6 +236,7 @@ class SandboxPythonSdkTests(unittest.TestCase):
             with self.assertRaises(HipcError) as ctx:
                 sbx.exec(["fail-cmd"])
             self.assertEqual(ctx.exception.code, "validation")
+            self.assertEqual(ctx.exception.partial_result["partial"], True)
             unchecked = sbx.exec(["fail-cmd"], check=False)
             self.assertEqual(unchecked.exit_code, 3)
             self.assertEqual(unchecked.stdout, "bad-out")

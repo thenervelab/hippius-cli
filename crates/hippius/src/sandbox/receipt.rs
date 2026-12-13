@@ -92,8 +92,14 @@ pub struct SandboxExecReceipt {
     pub stderr_sha256: String,
     /// Process exit code (`None` when terminated by signal or timed out).
     pub exit_code: Option<i64>,
+    /// Signal name or number when terminated by a signal.
+    #[serde(default)]
+    pub signal: Option<String>,
     /// Whether execution timed out.
     pub timed_out: bool,
+    /// Whether output was truncated (receipts require `truncated == false`).
+    #[serde(default)]
+    pub truncated: bool,
     /// Execution duration in milliseconds.
     pub duration_ms: u64,
     /// UTC RFC 3339 timestamp when execution finished.
@@ -135,8 +141,12 @@ pub struct SandboxReceiptVerdict {
     pub stderr_sha256: String,
     /// Verified command exit code.
     pub exit_code: Option<i64>,
+    /// Verified termination signal, when present.
+    pub signal: Option<String>,
     /// Verified timeout flag.
     pub timed_out: bool,
+    /// Verified truncation flag (`false`).
+    pub truncated: bool,
     /// Verified execution duration in milliseconds.
     pub duration_ms: u64,
     /// Verified UTC RFC 3339 execution timestamp.
@@ -153,6 +163,11 @@ pub fn sign_sandbox_exec_receipt(input: &SandboxReceiptInput<'_>) -> Result<Sand
     if input.sandbox_id.is_empty() || input.argv.is_empty() || input.argv[0].is_empty() {
         return Err(receipt_err(
             "cannot sign receipt with an empty `sandbox_id` or `argv`",
+        ));
+    }
+    if input.result.truncated {
+        return Err(receipt_err(
+            "cannot sign an execution receipt for truncated command output",
         ));
     }
     if rfc3339_seconds(input.executed_at).is_none() {
@@ -206,7 +221,9 @@ pub fn sign_sandbox_exec_receipt(input: &SandboxReceiptInput<'_>) -> Result<Sand
         stdout_sha256: sha256_hex(&input.result.stdout),
         stderr_sha256: sha256_hex(&input.result.stderr),
         exit_code: input.result.exit_code,
+        signal: non_empty_opt(input.result.signal.as_deref()),
         timed_out: input.result.timed_out,
+        truncated: false,
         duration_ms: input.result.duration_ms.unwrap_or(0),
         executed_at: input.executed_at.to_owned(),
         signature_domain: SANDBOX_EXEC_RECEIPT_DOMAIN.to_owned(),
@@ -310,7 +327,9 @@ pub fn verify_sandbox_exec_receipt_with_roots(
         stdout_sha256: receipt.stdout_sha256,
         stderr_sha256: receipt.stderr_sha256,
         exit_code: receipt.exit_code,
+        signal: receipt.signal,
         timed_out: receipt.timed_out,
+        truncated: receipt.truncated,
         duration_ms: receipt.duration_ms,
         executed_at: receipt.executed_at,
     })
@@ -325,6 +344,11 @@ fn validate_receipt_envelope(
             "unsupported receipt `schema` `{}`; expected `{SANDBOX_EXEC_RECEIPT_SCHEMA}`",
             receipt.schema
         )));
+    }
+    if receipt.truncated {
+        return Err(receipt_err(
+            "receipt marks command output as `truncated`, so its output digests are incomplete",
+        ));
     }
     if receipt.signature_domain != SANDBOX_EXEC_RECEIPT_DOMAIN {
         return Err(receipt_err(format!(
@@ -399,6 +423,7 @@ fn canonical_receipt_transcript(r: &SandboxExecReceipt) -> Vec<u8> {
     push_opt_lp(&mut out, r.ratls_cert_b64.as_deref());
     push_opt_lp(&mut out, r.attest_nonce.as_deref());
     push_opt_lp(&mut out, r.cwd.as_deref());
+    push_opt_lp(&mut out, r.signal.as_deref());
     let argc = u32::try_from(r.argv.len()).unwrap_or(u32::MAX);
     out.extend_from_slice(&argc.to_be_bytes());
     for arg in &r.argv {
@@ -412,6 +437,7 @@ fn canonical_receipt_transcript(r: &SandboxExecReceipt) -> Vec<u8> {
         None => out.push(0),
     }
     out.push(u8::from(r.timed_out));
+    out.push(u8::from(r.truncated));
     out.extend_from_slice(&r.duration_ms.to_be_bytes());
     out
 }
@@ -582,10 +608,28 @@ mod tests {
         let no_opt_view: SandboxView = view_of(&no_opt_doc);
         let no_code_res = AgentExecResult {
             exit_code: None,
+            signal: Some("SIGTERM".to_owned()),
             timed_out: true,
             duration_ms: None,
             ..exec_res.clone()
         };
+        let trunc_res = AgentExecResult {
+            truncated: true,
+            ..exec_res.clone()
+        };
+        assert!(
+            sign_sandbox_exec_receipt(&SandboxReceiptInput {
+                sandbox_id: "sbx_rcpt_1",
+                view: &view,
+                argv: &argv,
+                cwd: None,
+                stdin_bytes: b"",
+                result: &trunc_res,
+                executed_at: "2026-12-13T10:00:00Z",
+                owner_key: &owner,
+            })
+            .is_err()
+        );
         let r2 = sign_sandbox_exec_receipt(&SandboxReceiptInput {
             sandbox_id: "sbx_rcpt_1",
             view: &no_opt_view,
@@ -712,6 +756,7 @@ mod tests {
         for mutate in [
             Box::new(|r: &mut SandboxExecReceipt| r.schema = "bad".to_owned())
                 as Box<dyn Fn(&mut SandboxExecReceipt)>,
+            Box::new(|r| r.truncated = true),
             Box::new(|r| r.signature_domain = "bad".to_owned()),
             Box::new(|r| r.sandbox_id.clear()),
             Box::new(|r| r.executed_at = "bad".to_owned()),

@@ -99,15 +99,19 @@ pub(super) fn run_with_connect(
             )
         })?
     };
-    let bound_addr = listener
-        .local_addr()
-        .map_err(|err| Error::internal(format!("cannot read bound local socket address: {err}")))?;
+    let bound_addr = listener.local_addr().map_err(map_forward_io_err)?;
     ctx.note(&format!(
         "forwarding `http://{bound_addr}` to `127.0.0.1:{remote_port}` in the sandbox `{id}` over \
          verified RA-TLS mTLS"
     ));
 
-    let served = forward_loop(&listener, &agent, id, remote_port, args.max_connections)?;
+    let served = forward_loop(
+        ctx,
+        &listener,
+        &agent,
+        (id, remote_port),
+        args.max_connections,
+    )?;
     Ok(Printed::Document(json!({
         "sandbox_id": id.as_str(),
         "bind": bound_addr.ip().to_string(),
@@ -115,6 +119,14 @@ pub(super) fn run_with_connect(
         "remote_port": remote_port,
         "connections_served": served,
     })))
+}
+
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "passed directly as a function pointer to Result::map_err"
+)]
+fn map_forward_io_err(err: io::Error) -> Error {
+    Error::internal(format!("local port forward socket failure: {err}"))
 }
 
 pub(super) fn resolve_ports(args: &SandboxForward) -> Result<(u16, u16)> {
@@ -132,10 +144,10 @@ pub(super) fn resolve_ports(args: &SandboxForward) -> Result<(u16, u16)> {
 }
 
 fn forward_loop(
+    ctx: &Context<'_>,
     listener: &TcpListener,
     agent: &SandboxAgentClient<'_>,
-    sandbox_id: &SandboxId,
-    remote_port: u16,
+    (sandbox_id, remote_port): (&SandboxId, u16),
     max_connections: Option<u64>,
 ) -> Result<u64> {
     let mut served = 0_u64;
@@ -147,9 +159,7 @@ fn forward_loop(
         remote_port.to_string(),
     ];
     while max_connections.is_none_or(|cap| served < cap) {
-        let (mut local_sock, _) = listener
-            .accept()
-            .map_err(|err| Error::internal(format!("local port forward accept failed: {err}")))?;
+        let (mut local_sock, _) = listener.accept().map_err(map_forward_io_err)?;
         served += 1;
         let (req_bytes, is_http) = match read_inbound_request(&mut local_sock) {
             Ok(pair) => pair,
@@ -157,9 +167,9 @@ fn forward_loop(
                 if err.kind() == io::ErrorKind::InvalidData {
                     write_http_error(
                         &mut local_sock,
-                        413,
-                        "Payload Too Large",
-                        "forwarded request exceeded 4 MiB limit",
+                        400,
+                        "Bad Request",
+                        "invalid or oversized forwarded HTTP request (4 MiB limit)",
                     );
                 }
                 drop(local_sock.shutdown(Shutdown::Both));
@@ -171,6 +181,7 @@ fn forward_loop(
             continue;
         }
         let stdin_b64 = to_b64(&req_bytes);
+        ctx.mark_written();
         let exec_res = agent.exec(
             &AgentExecRequest {
                 exec_id: None,
@@ -185,15 +196,16 @@ fn forward_loop(
             &mut super::noop_sink,
             &mut super::noop_sink,
         )?;
-        if !exec_res.stdout.is_empty() {
+        if !exec_res.truncated && !exec_res.stdout.is_empty() {
             drop(local_sock.write_all(&exec_res.stdout));
-        } else if exec_res.exit_code != Some(0) && is_http {
+        } else if (exec_res.truncated || exec_res.exit_code != Some(0)) && is_http {
             write_http_error(
                 &mut local_sock,
                 502,
                 "Bad Gateway",
                 &format!(
-                    "no service answered on 127.0.0.1:{remote_port} inside sandbox {}",
+                    "service on 127.0.0.1:{remote_port} inside sandbox {} did not return a valid \
+                     response",
                     sandbox_id.as_str()
                 ),
             );
@@ -256,13 +268,15 @@ fn read_inbound_request_with_limit(
                                 true,
                             ));
                         }
-                        HttpBodyPlan::Chunked if ends_with_zero_chunk(body) => {
-                            return Ok((
-                                normalize_http_connection_close(&buf, hdr_end, body.len()),
-                                true,
-                            ));
+                        HttpBodyPlan::Chunked => {
+                            if let Some(consumed) = chunked_body_complete(body)? {
+                                return Ok((
+                                    normalize_http_connection_close(&buf, hdr_end, consumed),
+                                    true,
+                                ));
+                            }
                         }
-                        _ => {}
+                        HttpBodyPlan::Fixed(_) => {}
                     }
                 } else {
                     // For raw non-HTTP TCP clients that keep the socket open after sending a
@@ -270,20 +284,20 @@ fn read_inbound_request_with_limit(
                     sock.set_read_timeout(Some(Duration::from_millis(40)))?;
                 }
             }
-            Err(err)
-                if !buf.is_empty()
-                    && http_plan.is_none()
-                    && matches!(
-                        err.kind(),
-                        io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock
-                    ) =>
-            {
-                break;
-            }
+            Err(err) if is_raw_idle_eof(&err, !buf.is_empty(), http_plan.is_some()) => break,
             Err(err) => return Err(err),
         }
     }
     Ok((buf, http_plan.is_some()))
+}
+
+fn is_raw_idle_eof(err: &io::Error, has_bytes: bool, is_http: bool) -> bool {
+    has_bytes
+        && !is_http
+        && matches!(
+            err.kind(),
+            io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock
+        )
 }
 
 #[derive(Clone, Copy)]
@@ -309,34 +323,98 @@ fn looks_like_http_request(head: &[u8]) -> bool {
 
 fn parse_http_body_plan(head: &[u8]) -> io::Result<HttpBodyPlan> {
     let text = std::str::from_utf8(head).unwrap_or_default();
+    let mut seen_chunked = false;
+    let mut content_len: Option<usize> = None;
     for line in text.split("\r\n").skip(1) {
-        if let Some((k, v)) = line.split_once(':') {
-            let key = k.trim();
-            let val = v.trim();
-            if key.eq_ignore_ascii_case("transfer-encoding")
-                && val.to_ascii_lowercase().contains("chunked")
-            {
-                return Ok(HttpBodyPlan::Chunked);
+        let Some((k, v)) = line.split_once(':') else {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "malformed HTTP header line",
+            ));
+        };
+        let key = k.trim();
+        let val = v.trim();
+        if key.eq_ignore_ascii_case("transfer-encoding") {
+            let last_coding = val
+                .rsplit(',')
+                .next()
+                .unwrap_or_default()
+                .trim()
+                .to_ascii_lowercase();
+            if last_coding != "chunked" {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "unsupported Transfer-Encoding",
+                ));
             }
-            if key.eq_ignore_ascii_case("content-length") {
-                let len: usize = val.parse().map_err(|_| {
-                    io::Error::new(io::ErrorKind::InvalidData, "invalid Content-Length")
-                })?;
-                if len > MAX_FORWARD_REQUEST_BYTES {
-                    return Err(io::Error::new(
-                        io::ErrorKind::InvalidData,
-                        "Content-Length exceeds 4 MiB",
-                    ));
-                }
-                return Ok(HttpBodyPlan::Fixed(len));
+            seen_chunked = true;
+        } else if key.eq_ignore_ascii_case("content-length") {
+            let len: usize = val.parse().map_err(|_| {
+                io::Error::new(io::ErrorKind::InvalidData, "invalid Content-Length")
+            })?;
+            if len > MAX_FORWARD_REQUEST_BYTES {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "Content-Length exceeds 4 MiB",
+                ));
             }
+            if content_len.is_some_and(|prev| prev != len) {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "conflicting duplicate Content-Length headers",
+                ));
+            }
+            content_len = Some(len);
         }
     }
-    Ok(HttpBodyPlan::Fixed(0))
+    if seen_chunked && content_len.is_some() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "ambiguous Content-Length with Transfer-Encoding",
+        ));
+    }
+    if seen_chunked {
+        return Ok(HttpBodyPlan::Chunked);
+    }
+    Ok(HttpBodyPlan::Fixed(content_len.unwrap_or(0)))
 }
 
-fn ends_with_zero_chunk(body: &[u8]) -> bool {
-    body == b"0\r\n\r\n" || body.ends_with(b"\r\n0\r\n\r\n")
+/// Stateful RFC 9112 chunked body parser returning `Ok(Some(total_bytes))` once the terminal `0`
+/// chunk and any optional trailer block (`...\r\n\r\n`) have arrived, `Ok(None)` if more bytes are
+/// needed, or `Err(InvalidData)` on malformed chunk framing.
+fn chunked_body_complete(body: &[u8]) -> io::Result<Option<usize>> {
+    let mut pos = 0_usize;
+    loop {
+        let Some(rel_crlf) = body[pos..].windows(2).position(|w| w == b"\r\n") else {
+            return Ok(None);
+        };
+        let size_line = std::str::from_utf8(&body[pos..pos + rel_crlf])
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "non-UTF-8 chunk size"))?;
+        let hex_part = size_line.split(';').next().unwrap_or_default().trim();
+        let size = usize::from_str_radix(hex_part, 16)
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "invalid chunk size"))?;
+        pos += rel_crlf + 2;
+        if size == 0 {
+            if body[pos..].starts_with(b"\r\n") {
+                return Ok(Some(pos + 2));
+            }
+            if let Some(end_trailers) = body[pos..].windows(4).position(|w| w == b"\r\n\r\n") {
+                return Ok(Some(pos + end_trailers + 4));
+            }
+            return Ok(None);
+        }
+        let next = pos.saturating_add(size).saturating_add(2);
+        if body.len() < next {
+            return Ok(None);
+        }
+        if &body[pos + size..next] != b"\r\n" {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "missing CRLF after chunk payload",
+            ));
+        }
+        pos = next;
+    }
 }
 
 fn normalize_http_connection_close(buf: &[u8], hdr_end: usize, body_len: usize) -> Vec<u8> {
@@ -368,6 +446,10 @@ mod tests {
     use crate::cli::SandboxTarget;
 
     #[test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "exercises HTTP Content-Length/chunked framing, smuggling refusals, and socket splits in one test"
+    )]
     fn http_framing_connection_normalization_and_port_resolution_cover_every_branch() {
         let base_args = SandboxForward {
             sandbox: SandboxTarget {
@@ -399,18 +481,51 @@ mod tests {
         assert!(!looks_like_http_request(b"bad line format"));
 
         assert!(matches!(
-            parse_http_body_plan(b"POST /x HTTP/1.1\r\nTransfer-Encoding: chunked").unwrap(),
+            parse_http_body_plan(b"POST /x HTTP/1.1\r\nTransfer-Encoding: gzip, chunked").unwrap(),
             HttpBodyPlan::Chunked
         ));
         assert!(matches!(
-            parse_http_body_plan(b"POST /x HTTP/1.1\r\nContent-Length: 5").unwrap(),
+            parse_http_body_plan(b"POST /x HTTP/1.1\r\nContent-Length: 5\r\nContent-Length: 5")
+                .unwrap(),
             HttpBodyPlan::Fixed(5)
         ));
-        assert!(parse_http_body_plan(b"POST /x HTTP/1.1\r\nContent-Length: nope").is_err());
-        assert!(parse_http_body_plan(b"POST /x HTTP/1.1\r\nContent-Length: 99999999").is_err());
-        assert!(ends_with_zero_chunk(b"0\r\n\r\n"));
-        assert!(ends_with_zero_chunk(b"3\r\nabc\r\n0\r\n\r\n"));
-        assert!(!ends_with_zero_chunk(b"3\r\nabc"));
+        for bad_hdr in [
+            &b"POST /x HTTP/1.1\r\nMalformedNoColon"[..],
+            b"POST /x HTTP/1.1\r\nTransfer-Encoding: gzip",
+            b"POST /x HTTP/1.1\r\nContent-Length: nope",
+            b"POST /x HTTP/1.1\r\nContent-Length: 99999999",
+            b"POST /x HTTP/1.1\r\nContent-Length: 4\r\nContent-Length: 5",
+            b"POST /x HTTP/1.1\r\nTransfer-Encoding: chunked\r\nContent-Length: 4",
+        ] {
+            assert!(parse_http_body_plan(bad_hdr).is_err());
+        }
+        assert_eq!(chunked_body_complete(b"0\r\n\r\n").unwrap(), Some(5));
+        assert_eq!(
+            chunked_body_complete(b"3;ext=1\r\nabc\r\n0\r\nX-Trailer: ok\r\n\r\n").unwrap(),
+            Some(34)
+        );
+        assert_eq!(chunked_body_complete(b"3").unwrap(), None);
+        assert_eq!(chunked_body_complete(b"3\r\nab").unwrap(), None);
+        assert_eq!(chunked_body_complete(b"0\r\nX-Trailer: inc").unwrap(), None);
+        assert!(chunked_body_complete(b"\xff\r\n").is_err());
+        assert!(chunked_body_complete(b"ZZ\r\n").is_err());
+        assert!(chunked_body_complete(b"1\r\naXX").is_err());
+
+        assert_eq!(
+            map_forward_io_err(io::Error::other("sock")).code(),
+            hippius::Code::Internal
+        );
+        assert!(is_raw_idle_eof(
+            &io::Error::new(io::ErrorKind::TimedOut, "t"),
+            true,
+            false
+        ));
+        assert!(!is_raw_idle_eof(
+            &io::Error::new(io::ErrorKind::TimedOut, "t"),
+            true,
+            true
+        ));
+        assert!(!is_raw_idle_eof(&io::Error::other("e"), true, false));
 
         let raw = b"POST /api HTTP/1.1\r\nHost: localhost\r\nConnection: keep-alive\r\nContent-Length: 2\r\n\r\nhi";
         let hdr_end = raw.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
@@ -429,12 +544,22 @@ mod tests {
             drop(c1);
 
             let mut c2 = TcpStream::connect(addr).unwrap();
-            c2.write_all(b"POST /p HTTP/1.1\r\nX-Extra: 1\r\nContent-Length: 4\r\n\r\nab")
-                .unwrap();
+            c2.write_all(
+                b"POST /p HTTP/1.1\r\nX-Extra: 1\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nab",
+            )
+            .unwrap();
             c2.flush().unwrap();
             std::thread::sleep(Duration::from_millis(25));
-            c2.write_all(b"cd").unwrap();
+            c2.write_all(b"\r\n0\r\n\r\n").unwrap();
             drop(c2);
+
+            let mut c2b = TcpStream::connect(addr).unwrap();
+            c2b.write_all(b"POST /p HTTP/1.1\r\nContent-Length: 4\r\n\r\nab")
+                .unwrap();
+            c2b.flush().unwrap();
+            std::thread::sleep(Duration::from_millis(25));
+            c2b.write_all(b"cd").unwrap();
+            drop(c2b);
 
             let _c3 = TcpStream::connect(addr).unwrap();
             std::thread::sleep(Duration::from_millis(80));
@@ -450,7 +575,12 @@ mod tests {
         let (b2, is_h2) =
             read_inbound_request_with_limit(&mut s2, 1024, Duration::from_secs(1)).unwrap();
         assert!(is_h2);
-        assert!(b2.ends_with(b"\r\n\r\nabcd"));
+        assert!(b2.ends_with(b"2\r\nab\r\n0\r\n\r\n"));
+        let (mut s2b, _) = listener.accept().unwrap();
+        let (b2b, is_h2b) =
+            read_inbound_request_with_limit(&mut s2b, 1024, Duration::from_secs(1)).unwrap();
+        assert!(is_h2b);
+        assert!(b2b.ends_with(b"\r\n\r\nabcd"));
         let (mut s3, _) = listener.accept().unwrap();
         assert!(read_inbound_request_with_limit(&mut s3, 1024, Duration::from_millis(20)).is_err());
         writer.join().unwrap();
