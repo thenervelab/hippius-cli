@@ -532,3 +532,252 @@ fn direct_mtls_commands_fail_closed_on_bad_attestation_and_invalid_paths() {
         ])
         .fails(2, "usage");
 }
+
+#[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "exercises --idempotency-key, jobs subcommands, port forward refusals, and offline verify-receipt in one e2e suite"
+)]
+fn idempotency_key_jobs_forward_and_verify_receipt_cli_contracts_hold() {
+    let home = Home::new();
+    let (key_path, pk_hex) = write_owner_key(&home, "owner.key", [0x44_u8; 32]);
+    let receipt_input = home.file("bad-receipt.json", b"{\"schema\":\"bad\"}");
+    let empty_srv = Server::start(vec![]);
+
+    // 1. --idempotency-key on `sandbox create` and `sandbox delete` sends `Idempotency-Key` header
+    // and shows `idempotency_key` in `--dry-run`.
+    let dry_create = Hipc::against(&home, &empty_srv)
+        .run(&[
+            "--dry-run",
+            "sandbox",
+            "create",
+            "--idempotency-key",
+            "idem-create-e2e-1",
+            "--owner-key-file",
+            key_path.to_str().unwrap(),
+        ])
+        .ok();
+    assert_eq!(
+        dry_create["requests"][0]["idempotency_key"],
+        json!("idem-create-e2e-1")
+    );
+
+    let create_srv = Server::start(vec![route_of(
+        &sandboxes::SANDBOX_CREATE,
+        [],
+        Reply::json(201, &sandbox_json(SBX, "pending", &pk_hex, false, "")),
+    )]);
+    Hipc::against(&home, &create_srv)
+        .run(&[
+            "sandbox",
+            "create",
+            "--idempotency-key",
+            "idem-create-e2e-1",
+            "--owner-key-file",
+            key_path.to_str().unwrap(),
+            "--no-wait",
+            "--yes",
+        ])
+        .ok();
+    assert_eq!(
+        create_srv.requests()[0].header("idempotency-key"),
+        Some("idem-create-e2e-1")
+    );
+
+    let del_srv = Server::start(vec![route_of(
+        &sandboxes::SANDBOX_DELETE,
+        [&SBX],
+        Reply::json(200, &sandbox_json(SBX, "stopped", &pk_hex, true, "")),
+    )]);
+    Hipc::against(&home, &del_srv)
+        .run(&[
+            "sandbox",
+            "delete",
+            SBX,
+            "--idempotency-key",
+            "idem-del-e2e-1",
+            "--yes",
+        ])
+        .ok();
+    assert_eq!(
+        del_srv.requests()[0].header("idempotency-key"),
+        Some("idem-del-e2e-1")
+    );
+
+    // 2. `sandbox jobs` dry-run, `cancel` alias, missing owner key, attestation refusal, and
+    // `kill` confirmation_required before sending
+    Hipc::against(&home, &empty_srv)
+        .run(&[
+            "sandbox",
+            "jobs",
+            "kill",
+            SBX,
+            "job_0123456789abcdef",
+            "--yes",
+        ])
+        .fails(2, "usage");
+    let bad_kill_srv = Server::start(vec![route_of(
+        &sandboxes::SANDBOX,
+        [&SBX],
+        Reply::json(200, &sandbox_json(SBX, "ready", &pk_hex, true, "")),
+    )]);
+    Hipc::against(&home, &bad_kill_srv)
+        .run(&[
+            "sandbox",
+            "jobs",
+            "kill",
+            SBX,
+            "job_0123456789abcdef",
+            "--owner-key-file",
+            key_path.to_str().unwrap(),
+            "--yes",
+        ])
+        .fails(1, "validation");
+    Hipc::against(&home, &empty_srv)
+        .run(&[
+            "sandbox",
+            "jobs",
+            "kill",
+            SBX,
+            "job_0123456789abcdef",
+            "--owner-key-file",
+            key_path.to_str().unwrap(),
+        ])
+        .fails(2, "confirmation_required");
+    Hipc::against(&home, &empty_srv)
+        .run(&[
+            "sandbox",
+            "jobs",
+            "cancel",
+            SBX,
+            "job_0123456789abcdef",
+            "--owner-key-file",
+            key_path.to_str().unwrap(),
+        ])
+        .fails(2, "confirmation_required");
+    for argv in [
+        vec![
+            "--dry-run",
+            "sandbox",
+            "jobs",
+            "list",
+            SBX,
+            "--owner-key-file",
+            key_path.to_str().unwrap(),
+        ],
+        vec![
+            "--dry-run",
+            "sandbox",
+            "jobs",
+            "get",
+            SBX,
+            "job_0123456789abcdef",
+            "--owner-key-file",
+            key_path.to_str().unwrap(),
+        ],
+        vec![
+            "--dry-run",
+            "sandbox",
+            "jobs",
+            "logs",
+            SBX,
+            "job_0123456789abcdef",
+            "--tail",
+            "25",
+            "--stderr",
+            "--owner-key-file",
+            key_path.to_str().unwrap(),
+        ],
+        vec![
+            "--dry-run",
+            "sandbox",
+            "jobs",
+            "kill",
+            SBX,
+            "job_0123456789abcdef",
+            "--owner-key-file",
+            key_path.to_str().unwrap(),
+        ],
+        vec![
+            "--dry-run",
+            "sandbox",
+            "forward",
+            SBX,
+            "8080:8000",
+            "--max-requests",
+            "1",
+            "--owner-key-file",
+            key_path.to_str().unwrap(),
+        ],
+        vec![
+            "--dry-run",
+            "sandbox",
+            "exec",
+            SBX,
+            "--detach",
+            "--owner-key-file",
+            key_path.to_str().unwrap(),
+            "--",
+            "python3",
+            "-m",
+            "http.server",
+        ],
+    ] {
+        let dry = Hipc::against(&home, &empty_srv).run(&argv).ok();
+        assert_eq!(dry["requests"].as_array().unwrap().len(), 2);
+    }
+
+    // 3. `sandbox forward` refuses non-loopback `--bind 0.0.0.0` and missing port specification
+    Hipc::against(&home, &empty_srv)
+        .run(&[
+            "sandbox",
+            "forward",
+            SBX,
+            "8080:8000",
+            "--bind",
+            "0.0.0.0",
+            "--owner-key-file",
+            key_path.to_str().unwrap(),
+        ])
+        .fails(2, "usage");
+    Hipc::against(&home, &empty_srv)
+        .run(&[
+            "sandbox",
+            "forward",
+            SBX,
+            "--local-port",
+            "8080",
+            "--owner-key-file",
+            key_path.to_str().unwrap(),
+        ])
+        .fails(2, "usage");
+
+    // 4. `sandbox verify-receipt` runs completely offline with NO token configured!
+    let unauthed_home = Home::new();
+    let dry_verify = Hipc::tokenless(&unauthed_home, &empty_srv)
+        .run(&[
+            "--dry-run",
+            "sandbox",
+            "verify-receipt",
+            "--receipt-file",
+            receipt_input.to_str().unwrap(),
+        ])
+        .ok();
+    assert_eq!(dry_verify["action"], json!("verify_sandbox_receipt"));
+
+    let invalid_verify = Hipc::tokenless(&unauthed_home, &empty_srv)
+        .run(&[
+            "sandbox",
+            "verify-receipt",
+            "--receipt-file",
+            receipt_input.to_str().unwrap(),
+        ])
+        .fails(1, "validation");
+    assert!(
+        invalid_verify["message"]
+            .as_str()
+            .unwrap()
+            .contains("sandbox execution receipt verification failed")
+    );
+    assert!(empty_srv.requests().is_empty());
+}

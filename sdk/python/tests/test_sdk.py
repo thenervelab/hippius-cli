@@ -1,0 +1,318 @@
+"""Unit tests for the `hippius-sandbox` Python SDK using a stub `hipc` executable."""
+
+from __future__ import annotations
+
+import json
+import os
+import stat
+import sys
+import tempfile
+import textwrap
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from hippius_sandbox import HipcError, Sandbox, SandboxClientOptions  # noqa: E402
+
+
+FAKE_HIPC_SCRIPT = textwrap.dedent(
+    """\
+    #!/usr/bin/env python3
+    import json, os, sys
+
+    log_path = os.environ["FAKE_HIPC_LOG"]
+    with open(log_path, "a", encoding="utf-8") as fh:
+        fh.write(json.dumps({
+            "argv": sys.argv[1:],
+            "has_token": "HIPPIUS_TOKEN" in os.environ,
+            "token_origin": os.environ.get("HIPPIUS_TOKEN_ORIGIN"),
+        }) + "\\n")
+
+    args = sys.argv[1:]
+    if "sandbox" not in args:
+        sys.exit(2)
+    idx = args.index("sandbox")
+    sub = args[idx + 1]
+
+    if sub == "create":
+        print(json.dumps({
+            "sandbox_id": "sbx_py_1",
+            "vm_id": "vm-py-1",
+            "status": "ready",
+            "template": "python-3.12",
+            "flavor": "small",
+            "expires_at": "2026-12-13T12:00:00Z",
+            "attestation": {"verified": True, "product": "Genoa"},
+        }))
+    elif sub == "get":
+        print(json.dumps({"sandbox_id": args[idx + 2], "vm_id": "vm-py-1", "status": "ready"}))
+    elif sub == "list":
+        print(json.dumps({"items": [{"sandbox_id": "sbx_py_1", "status": "ready"}], "next_page_token": None}))
+    elif sub == "exec":
+        if "--detach" in args:
+            print(json.dumps({"job_id": "job_abc123", "sandbox_id": "sbx_py_1", "pid": 4242, "status": "running"}))
+        elif "fail-cmd" in args:
+            sys.stderr.write(json.dumps({
+                "error": {
+                    "code": "validation",
+                    "message": "the command exited with code `3`",
+                    "request_id": None,
+                    "hint": None,
+                    "retryable": False,
+                    "side_effects": "partial",
+                    "http_status": None,
+                    "retry_after_ms": None,
+                    "details": {
+                        "exit_code": 3,
+                        "stdout": "bad-out",
+                        "stderr": "bad-err",
+                        "stdout_b64": "YmFkLW91dA==",
+                        "stderr_b64": "YmFkLWVycg==",
+                        "duration_ms": 8,
+                        "timed_out": False,
+                        "truncated": False,
+                        "signal": None,
+                    },
+                }
+            }) + "\\n")
+            sys.exit(1)
+        else:
+            print(json.dumps({
+                "exit_code": 0,
+                "stdout": "42\\n",
+                "stderr": "",
+                "stdout_b64": "NDIK",
+                "stderr_b64": "",
+                "duration_ms": 11,
+                "timed_out": False,
+                "truncated": False,
+                "signal": None,
+            }))
+    elif sub == "jobs":
+        action = args[idx + 2]
+        if action == "list":
+            print(json.dumps({
+                "items": [{
+                    "job_id": "job_abc123",
+                    "sandbox_id": "sbx_py_1",
+                    "pid": 4242,
+                    "status": "running",
+                    "exit_code": None,
+                    "cmd": ["python3", "-m", "http.server"],
+                    "cwd": "/workspace",
+                    "started_at": "2026-12-13T10:00:00Z",
+                    "stdout_bytes": 10,
+                    "stderr_bytes": 0,
+                }],
+                "next_page_token": None,
+            }))
+        elif action == "get":
+            print(json.dumps({
+                "job_id": args[idx + 4],
+                "sandbox_id": args[idx + 3],
+                "pid": 4242,
+                "status": "succeeded",
+                "exit_code": 0,
+                "cmd": ["true"],
+                "cwd": "/workspace",
+                "started_at": "2026-12-13T10:00:00Z",
+                "stdout_bytes": 5,
+                "stderr_bytes": 0,
+            }))
+        elif action == "logs":
+            stream = "stderr" if "--stderr" in args else "stdout"
+            print(json.dumps({
+                "job_id": args[idx + 4],
+                "sandbox_id": args[idx + 3],
+                "stream": stream,
+                "output": "serving...\\n",
+                "output_b64": "c2VydmluZy4uLgo=",
+                "bytes": 11,
+            }))
+        elif action == "kill":
+            print(json.dumps({"job_id": args[idx + 4], "sandbox_id": args[idx + 3], "pid": 4242, "status": "killed", "already_exited": False}))
+    elif sub == "cp":
+        src, dst = args[idx + 2], args[idx + 3]
+        direction = "download" if src.startswith("sbx_") else "upload"
+        print(json.dumps({
+            "direction": direction,
+            "sandbox_id": "sbx_py_1",
+            "local_path": dst if direction == "download" else src,
+            "remote_path": "/workspace/data.bin",
+            "bytes": 1024,
+            "chunks": 1,
+        }))
+    elif sub == "ls":
+        print(json.dumps({"path": "/workspace", "items": [{"name": "app.py", "size": 99, "type": "file"}], "next_page_token": None}))
+    elif sub == "rm":
+        print(json.dumps({"ok": True}))
+    elif sub == "extend":
+        print(json.dumps({"sandbox_id": "sbx_py_1", "status": "ready", "expires_at": "2026-12-13T13:00:00Z"}))
+    elif sub == "delete":
+        print(json.dumps({"sandbox_id": "sbx_py_1", "status": "stopped"}))
+    elif sub == "verify-receipt":
+        print(json.dumps({
+            "verified": True,
+            "schema": "hippius.sandbox-exec-receipt.v1",
+            "sandbox_id": "sbx_py_1",
+            "vm_id": "vm-py-1",
+            "product": "Genoa",
+            "measurement": "ab" * 48,
+            "ratls_spki_sha256": "cd" * 32,
+            "owner_public_key_hex": "ef" * 32,
+            "argv": ["python3", "-V"],
+            "cwd": "/workspace",
+            "stdin_sha256": "00" * 32,
+            "stdout_sha256": "11" * 32,
+            "stderr_sha256": "22" * 32,
+            "exit_code": 0,
+            "timed_out": False,
+            "duration_ms": 11,
+            "executed_at": "2026-12-13T10:00:00Z",
+        }))
+    """
+)
+
+
+class SandboxPythonSdkTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.dir = Path(self.tmp.name)
+        self.log_path = self.dir / "calls.jsonl"
+        self.hipc_path = self.dir / "fake_hipc.py"
+        self.hipc_path.write_text(FAKE_HIPC_SCRIPT, encoding="utf-8")
+        self.hipc_path.chmod(stat.S_IRWXU)
+        self.prev_log = os.environ.get("FAKE_HIPC_LOG")
+        os.environ["FAKE_HIPC_LOG"] = str(self.log_path)
+
+    def tearDown(self) -> None:
+        if self.prev_log is None:
+            os.environ.pop("FAKE_HIPC_LOG", None)
+        else:
+            os.environ["FAKE_HIPC_LOG"] = self.prev_log
+        self.tmp.cleanup()
+
+    def _logged_calls(self) -> list[dict[str, object]]:
+        return [
+            json.loads(line)
+            for line in self.log_path.read_text(encoding="utf-8").splitlines()
+            if line.strip()
+        ]
+
+    def test_full_lifecycle_jobs_files_receipts_and_token_hygiene(self) -> None:
+        secret_tok = "hipc_pat_unit_test_secret_value"
+        opts = SandboxClientOptions(
+            hipc_bin=str(self.hipc_path),
+            api_url="https://api.hippius.com",
+            token=secret_tok,
+            project="proj_0123456789abcdef0123",
+        )
+        with Sandbox.create(
+            template="python-3.12",
+            flavor="small",
+            ttl=900,
+            env={"API_SECRET": "top_secret"},
+            idempotency_key="idem-sdk-1",
+            options=opts,
+        ) as sbx:
+            self.assertEqual(sbx.sandbox_id, "sbx_py_1")
+            self.assertEqual(sbx.vm_id, "vm-py-1")
+            self.assertEqual(sbx.status, "ready")
+            self.assertEqual(sbx.template, "python-3.12")
+            self.assertEqual(sbx.flavor, "small")
+            self.assertIsNotNone(sbx.attestation)
+
+            res = sbx.exec(
+                ["python3", "-c", "print(42)"],
+                cwd="/workspace",
+                receipt_out=self.dir / "rcpt.json",
+            )
+            self.assertEqual(res.exit_code, 0)
+            self.assertEqual(res.stdout, "42\n")
+
+            # Non-zero exit raises HipcError by default, and returns ExecResult when check=False
+            with self.assertRaises(HipcError) as ctx:
+                sbx.exec(["fail-cmd"])
+            self.assertEqual(ctx.exception.code, "validation")
+            unchecked = sbx.exec(["fail-cmd"], check=False)
+            self.assertEqual(unchecked.exit_code, 3)
+            self.assertEqual(unchecked.stdout, "bad-out")
+
+            job = sbx.exec_detach(["python3", "-m", "http.server", "8000"], cwd="/workspace")
+            self.assertEqual(job.job_id, "job_abc123")
+            self.assertEqual(job.pid, 4242)
+
+            jobs = sbx.jobs()
+            self.assertEqual(len(jobs), 1)
+            inspected = sbx.get_job("job_abc123")
+            self.assertEqual(inspected.status, "succeeded")
+            logs = sbx.job_logs("job_abc123", tail=20, stderr=True)
+            self.assertEqual(logs.stream, "stderr")
+            self.assertEqual(logs.output, "serving...\n")
+            killed = sbx.kill_job("job_abc123")
+            self.assertEqual(killed["status"], "killed")
+
+            up = sbx.upload(self.dir / "local.bin", "/workspace/data.bin", mode="0644")
+            self.assertEqual(up.direction, "upload")
+            dl = sbx.download("/workspace/data.bin", self.dir / "out.bin")
+            self.assertEqual(dl.direction, "download")
+
+            entries = sbx.list_files("/workspace")
+            self.assertEqual(len(entries), 1)
+            self.assertEqual(entries[0].name, "app.py")
+            self.assertTrue(sbx.remove_file("/workspace/data.bin")["ok"])
+
+            sbx.extend(600)
+            self.assertEqual(sbx.expires_at, "2026-12-13T13:00:00Z")
+            sbx.refresh()
+
+        listed = Sandbox.list(status="ready", limit=10, options=opts)
+        self.assertEqual(len(listed), 1)
+        fetched = Sandbox.get("sbx_py_1", options=opts)
+        self.assertEqual(fetched.sandbox_id, "sbx_py_1")
+
+        verdict = Sandbox.verify_receipt(
+            self.dir / "rcpt.json",
+            expected_measurement="ab" * 48,
+            hipc_bin=str(self.hipc_path),
+        )
+        self.assertTrue(verdict.verified)
+        self.assertEqual(verdict.product, "Genoa")
+
+        # Verify token was NEVER passed on argv in any call!
+        calls = self._logged_calls()
+        self.assertGreater(len(calls), 10)
+        for call in calls:
+            self.assertNotIn(secret_tok, " ".join(call["argv"]))  # type: ignore[arg-type]
+
+    def test_validation_edge_cases_and_not_found_context_exit(self) -> None:
+        with self.assertRaises(ValueError):
+            Sandbox({}, SandboxClientOptions())
+
+        sbx = Sandbox(
+            {"id": "sbx_fallback_id", "size": "medium"},
+            SandboxClientOptions(
+                hipc_bin=str(self.hipc_path),
+                profile="work",
+                account="acct_0123456789abcdef0123",
+                owner_key_file=self.dir / "owner.key",
+                direct=True,
+                request_timeout=45,
+            ),
+        )
+        self.assertEqual(sbx.sandbox_id, "sbx_fallback_id")
+        self.assertEqual(sbx.flavor, "medium")
+        self.assertEqual(sbx.data["id"], "sbx_fallback_id")
+        with self.assertRaises(ValueError):
+            sbx.exec([])
+        with self.assertRaises(ValueError):
+            sbx.exec("   ")
+        res = sbx.exec("echo hi", timeout=15, env={"K": "V"})
+        self.assertEqual(res.exit_code, 0)
+        self.assertEqual(len(sbx.list_jobs()), 1)
+        sbx.delete(idempotency_key="idem-del-py")
+
+
+if __name__ == "__main__":
+    unittest.main()

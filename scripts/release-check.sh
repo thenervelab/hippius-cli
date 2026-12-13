@@ -1851,6 +1851,33 @@ dry_run_checks() {
     sbx_0123456789abcdef01234567:/workspace/out.txt "$dir/sandbox-dl.txt" \
     --owner-key-file "$dir/sandbox-owner.key"
   check "sandbox cp dry-run writes no file" "$dir/sandbox-dl.txt" test ! -e "$dir/sandbox-dl.txt"
+  offline "sandbox jobs list --dry-run" 0 --dry-run sandbox jobs list \
+    sbx_0123456789abcdef01234567 --owner-key-file "$dir/sandbox-owner.key"
+  expect_requests "sandbox jobs list dry-run fetches sandbox and mints tunnel ticket" \
+    "GET $(route "sandbox jobs list" GET sbx_0123456789abcdef01234567)" \
+    "POST $(route_ending "sandbox jobs list" POST /tunnel-ticket/ sbx_0123456789abcdef01234567)"
+  offline "sandbox jobs get --dry-run" 0 --dry-run sandbox jobs get \
+    sbx_0123456789abcdef01234567 job_0123456789abcdef01234567 \
+    --owner-key-file "$dir/sandbox-owner.key"
+  offline "sandbox jobs logs --dry-run" 0 --dry-run sandbox jobs logs \
+    sbx_0123456789abcdef01234567 job_0123456789abcdef01234567 --tail 20 \
+    --owner-key-file "$dir/sandbox-owner.key"
+  offline "sandbox jobs kill --dry-run" 0 --dry-run sandbox jobs kill \
+    sbx_0123456789abcdef01234567 job_0123456789abcdef01234567 \
+    --owner-key-file "$dir/sandbox-owner.key"
+  offline "sandbox jobs kill without --yes" 2 sandbox jobs kill \
+    sbx_0123456789abcdef01234567 job_0123456789abcdef01234567 \
+    --owner-key-file "$dir/sandbox-owner.key"
+  expect_code "sandbox jobs kill is confirmation_required" confirmation_required
+  offline "sandbox forward --dry-run" 0 --dry-run sandbox forward \
+    sbx_0123456789abcdef01234567 8080:8000 --owner-key-file "$dir/sandbox-owner.key"
+  expect_requests "sandbox forward dry-run fetches sandbox and mints tunnel ticket" \
+    "GET $(route "sandbox forward" GET sbx_0123456789abcdef01234567)" \
+    "POST $(route_ending "sandbox forward" POST /tunnel-ticket/ sbx_0123456789abcdef01234567)"
+  offline "sandbox verify-receipt --dry-run" 0 --dry-run sandbox verify-receipt \
+    --receipt-file "$dir/message"
+  expect "sandbox verify-receipt dry-run action" \
+    '.dry_run == true and .action == "verify_sandbox_receipt"'
   offline "dns prices --dry-run" 0 --dry-run dns prices
   expect_requests "dns prices is one GET" "GET $(route "dns prices" GET)"
   offline "dns targets --dry-run" 0 --dry-run dns targets

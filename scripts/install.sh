@@ -8,12 +8,15 @@
 #   curl -q --proto '=https' --tlsv1.2 -fsSL "$url" | sh -s -- --version 1.0.0
 #
 # It downloads hipc-<target>.tar.gz, SHA256SUMS, and SHA256SUMS.sigstore.json from the release,
-# checks SHA256SUMS's cosign signature (requiring cosign 3.0 or later on PATH by default) and
-# the tarball's SHA-256 hash, and installs hipc to HIPC_INSTALL_DIR, default ~/.local/bin. It
-# never needs root and never edits a shell profile.
+# checks SHA256SUMS's cosign signature when cosign 3.0 or later is on PATH (falling back with a
+# warning to SHA-256 verification over HTTPS when cosign is absent unless
+# HIPC_INSTALL_REQUIRE_COSIGN=1 is set) and the tarball's SHA-256 hash, and installs hipc to
+# HIPC_INSTALL_DIR, default ~/.local/bin. It never needs root and never edits a shell profile.
 #
-# HIPC_INSTALL_SKIP_SIGNATURE=1 opts out of the cosign signature check with a warning when
-# cosign is unavailable (ignored if HIPC_INSTALL_REQUIRE_SIGNATURE=1 is also set).
+# HIPC_INSTALL_REQUIRE_COSIGN=1 (or HIPC_INSTALL_REQUIRE_SIGNATURE=1) requires cosign 3.0 or
+# later on PATH and refuses to install without verifying the Sigstore bundle.
+# HIPC_INSTALL_SKIP_SIGNATURE=1 opts out of the cosign signature check explicitly when neither
+# require variable is set.
 #
 # HIPC_INSTALL_BASE_URL replaces https://github.com/<repo>/releases, but only when
 # HIPC_INSTALL_ALLOW_BASE_URL=1 is set too, so a value inherited from the environment cannot
@@ -63,7 +66,9 @@ usage: install.sh [VERSION]
 
 Installs hipc to $HIPC_INSTALL_DIR (default ~/.local/bin). VERSION is X.Y.Z or vX.Y.Z; the
 default is the latest release. Requires cosign 3.0 or later on PATH to verify SHA256SUMS
-unless HIPC_INSTALL_SKIP_SIGNATURE=1 is set.
+signatures (falls back with a warning to SHA-256 verification when cosign is not installed
+unless HIPC_INSTALL_REQUIRE_COSIGN=1 is set; HIPC_INSTALL_SKIP_SIGNATURE=1 skips signature
+checks).
 
 Uninstall: remove $HIPC_INSTALL_DIR/hipc (default ~/.local/bin/hipc). The config stays in
 ~/.hippius; remove it too to forget the token.
@@ -263,18 +268,28 @@ verify_hash() {
     die "$asset does not match SHA256SUMS (expected $expected, got $actual); nothing was installed"
 }
 
-# Checks the signature of SHA256SUMS ($1) of release tag $2 with cosign (>= 3.0), required by
-# default unless HIPC_INSTALL_SKIP_SIGNATURE=1 is explicitly set (and HIPC_INSTALL_REQUIRE_SIGNATURE
-# is not 1). The certificate must name the release workflow of thenervelab/hippius-cli, run for
-# exactly that tag, so the SHA256SUMS of an older release served under a newer tag is refused.
+# Checks the signature of SHA256SUMS ($1) of release tag $2 with cosign (>= 3.0) when cosign is
+# on PATH. When cosign is not installed, fails if HIPC_INSTALL_REQUIRE_COSIGN=1 (or
+# HIPC_INSTALL_REQUIRE_SIGNATURE=1) is set, and otherwise warns on stderr and proceeds with
+# SHA256SUMS verification. The certificate must name the release workflow of
+# thenervelab/hippius-cli, run for exactly that tag, so the SHA256SUMS of an older release served
+# under a newer tag is refused.
 verify_signature() {
   url="$hipc_base/download/$2/$hipc_bundle"
-  if [ "${HIPC_INSTALL_SKIP_SIGNATURE:-}" = 1 ] && [ "${HIPC_INSTALL_REQUIRE_SIGNATURE:-}" != 1 ]; then
+  require_sig=
+  if [ "${HIPC_INSTALL_REQUIRE_COSIGN:-}" = 1 ] || [ "${HIPC_INSTALL_REQUIRE_SIGNATURE:-}" = 1 ]; then
+    require_sig=1
+  fi
+  if [ "${HIPC_INSTALL_SKIP_SIGNATURE:-}" = 1 ] && [ -z "$require_sig" ]; then
     say "note: signature not checked: HIPC_INSTALL_SKIP_SIGNATURE=1 is set"
     return
   fi
   if ! command -v cosign >/dev/null 2>&1; then
-    die 'cosign is not on PATH (install cosign 3.0 or later, or set HIPC_INSTALL_SKIP_SIGNATURE=1 to skip signature verification); nothing was installed'
+    if [ -n "$require_sig" ]; then
+      die 'cosign is not on PATH (install cosign 3.0 or later); nothing was installed'
+    fi
+    say 'warning: cosign is not installed; verifying SHA256SUMS over HTTPS without Sigstore signature check (install cosign 3+ or set HIPC_INSTALL_REQUIRE_COSIGN=1 to enforce signature verification)'
+    return
   fi
   # The release signs with cosign 3, whose bundle cosign 1.x and 2.x cannot read (2.4 only
   # with a switch), so their failure would read as a bad signature. The version banner has

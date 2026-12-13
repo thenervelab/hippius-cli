@@ -749,49 +749,63 @@ fn a_cosign_banner_without_a_version_is_left_to_verify_blob() {
 }
 
 #[test]
-fn a_missing_cosign_fails_the_install_by_default_unless_explicitly_skipped() {
+fn a_missing_cosign_warns_and_verifies_sha256_by_default_unless_required() {
     let machine = Machine::new("Linux", "x86_64", &["curl", "sha256sum"]);
     std::fs::remove_file(machine.bin.join("cosign")).expect("remove cosign from PATH");
     let target = "x86_64-unknown-linux-musl";
     let (tarball, sum) = hipc_tarball();
     let base = serve(release("v1.0.0", target, &tarball, &sums(&sum, target)));
 
-    // Default (no env var): fail-closed, nothing installed.
+    // HIPC_INSTALL_REQUIRE_COSIGN=1 fails closed when cosign is missing, installing nothing.
     let out = machine
         .installer(&base, &["1.0.0"])
+        .env("HIPC_INSTALL_REQUIRE_COSIGN", "1")
         .output()
         .expect("run the installer");
-
     let stderr = text(&out.stderr);
     assert_eq!(out.status.code(), Some(1), "{stderr}");
     assert!(
         stderr.contains("cosign is not on PATH") && stderr.contains("nothing was installed"),
         "{stderr}"
     );
-    assert!(!stderr.contains("note: signature not checked"), "{stderr}");
     assert!(!machine.install_dir().exists());
 
-    // Non-`1` skip value still fails closed.
-    let out = machine
-        .installer(&base, &["1.0.0"])
-        .env("HIPC_INSTALL_SKIP_SIGNATURE", "yes")
-        .output()
-        .expect("run the installer");
-    assert_eq!(out.status.code(), Some(1));
-    assert!(!machine.install_dir().exists());
+    // HIPC_INSTALL_REQUIRE_COSIGN=1 and HIPC_INSTALL_REQUIRE_SIGNATURE=1 both override
+    // HIPC_INSTALL_SKIP_SIGNATURE=1.
+    for require_var in [
+        "HIPC_INSTALL_REQUIRE_COSIGN",
+        "HIPC_INSTALL_REQUIRE_SIGNATURE",
+    ] {
+        let out = machine
+            .installer(&base, &["1.0.0"])
+            .env("HIPC_INSTALL_SKIP_SIGNATURE", "1")
+            .env(require_var, "1")
+            .output()
+            .expect("run the installer");
+        assert_eq!(out.status.code(), Some(1), "{require_var}");
+        assert!(!machine.install_dir().exists(), "{require_var}");
+    }
 
-    // HIPC_INSTALL_REQUIRE_SIGNATURE=1 overrides HIPC_INSTALL_SKIP_SIGNATURE=1.
+    // Default (no env var): emits warning on stderr and verifies SHA256SUMS over HTTPS.
     let out = machine
         .installer(&base, &["1.0.0"])
-        .env("HIPC_INSTALL_SKIP_SIGNATURE", "1")
-        .env("HIPC_INSTALL_REQUIRE_SIGNATURE", "1")
         .output()
         .expect("run the installer");
-    assert_eq!(out.status.code(), Some(1));
-    assert!(!machine.install_dir().exists());
+    let stderr = text(&out.stderr);
+    assert!(out.status.success(), "{stderr}");
+    assert!(
+        stderr.contains(
+            "warning: cosign is not installed; verifying SHA256SUMS over HTTPS without Sigstore \
+             signature check (install cosign 3+ or set HIPC_INSTALL_REQUIRE_COSIGN=1 to enforce \
+             signature verification)"
+        ),
+        "{stderr}"
+    );
+    assert!(machine.install_dir().join("hipc").exists());
 
     // Explicit HIPC_INSTALL_SKIP_SIGNATURE=1 opts out with a clear note, even if an older or
-    // broken cosign is on PATH; HIPC_INSTALL_REQUIRE_SIGNATURE=1 still overrides it.
+    // broken cosign is on PATH; HIPC_INSTALL_REQUIRE_COSIGN=1 / HIPC_INSTALL_REQUIRE_SIGNATURE=1
+    // still overrides it.
     let out = machine
         .installer(&base, &["1.0.0"])
         .env("HIPC_INSTALL_SKIP_SIGNATURE", "1")
@@ -811,7 +825,7 @@ fn a_missing_cosign_fails_the_install_by_default_unless_explicitly_skipped() {
     let out = machine
         .installer(&base, &["1.0.0"])
         .env("HIPC_INSTALL_SKIP_SIGNATURE", "1")
-        .env("HIPC_INSTALL_REQUIRE_SIGNATURE", "1")
+        .env("HIPC_INSTALL_REQUIRE_COSIGN", "1")
         .output()
         .expect("run the installer");
     assert_eq!(out.status.code(), Some(1));

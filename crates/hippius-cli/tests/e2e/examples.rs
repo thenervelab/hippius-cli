@@ -307,6 +307,7 @@ fn write_app_engine_example_files(home: &Home) {
     home.file("pins.txt", format!("{manifest_sha}\n").as_bytes());
     home.file("evidence.json", b"{}");
     home.file("quote.json", b"{}");
+    home.file("receipt.json", b"{}");
 }
 
 /// The file flags that write a file rather than read one.
@@ -623,7 +624,15 @@ fn assert_one_dry_run_shape(doc: &Value, example: &str, path: &str, confirmation
     // unless `--direct` is passed.
     let mints_tunnel_ticket = (matches!(
         path,
-        "sandbox exec" | "sandbox cp" | "sandbox ls" | "sandbox rm"
+        "sandbox exec"
+            | "sandbox cp"
+            | "sandbox ls"
+            | "sandbox rm"
+            | "sandbox jobs list"
+            | "sandbox jobs get"
+            | "sandbox jobs logs"
+            | "sandbox jobs kill"
+            | "sandbox forward"
     ) || (path == "sandbox create" && example.contains("--env")))
         && !example.contains("--direct");
     let several = MORE_THAN_ONE_REQUEST.contains(&path)

@@ -552,7 +552,7 @@ fn of_sandbox(path: &[&str]) -> Vec<&'static Endpoint> {
     match path {
         ["list"] => sends![sandboxes::SANDBOXES],
         ["get"] => sends![sandboxes::SANDBOX],
-        ["exec" | "cp" | "ls" | "rm"] => {
+        ["exec" | "cp" | "ls" | "rm" | "forward"] | ["jobs", "list" | "get" | "logs" | "kill"] => {
             sends![sandboxes::SANDBOX, sandboxes::SANDBOX_TUNNEL_TICKET]
         }
         ["create"] => sends![

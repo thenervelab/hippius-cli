@@ -1,0 +1,30 @@
+{
+  "name": "@hippius/sandbox",
+  "version": "0.25.0",
+  "description": "Official TypeScript/Node.js SDK for Hippius Confidential Sandboxes (AMD SEV-SNP + RA-TLS mTLS via hipc)",
+  "license": "MIT OR Apache-2.0",
+  "type": "module",
+  "main": "./src/index.ts",
+  "types": "./src/index.ts",
+  "exports": {
+    ".": {
+      "types": "./src/index.ts",
+      "default": "./src/index.ts"
+    }
+  },
+  "files": [
+    "src",
+    "README.md"
+  ],
+  "engines": {
+    "node": ">=22.6.0"
+  },
+  "scripts": {
+    "test": "node --test test/sdk.test.mjs"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/thenervelab/hippius-cli.git",
+    "directory": "sdk/typescript"
+  }
+}

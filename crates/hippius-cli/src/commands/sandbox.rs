@@ -5,6 +5,9 @@
 //! `https://<wt0_ip>:8443` with `--direct`).
 
 mod cp;
+mod forward;
+mod jobs;
+mod receipt;
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -27,8 +30,8 @@ use hippius::{Client, Code, Error, Failure, Request, Result, SideEffects, phrase
 use serde_json::{Value, json};
 
 use crate::cli::{
-    Sandbox, SandboxCreate, SandboxExec, SandboxExtend, SandboxId, SandboxList, SandboxLs,
-    SandboxRm, SandboxStatusFilter, SandboxTarget,
+    Sandbox, SandboxCreate, SandboxDelete, SandboxExec, SandboxExtend, SandboxId, SandboxList,
+    SandboxLs, SandboxRm, SandboxStatusFilter, SandboxTarget,
 };
 use crate::commands::compute::balance_hint;
 use crate::commands::poll::{Schedule, Turn, Wait, poll_until};
@@ -67,11 +70,14 @@ pub(crate) fn run(ctx: &Context<'_>, command: &Sandbox) -> Result<Printed> {
         Sandbox::List(args) => list(ctx, args),
         Sandbox::Get(target) => get(ctx, target),
         Sandbox::Exec(args) => exec(ctx, args),
+        Sandbox::Jobs(sub) => jobs::run(ctx, sub),
+        Sandbox::Forward(args) => forward::run(ctx, args),
+        Sandbox::VerifyReceipt(args) => receipt::verify_cmd(ctx, args),
         Sandbox::Cp(args) => cp::run(ctx, args),
         Sandbox::Ls(args) => ls(ctx, args),
         Sandbox::Rm(args) => rm(ctx, args),
         Sandbox::Extend(args) => extend(ctx, args),
-        Sandbox::Delete(target) => delete(ctx, target),
+        Sandbox::Delete(args) => delete(ctx, args),
     }
 }
 
@@ -79,9 +85,16 @@ pub(super) fn home_dir() -> Option<PathBuf> {
     std::env::var_os("HOME").map(PathBuf::from)
 }
 
+pub(super) fn noop_sink(_: &[u8]) {}
+
 pub(super) enum AgentStep<'a> {
     DryRun(Printed),
     Connected(SandboxAgentClient<'a>),
+}
+
+pub(super) enum AgentFullStep<'a> {
+    DryRun(Printed),
+    Connected(Box<(SandboxAgentClient<'a>, SandboxOwnerKey, SandboxView)>),
 }
 
 #[derive(Clone, Copy)]
@@ -134,7 +147,7 @@ impl<'a> AgentConnect<'a> {
     }
 }
 
-fn build_tunnel_ticket_request(id: &dyn fmt::Display) -> Request {
+pub(super) fn build_tunnel_ticket_request(id: &dyn fmt::Display) -> Request {
     Request::to(&sandboxes::SANDBOX_TUNNEL_TICKET, [id])
         .listed_by(SANDBOX_LIST_COMMAND)
         .json(&EmptyBody {})
@@ -164,6 +177,51 @@ fn mint_and_connect_ws_tunnel(
     )
 }
 
+pub(super) fn verify_connected_agent_from_client<'a>(
+    ctx: &'a Context<'_>,
+    id: &SandboxId,
+    (owner_key, client): (SandboxOwnerKey, Client),
+    (direct, timeout): (bool, Duration),
+    connect: &AgentConnect<'_>,
+) -> Result<SandboxAgentClient<'a>> {
+    let (_, agent, _, _) =
+        verify_connected_agent_full(ctx, id, (owner_key, client), (direct, timeout), connect)?;
+    Ok(agent)
+}
+
+fn verify_connected_agent_full<'a>(
+    ctx: &'a Context<'_>,
+    id: &SandboxId,
+    (owner_key, client): (SandboxOwnerKey, Client),
+    (direct, timeout): (bool, Duration),
+    connect: &AgentConnect<'_>,
+) -> Result<(Value, SandboxAgentClient<'a>, SandboxOwnerKey, SandboxView)> {
+    let request = Request::to(&sandboxes::SANDBOX, [&id])
+        .listed_by(SANDBOX_LIST_COMMAND)
+        .about(format!("get the sandbox `{id}` for mTLS attestation"));
+    let response = map_result(ctx, ctx.send(&client, &request))?;
+    let doc = response.document()?;
+    let view: SandboxView = view_of(&doc);
+    let agent = if direct {
+        let endpoint =
+            verify_sandbox_attestation(&view, &owner_key.public_key_hex(), connect.roots)?;
+        #[cfg(test)]
+        let endpoint = connect.apply_override(endpoint);
+        SandboxAgentClient::new(endpoint, &owner_key, timeout)
+    } else {
+        let endpoint =
+            verify_sandbox_tunnel_attestation(&view, &owner_key.public_key_hex(), connect.roots)?;
+        let id_str = id.as_str().to_owned();
+        SandboxAgentClient::new_tunnel(
+            endpoint,
+            &owner_key,
+            timeout,
+            Box::new(move |deadline| mint_and_connect_ws_tunnel(ctx, &client, &id_str, deadline)),
+        )
+    };
+    Ok((doc, agent, owner_key, view))
+}
+
 /// Fetches `GET /api/compute/sandboxes/<id>/`, verifies the SEV-SNP attestation chain and
 /// `hippius.sandbox_owner_pk` locally, and returns a pinned TLS 1.3 mTLS agent client (over the
 /// zero-install L4 WebSocket byte tunnel by default, or direct TCP `wt0:8443` when `opts.direct`
@@ -174,6 +232,18 @@ pub(super) fn connect_verified_agent<'a>(
     opts: AgentOptions<'_>,
     connect: &AgentConnect<'_>,
 ) -> Result<AgentStep<'a>> {
+    match connect_verified_agent_full(ctx, id, opts, connect)? {
+        AgentFullStep::DryRun(printed) => Ok(AgentStep::DryRun(printed)),
+        AgentFullStep::Connected(boxed) => Ok(AgentStep::Connected(boxed.0)),
+    }
+}
+
+fn connect_verified_agent_full<'a>(
+    ctx: &'a Context<'_>,
+    id: &SandboxId,
+    opts: AgentOptions<'_>,
+    connect: &AgentConnect<'_>,
+) -> Result<AgentFullStep<'a>> {
     let owner_key = SandboxOwnerKey::load_existing(opts.owner_key_file, home_dir())?;
     let client = connect.load_client(ctx)?;
     let request = Request::to(&sandboxes::SANDBOX, [&id])
@@ -182,35 +252,21 @@ pub(super) fn connect_verified_agent<'a>(
     if ctx.dry_run() {
         return if opts.direct {
             ctx.dry_run_of(&client, &[&request])
-                .map(|doc| AgentStep::DryRun(doc.into()))
+                .map(|doc| AgentFullStep::DryRun(doc.into()))
         } else {
             let ticket_req = build_tunnel_ticket_request(&id);
             ctx.dry_run_of(&client, &[&request, &ticket_req])
-                .map(|doc| AgentStep::DryRun(doc.into()))
+                .map(|doc| AgentFullStep::DryRun(doc.into()))
         };
     }
-    let response = map_result(ctx, ctx.send(&client, &request))?;
-    let doc = response.document()?;
-    let view: SandboxView = view_of(&doc);
-    if opts.direct {
-        let endpoint =
-            verify_sandbox_attestation(&view, &owner_key.public_key_hex(), connect.roots)?;
-        #[cfg(test)]
-        let endpoint = connect.apply_override(endpoint);
-        let agent = SandboxAgentClient::new(endpoint, &owner_key, opts.timeout);
-        Ok(AgentStep::Connected(agent))
-    } else {
-        let endpoint =
-            verify_sandbox_tunnel_attestation(&view, &owner_key.public_key_hex(), connect.roots)?;
-        let id_str = id.as_str().to_owned();
-        let agent = SandboxAgentClient::new_tunnel(
-            endpoint,
-            &owner_key,
-            opts.timeout,
-            Box::new(move |deadline| mint_and_connect_ws_tunnel(ctx, &client, &id_str, deadline)),
-        );
-        Ok(AgentStep::Connected(agent))
-    }
+    let (_doc, agent, owner_key, view) = verify_connected_agent_full(
+        ctx,
+        id,
+        (owner_key, client),
+        (opts.direct, opts.timeout),
+        connect,
+    )?;
+    Ok(AgentFullStep::Connected(Box::new((agent, owner_key, view))))
 }
 
 fn list(ctx: &Context<'_>, args: &SandboxList) -> Result<Printed> {
@@ -310,9 +366,13 @@ fn build_create_request(args: &SandboxCreate, owner_pk_hex: &str, action: &str) 
         ttl_seconds: args.ttl,
         request_netbird_setup_key: args.request_netbird_setup_key.then_some(true),
     };
-    Request::to(&sandboxes::SANDBOX_CREATE, [])
+    let req = Request::to(&sandboxes::SANDBOX_CREATE, [])
         .json(&body)
-        .about(action)
+        .about(action);
+    match args.idempotency_key.as_deref() {
+        Some(key) => req.idempotency_key(key),
+        None => req,
+    }
 }
 
 fn deliver_create_env(
@@ -575,10 +635,13 @@ fn exec_with_connect(
         direct: args.direct,
         timeout: socket_timeout,
     };
-    let agent = match connect_verified_agent(ctx, id, opts, connect)? {
-        AgentStep::DryRun(printed) => return Ok(printed),
-        AgentStep::Connected(agent) => agent,
+    let (agent, owner_key, view) = match connect_verified_agent_full(ctx, id, opts, connect)? {
+        AgentFullStep::DryRun(printed) => return Ok(printed),
+        AgentFullStep::Connected(boxed) => *boxed,
     };
+    if args.detach {
+        return jobs::exec_detach(&agent, id, (&cmd_exe, &cmd_args), args.cwd.as_deref(), &env);
+    }
     let req = AgentExecRequest {
         exec_id: None,
         cmd: &cmd_exe,
@@ -587,8 +650,21 @@ fn exec_with_connect(
         env: &env,
         stdin_b64: None,
         timeout_s: Some(timeout_secs),
+        max_output_bytes: None,
     };
-    let result = agent.exec(&req, &mut |_| {}, &mut |_| {})?;
+    let result = agent.exec(&req, &mut noop_sink, &mut noop_sink)?;
+    if let Some(receipt_path) = args.receipt_out.as_deref() {
+        let mut full_argv = Vec::with_capacity(1 + cmd_args.len());
+        full_argv.push(cmd_exe);
+        full_argv.extend(cmd_args);
+        receipt::write_exec_receipt(
+            receipt_path,
+            (id, &view),
+            (&full_argv, args.cwd.as_deref()),
+            &result,
+            &owner_key,
+        )?;
+    }
     finish_exec(ctx, id, &result)
 }
 
@@ -704,12 +780,16 @@ fn extend(ctx: &Context<'_>, args: &SandboxExtend) -> Result<Printed> {
     map_result(ctx, print_body(ctx, &client, &request, gate))
 }
 
-fn delete(ctx: &Context<'_>, target: &SandboxTarget) -> Result<Printed> {
+fn delete(ctx: &Context<'_>, args: &SandboxDelete) -> Result<Printed> {
     let client = ctx.load_authed_client()?;
-    let id = &target.sandbox_id;
+    let id = &args.sandbox.sandbox_id;
     let request = Request::to(&sandboxes::SANDBOX_DELETE, [&id])
         .listed_by(SANDBOX_LIST_COMMAND)
         .about(format!("destroy the sandbox `{id}` and erase its disk"));
+    let request = match args.idempotency_key.as_deref() {
+        Some(key) => request.idempotency_key(key),
+        None => request,
+    };
     let gate = Gate::Confirm {
         consequence: Some("the VM is stopped at once and everything on its disk is lost"),
     };
@@ -1394,6 +1474,7 @@ mod tests {
             region: None,
             ttl: None,
             env: vec![("SECRET".to_owned(), "val".to_owned())],
+            idempotency_key: Some("idem-create-1".to_owned()),
             wait: false,
             no_wait: false,
             wait_timeout: Some(5),
@@ -1403,13 +1484,16 @@ mod tests {
         };
         assert!(create_with_connect(&ctx_yes, &create_args, &connect).is_ok());
 
-        // 2. exec_with_connect (--direct) with --shell (agent req #2)
+        // 2. exec_with_connect (--direct) with --shell + --receipt-out (agent req #2)
+        let receipt_path = dir.join("exec-receipt.json");
         let id = SandboxId::parse("sbx_99").unwrap();
         let exec_args = SandboxExec {
             sandbox: SandboxTarget {
                 sandbox_id: id.clone(),
             },
             shell: true,
+            detach: false,
+            receipt_out: Some(receipt_path.clone()),
             direct: true,
             cwd: Some("/workspace".to_owned()),
             timeout: Some(10),
@@ -1418,6 +1502,7 @@ mod tests {
             cmd: vec!["echo".to_owned(), "ok".to_owned()],
         };
         assert!(exec_with_connect(&ctx_yes, &exec_args, &connect).is_ok());
+        assert!(receipt_path.exists());
 
         // 3. ls_with_connect (--direct) (agent req #3)
         let ls_args = SandboxLs {
@@ -1848,6 +1933,7 @@ mod tests {
             region: None,
             ttl: None,
             env: vec![("SECRET".to_owned(), "val".to_owned())],
+            idempotency_key: None,
             wait: false,
             no_wait: false,
             wait_timeout: Some(5),
@@ -1864,6 +1950,8 @@ mod tests {
                 sandbox_id: id.clone(),
             },
             shell: false,
+            detach: false,
+            receipt_out: None,
             direct: false,
             cwd: None,
             timeout: Some(10),
@@ -1949,5 +2037,614 @@ mod tests {
         ws_handle.join().unwrap();
         agent_handle.join().unwrap();
         drop(std::fs::remove_dir_all(&dir));
+    }
+
+    #[test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "exercises detached jobs, port forwarding, offline receipt verification, and cp too_large fallback"
+    )]
+    fn detached_jobs_port_forward_verify_receipt_and_cp_too_large_run_end_to_end() {
+        use std::io::{Read as _, Write as _};
+        use std::net::{IpAddr, Ipv4Addr, TcpListener, TcpStream};
+        use std::os::unix::fs::PermissionsExt as _;
+
+        use crate::cli::{
+            SandboxForward, SandboxJobGet, SandboxJobId, SandboxJobLogs, SandboxJobs,
+            SandboxJobsList, SandboxVerifyReceipt,
+        };
+        use crate::commands::compute::app_engine::test_support::AttestedEnv;
+
+        let att_env = AttestedEnv::new("sandbox-lot2");
+        let dir = std::env::temp_dir().join(format!("hipc-sbx-lot2-{}", std::process::id()));
+        drop(std::fs::remove_dir_all(&dir));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let dir = dir.canonicalize().unwrap();
+
+        let owner_seed = [0x77_u8; 32];
+        let owner_key_path = dir.join("owner.key");
+        std::fs::write(&owner_key_path, format!("{}\n", hex_lower(&owner_seed))).unwrap();
+        std::fs::set_permissions(&owner_key_path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let owner = SandboxOwnerKey::load(&owner_key_path, "--owner-key-file").unwrap();
+
+        let agent_key = SandboxOwnerKey::generate().unwrap();
+        let step = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let step_srv = std::sync::Arc::clone(&step);
+        let (agent_addr, agent_spki, agent_handle) =
+            hippius::sandbox::test_support::spawn_mock_agent(
+                &agent_key,
+                21,
+                move |_first_line, body| {
+                    let n = step_srv.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    let req: Value = serde_json::from_slice(body).unwrap();
+                    let (code, out): (i64, Vec<u8>) = match n {
+                        // 1, 4: exec --detach non-zero / jobs list fail
+                        1 | 4 => (1, Vec::new()),
+                        // 2: exec --detach invalid pid
+                        2 => (0, b"not-a-pid\n".to_vec()),
+                        // 3: jobs list ok
+                        3 => (
+                            0,
+                            b"job_12345\t1234\t1\t\t0\t2026-12-13T10:00:00Z\t5\t0\t{\"cmd\":[\"sleep\",\"10\"],\"cwd\":\"/workspace\"}\n".to_vec(),
+                        ),
+                        // 5: jobs get ok
+                        5 => (
+                            0,
+                            b"job_12345\t1234\t0\t0\t0\t2026-12-13T10:00:00Z\t5\t0\t{\"cmd\":[\"true\"],\"cwd\":\"/workspace\"}\n".to_vec(),
+                        ),
+                        // 6, 10, 13: jobs get / logs / kill 404
+                        6 | 10 | 13 => (44, Vec::new()),
+                        // 7, 11, 14: jobs get / logs / kill fail
+                        7 | 11 | 14 => (2, Vec::new()),
+                        // 8: jobs logs json ok
+                        8 => (0, b"line1\nline2\n".to_vec()),
+                        // 9: jobs logs text --stderr ok
+                        9 => (0, b"errline\n".to_vec()),
+                        // 12: jobs kill ok
+                        12 => (0, b"1234\t0\n".to_vec()),
+                        // 15: forward conn #3 (HTTP GET -> 200 OK)
+                        15 => (
+                            0,
+                            b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok"
+                                .to_vec(),
+                        ),
+                        // 16: forward conn #4 (chunked HTTP POST, guest port closed -> 502)
+                        16 => (111, Vec::new()),
+                        // 17: forward conn #5 (raw non-HTTP TCP echo)
+                        17 => {
+                            let _ = req;
+                            (0, b"PONG".to_vec())
+                        }
+                        _ => (0, b"1234\n".to_vec()),
+                    };
+                    let l1 = format!(
+                        "{{\"type\":\"stdout\",\"data_b64\":\"{}\"}}\n",
+                        to_b64(&out)
+                    );
+                    let l2 = format!(
+                        "{{\"type\":\"done\",\"exit_code\":{code},\"timed_out\":false,\"duration_ms\":2}}\n"
+                    );
+                    let payload = format!("{l1}{l2}");
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}",
+                        payload.len()
+                    )
+                },
+            );
+        // Add 1 extra agent slot for the final `dd` call (request #21, index 21 -> total 22 requests on a second mini agent or bump count above!)
+        // Wait: spawn_mock_agent above has 21 requests (indices 0..=20), and cp too_large uses 4 agent calls (file_read + realpath + stat + dd = indices 18, 19, 20, 21 = 22 total!). Let's serve cp too_large on its own 4-request mock agent so counts are exact!
+        let agent_key_cp = SandboxOwnerKey::generate().unwrap();
+        let cp_req_seq = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let cp_req_srv = std::sync::Arc::clone(&cp_req_seq);
+        let (cp_addr, cp_spki, cp_handle) = hippius::sandbox::test_support::spawn_mock_agent(
+            &agent_key_cp,
+            5,
+            move |first_line, body| {
+                let k = cp_req_srv.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                if first_line.starts_with("POST /v1/files/read HTTP/1.1") {
+                    if k == 4 {
+                        let nf = r#"{"error":"missing"}"#;
+                        return format!(
+                            "HTTP/1.1 404 Not Found\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{nf}",
+                            nf.len()
+                        );
+                    }
+                    let err = r#"{"code":"too_large","error":"file exceeds max_bytes"}"#;
+                    return format!(
+                        "HTTP/1.1 413 Payload Too Large\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{err}",
+                        err.len()
+                    );
+                }
+                let req: Value = serde_json::from_slice(body).unwrap();
+                let out: &[u8] = match req["cmd"].as_str().unwrap_or_default() {
+                    "realpath" => b"/workspace/large.bin\n",
+                    "stat" => b"6:644:regular file\n",
+                    _ => b"chunk!",
+                };
+                let l1 = format!("{{\"type\":\"stdout\",\"data_b64\":\"{}\"}}\n", to_b64(out));
+                let l2 =
+                    "{\"type\":\"done\",\"exit_code\":0,\"timed_out\":false,\"duration_ms\":1}\n";
+                let payload = format!("{l1}{l2}");
+                format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}",
+                    payload.len()
+                )
+            },
+        );
+
+        let mk_ready_str = |ak: &SandboxOwnerKey, spki: [u8; 32]| {
+            let vm_id = "vm-lot2-1";
+            let kem_pk = [0x44_u8; 32];
+            let nonce = [0x55_u8; 32];
+            let rd = hippius::sandbox::compute_sandbox_report_data(
+                vm_id,
+                &ak.public_key_bytes(),
+                &spki,
+                &kem_pk,
+                &nonce,
+            )
+            .unwrap();
+            let report = att_env.sign_report(rd);
+            let cmdline = format!(
+                "hippius.vm_id={vm_id} hippius.sandbox_owner_pk={} hippius.sandbox_nonce={}",
+                owner.public_key_hex(),
+                hex_lower(&nonce)
+            );
+            json!({
+                "sandbox_id": "sbx_lot2",
+                "vm_id": vm_id,
+                "status": "ready",
+                "owner_ed25519_pk": owner.public_key_hex(),
+                "wt0_ip": "100.64.0.10",
+                "agent_endpoint": "https://100.64.0.10:8443",
+                "attestation": {
+                    "verified": true,
+                    "product": "Genoa",
+                    "measurement": hex_lower(&att_env.measurement),
+                    "agent_ed25519_pk": ak.public_key_hex(),
+                    "ratls_spki_sha256": hex_lower(&spki),
+                    "secrets_kem_pk_b64": to_b64(&kem_pk),
+                    "snp_report_b64": to_b64(&report),
+                    "vcek_cert_b64": to_b64(&att_env.vcek_der),
+                    "measured_cmdline": cmdline,
+                }
+            })
+            .to_string()
+        };
+
+        let ready_main = mk_ready_str(&agent_key, agent_spki);
+        let ready_cp = mk_ready_str(&agent_key_cp, cp_spki);
+        // 20 control-plane GETs on main (0..=14 = 15 + 1 bind-collision forward + 1 prebound forward + 3 drain = 20) + 1 on cp
+        let mut ctrl_replies = vec![ready_main; 20];
+        ctrl_replies.push(ready_cp.clone());
+        ctrl_replies.push(ready_cp);
+        let (ctrl_port, ctrl_handle) = spawn_mock_control_plane(ctrl_replies);
+        let api_url = format!("http://127.0.0.1:{ctrl_port}");
+        let cfg_path = dir.join("config.toml");
+        std::fs::write(
+            &cfg_path,
+            format!(
+                "[profiles.default]\napi_url = \"{api_url}\"\ntoken = \
+                 \"tok_unit_0123456789abcdef0123456789ab\"\ntoken_origin = \"{api_url}\"\n"
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&cfg_path, std::fs::Permissions::from_mode(0o600)).unwrap();
+
+        let connect = AgentConnect {
+            roots: &att_env.roots,
+            dial_override: Some(agent_addr),
+            config_path: Some(&cfg_path),
+        };
+        let terminal = crate::output::Terminal::detect();
+        let words: Vec<String> = Vec::new();
+        let cli_yes = crate::cli::Cli::try_parse_from(["hipc", "--yes", "version"]).unwrap();
+        let ctx_yes = Context::new(
+            &cli_yes.global,
+            &terminal,
+            crate::output::Mode::Json,
+            &words,
+            crate::spec::Asks::Always,
+        );
+        let ctx_text = Context::new(
+            &cli_yes.global,
+            &terminal,
+            crate::output::Mode::Text,
+            &words,
+            crate::spec::Asks::Always,
+        );
+        let cli_no = crate::cli::Cli::try_parse_from(["hipc", "--no-input", "version"]).unwrap();
+        let ctx_no = Context::new(
+            &cli_no.global,
+            &terminal,
+            crate::output::Mode::Json,
+            &words,
+            crate::spec::Asks::Always,
+        );
+        let cli_dry = crate::cli::Cli::try_parse_from(["hipc", "--dry-run", "version"]).unwrap();
+        let ctx_dry = Context::new(
+            &cli_dry.global,
+            &terminal,
+            crate::output::Mode::Json,
+            &words,
+            crate::spec::Asks::Always,
+        );
+
+        let id = SandboxId::parse("sbx_lot2").unwrap();
+        let jid = SandboxJobId::parse("job_12345").unwrap();
+
+        // 0..=2: exec --detach (ok, non-zero, invalid pid)
+        let detach_args = SandboxExec {
+            sandbox: SandboxTarget {
+                sandbox_id: id.clone(),
+            },
+            cwd: Some("/workspace".to_owned()),
+            env: Vec::new(),
+            timeout: None,
+            shell: false,
+            detach: true,
+            receipt_out: None,
+            direct: true,
+            owner_key_file: Some(owner_key_path.clone()),
+            cmd: vec!["sleep".to_owned(), "10".to_owned()],
+        };
+        let det_doc = printed_doc(exec_with_connect(&ctx_yes, &detach_args, &connect).unwrap());
+        assert_eq!(det_doc["pid"], json!(1234));
+        assert_eq!(det_doc["status"], json!("running"));
+        assert_eq!(
+            exec_with_connect(&ctx_yes, &detach_args, &connect)
+                .unwrap_err()
+                .code(),
+            Code::Validation
+        );
+        assert_eq!(
+            exec_with_connect(&ctx_yes, &detach_args, &connect)
+                .unwrap_err()
+                .code(),
+            Code::Internal
+        );
+
+        // 3..=4: jobs list (dry-run, ok, fail)
+        let list_cmd = SandboxJobs::List(SandboxJobsList {
+            sandbox: SandboxTarget {
+                sandbox_id: id.clone(),
+            },
+            direct: true,
+            owner_key_file: Some(owner_key_path.clone()),
+        });
+        assert!(jobs::run_with_connect(&ctx_dry, &list_cmd, &connect).is_ok());
+        assert!(jobs::run_with_connect(&ctx_yes, &list_cmd, &connect).is_ok());
+        assert_eq!(
+            jobs::run_with_connect(&ctx_yes, &list_cmd, &connect)
+                .unwrap_err()
+                .code(),
+            Code::Unavailable
+        );
+
+        // 5..=7: jobs get (dry-run, ok, 404, fail)
+        let get_cmd = SandboxJobs::Get(SandboxJobGet {
+            sandbox: SandboxTarget {
+                sandbox_id: id.clone(),
+            },
+            job_id: jid.clone(),
+            direct: true,
+            owner_key_file: Some(owner_key_path.clone()),
+        });
+        assert!(jobs::run_with_connect(&ctx_dry, &get_cmd, &connect).is_ok());
+        assert!(jobs::run_with_connect(&ctx_yes, &get_cmd, &connect).is_ok());
+        assert_eq!(
+            jobs::run_with_connect(&ctx_yes, &get_cmd, &connect)
+                .unwrap_err()
+                .code(),
+            Code::NotFound
+        );
+        assert_eq!(
+            jobs::run_with_connect(&ctx_yes, &get_cmd, &connect)
+                .unwrap_err()
+                .code(),
+            Code::Unavailable
+        );
+
+        // 8..=11: jobs logs (dry-run, json ok, text --stderr --tail ok, 404, fail)
+        let logs_stdout = SandboxJobs::Logs(SandboxJobLogs {
+            sandbox: SandboxTarget {
+                sandbox_id: id.clone(),
+            },
+            job_id: jid.clone(),
+            tail: None,
+            stderr: false,
+            direct: true,
+            owner_key_file: Some(owner_key_path.clone()),
+        });
+        let logs_stderr = SandboxJobs::Logs(SandboxJobLogs {
+            sandbox: SandboxTarget {
+                sandbox_id: id.clone(),
+            },
+            job_id: jid.clone(),
+            tail: Some(5),
+            stderr: true,
+            direct: true,
+            owner_key_file: Some(owner_key_path.clone()),
+        });
+        assert!(jobs::run_with_connect(&ctx_dry, &logs_stdout, &connect).is_ok());
+        assert!(jobs::run_with_connect(&ctx_yes, &logs_stdout, &connect).is_ok());
+        assert!(matches!(
+            jobs::run_with_connect(&ctx_text, &logs_stderr, &connect).unwrap(),
+            Printed::Body(_)
+        ));
+        assert_eq!(
+            jobs::run_with_connect(&ctx_yes, &logs_stdout, &connect)
+                .unwrap_err()
+                .code(),
+            Code::NotFound
+        );
+        assert_eq!(
+            jobs::run_with_connect(&ctx_yes, &logs_stdout, &connect)
+                .unwrap_err()
+                .code(),
+            Code::Unavailable
+        );
+
+        // 12..=14: jobs kill (dry-run direct & tunnel, confirmation_required, ok, 404, fail)
+        let kill_tunnel = SandboxJobs::Kill(SandboxJobGet {
+            sandbox: SandboxTarget {
+                sandbox_id: id.clone(),
+            },
+            job_id: jid.clone(),
+            direct: false,
+            owner_key_file: Some(owner_key_path.clone()),
+        });
+        let kill_direct = SandboxJobs::Kill(SandboxJobGet {
+            sandbox: SandboxTarget {
+                sandbox_id: id.clone(),
+            },
+            job_id: jid,
+            direct: true,
+            owner_key_file: Some(owner_key_path.clone()),
+        });
+        assert!(jobs::run_with_connect(&ctx_dry, &kill_tunnel, &connect).is_ok());
+        assert!(jobs::run_with_connect(&ctx_dry, &kill_direct, &connect).is_ok());
+        assert_eq!(
+            jobs::run_with_connect(&ctx_no, &kill_tunnel, &connect)
+                .unwrap_err()
+                .code(),
+            Code::ConfirmationRequired
+        );
+        assert_eq!(
+            jobs::run_with_connect(&ctx_no, &kill_direct, &connect)
+                .unwrap_err()
+                .code(),
+            Code::ConfirmationRequired
+        );
+        assert!(jobs::run_with_connect(&ctx_yes, &kill_direct, &connect).is_ok());
+        assert_eq!(
+            jobs::run_with_connect(&ctx_yes, &kill_direct, &connect)
+                .unwrap_err()
+                .code(),
+            Code::NotFound
+        );
+        assert_eq!(
+            jobs::run_with_connect(&ctx_yes, &kill_direct, &connect)
+                .unwrap_err()
+                .code(),
+            Code::Unavailable
+        );
+
+        // 15..=17: forward (dry-run, bind collision error, and 5 local connections: empty close, oversized/bad CL 413, HTTP GET 200, chunked HTTP POST -> 502, raw TCP -> PONG)
+        let prebound = TcpListener::bind("127.0.0.1:0").unwrap();
+        let fwd_addr = prebound.local_addr().unwrap();
+        let fwd_args = SandboxForward {
+            sandbox: SandboxTarget {
+                sandbox_id: id.clone(),
+            },
+            port_map: None,
+            local_port: Some(fwd_addr.port()),
+            remote_port: Some(8000),
+            bind: IpAddr::V4(Ipv4Addr::LOCALHOST),
+            max_connections: Some(5),
+            direct: true,
+            owner_key_file: Some(owner_key_path.clone()),
+        };
+        assert!(forward::run_with_connect(&ctx_dry, &fwd_args, &connect, None).is_ok());
+        // Port already occupied by `prebound` -> bind error without prebound!
+        assert_eq!(
+            forward::run_with_connect(&ctx_yes, &fwd_args, &connect, None)
+                .unwrap_err()
+                .code(),
+            Code::Usage
+        );
+
+        let client_driver = std::thread::spawn(move || {
+            // Conn 1: immediate EOF (empty request)
+            drop(TcpStream::connect(fwd_addr).unwrap());
+
+            // Conn 2: oversized Content-Length -> local 413 without hitting guest
+            let mut s2 = TcpStream::connect(fwd_addr).unwrap();
+            s2.write_all(
+                b"POST /big HTTP/1.1\r\nHost: localhost\r\nContent-Length: 99999999\r\n\r\n",
+            )
+            .unwrap();
+            let mut r2 = String::new();
+            s2.read_to_string(&mut r2).unwrap();
+            assert!(r2.starts_with("HTTP/1.1 413"), "{r2}");
+
+            // Conn 3: HTTP GET -> guest 200 OK (agent #15)
+            let mut s3 = TcpStream::connect(fwd_addr).unwrap();
+            s3.write_all(
+                b"GET /health HTTP/1.1\r\nHost: localhost\r\nConnection: keep-alive\r\n\r\n",
+            )
+            .unwrap();
+            let mut r3 = String::new();
+            s3.read_to_string(&mut r3).unwrap();
+            assert!(r3.ends_with("\r\n\r\nok"), "{r3}");
+
+            // Conn 4: Chunked HTTP POST -> guest exit 111 -> 502 Bad Gateway (agent #16)
+            let mut s4 = TcpStream::connect(fwd_addr).unwrap();
+            s4.write_all(
+                b"POST /submit HTTP/1.1\r\nHost: localhost\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nhi\r\n0\r\n\r\n",
+            )
+            .unwrap();
+            let mut r4 = String::new();
+            s4.read_to_string(&mut r4).unwrap();
+            assert!(r4.starts_with("HTTP/1.1 502"), "{r4}");
+
+            // Conn 5: Raw non-HTTP TCP payload (socket kept open briefly so 40ms window triggers!) -> guest PONG (agent #17)
+            let mut s5 = TcpStream::connect(fwd_addr).unwrap();
+            s5.write_all(b"PING").unwrap();
+            s5.flush().unwrap();
+            let mut r5 = Vec::new();
+            s5.read_to_end(&mut r5).unwrap();
+            assert_eq!(r5, b"PONG");
+        });
+        let fwd_doc = printed_doc(
+            forward::run_with_connect(&ctx_text, &fwd_args, &connect, Some(prebound)).unwrap(),
+        );
+        assert_eq!(fwd_doc["connections_served"], json!(5));
+        client_driver.join().unwrap();
+
+        // Drain the 3 spare slots on agent_handle (18..=20) so agent_handle joins cleanly
+        for _ in 0..3 {
+            drop(exec_with_connect(&ctx_yes, &detach_args, &connect));
+        }
+        agent_handle.join().unwrap();
+
+        // Test cp download seamless `too_large` fallback via `cp::run_with_connect`!
+        let connect_cp = AgentConnect {
+            roots: &att_env.roots,
+            dial_override: Some(cp_addr),
+            config_path: Some(&cfg_path),
+        };
+        let large_dst = dir.join("large_dl.bin");
+        let cp_doc = printed_doc(
+            cp::run_with_connect(
+                &ctx_yes,
+                &crate::cli::SandboxCp {
+                    src: "sbx_lot2:/workspace/large.bin".to_owned(),
+                    dst: large_dst.to_string_lossy().into_owned(),
+                    mode: None,
+                    direct: true,
+                    owner_key_file: Some(owner_key_path.clone()),
+                },
+                &connect_cp,
+            )
+            .unwrap(),
+        );
+        assert_eq!(cp_doc["bytes"], json!(6));
+        assert_eq!(std::fs::read(&large_dst).unwrap(), b"chunk!");
+        // Non-too_large error (404) from `/v1/files/read` propagates directly
+        assert_eq!(
+            cp::run_with_connect(
+                &ctx_yes,
+                &crate::cli::SandboxCp {
+                    src: "sbx_lot2:/workspace/missing.bin".to_owned(),
+                    dst: dir.join("missing_dl.bin").to_string_lossy().into_owned(),
+                    mode: None,
+                    direct: true,
+                    owner_key_file: Some(owner_key_path),
+                },
+                &connect_cp,
+            )
+            .unwrap_err()
+            .code(),
+            Code::NotFound
+        );
+        assert_eq!(printed_doc(Printed::Body(b"{}".to_vec())), json!({}));
+        cp_handle.join().unwrap();
+
+        // Test receipt::write_exec_receipt + receipt::verify_cmd_with_roots (dry-run, JSON, and Text!)
+        let rcpt_file = dir.join("verified-receipt.json");
+        let view_for_rcpt: SandboxView = serde_json::from_str(&ready_cp_doc_for_rcpt(
+            &att_env,
+            &owner,
+            &agent_key_cp,
+            cp_spki,
+        ))
+        .unwrap();
+        let argv = vec!["python3".to_owned(), "-V".to_owned()];
+        let sample_res = AgentExecResult {
+            exit_code: Some(0),
+            signal: None,
+            timed_out: false,
+            truncated: false,
+            duration_ms: Some(9),
+            stdout: b"Python 3.12.3\n".to_vec(),
+            stderr: Vec::new(),
+        };
+        receipt::write_exec_receipt(
+            &rcpt_file,
+            (&id, &view_for_rcpt),
+            (&argv, Some("/workspace")),
+            &sample_res,
+            &owner,
+        )
+        .unwrap();
+        let verify_args = SandboxVerifyReceipt {
+            receipt_file: rcpt_file,
+            expected_measurement: Some(hex_lower(&att_env.measurement)),
+            expected_owner_pk: Some(owner.public_key_hex()),
+        };
+        assert!(receipt::verify_cmd_with_roots(&ctx_dry, &verify_args, &att_env.roots).is_ok());
+        let v_json = printed_doc(
+            receipt::verify_cmd_with_roots(&ctx_yes, &verify_args, &att_env.roots).unwrap(),
+        );
+        assert_eq!(v_json["verified"], json!(true));
+        assert!(matches!(
+            receipt::verify_cmd_with_roots(&ctx_text, &verify_args, &att_env.roots).unwrap(),
+            Printed::Body(_)
+        ));
+        assert!(receipt::verify_cmd(&ctx_yes, &verify_args).is_err());
+
+        ctrl_handle.join().unwrap();
+        drop(std::fs::remove_dir_all(&dir));
+    }
+
+    fn printed_doc(p: Printed) -> Value {
+        match p {
+            Printed::Document(d) | Printed::List(d) => d,
+            Printed::Body(b) | Printed::Raw(b) => serde_json::from_slice(&b).unwrap_or_default(),
+        }
+    }
+
+    fn ready_cp_doc_for_rcpt(
+        att_env: &crate::commands::compute::app_engine::test_support::AttestedEnv,
+        owner: &SandboxOwnerKey,
+        ak: &SandboxOwnerKey,
+        spki: [u8; 32],
+    ) -> String {
+        let vm_id = "vm-rcpt-unit";
+        let kem_pk = [0x44_u8; 32];
+        let nonce = [0x55_u8; 32];
+        let rd = hippius::sandbox::compute_sandbox_report_data(
+            vm_id,
+            &ak.public_key_bytes(),
+            &spki,
+            &kem_pk,
+            &nonce,
+        )
+        .unwrap();
+        let report = att_env.sign_report(rd);
+        json!({
+            "sandbox_id": "sbx_lot2",
+            "vm_id": vm_id,
+            "status": "ready",
+            "owner_ed25519_pk": owner.public_key_hex(),
+            "attestation": {
+                "verified": true,
+                "product": "Genoa",
+                "measurement": hex_lower(&att_env.measurement),
+                "agent_ed25519_pk": ak.public_key_hex(),
+                "ratls_spki_sha256": hex_lower(&spki),
+                "secrets_kem_pk_b64": to_b64(&kem_pk),
+                "snp_report_b64": to_b64(&report),
+                "vcek_cert_b64": to_b64(&att_env.vcek_der),
+                "measured_cmdline": format!(
+                    "hippius.vm_id={vm_id} hippius.sandbox_owner_pk={} hippius.sandbox_nonce={}",
+                    owner.public_key_hex(),
+                    hex_lower(&nonce)
+                ),
+            }
+        })
+        .to_string()
     }
 }

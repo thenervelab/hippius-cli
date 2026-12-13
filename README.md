@@ -11,8 +11,9 @@ macOS (Apple silicon and Intel) and Linux (x86_64 and aarch64).
 If Homebrew has the IPFS-era `hipc` 0.0.x (`brew list --versions hipc` shows it), run `brew uninstall hipc` first, so the old one does not come first on `PATH`, or move it onto this one with Homebrew as below.
 
 ```sh
-# into ~/.local/bin, no root, verifies the release's cosign signature (requires cosign >= 3.0
-# on PATH; set HIPC_INSTALL_SKIP_SIGNATURE=1 to opt out) and SHA-256 checksum
+# into ~/.local/bin, no root, verifies the release's cosign signature when cosign >= 3.0 is on
+# PATH (falls back with a warning to SHA-256 verification when cosign is not installed unless
+# HIPC_INSTALL_REQUIRE_COSIGN=1 is set; HIPC_INSTALL_SKIP_SIGNATURE=1 skips signature checks)
 curl -q --proto '=https' --tlsv1.2 -fsSL https://github.com/thenervelab/hippius-cli/releases/latest/download/install.sh | sh
 ```
 
@@ -24,8 +25,8 @@ brew install thenervelab/tap/hipc
 ```
 
 - Homebrew: version 6.0.0 and later load a formula from a third-party tap only once the tap or the formula is trusted. Installing by the full name trusts that formula, but a command that names it by its short name, such as `brew upgrade hipc`, is refused until then, so the `brew trust` line trusts the whole tap. Homebrew before 6.0.0 does not need it, and one before 5.1.15 answers it with `Unknown command: brew trust`, which is harmless: the install line still runs. Each release updates the formula, and `brew upgrade hipc` installs it. The tap's `hipc` was the IPFS-era tool of that name, version 0.0.x. On a machine that has it, `brew trust thenervelab/tap` and then `brew upgrade hipc` move it onto this one.
-- PyPI: the wheels are published as the project `hippius` and install the command `hipc` (`pip install hippius`, `uv tool install hippius`, or `pipx install hippius`) once the release's `PYPI_PUBLISH` switch is on; until then each of those installs the old Hippius Python SDK 0.2.77, not this command. Afterwards, to keep the old SDK, pin `hippius==0.2.77` in its own environment.
-- The PyPI project `hipc` is unrelated to Hippius.
+- PyPI: install the CLI binary wheel with `pip install hippius-cli` (`uv tool install hippius-cli` or `pipx install hippius-cli`), or via `pip install hippius` once the release's `PYPI_PUBLISH` switch is on (until then `hippius` on PyPI installs the legacy Hippius Python SDK 0.2.77; afterwards pin `hippius==0.2.77` in its own environment to keep that SDK).
+- Warning: `pip install hipc` on PyPI installs an unrelated third-party package, not Hippius.
 
 Then check it:
 

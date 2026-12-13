@@ -1,0 +1,152 @@
+//! `hipc sandbox exec --receipt-out <PATH>` and `hipc sandbox verify-receipt --receipt-file
+//! <PATH>`: mode-`0600` hardware-attested execution receipts (`hippius.sandbox-exec-receipt.v1`)
+//! and offline AMD SEV-SNP + Ed25519 verification (`auth: none`).
+
+use std::path::Path;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use hippius::app_verify::TrustRoots;
+use hippius::routes::sandboxes::SandboxView;
+use hippius::sandbox::{
+    AgentExecResult, SandboxAttestationPolicy, SandboxOwnerKey, SandboxReceiptInput,
+    SandboxReceiptVerdict, sign_sandbox_exec_receipt, verify_sandbox_exec_receipt_with_roots,
+};
+use hippius::{Error, Result, format_rfc3339_utc};
+
+use crate::cli::{SandboxId, SandboxVerifyReceipt};
+use crate::commands::files::{self, NewFileError};
+use crate::commands::{Input, Printed, local_dry_run, object};
+use crate::context::Context;
+use crate::output;
+
+/// Maximum receipt file size accepted by `hipc sandbox verify-receipt` (`1 MiB`).
+const MAX_RECEIPT_BYTES: u64 = 1024 * 1024;
+
+pub(super) fn write_exec_receipt(
+    path: &Path,
+    (sandbox_id, view): (&SandboxId, &SandboxView),
+    (argv, cwd): (&[String], Option<&str>),
+    result: &AgentExecResult,
+    owner_key: &SandboxOwnerKey,
+) -> Result<()> {
+    let now_secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    let executed_at = format_rfc3339_utc(now_secs);
+    let receipt = sign_sandbox_exec_receipt(&SandboxReceiptInput {
+        sandbox_id: sandbox_id.as_str(),
+        view,
+        argv,
+        cwd,
+        stdin_bytes: b"",
+        result,
+        executed_at: &executed_at,
+        owner_key,
+    })?;
+    let mut encoded =
+        serde_json::to_vec_pretty(&receipt).expect("SandboxExecReceipt serializes to valid JSON");
+    encoded.push(b'\n');
+    files::write_new(path, &encoded).map_err(map_receipt_write_error)
+}
+
+fn map_receipt_write_error(error: NewFileError) -> Error {
+    match error {
+        NewFileError::Create(message) => Error::usage(
+            message,
+            "pass `--receipt-out` a new file in a directory that exists and no other user can write",
+        ),
+        NewFileError::Write(message) => Error::internal(message),
+    }
+}
+
+pub(super) fn verify_cmd(ctx: &Context<'_>, args: &SandboxVerifyReceipt) -> Result<Printed> {
+    verify_cmd_with_roots(ctx, args, &TrustRoots::amd_builtin())
+}
+
+pub(super) fn verify_cmd_with_roots(
+    ctx: &Context<'_>,
+    args: &SandboxVerifyReceipt,
+    roots: &TrustRoots,
+) -> Result<Printed> {
+    let raw = Input {
+        path: &args.receipt_file,
+        flag: "--receipt-file",
+        what: "execution receipt",
+    }
+    .read(MAX_RECEIPT_BYTES)?;
+    if ctx.dry_run() {
+        return Ok(Printed::Document(local_dry_run(
+            "verify_sandbox_receipt",
+            object([(
+                "receipt_file",
+                args.receipt_file.to_string_lossy().into_owned().into(),
+            )]),
+        )));
+    }
+    let mut policy = SandboxAttestationPolicy::from_env()?;
+    if let Some(meas) = args.expected_measurement.as_ref() {
+        policy.expected_measurement_hex = Some(meas.clone());
+    }
+    let verdict = verify_sandbox_exec_receipt_with_roots(
+        &raw,
+        &policy,
+        args.expected_owner_pk.as_deref(),
+        roots,
+    )?;
+    Ok(render_verdict(ctx, &verdict))
+}
+
+fn render_verdict(ctx: &Context<'_>, verdict: &SandboxReceiptVerdict) -> Printed {
+    match ctx.mode() {
+        output::Mode::Json => {
+            let doc =
+                serde_json::to_value(verdict).expect("SandboxReceiptVerdict serializes to JSON");
+            Printed::Document(doc)
+        }
+        output::Mode::Text => {
+            let exit_display = verdict
+                .exit_code
+                .map_or_else(|| "none".to_owned(), |c| c.to_string());
+            let summary = format!(
+                "verified      true\n\
+                 schema        {}\n\
+                 sandbox_id    {}\n\
+                 vm_id         {}\n\
+                 product       {}\n\
+                 measurement   {}\n\
+                 owner_pk      {}\n\
+                 exit_code     {exit_display}\n\
+                 stdout_sha256 {}\n\
+                 executed_at   {}\n",
+                verdict.schema,
+                verdict.sandbox_id,
+                verdict.vm_id,
+                verdict.product,
+                verdict.measurement,
+                verdict.owner_public_key_hex,
+                verdict.stdout_sha256,
+                verdict.executed_at,
+            );
+            Printed::Body(summary.into_bytes())
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use hippius::Code;
+
+    use super::*;
+
+    #[test]
+    fn map_receipt_write_error_distinguishes_create_and_write() {
+        assert_eq!(
+            map_receipt_write_error(NewFileError::Create("exists".to_owned())).code(),
+            Code::Usage
+        );
+        assert_eq!(
+            map_receipt_write_error(NewFileError::Write("full".to_owned())).code(),
+            Code::Internal
+        );
+    }
+}

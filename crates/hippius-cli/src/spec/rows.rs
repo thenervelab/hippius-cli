@@ -664,20 +664,22 @@ pub(super) fn of_network(path: &[&str]) -> Option<Spec> {
 /// The rows of `hipc sandbox ...`, by the rest of the path.
 pub(super) fn of_sandbox(path: &[&str]) -> Option<Spec> {
     match path {
-        ["list" | "get" | "ls"] => Some(READ_ONLY),
+        ["list" | "get" | "ls" | "verify-receipt"] | ["jobs", "list" | "get" | "logs"] => {
+            Some(READ_ONLY)
+        }
         // Uploading overwrites the guest file from byte 0 (`append=false` on the first chunk),
         // downloading creates a new local file exclusively, and deleting a guest file via `rm`
         // leaves the file absent on repeat.
         ["cp" | "rm"] => Some(UNGATED_WRITE),
-        // Running a command inside an already-launched sandbox adds no extra fee, and a repeat
-        // runs the command again.
-        ["exec"] => Some(REPEATS),
+        // Running a command or forwarding local connections inside an already-launched sandbox
+        // adds no extra fee, and a repeat runs the operation again.
+        ["exec" | "forward"] => Some(REPEATS),
         // Launching a sandbox starts per-second VM billing (60s minimum), and extending its TTL
         // adds seconds to its billed lifetime.
         ["create" | "extend"] => Some(SPEND),
-        // Destroying a sandbox terminates the VM and erases its disk key; a repeat finds it
-        // stopped.
-        ["delete"] => Some(UNDO),
+        // Destroying a sandbox terminates the VM and erases its disk key; terminating a detached
+        // background job stops its process group and leaves it stopped on repeat.
+        ["delete"] | ["jobs", "kill"] => Some(UNDO),
         _ => None,
     }
 }

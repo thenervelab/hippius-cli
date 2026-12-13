@@ -1,15 +1,20 @@
-//! `hipc sandbox cp`: chunked file upload (`POST /v1/files/write`, `append=false` then
-//! `append=true`) and file download (`POST /v1/files/read`) end-to-end encrypted between the local
-//! machine and a ready confidential sandbox over TLS 1.3 mTLS (via the zero-install L4 byte tunnel
-//! by default, or `https://<wt0_ip>:8443` with `--direct`).
+//! `hipc sandbox cp`: 12 MiB chunked file upload (`POST /v1/files/write`, `append=false` then
+//! `append=true`) and seamless file download (`POST /v1/files/read` up to 16 MiB, automatically
+//! switching to 12 MiB chunked reads up to 512 MiB on large files) end-to-end encrypted between
+//! the local machine and a ready confidential sandbox over TLS 1.3 mTLS (reusing the verified
+//! SEV-SNP pinned RA-TLS endpoint across all chunks).
 
+use std::collections::BTreeMap;
+use std::fs::{File, Permissions};
 use std::io::Read;
+use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 
 use hippius::app_verify::{TrustRoots, to_b64};
-use hippius::sandbox::{AgentFileWriteRequest, SandboxAgentClient};
-use hippius::{Error, Result, SideEffects, phrase};
-use serde_json::json;
+use hippius::sandbox::{AgentExecRequest, AgentFileWriteRequest, SandboxAgentClient};
+use hippius::{Code, Error, Failure, Result, SideEffects, phrase};
+use rustix::fs::{AtFlags, Mode, OFlags};
+use serde_json::{Value, json};
 
 use super::{AgentConnect, AgentOptions, AgentStep, connect_verified_agent};
 use crate::cli::sandbox::guest_path;
@@ -18,11 +23,18 @@ use crate::commands::files::{self, NewFileError};
 use crate::commands::{Input, Printed};
 use crate::context::Context;
 
-/// Maximum raw bytes sent per `POST /v1/files/write` JSON chunk (`1 MiB`).
-pub(super) const UPLOAD_CHUNK_BYTES: usize = 1_048_576;
+/// Maximum raw bytes sent or read per chunk (`12 MiB` -> `16 MiB` base64, safely under the guest
+/// agent's `16 MiB` raw / `24 MiB` HTTP body cap).
+pub(super) const UPLOAD_CHUNK_BYTES: usize = 12 * 1024 * 1024;
 
-/// Maximum total local file size accepted by `hipc sandbox cp` (`512 MiB`).
-const MAX_UPLOAD_BYTES: u64 = 512 * 1024 * 1024;
+/// Maximum total file size accepted by `hipc sandbox cp` for uploads and downloads (`512 MiB`).
+pub(super) const MAX_TRANSFER_BYTES: u64 = 512 * 1024 * 1024;
+
+/// Block size in bytes passed to `dd` during chunked large-file downloads (`1 MiB`).
+const DD_BLOCK_BYTES: u64 = 1_048_576;
+
+/// Output capture limit requested on `/v1/exec` for each `12 MiB` `dd` chunk (`16 MiB`).
+const EXEC_CHUNK_MAX_OUTPUT_BYTES: u64 = 16 * 1024 * 1024;
 
 #[derive(Debug, PartialEq, Eq)]
 enum Endpoint {
@@ -84,10 +96,6 @@ pub(super) fn run_with_connect(
 }
 
 /// Classifies `raw` as either a local filesystem path or `<sandbox_id>:/abs/path`.
-///
-/// An argument starting with `/`, `./`, or `../`, or one whose part before `:` contains a `/`, is
-/// always a local path (so `/tmp/a:b` and `./a:b` stay local). Otherwise `prefix:rest` is parsed
-/// as `<sandbox_id>:<guest_abs_path>`.
 fn parse_endpoint(raw: &str, arg_name: &str) -> Result<Endpoint> {
     if raw.is_empty() {
         return Err(Error::usage(
@@ -137,7 +145,7 @@ fn upload(
     };
     let mut file = input.open_regular_file()?;
     let initial_len = file.metadata().map_or(0, |m| m.len());
-    check_upload_size(&input, initial_len, 0, MAX_UPLOAD_BYTES)?;
+    check_upload_size(&input, initial_len, 0, MAX_TRANSFER_BYTES)?;
     let opts = AgentOptions {
         owner_key_file,
         direct,
@@ -155,17 +163,31 @@ pub(super) fn send_upload_chunks(
     (input, reader): (&Input<'_>, &mut dyn Read),
     (sandbox_id, remote_path, mode): (&SandboxId, &str, Option<&str>),
 ) -> Result<Printed> {
+    send_upload_chunks_with_size(
+        agent,
+        (input, reader),
+        (sandbox_id, remote_path, mode),
+        UPLOAD_CHUNK_BYTES,
+    )
+}
+
+pub(super) fn send_upload_chunks_with_size(
+    agent: &SandboxAgentClient<'_>,
+    (input, reader): (&Input<'_>, &mut dyn Read),
+    (sandbox_id, remote_path, mode): (&SandboxId, &str, Option<&str>),
+    chunk_bytes: usize,
+) -> Result<Printed> {
     let mut offset = 0_u64;
     let mut chunks = 0_u64;
     loop {
-        let chunk = read_chunk(input, reader, UPLOAD_CHUNK_BYTES)
-            .map_err(|err| after_chunks(err, chunks))?;
+        let chunk =
+            read_chunk(input, reader, chunk_bytes).map_err(|err| after_chunks(err, chunks))?;
         if chunks > 0 && chunk.is_empty() {
             break;
         }
         let chunk_len = chunk.len();
         let next_offset = offset.saturating_add(chunk_len as u64);
-        check_upload_size(input, next_offset, chunks, MAX_UPLOAD_BYTES)?;
+        check_upload_size(input, next_offset, chunks, MAX_TRANSFER_BYTES)?;
         let append = chunks > 0;
         let chunk_mode = if append { None } else { mode };
         let content_b64 = to_b64(&chunk);
@@ -180,7 +202,7 @@ pub(super) fn send_upload_chunks(
             .map_err(|err| after_chunks(err, chunks))?;
         offset = next_offset;
         chunks += 1;
-        if chunk_len < UPLOAD_CHUNK_BYTES {
+        if chunk_len < chunk_bytes {
             break;
         }
     }
@@ -245,15 +267,339 @@ fn download(
         AgentStep::DryRun(printed) => return Ok(printed),
         AgentStep::Connected(agent) => agent,
     };
-    let bytes = agent.file_read(remote_path, None)?;
-    files::write_new(local_dst, &bytes).map_err(map_download_write_error)?;
+    match agent.file_read(remote_path, None) {
+        Ok(bytes) => {
+            files::write_new(local_dst, &bytes).map_err(map_download_write_error)?;
+            Ok(Printed::Document(json!({
+                "direction": "download",
+                "sandbox_id": sandbox_id.as_str(),
+                "remote_path": remote_path,
+                "local_path": local_dst.to_string_lossy(),
+                "bytes": bytes.len(),
+                "chunks": 1_u64,
+            })))
+        }
+        Err(err) if is_file_too_large_error(&err) => download_chunked(
+            &agent,
+            (sandbox_id, remote_path),
+            local_dst,
+            UPLOAD_CHUNK_BYTES,
+        ),
+        Err(err) => Err(err),
+    }
+}
+
+/// Returns `true` when `/v1/files/read` failed because the guest file exceeds the single-read cap
+/// (`code == "too_large"`, HTTP `413`, or `exceeds max_bytes`).
+fn is_file_too_large_error(err: &Error) -> bool {
+    if err.code() != Code::Validation {
+        return false;
+    }
+    if let Some(details) = err.details() {
+        for key in ["code", "error"] {
+            if details
+                .get(key)
+                .and_then(Value::as_str)
+                .is_some_and(|v| v.eq_ignore_ascii_case("too_large"))
+            {
+                return true;
+            }
+        }
+    }
+    let lower = err.message().to_ascii_lowercase();
+    lower.contains("too_large")
+        || lower.contains("too large")
+        || lower.contains("max_bytes")
+        || lower.contains("http `413`")
+}
+
+fn is_confined_regular_realpath(resolved: &str) -> bool {
+    resolved.starts_with("/workspace/")
+        || resolved.starts_with("/home/sandbox/")
+        || resolved.starts_with("/tmp/")
+}
+
+struct PartFileCleanup<'a> {
+    dir: &'a File,
+    part_name: String,
+    active: bool,
+}
+
+impl Drop for PartFileCleanup<'_> {
+    fn drop(&mut self) {
+        if self.active {
+            let _best_effort = rustix::fs::unlinkat(self.dir, &self.part_name, AtFlags::empty());
+        }
+    }
+}
+
+fn verify_remote_regular_file(
+    agent: &SandboxAgentClient<'_>,
+    sandbox_id: &SandboxId,
+    remote_path: &str,
+) -> Result<(u64, u32)> {
+    if !is_confined_regular_realpath(remote_path) {
+        return Err(Error::new(
+            Failure::Validation,
+            format!(
+                "sandbox download path {} is not a regular file path inside `/workspace/`, \
+                 `/home/sandbox/`, or `/tmp/`",
+                phrase::quote(remote_path)
+            ),
+        ));
+    }
+    let empty_env = BTreeMap::new();
+    let realpath_args = ["-e".to_owned(), "--".to_owned(), remote_path.to_owned()];
+    let realpath_res = agent.exec(
+        &AgentExecRequest {
+            exec_id: None,
+            cmd: "realpath",
+            args: &realpath_args,
+            cwd: None,
+            env: &empty_env,
+            stdin_b64: None,
+            timeout_s: Some(30),
+            max_output_bytes: Some(8192),
+        },
+        &mut super::noop_sink,
+        &mut super::noop_sink,
+    )?;
+    if realpath_res.timed_out || realpath_res.exit_code != Some(0) {
+        return Err(Error::new(
+            Failure::NotFound,
+            format!(
+                "cannot resolve {} in the sandbox `{sandbox_id}`",
+                phrase::quote(remote_path)
+            ),
+        ));
+    }
+    let resolved_cow = String::from_utf8_lossy(&realpath_res.stdout);
+    let resolved = resolved_cow.trim_end_matches(['\r', '\n']);
+    if !is_confined_regular_realpath(resolved) || resolved != remote_path {
+        return Err(Error::new(
+            Failure::Validation,
+            format!(
+                "refusing sandbox download of {}: path resolves to {} (symlinks and unconfined \
+                 targets are refused)",
+                phrase::quote(remote_path),
+                phrase::quote(resolved)
+            ),
+        ));
+    }
+
+    let stat_args = [
+        "-c".to_owned(),
+        "%s:%a:%F".to_owned(),
+        "--".to_owned(),
+        remote_path.to_owned(),
+    ];
+    let stat_res = agent.exec(
+        &AgentExecRequest {
+            exec_id: None,
+            cmd: "stat",
+            args: &stat_args,
+            cwd: None,
+            env: &empty_env,
+            stdin_b64: None,
+            timeout_s: Some(30),
+            max_output_bytes: Some(8192),
+        },
+        &mut super::noop_sink,
+        &mut super::noop_sink,
+    )?;
+    if stat_res.timed_out || stat_res.exit_code != Some(0) {
+        return Err(Error::new(
+            Failure::NotFound,
+            format!(
+                "cannot stat {} in the sandbox `{sandbox_id}`",
+                phrase::quote(remote_path)
+            ),
+        ));
+    }
+    parse_stat_output(&stat_res.stdout, remote_path)
+}
+
+pub(super) fn download_chunked(
+    agent: &SandboxAgentClient<'_>,
+    (sandbox_id, remote_path): (&SandboxId, &str),
+    local_dst: &Path,
+    chunk_bytes: usize,
+) -> Result<Printed> {
+    let (expected_size, local_mode) = verify_remote_regular_file(agent, sandbox_id, remote_path)?;
+    let empty_env = BTreeMap::new();
+    let (dir, mut part_file, part_name, dst_file_name) = open_part_file(local_dst)?;
+    let mut guard = PartFileCleanup {
+        dir: &dir,
+        part_name: part_name.clone(),
+        active: true,
+    };
+
+    let mut offset = 0_u64;
+    let mut chunks = 0_u64;
+    let bs_bytes = if (chunk_bytes as u64).is_multiple_of(DD_BLOCK_BYTES) {
+        DD_BLOCK_BYTES
+    } else {
+        chunk_bytes as u64
+    };
+    while offset < expected_size {
+        let want = (expected_size - offset).min(chunk_bytes as u64);
+        let skip = offset / bs_bytes;
+        let count = want.div_ceil(bs_bytes);
+        let dd_args = [
+            format!("if={remote_path}"),
+            format!("bs={bs_bytes}"),
+            format!("skip={skip}"),
+            format!("count={count}"),
+            "status=none".to_owned(),
+        ];
+        let dd_res = agent.exec(
+            &AgentExecRequest {
+                exec_id: None,
+                cmd: "dd",
+                args: &dd_args,
+                cwd: None,
+                env: &empty_env,
+                stdin_b64: None,
+                timeout_s: Some(120),
+                max_output_bytes: Some(EXEC_CHUNK_MAX_OUTPUT_BYTES),
+            },
+            &mut |_| {},
+            &mut |_| {},
+        )?;
+        if dd_res.timed_out
+            || dd_res.truncated
+            || dd_res.exit_code != Some(0)
+            || dd_res.stdout.len() as u64 != want
+        {
+            return Err(Error::new(
+                Failure::Validation,
+                format!(
+                    "chunked download of {} from the sandbox `{sandbox_id}` failed or changed size \
+                     mid-transfer",
+                    phrase::quote(remote_path)
+                ),
+            ));
+        }
+        write_part_chunk(&mut part_file, &dd_res.stdout, local_dst)?;
+        offset += want;
+        chunks += 1;
+    }
+
+    part_file
+        .set_permissions(Permissions::from_mode(local_mode))
+        .and_then(|()| part_file.sync_all())
+        .map_err(|e| map_part_io_err(local_dst, e))?;
+    rustix::fs::linkat(&dir, &part_name, &dir, dst_file_name, AtFlags::empty()).map_err(|e| {
+        Error::usage(
+            format!(
+                "cannot create {}: {}",
+                phrase::quote(local_dst.display()),
+                phrase::io_reason(&e.into())
+            ),
+            "pass `<DST>` a new file path that does not already exist",
+        )
+    })?;
+    let _best_effort = rustix::fs::unlinkat(&dir, &part_name, AtFlags::empty());
+    guard.active = false;
+    drop(dir.sync_all());
+
     Ok(Printed::Document(json!({
         "direction": "download",
         "sandbox_id": sandbox_id.as_str(),
         "remote_path": remote_path,
         "local_path": local_dst.to_string_lossy(),
-        "bytes": bytes.len(),
+        "bytes": expected_size,
+        "chunks": chunks.max(1),
     })))
+}
+
+fn write_part_chunk(writer: &mut dyn std::io::Write, bytes: &[u8], dst: &Path) -> Result<()> {
+    writer.write_all(bytes).map_err(|e| map_part_io_err(dst, e))
+}
+
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "passed cleanly from map_err on std::io::Error"
+)]
+fn map_part_io_err(local_dst: &Path, err: std::io::Error) -> Error {
+    Error::internal(format!(
+        "cannot write {}: {}",
+        phrase::quote(local_dst.display()),
+        phrase::io_reason(&err)
+    ))
+}
+
+fn parse_stat_output(stdout: &[u8], remote_path: &str) -> Result<(u64, u32)> {
+    let text = std::str::from_utf8(stdout)
+        .map_err(|_| Error::internal("sandbox `stat` returned non-UTF-8 metadata"))?
+        .trim();
+    let mut parts = text.splitn(3, ':');
+    let (Some(size_raw), Some(mode_raw), Some(kind_raw)) =
+        (parts.next(), parts.next(), parts.next())
+    else {
+        return Err(Error::internal("malformed `stat` output from sandbox"));
+    };
+    if !matches!(kind_raw, "regular file" | "regular empty file") {
+        return Err(Error::new(
+            Failure::Validation,
+            format!(
+                "sandbox path {} is `{kind_raw}`, not a regular file",
+                phrase::quote(remote_path)
+            ),
+        ));
+    }
+    let size: u64 = size_raw
+        .parse()
+        .map_err(|_| Error::internal("invalid byte size in sandbox `stat` output"))?;
+    if size > MAX_TRANSFER_BYTES {
+        return Err(Error::new(
+            Failure::Validation,
+            format!(
+                "sandbox file {} is `{size}` bytes, exceeding the 512 MiB `hipc sandbox cp` limit",
+                phrase::quote(remote_path)
+            ),
+        ));
+    }
+    let remote_mode = u32::from_str_radix(mode_raw, 8)
+        .map_err(|_| Error::internal("invalid octal mode in sandbox `stat` output"))?;
+    let local_mode = 0o600 | (remote_mode & 0o100);
+    Ok((size, local_mode))
+}
+
+fn open_part_file(local_dst: &Path) -> Result<(File, File, String, &std::ffi::OsStr)> {
+    let name = phrase::quote(local_dst.display());
+    let dst_file_name = local_dst.file_name().unwrap_or_default();
+    let parent = local_dst
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let (dir, metadata) = rustix::fs::open(
+        parent,
+        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
+        Mode::empty(),
+    )
+    .map_err(std::io::Error::from)
+    .map(File::from)
+    .and_then(|dir| dir.metadata().map(|m| (dir, m)))
+    .map_err(|e| {
+        Error::usage(
+            format!("cannot create {name}: {}", phrase::io_reason(&e)),
+            "pass `<DST>` a new file in a directory that exists and no other user can write",
+        )
+    })?;
+    files::private_dir(&metadata).map_err(|_| {
+        Error::usage(
+            format!("cannot create {name}: its directory is not private to the current user"),
+            "pass `<DST>` a new file in a directory that exists and no other user can write",
+        )
+    })?;
+    let nonce = hippius::new_idempotency_key()?;
+    let part_name = format!(".hipc-cp-{}-{nonce}.part", std::process::id());
+    let flags = OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    let part_file = rustix::fs::openat(&dir, &part_name, flags, Mode::RUSR | Mode::WUSR)
+        .map(File::from)
+        .map_err(|e| map_part_io_err(local_dst, e.into()))?;
+    Ok((dir, part_file, part_name, dst_file_name))
 }
 
 fn check_download_target(dst: &Path) -> Result<()> {
@@ -318,10 +664,13 @@ fn map_download_write_error(error: NewFileError) -> Error {
 #[cfg(test)]
 mod tests {
     use std::io;
+    use std::time::Duration;
 
-    use hippius::{Code, Failure};
+    use hippius::sandbox::{SandboxAgentClient, SandboxOwnerKey, verify_sandbox_attestation};
+    use hippius::view_of;
 
     use super::*;
+    use crate::commands::compute::app_engine::test_support::AttestedEnv;
 
     struct BrokenReader;
 
@@ -331,8 +680,21 @@ mod tests {
         }
     }
 
+    struct BrokenWriter;
+
+    impl std::io::Write for BrokenWriter {
+        fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+            Err(io::Error::other("disk full"))
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
     #[test]
     fn endpoint_parser_distinguishes_local_and_remote_paths() {
+        assert_eq!(UPLOAD_CHUNK_BYTES, 12_582_912);
         assert_eq!(
             parse_endpoint("./local:colon.txt", "`<SRC>`").unwrap(),
             Endpoint::Local(PathBuf::from("./local:colon.txt"))
@@ -373,7 +735,7 @@ mod tests {
     }
 
     #[test]
-    fn chunk_error_and_download_error_helpers_cover_every_branch() {
+    fn chunk_error_too_large_detector_and_stat_parser_cover_every_branch() {
         let input = Input {
             path: Path::new("broken.bin"),
             flag: "<SRC>",
@@ -406,5 +768,289 @@ mod tests {
         let after_first = check_upload_size(&input, 101, 1, 100).unwrap_err();
         assert_eq!(after_first.code(), Code::Internal);
         assert!(matches!(after_first.side_effects(), SideEffects::Partial));
+
+        // is_file_too_large_error variants
+        assert!(!is_file_too_large_error(&Error::new(
+            Failure::NotFound,
+            "too_large"
+        )));
+        assert!(is_file_too_large_error(
+            &Error::new(Failure::Validation, "err").with_details(json!({"code": "too_large"}))
+        ));
+        assert!(is_file_too_large_error(
+            &Error::new(Failure::Validation, "err").with_details(json!({"error": "too_large"}))
+        ));
+        assert_eq!(
+            write_part_chunk(&mut BrokenWriter, b"x", Path::new("out.bin"))
+                .unwrap_err()
+                .code(),
+            Code::Internal
+        );
+        assert!(is_file_too_large_error(&Error::new(
+            Failure::Validation,
+            "sandbox agent answered HTTP `413`: file exceeds max_bytes"
+        )));
+        assert!(!is_file_too_large_error(&Error::new(
+            Failure::Validation,
+            "bad path"
+        )));
+
+        // parse_stat_output branches
+        assert_eq!(
+            parse_stat_output(b"1024:755:regular file\n", "/workspace/a").unwrap(),
+            (1024, 0o700)
+        );
+        assert_eq!(
+            parse_stat_output(b"0:644:regular empty file\n", "/workspace/e").unwrap(),
+            (0, 0o600)
+        );
+        assert!(parse_stat_output(b"\xff", "/workspace/a").is_err());
+        assert!(parse_stat_output(b"bad", "/workspace/a").is_err());
+        assert!(parse_stat_output(b"10:777:symbolic link\n", "/workspace/a").is_err());
+        assert!(parse_stat_output(b"nope:644:regular file\n", "/workspace/a").is_err());
+        assert!(
+            parse_stat_output(
+                format!("{}:644:regular file\n", MAX_TRANSFER_BYTES + 1).as_bytes(),
+                "/workspace/a"
+            )
+            .is_err()
+        );
+        assert!(parse_stat_output(b"10:999:regular file\n", "/workspace/a").is_err());
+    }
+
+    #[test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "exercises multi-chunk dd download happy path, mode bits, and symlink/size/cleanup refusals"
+    )]
+    fn chunked_download_streams_blocks_atomically_and_cleans_up_on_every_error() {
+        let att_env = AttestedEnv::new("cp-chunked-dl");
+        let dir = std::env::temp_dir().join(format!("hipc-cp-dl-{}", std::process::id()));
+        drop(std::fs::remove_dir_all(&dir));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::set_permissions(&dir, Permissions::from_mode(0o700)).unwrap();
+
+        let owner = SandboxOwnerKey::generate().unwrap();
+        let agent_key = SandboxOwnerKey::generate().unwrap();
+        let payload = b"0123456789abcdefXYZ".to_vec();
+        let payload_srv = payload.clone();
+
+        let step = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let step_srv = std::sync::Arc::clone(&step);
+        let (agent_addr, agent_spki, handle) = hippius::sandbox::test_support::spawn_mock_agent(
+            &agent_key,
+            13,
+            move |_first_line, body| {
+                let n = step_srv.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                let req: Value = serde_json::from_slice(body).unwrap();
+                let cmd = req["cmd"].as_str().unwrap_or_default();
+                let (code, out): (i64, Vec<u8>) = match (n, cmd) {
+                    // Happy 3-chunk download (0..=4) and linkat collision onto existing `dst_ok` (10..=12)
+                    (0 | 10, "realpath") => (0, b"/workspace/big.bin\n".to_vec()),
+                    (1, "stat") => (
+                        0,
+                        format!("{}:755:regular file\n", payload_srv.len()).into_bytes(),
+                    ),
+                    (2, "dd") => (0, payload_srv[0..8].to_vec()),
+                    (3, "dd") => (0, payload_srv[8..16].to_vec()),
+                    (4, "dd") => (0, payload_srv[16..19].to_vec()),
+                    (5, "realpath") | (8, "stat") => (1, Vec::new()),
+                    (6, "realpath") => (0, b"/etc/passwd\n".to_vec()),
+                    (7, "realpath") => (0, b"/home/sandbox/f.bin\n".to_vec()),
+                    (11, "stat") => (0, b"1:644:regular file\n".to_vec()),
+                    _ => (0, b"x".to_vec()),
+                };
+                let l1 = format!(
+                    "{{\"type\":\"stdout\",\"data_b64\":\"{}\"}}\n",
+                    to_b64(&out)
+                );
+                let l2 = format!(
+                    "{{\"type\":\"done\",\"exit_code\":{code},\"timed_out\":false,\"duration_ms\":1}}\n"
+                );
+                let ndjson = format!("{l1}{l2}");
+                format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{ndjson}",
+                    ndjson.len()
+                )
+            },
+        );
+        // Spawn a second tiny mock agent for the dd truncation/size-mismatch cleanup test (3 calls: realpath, stat, dd short)
+        let agent_key2 = SandboxOwnerKey::generate().unwrap();
+        let (agent_addr2, agent_spki2, handle2) = hippius::sandbox::test_support::spawn_mock_agent(
+            &agent_key2,
+            3,
+            move |_first_line, body| {
+                let req: Value = serde_json::from_slice(body).unwrap();
+                let cmd = req["cmd"].as_str().unwrap_or_default();
+                let out: Vec<u8> = match cmd {
+                    "realpath" => b"/tmp/short.bin\n".to_vec(),
+                    "stat" => b"10:644:regular file\n".to_vec(),
+                    _ => b"short".to_vec(),
+                };
+                let l1 = format!(
+                    "{{\"type\":\"stdout\",\"data_b64\":\"{}\"}}\n",
+                    to_b64(&out)
+                );
+                let l2 =
+                    "{\"type\":\"done\",\"exit_code\":0,\"timed_out\":false,\"duration_ms\":1}\n";
+                let ndjson = format!("{l1}{l2}");
+                format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{ndjson}",
+                    ndjson.len()
+                )
+            },
+        );
+
+        let mk_client = |ak: &SandboxOwnerKey, spki: [u8; 32], addr: std::net::SocketAddr| {
+            let vm_id = "vm-cp-1";
+            let kem_pk = [0x44_u8; 32];
+            let nonce = [0x55_u8; 32];
+            let rd = hippius::sandbox::compute_sandbox_report_data(
+                vm_id,
+                &ak.public_key_bytes(),
+                &spki,
+                &kem_pk,
+                &nonce,
+            )
+            .unwrap();
+            let report = att_env.sign_report(rd);
+            let hex_s = |b: &[u8]| -> String {
+                use std::fmt::Write as _;
+                b.iter().fold(String::new(), |mut s, x| {
+                    write!(s, "{x:02x}").unwrap();
+                    s
+                })
+            };
+            let view: hippius::routes::sandboxes::SandboxView = view_of(&json!({
+                "sandbox_id": "sbx_dl",
+                "vm_id": vm_id,
+                "status": "ready",
+                "owner_ed25519_pk": owner.public_key_hex(),
+                "wt0_ip": "100.64.0.10",
+                "agent_endpoint": "https://100.64.0.10:8443",
+                "attestation": {
+                    "verified": true,
+                    "product": "Genoa",
+                    "measurement": hex_s(&att_env.measurement),
+                    "agent_ed25519_pk": ak.public_key_hex(),
+                    "ratls_spki_sha256": hex_s(&spki),
+                    "secrets_kem_pk_b64": to_b64(&kem_pk),
+                    "snp_report_b64": to_b64(&report),
+                    "vcek_cert_b64": to_b64(&att_env.vcek_der),
+                    "measured_cmdline": format!(
+                        "hippius.vm_id={vm_id} hippius.sandbox_owner_pk={} hippius.sandbox_nonce={}",
+                        owner.public_key_hex(),
+                        hex_s(&nonce)
+                    ),
+                }
+            }));
+            let ep = verify_sandbox_attestation(&view, &owner.public_key_hex(), &att_env.roots)
+                .unwrap()
+                .with_test_override(addr);
+            SandboxAgentClient::new(ep, &owner, Duration::from_secs(5))
+        };
+
+        let client = mk_client(&agent_key, agent_spki, agent_addr);
+        let id = SandboxId::parse("sbx_dl").unwrap();
+
+        // Unconfined root `/workspace` (directory root, no trailing file) rejected immediately
+        assert_eq!(
+            download_chunked(&client, (&id, "/workspace"), &dir.join("bad0"), 8)
+                .unwrap_err()
+                .code(),
+            Code::Validation
+        );
+
+        // Happy 3-chunk download with 0755 -> 0700 mode
+        let dst_ok = dir.join("big.bin");
+        let printed = download_chunked(&client, (&id, "/workspace/big.bin"), &dst_ok, 8).unwrap();
+        assert!(
+            matches!(&printed, Printed::Document(doc) if doc["bytes"] == 19 && doc["chunks"] == 3)
+        );
+        assert_eq!(std::fs::read(&dst_ok).unwrap(), payload);
+        assert_eq!(
+            std::fs::metadata(&dst_ok).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
+
+        // Negative cases: realpath fail, symlink escape, stat fail, and linkat EEXIST on dst_ok!
+        assert_eq!(
+            download_chunked(&client, (&id, "/workspace/missing"), &dir.join("m1"), 8)
+                .unwrap_err()
+                .code(),
+            Code::NotFound
+        );
+        assert_eq!(
+            download_chunked(&client, (&id, "/workspace/link"), &dir.join("m2"), 8)
+                .unwrap_err()
+                .code(),
+            Code::Validation
+        );
+        assert_eq!(
+            download_chunked(&client, (&id, "/home/sandbox/f.bin"), &dir.join("m3"), 8)
+                .unwrap_err()
+                .code(),
+            Code::NotFound
+        );
+        // Slot 9: realpath mismatch
+        assert_eq!(
+            download_chunked(&client, (&id, "/tmp/other.bin"), &dir.join("m4"), 8)
+                .unwrap_err()
+                .code(),
+            Code::Validation
+        );
+        // Slots 10..=12: linkat refuses overwriting already-existing `dst_ok`!
+        assert_eq!(
+            download_chunked(&client, (&id, "/workspace/big.bin"), &dst_ok, 8)
+                .unwrap_err()
+                .code(),
+            Code::Usage
+        );
+        handle.join().unwrap();
+
+        // dd short read triggers PartFileCleanup and leaves no `.part` or destination file behind!
+        let client2 = mk_client(&agent_key2, agent_spki2, agent_addr2);
+        let dst_fail = dir.join("short_out.bin");
+        assert_eq!(
+            download_chunked(&client2, (&id, "/tmp/short.bin"), &dst_fail, 12 * 1_048_576)
+                .unwrap_err()
+                .code(),
+            Code::Validation
+        );
+        assert!(!dst_fail.exists());
+        let entries: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(std::result::Result::ok)
+            .filter(|e| e.file_name().to_string_lossy().ends_with(".part"))
+            .collect();
+        assert!(entries.is_empty(), "{entries:?}");
+        handle2.join().unwrap();
+
+        // open_part_file missing parent, world-writable parent, and read-only parent errors
+        assert_eq!(
+            open_part_file(&dir.join("nonexistent_sub/a.bin"))
+                .unwrap_err()
+                .code(),
+            Code::Usage
+        );
+        let world_sub = dir.join("world_sub");
+        std::fs::create_dir(&world_sub).unwrap();
+        std::fs::set_permissions(&world_sub, Permissions::from_mode(0o777)).unwrap();
+        assert_eq!(
+            open_part_file(&world_sub.join("a.bin")).unwrap_err().code(),
+            Code::Usage
+        );
+        if !rustix::process::geteuid().is_root() {
+            let ro_sub = dir.join("ro_sub");
+            std::fs::create_dir(&ro_sub).unwrap();
+            std::fs::set_permissions(&ro_sub, Permissions::from_mode(0o500)).unwrap();
+            assert_eq!(
+                open_part_file(&ro_sub.join("a.bin")).unwrap_err().code(),
+                Code::Internal
+            );
+            std::fs::set_permissions(&ro_sub, Permissions::from_mode(0o700)).unwrap();
+        }
+
+        drop(std::fs::remove_dir_all(&dir));
     }
 }

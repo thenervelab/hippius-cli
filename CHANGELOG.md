@@ -6,6 +6,21 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the versio
 
 ## [Unreleased]
 
+## [0.25.0] - 2026-12-13
+
+### Added
+
+- `hipc sandbox exec --detach` and `hipc sandbox jobs` (`list`, `get`, `logs [--tail <LINES>] [--stderr]`, and `kill [--yes]`, aliased `cancel`) launch, inspect, stream logs from, and terminate detached background process groups (`/tmp/.hippius-jobs/<job_id>/`, mode `0700`) inside attested confidential sandboxes over end-to-end TLS 1.3 mTLS without shell injection.
+- `hipc sandbox forward <sandbox_id> [<LOCAL_PORT>:<REMOTE_PORT>] [--local-port <PORT> --remote-port <PORT>] [--bind 127.0.0.1|::1] [--max-connections <COUNT>]` binds a local loopback listener and forwards HTTP/1.1 and TCP traffic (up to `4 MiB` per request) end-to-end encrypted over verified RA-TLS mTLS to `127.0.0.1:<remote_port>` inside the guest VM, exposing zero public ports.
+- `hipc sandbox exec --receipt-out <PATH>` (aliased `--receipt-file`) writes a mode-`0600` `hippius.sandbox-exec-receipt.v1` JSON receipt bundling the sandbox's raw AMD SEV-SNP report, VCEK certificate, RA-TLS SPKI SHA-256, launch measurement, and command/I/O SHA-256 digests signed (`HIPPIUS_SANDBOX_EXEC_RECEIPT_V1`) by the owner's Ed25519 key; `hipc sandbox verify-receipt --receipt-file <PATH> [--expected-measurement <HEX>] [--expected-owner-pk <HEX>]` verifies the AMD `ARK -> ASK -> VCEK -> report` hardware chain (`DEBUG=0`, `VMPL=0`, strict TCB floor, `REPORT_DATA -> ratls_spki_sha256` binding) and Ed25519 signature completely offline without an API token.
+- `--idempotency-key <KEY>` (`1..=128` visible ASCII characters) on `hipc sandbox create` and `hipc sandbox delete` forwards `Idempotency-Key` for safe deduplicated retries.
+- Official Python (`sdk/python/`, `hippius-sandbox`) and TypeScript (`sdk/typescript/`, `@hippius/sandbox`) SDKs provide typed `Sandbox` clients driving `hipc --output json`.
+
+### Changed
+
+- `hipc sandbox cp` raises its transfer chunk size from `1 MiB` to `12 MiB` (`12_582_912` bytes), reuses the verified SEV-SNP pinned RA-TLS endpoint across all chunks of a transfer, and seamlessly falls back from single-call `POST /v1/files/read` (`<= 16 MiB`) to `12 MiB` chunked downloads up to `512 MiB` on large remote files after verifying path confinement, no symlink escape, and regular-file byte size.
+- `scripts/install.sh` falls back gracefully with a stderr `warning:` to `SHA256SUMS` verification over HTTPS when `cosign` is not installed, unless `HIPC_INSTALL_REQUIRE_COSIGN=1` (or `HIPC_INSTALL_REQUIRE_SIGNATURE=1`) enforces Sigstore bundle verification.
+
 ## [0.24.0] - 2026-12-13
 
 ### Added

@@ -221,6 +221,20 @@ pub fn date_of_unix_day(day: i64) -> String {
     format!("{y:04}-{m:02}-{d:02}")
 }
 
+/// Formats `secs` since the Unix epoch (`1970-01-01T00:00:00Z`) as a UTC RFC 3339 timestamp
+/// `YYYY-MM-DDTHH:MM:SSZ`.
+pub fn format_rfc3339_utc(secs: u64) -> String {
+    let day = i64::try_from(secs / 86_400).unwrap_or(i64::MAX);
+    let rem = secs % 86_400;
+    let hour = rem / 3_600;
+    let minute = (rem % 3_600) / 60;
+    let second = rem % 60;
+    format!(
+        "{}T{hour:02}:{minute:02}:{second:02}Z",
+        date_of_unix_day(day)
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use std::time::Duration;
@@ -467,5 +481,11 @@ mod tests {
         ] {
             assert_eq!(date_of_unix_day(day), date, "{day}");
         }
+        assert_eq!(format_rfc3339_utc(0), "1970-01-01T00:00:00Z");
+        assert_eq!(format_rfc3339_utc(1_793_700_000), "2026-11-03T10:00:00Z");
+        assert_eq!(
+            rfc3339_seconds(&format_rfc3339_utc(1_797_156_123)),
+            Some(1_797_156_123)
+        );
     }
 }

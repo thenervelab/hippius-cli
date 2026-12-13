@@ -1,0 +1,586 @@
+//! `hipc sandbox exec --detach` and `hipc sandbox jobs list|get|logs|kill`: detached background
+//! jobs recorded under `/tmp/.hippius-jobs/<job_id>/` (mode `0700`) inside a verified confidential
+//! sandbox VM over end-to-end TLS 1.3 mTLS.
+
+use std::collections::BTreeMap;
+
+use hippius::app_verify::{TrustRoots, to_b64};
+use hippius::routes::sandboxes;
+use hippius::sandbox::{AgentExecRequest, SandboxAgentClient};
+use hippius::{Error, Failure, Request, Result, phrase};
+use serde_json::{Value, json};
+
+use super::{
+    AgentConnect, AgentOptions, AgentStep, SANDBOX_LIST_COMMAND, build_tunnel_ticket_request,
+    connect_verified_agent, verify_connected_agent_from_client,
+};
+use crate::cli::{
+    SandboxId, SandboxJobGet, SandboxJobId, SandboxJobLogs, SandboxJobs, SandboxJobsList,
+};
+use crate::commands::Printed;
+use crate::context::{Context, Write, WritePlan};
+use crate::output;
+
+const JOB_LOG_MAX_OUTPUT_BYTES: u64 = 16 * 1024 * 1024;
+const JOB_NOT_FOUND_EXIT: i64 = 44;
+
+/// POSIX `sh` launcher that records `meta.json` from stdin without shell expansion, detaches a
+/// background session/process group writing `stdout.log`, `stderr.log`, and atomic `exit_code`,
+/// and prints the detached `pid`.
+const DETACH_LAUNCH_SH: &str = r#"
+set -eu
+umask 077
+job_id="$1"
+shift
+dir="/tmp/.hippius-jobs/$job_id"
+mkdir -p "$dir"
+cat >"$dir/meta.json"
+: >"$dir/stdout.log"
+: >"$dir/stderr.log"
+date -u +%Y-%m-%dT%H:%M:%SZ >"$dir/started_at"
+runner='
+  dir="$1"
+  shift
+  rc=0
+  "$@" </dev/null >>"$dir/stdout.log" 2>>"$dir/stderr.log" || rc=$?
+  printf "%s\n" "$rc" >"$dir/exit_code.tmp"
+  mv -f "$dir/exit_code.tmp" "$dir/exit_code"
+'
+if command -v setsid >/dev/null 2>&1; then
+  setsid /bin/sh -c "$runner" _ "$dir" "$@" </dev/null >/dev/null 2>&1 &
+else
+  nohup /bin/sh -c "$runner" _ "$dir" "$@" </dev/null >/dev/null 2>&1 &
+fi
+pid=$!
+printf '%s\n' "$pid" >"$dir/pid"
+printf '%s\n' "$pid"
+"#;
+
+/// POSIX `sh` inspector emitting one tab-delimited line per job in `/tmp/.hippius-jobs/`.
+const JOBS_LIST_SH: &str = r#"
+set -eu
+[ -d /tmp/.hippius-jobs ] || exit 0
+for dir in /tmp/.hippius-jobs/job_*; do
+  [ -d "$dir" ] || continue
+  jid="${dir##*/}"
+  pid=$(cat "$dir/pid" 2>/dev/null || printf '0')
+  alive=0
+  if [ "$pid" -gt 0 ] 2>/dev/null && kill -0 "$pid" 2>/dev/null; then alive=1; fi
+  ec=$(cat "$dir/exit_code" 2>/dev/null || true)
+  killed=0
+  [ -f "$dir/killed" ] && killed=1
+  started=$(cat "$dir/started_at" 2>/dev/null || true)
+  out_b=$(wc -c <"$dir/stdout.log" 2>/dev/null | tr -d ' ' || printf '0')
+  err_b=$(wc -c <"$dir/stderr.log" 2>/dev/null | tr -d ' ' || printf '0')
+  meta=$(tr -d '\n\r' <"$dir/meta.json" 2>/dev/null || printf '{}')
+  printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
+    "$jid" "$pid" "$alive" "$ec" "$killed" "$started" "$out_b" "$err_b" "$meta"
+done
+"#;
+
+/// POSIX `sh` inspector for one `<job_id>` (exits `44` if absent).
+const JOB_GET_SH: &str = r#"
+set -eu
+jid="$1"
+dir="/tmp/.hippius-jobs/$jid"
+[ -d "$dir" ] || exit 44
+pid=$(cat "$dir/pid" 2>/dev/null || printf '0')
+alive=0
+if [ "$pid" -gt 0 ] 2>/dev/null && kill -0 "$pid" 2>/dev/null; then alive=1; fi
+ec=$(cat "$dir/exit_code" 2>/dev/null || true)
+killed=0
+[ -f "$dir/killed" ] && killed=1
+started=$(cat "$dir/started_at" 2>/dev/null || true)
+out_b=$(wc -c <"$dir/stdout.log" 2>/dev/null | tr -d ' ' || printf '0')
+err_b=$(wc -c <"$dir/stderr.log" 2>/dev/null | tr -d ' ' || printf '0')
+meta=$(tr -d '\n\r' <"$dir/meta.json" 2>/dev/null || printf '{}')
+printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
+  "$jid" "$pid" "$alive" "$ec" "$killed" "$started" "$out_b" "$err_b" "$meta"
+"#;
+
+/// POSIX `sh` log reader for one `<job_id>` (exits `44` if absent).
+const JOB_LOGS_SH: &str = r#"
+set -eu
+dir="/tmp/.hippius-jobs/$1"
+[ -d "$dir" ] || exit 44
+file="$dir/$2"
+[ -f "$file" ] || exit 0
+if [ -n "$3" ]; then
+  tail -n "$3" "$file"
+else
+  cat "$file"
+fi
+"#;
+
+/// POSIX `sh` process-group terminator for one `<job_id>` (exits `44` if absent).
+const JOB_KILL_SH: &str = r#"
+set -eu
+dir="/tmp/.hippius-jobs/$1"
+[ -d "$dir" ] || exit 44
+pid=$(cat "$dir/pid" 2>/dev/null || printf '0')
+if [ "$pid" -le 0 ] 2>/dev/null || ! kill -0 "$pid" 2>/dev/null; then
+  printf '%s\t1\n' "$pid"
+  exit 0
+fi
+: >"$dir/killed"
+kill -TERM -- "-$pid" 2>/dev/null || kill -TERM "$pid" 2>/dev/null || true
+sleep 0.2 2>/dev/null || sleep 1
+if kill -0 "$pid" 2>/dev/null; then
+  kill -KILL -- "-$pid" 2>/dev/null || kill -KILL "$pid" 2>/dev/null || true
+fi
+printf '%s\t0\n' "$pid"
+"#;
+
+pub(super) fn run(ctx: &Context<'_>, sub: &SandboxJobs) -> Result<Printed> {
+    let roots = TrustRoots::amd_builtin();
+    run_with_connect(ctx, sub, &AgentConnect::production(&roots))
+}
+
+pub(super) fn run_with_connect(
+    ctx: &Context<'_>,
+    sub: &SandboxJobs,
+    connect: &AgentConnect<'_>,
+) -> Result<Printed> {
+    match sub {
+        SandboxJobs::List(args) => list_jobs(ctx, args, connect),
+        SandboxJobs::Get(args) => get_job(ctx, args, connect),
+        SandboxJobs::Logs(args) => job_logs(ctx, args, connect),
+        SandboxJobs::Kill(args) => kill_job(ctx, args, connect),
+    }
+}
+
+pub(super) fn exec_detach(
+    agent: &SandboxAgentClient<'_>,
+    sandbox_id: &SandboxId,
+    (cmd_exe, cmd_args): (&str, &[String]),
+    cwd: Option<&str>,
+    env: &BTreeMap<String, String>,
+) -> Result<Printed> {
+    let job_id = generate_job_id()?;
+    let mut full_argv = Vec::with_capacity(1 + cmd_args.len());
+    full_argv.push(cmd_exe.to_owned());
+    full_argv.extend_from_slice(cmd_args);
+    let meta = json!({
+        "job_id": job_id,
+        "sandbox_id": sandbox_id.as_str(),
+        "cmd": full_argv,
+        "cwd": cwd.unwrap_or("/workspace"),
+    });
+    let meta_b64 = to_b64(meta.to_string().as_bytes());
+    let mut sh_args = Vec::with_capacity(4 + full_argv.len());
+    sh_args.push("-c".to_owned());
+    sh_args.push(DETACH_LAUNCH_SH.to_owned());
+    sh_args.push("_".to_owned());
+    sh_args.push(job_id.clone());
+    sh_args.extend(full_argv);
+
+    let res = agent.exec(
+        &AgentExecRequest {
+            exec_id: None,
+            cmd: "/bin/sh",
+            args: &sh_args,
+            cwd,
+            env,
+            stdin_b64: Some(&meta_b64),
+            timeout_s: Some(30),
+            max_output_bytes: None,
+        },
+        &mut super::noop_sink,
+        &mut super::noop_sink,
+    )?;
+    if res.timed_out || res.exit_code != Some(0) {
+        return Err(Error::new(
+            Failure::Validation,
+            format!(
+                "failed to start detached background job in the sandbox `{sandbox_id}`: {}",
+                String::from_utf8_lossy(&res.stderr).trim()
+            ),
+        ));
+    }
+    let pid_text = std::str::from_utf8(&res.stdout).unwrap_or_default().trim();
+    let pid: u64 = pid_text.parse().map_err(|_| {
+        Error::internal(format!(
+            "detached launcher in the sandbox `{sandbox_id}` returned invalid pid {pid_text:?}"
+        ))
+    })?;
+    Ok(Printed::Document(json!({
+        "job_id": job_id,
+        "sandbox_id": sandbox_id.as_str(),
+        "pid": pid,
+        "status": "running",
+    })))
+}
+
+fn generate_job_id() -> Result<String> {
+    let uuid = hippius::new_idempotency_key()?.replace('-', "");
+    Ok(format!("job_{}", &uuid[..24]))
+}
+
+fn list_jobs(
+    ctx: &Context<'_>,
+    args: &SandboxJobsList,
+    connect: &AgentConnect<'_>,
+) -> Result<Printed> {
+    let id = &args.sandbox.sandbox_id;
+    let opts = AgentOptions {
+        owner_key_file: args.owner_key_file.as_deref(),
+        direct: args.direct,
+        timeout: ctx.request_timeout(),
+    };
+    let agent = match connect_verified_agent(ctx, id, opts, connect)? {
+        AgentStep::DryRun(printed) => return Ok(printed),
+        AgentStep::Connected(agent) => agent,
+    };
+    let empty_env = BTreeMap::new();
+    let sh_args = ["-c".to_owned(), JOBS_LIST_SH.to_owned()];
+    let res = agent.exec(
+        &AgentExecRequest {
+            exec_id: None,
+            cmd: "/bin/sh",
+            args: &sh_args,
+            cwd: None,
+            env: &empty_env,
+            stdin_b64: None,
+            timeout_s: Some(30),
+            max_output_bytes: None,
+        },
+        &mut super::noop_sink,
+        &mut super::noop_sink,
+    )?;
+    if res.timed_out || res.exit_code != Some(0) {
+        return Err(Error::new(
+            Failure::Unavailable,
+            format!("cannot list background jobs in the sandbox `{id}`"),
+        ));
+    }
+    let text = std::str::from_utf8(&res.stdout).unwrap_or_default();
+    let mut items = Vec::new();
+    for line in text.lines().filter(|l| !l.trim().is_empty()) {
+        items.push(parse_job_row(line, id.as_str())?);
+    }
+    Ok(Printed::Document(json!({
+        "items": items,
+        "next_page_token": Value::Null,
+    })))
+}
+
+fn get_job(ctx: &Context<'_>, args: &SandboxJobGet, connect: &AgentConnect<'_>) -> Result<Printed> {
+    let id = &args.sandbox.sandbox_id;
+    let opts = AgentOptions {
+        owner_key_file: args.owner_key_file.as_deref(),
+        direct: args.direct,
+        timeout: ctx.request_timeout(),
+    };
+    let agent = match connect_verified_agent(ctx, id, opts, connect)? {
+        AgentStep::DryRun(printed) => return Ok(printed),
+        AgentStep::Connected(agent) => agent,
+    };
+    let empty_env = BTreeMap::new();
+    let sh_args = [
+        "-c".to_owned(),
+        JOB_GET_SH.to_owned(),
+        "_".to_owned(),
+        args.job_id.as_str().to_owned(),
+    ];
+    let res = agent.exec(
+        &AgentExecRequest {
+            exec_id: None,
+            cmd: "/bin/sh",
+            args: &sh_args,
+            cwd: None,
+            env: &empty_env,
+            stdin_b64: None,
+            timeout_s: Some(30),
+            max_output_bytes: None,
+        },
+        &mut super::noop_sink,
+        &mut super::noop_sink,
+    )?;
+    if res.exit_code == Some(JOB_NOT_FOUND_EXIT) {
+        return Err(job_not_found(id, &args.job_id));
+    }
+    if res.timed_out || res.exit_code != Some(0) {
+        return Err(Error::new(
+            Failure::Unavailable,
+            format!("cannot inspect job `{}` in the sandbox `{id}`", args.job_id),
+        ));
+    }
+    let text = std::str::from_utf8(&res.stdout).unwrap_or_default();
+    Ok(Printed::Document(parse_job_row(text.trim(), id.as_str())?))
+}
+
+fn job_logs(
+    ctx: &Context<'_>,
+    args: &SandboxJobLogs,
+    connect: &AgentConnect<'_>,
+) -> Result<Printed> {
+    let id = &args.sandbox.sandbox_id;
+    let opts = AgentOptions {
+        owner_key_file: args.owner_key_file.as_deref(),
+        direct: args.direct,
+        timeout: ctx.request_timeout(),
+    };
+    let agent = match connect_verified_agent(ctx, id, opts, connect)? {
+        AgentStep::DryRun(printed) => return Ok(printed),
+        AgentStep::Connected(agent) => agent,
+    };
+    let (stream_label, log_file) = if args.stderr {
+        ("stderr", "stderr.log")
+    } else {
+        ("stdout", "stdout.log")
+    };
+    let tail_arg = args.tail.map_or_else(String::new, |n| n.to_string());
+    let empty_env = BTreeMap::new();
+    let sh_args = [
+        "-c".to_owned(),
+        JOB_LOGS_SH.to_owned(),
+        "_".to_owned(),
+        args.job_id.as_str().to_owned(),
+        log_file.to_owned(),
+        tail_arg,
+    ];
+    let res = agent.exec(
+        &AgentExecRequest {
+            exec_id: None,
+            cmd: "/bin/sh",
+            args: &sh_args,
+            cwd: None,
+            env: &empty_env,
+            stdin_b64: None,
+            timeout_s: Some(30),
+            max_output_bytes: Some(JOB_LOG_MAX_OUTPUT_BYTES),
+        },
+        &mut super::noop_sink,
+        &mut super::noop_sink,
+    )?;
+    if res.exit_code == Some(JOB_NOT_FOUND_EXIT) {
+        return Err(job_not_found(id, &args.job_id));
+    }
+    if res.timed_out || res.exit_code != Some(0) {
+        return Err(Error::new(
+            Failure::Unavailable,
+            format!(
+                "cannot read logs of job `{}` in the sandbox `{id}`",
+                args.job_id
+            ),
+        ));
+    }
+    Ok(match ctx.mode() {
+        output::Mode::Json => Printed::Document(json!({
+            "job_id": args.job_id.as_str(),
+            "sandbox_id": id.as_str(),
+            "stream": stream_label,
+            "output": String::from_utf8_lossy(&res.stdout),
+            "output_b64": to_b64(&res.stdout),
+            "bytes": res.stdout.len(),
+        })),
+        output::Mode::Text => Printed::Body(res.stdout),
+    })
+}
+
+fn kill_job(
+    ctx: &Context<'_>,
+    args: &SandboxJobGet,
+    connect: &AgentConnect<'_>,
+) -> Result<Printed> {
+    let id = &args.sandbox.sandbox_id;
+    let owner_key = hippius::sandbox::SandboxOwnerKey::load_existing(
+        args.owner_key_file.as_deref(),
+        super::home_dir(),
+    )?;
+    let client = connect.load_client(ctx)?;
+    let get_req = Request::to(&sandboxes::SANDBOX, [&id])
+        .listed_by(SANDBOX_LIST_COMMAND)
+        .about(format!("get the sandbox `{id}` for mTLS attestation"));
+    let action = format!(
+        "terminate the background job `{}` in the sandbox `{id}`",
+        args.job_id
+    );
+    if args.direct {
+        let checked = match ctx.check_write(&client, &WritePlan::new(&[], &get_req))? {
+            Write::DryRun(doc) => return Ok(doc.into()),
+            Write::Checked(checked) => checked,
+        };
+        let _confirmed = ctx.confirm_write(
+            checked,
+            &action,
+            Some("the running background process group stops immediately"),
+        )?;
+    } else {
+        let ticket_req = build_tunnel_ticket_request(&id);
+        let checked = match ctx.check_write(&client, &WritePlan::new(&[&get_req], &ticket_req))? {
+            Write::DryRun(doc) => return Ok(doc.into()),
+            Write::Checked(checked) => checked,
+        };
+        let _confirmed = ctx.confirm_write(
+            checked,
+            &action,
+            Some("the running background process group stops immediately"),
+        )?;
+    }
+
+    let agent = verify_connected_agent_from_client(
+        ctx,
+        id,
+        (owner_key, client),
+        (args.direct, ctx.request_timeout()),
+        connect,
+    )?;
+    let empty_env = BTreeMap::new();
+    let sh_args = [
+        "-c".to_owned(),
+        JOB_KILL_SH.to_owned(),
+        "_".to_owned(),
+        args.job_id.as_str().to_owned(),
+    ];
+    let res = agent.exec(
+        &AgentExecRequest {
+            exec_id: None,
+            cmd: "/bin/sh",
+            args: &sh_args,
+            cwd: None,
+            env: &empty_env,
+            stdin_b64: None,
+            timeout_s: Some(30),
+            max_output_bytes: None,
+        },
+        &mut super::noop_sink,
+        &mut super::noop_sink,
+    )?;
+    if res.exit_code == Some(JOB_NOT_FOUND_EXIT) {
+        return Err(job_not_found(id, &args.job_id));
+    }
+    if res.timed_out || res.exit_code != Some(0) {
+        return Err(Error::new(
+            Failure::Unavailable,
+            format!(
+                "cannot terminate job `{}` in the sandbox `{id}`",
+                args.job_id
+            ),
+        ));
+    }
+    let line = std::str::from_utf8(&res.stdout).unwrap_or_default().trim();
+    let (pid_raw, exited_raw) = line.split_once('\t').unwrap_or((line, "0"));
+    let pid: u64 = pid_raw.parse().unwrap_or(0);
+    let already_exited = exited_raw == "1";
+    Ok(Printed::Document(json!({
+        "job_id": args.job_id.as_str(),
+        "sandbox_id": id.as_str(),
+        "pid": pid,
+        "status": "killed",
+        "already_exited": already_exited,
+    })))
+}
+
+fn job_not_found(sandbox_id: &SandboxId, job_id: &SandboxJobId) -> Error {
+    Error::new(
+        Failure::NotFound,
+        format!(
+            "background job {} was not found in the sandbox `{sandbox_id}`",
+            phrase::quote(job_id.as_str())
+        ),
+    )
+    .with_hint(format!(
+        "run `hipc sandbox jobs list {sandbox_id}` to see recorded jobs"
+    ))
+}
+
+fn parse_job_row(line: &str, sandbox_id: &str) -> Result<Value> {
+    let cols: Vec<&str> = line.splitn(9, '\t').collect();
+    if cols.len() < 9 {
+        return Err(Error::internal("malformed background job row from sandbox"));
+    }
+    let job_id = cols[0];
+    let pid: u64 = cols[1].parse().unwrap_or(0);
+    let alive = cols[2] == "1";
+    let exit_code: Option<i64> = if cols[3].is_empty() {
+        None
+    } else {
+        Some(
+            cols[3]
+                .parse()
+                .map_err(|_| Error::internal("invalid `exit_code` in sandbox job record"))?,
+        )
+    };
+    let killed = cols[4] == "1";
+    let started_at = if cols[5].is_empty() {
+        Value::Null
+    } else {
+        Value::String(cols[5].to_owned())
+    };
+    let stdout_bytes: u64 = cols[6].parse().unwrap_or(0);
+    let stderr_bytes: u64 = cols[7].parse().unwrap_or(0);
+    let meta: Value = serde_json::from_str(cols[8]).unwrap_or_else(|_| json!({}));
+    let status = if killed && exit_code != Some(0) {
+        "killed"
+    } else {
+        match exit_code {
+            Some(0) => "succeeded",
+            Some(_) => "failed",
+            None if alive => "running",
+            None => "killed",
+        }
+    };
+    Ok(json!({
+        "job_id": job_id,
+        "sandbox_id": sandbox_id,
+        "pid": pid,
+        "status": status,
+        "exit_code": exit_code,
+        "cmd": meta.get("cmd").cloned().unwrap_or_else(|| json!([])),
+        "cwd": meta.get("cwd").cloned().unwrap_or_else(|| json!("/workspace")),
+        "started_at": started_at,
+        "stdout_bytes": stdout_bytes,
+        "stderr_bytes": stderr_bytes,
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_job_row_and_job_id_generator_classify_every_status() {
+        let j1 = generate_job_id().unwrap();
+        let j2 = generate_job_id().unwrap();
+        assert!(j1.starts_with("job_"));
+        assert_eq!(j1.len(), 28);
+        assert_ne!(j1, j2);
+
+        let running = parse_job_row(
+            "job_1\t42\t1\t\t0\t2026-12-13T10:00:00Z\t12\t0\t{\"cmd\":[\"sleep\",\"5\"],\"cwd\":\"/workspace\"}",
+            "sbx_1",
+        )
+        .unwrap();
+        assert_eq!(running["status"], json!("running"));
+        assert_eq!(running["exit_code"], Value::Null);
+        assert_eq!(running["pid"], json!(42));
+
+        let succeeded = parse_job_row("job_2\t43\t0\t0\t0\t\t5\t0\t{}", "sbx_1").unwrap();
+        assert_eq!(succeeded["status"], json!("succeeded"));
+        assert_eq!(succeeded["exit_code"], json!(0));
+        assert_eq!(succeeded["started_at"], Value::Null);
+
+        let failed = parse_job_row(
+            "job_3\t44\t0\t2\t0\t2026-12-13T10:00:00Z\t0\t9\tnot-json",
+            "sbx_1",
+        )
+        .unwrap();
+        assert_eq!(failed["status"], json!("failed"));
+        assert_eq!(failed["exit_code"], json!(2));
+
+        let killed_flag = parse_job_row(
+            "job_4\t45\t0\t143\t1\t2026-12-13T10:00:00Z\t0\t0\t{}",
+            "sbx_1",
+        )
+        .unwrap();
+        assert_eq!(killed_flag["status"], json!("killed"));
+
+        let dead_no_ec =
+            parse_job_row("job_5\t46\t0\t\t0\t2026-12-13T10:00:00Z\t0\t0\t{}", "sbx_1").unwrap();
+        assert_eq!(dead_no_ec["status"], json!("killed"));
+
+        assert!(parse_job_row("too\tfew", "sbx_1").is_err());
+        assert!(parse_job_row("job_6\t1\t0\tbad_ec\t0\t\t0\t0\t{}", "sbx_1").is_err());
+    }
+}

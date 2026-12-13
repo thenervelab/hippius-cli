@@ -475,6 +475,7 @@ fn mtls_direct_agent_client_handles_exec_files_and_secrets_and_rejects_wrong_spk
                 env: &env,
                 stdin_b64: None,
                 timeout_s: Some(10),
+                max_output_bytes: None,
             },
             &mut |b| streamed_out.extend_from_slice(b),
             &mut |b| streamed_err.extend_from_slice(b),
@@ -1350,6 +1351,7 @@ fn mtls_client_http_framing_and_error_paths_are_covered() {
         env: &empty_env,
         stdin_b64: None,
         timeout_s: Some(5),
+        max_output_bytes: Some(16 * 1024 * 1024),
     };
     assert_eq!(
         client
@@ -1602,6 +1604,7 @@ fn tunneled_mtls_agent_client_verifies_snp_without_wt0_ip_and_streams_over_ws_l4
                 env: &env,
                 stdin_b64: None,
                 timeout_s: Some(10),
+                max_output_bytes: None,
             },
             &mut |_| {},
             &mut |_| {},

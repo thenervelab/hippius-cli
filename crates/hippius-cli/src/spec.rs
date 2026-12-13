@@ -23,7 +23,7 @@ use crate::cli::api::rules::{self, Voice};
 /// The verb shelf of tenet 2: every word a leaf may end in as a verb, in the order tenet 2
 /// lists them. A test holds every leaf to it.
 #[cfg(test)]
-const VERBS: [&str; 51] = [
+const VERBS: [&str; 54] = [
     "list",
     "get",
     "create",
@@ -72,6 +72,9 @@ const VERBS: [&str; 51] = [
     "ls",
     "rm",
     "extend",
+    "kill",
+    "forward",
+    "verify-receipt",
     "scan",
     "import",
     "export",
@@ -1848,7 +1851,7 @@ mod tests {
     /// row lookup splits by.
     #[test]
     fn a_path_that_names_no_command_has_no_row() {
-        let groups: [&[&str]; 17] = [
+        let groups: [&[&str]; 18] = [
             &[],
             &["auth"],
             &["account"],
@@ -1865,6 +1868,7 @@ mod tests {
             &["dns"],
             &["network"],
             &["sandbox"],
+            &["sandbox", "jobs"],
             &["support"],
         ];
         for group in groups {
@@ -2117,7 +2121,7 @@ mod tests {
     /// the route lookup splits by.
     #[test]
     fn a_path_that_names_no_command_lists_no_route() {
-        let groups: [&[&str]; 16] = [
+        let groups: [&[&str]; 17] = [
             &["auth"],
             &["account"],
             &["billing"],
@@ -2133,6 +2137,7 @@ mod tests {
             &["dns"],
             &["network"],
             &["sandbox"],
+            &["sandbox", "jobs"],
             &["support"],
         ];
         for group in groups {

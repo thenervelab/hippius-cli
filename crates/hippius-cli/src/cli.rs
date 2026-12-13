@@ -129,8 +129,9 @@ pub(crate) use crate::cli::s3::{
     TokenKind, TokenList, TokenRotate, TokenStatus, TokenTarget, Tokens, continuation_token,
 };
 pub(crate) use crate::cli::sandbox::{
-    Sandbox, SandboxCp, SandboxCreate, SandboxExec, SandboxExtend, SandboxList, SandboxLs,
-    SandboxRm, SandboxStatusFilter,
+    Sandbox, SandboxCp, SandboxCreate, SandboxDelete, SandboxExec, SandboxExtend, SandboxForward,
+    SandboxJobGet, SandboxJobId, SandboxJobLogs, SandboxJobs, SandboxJobsList, SandboxList,
+    SandboxLs, SandboxRm, SandboxStatusFilter, SandboxVerifyReceipt,
 };
 pub(crate) use crate::cli::support::{
     MessageAttach, Support, TicketBody, TicketCreate, TicketList, TicketMessages, TicketPriority,
@@ -502,7 +503,8 @@ pub(crate) enum Command {
         "/use/compute/networking#your-private-network"
     ))]
     Network(Network),
-    /// Single-use confidential AMD SEV-SNP agent sandboxes: launch, execute commands, copy,
+    /// Single-use confidential AMD SEV-SNP agent sandboxes: launch, execute foreground or detached
+    /// commands, manage background jobs, forward local ports, verify execution receipts, copy,
     /// list, and delete files, extend lifetime, and destroy
     ///
     /// Each sandbox is an isolated confidential VM booted for one client's Ed25519 key, billed

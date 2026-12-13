@@ -3755,6 +3755,12 @@ sandbox create: launches a billed single-use confidential sandbox VM and require
 sandbox list: requires an opt-in sandbox or sandbox:read PAT scope; covered by the sandbox end-to-end suite and release check dry runs
 sandbox get: requires an opt-in sandbox or sandbox:read PAT scope; covered by the sandbox end-to-end suite and release check dry runs
 sandbox exec: executes a command inside a running confidential sandbox VM; the script launches no sandbox VM
+sandbox jobs list: lists detached background jobs inside a running confidential sandbox VM; the script launches no sandbox VM
+sandbox jobs get: inspects a detached background job inside a running confidential sandbox VM; the script launches no sandbox VM
+sandbox jobs logs: reads logs of a detached background job inside a running confidential sandbox VM; the script launches no sandbox VM
+sandbox jobs kill: terminates a detached background job inside a running confidential sandbox VM; the script launches no sandbox VM
+sandbox forward: forwards local loopback traffic to a guest port inside a running confidential sandbox VM; the script launches no sandbox VM
+sandbox verify-receipt: verifies a recorded hardware-attested sandbox execution receipt offline; covered by the sandbox end-to-end suite and release check dry runs
 sandbox cp: copies files into or out of a running confidential sandbox VM; the script launches no sandbox VM
 sandbox ls: lists files inside a running confidential sandbox VM; the script launches no sandbox VM
 sandbox rm: removes a file inside a running confidential sandbox VM; the script launches no sandbox VM

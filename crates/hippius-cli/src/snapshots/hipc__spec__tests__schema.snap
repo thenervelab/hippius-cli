@@ -15338,6 +15338,15 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "help": "Environment variable KEY=VALUE delivered end-to-end encrypted to the attested sandbox via POST /v1/secrets over mTLS, repeatable up to 64 entries"
         },
         {
+          "name": "--idempotency-key",
+          "value_name": "KEY",
+          "required": false,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "Client idempotency key (1 to 128 visible ASCII characters) sent as Idempotency-Key so a retried create replays the stored response instead of launching twice"
+        },
+        {
           "name": "--owner-key-file",
           "value_name": "PATH",
           "required": false,
@@ -15498,7 +15507,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
         "sandbox",
         "exec"
       ],
-      "about": "Run a command inside a ready confidential sandbox over end-to-end RA-TLS mTLS",
+      "about": "Run a foreground or detached command inside a ready confidential sandbox over end-to-end RA-TLS mTLS",
       "effect": "non_idempotent",
       "confirmation": false,
       "reveal": false,
@@ -15565,6 +15574,24 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "help": "Run CMD as a shell string under /bin/bash -lc instead of a direct argv vector"
         },
         {
+          "name": "--detach",
+          "value_name": null,
+          "required": false,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "Launch CMD in a detached background process group inside /tmp/.hippius-jobs/ and return its job_id and pid at once"
+        },
+        {
+          "name": "--receipt-out",
+          "value_name": "PATH",
+          "required": false,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "Write a mode-0600 signed hardware-attested execution receipt JSON file to this new path"
+        },
+        {
           "name": "--direct",
           "value_name": null,
           "required": false,
@@ -15594,6 +15621,432 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "path": "/api/compute/sandboxes/{sandbox_id}/tunnel-ticket/"
         }
       ]
+    },
+    {
+      "path": [
+        "sandbox",
+        "jobs",
+        "list"
+      ],
+      "about": "Detached background jobs recorded inside a ready confidential sandbox",
+      "effect": "read_only",
+      "confirmation": false,
+      "reveal": false,
+      "pagination": false,
+      "confirmation_when": null,
+      "reveal_when": null,
+      "refused_when": null,
+      "guards": [],
+      "args": [
+        {
+          "name": "sandbox_id",
+          "value_name": "SANDBOX_ID",
+          "required": true,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "The sandbox_id from hipc sandbox list"
+        }
+      ],
+      "flags": [
+        {
+          "name": "--direct",
+          "value_name": null,
+          "required": false,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "Connect directly over this device's enrolled isolated private network (https://<wt0_ip>:8443) instead of the default zero-install encrypted L4 byte tunnel"
+        },
+        {
+          "name": "--owner-key-file",
+          "value_name": "PATH",
+          "required": false,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "Mode-0600 Ed25519 owner key file (default ~/.config/hippius/sandbox_owner.key)"
+        }
+      ],
+      "required_groups": [],
+      "routes": [
+        {
+          "method": "GET",
+          "path": "/api/compute/sandboxes/{sandbox_id}/"
+        },
+        {
+          "method": "POST",
+          "path": "/api/compute/sandboxes/{sandbox_id}/tunnel-ticket/"
+        }
+      ]
+    },
+    {
+      "path": [
+        "sandbox",
+        "jobs",
+        "get"
+      ],
+      "about": "One detached background job inside a ready confidential sandbox, with its live status and exit code",
+      "effect": "read_only",
+      "confirmation": false,
+      "reveal": false,
+      "pagination": false,
+      "confirmation_when": null,
+      "reveal_when": null,
+      "refused_when": null,
+      "guards": [],
+      "args": [
+        {
+          "name": "sandbox_id",
+          "value_name": "SANDBOX_ID",
+          "required": true,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "The sandbox_id from hipc sandbox list"
+        },
+        {
+          "name": "job_id",
+          "value_name": "JOB_ID",
+          "required": true,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "The job_id from hipc sandbox jobs list"
+        }
+      ],
+      "flags": [
+        {
+          "name": "--direct",
+          "value_name": null,
+          "required": false,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "Connect directly over this device's enrolled isolated private network (https://<wt0_ip>:8443) instead of the default zero-install encrypted L4 byte tunnel"
+        },
+        {
+          "name": "--owner-key-file",
+          "value_name": "PATH",
+          "required": false,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "Mode-0600 Ed25519 owner key file (default ~/.config/hippius/sandbox_owner.key)"
+        }
+      ],
+      "required_groups": [],
+      "routes": [
+        {
+          "method": "GET",
+          "path": "/api/compute/sandboxes/{sandbox_id}/"
+        },
+        {
+          "method": "POST",
+          "path": "/api/compute/sandboxes/{sandbox_id}/tunnel-ticket/"
+        }
+      ]
+    },
+    {
+      "path": [
+        "sandbox",
+        "jobs",
+        "logs"
+      ],
+      "about": "Read captured stdout or stderr logs from a detached background job inside a confidential sandbox",
+      "effect": "read_only",
+      "confirmation": false,
+      "reveal": false,
+      "pagination": false,
+      "confirmation_when": null,
+      "reveal_when": null,
+      "refused_when": null,
+      "guards": [],
+      "args": [
+        {
+          "name": "sandbox_id",
+          "value_name": "SANDBOX_ID",
+          "required": true,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "The sandbox_id from hipc sandbox list"
+        },
+        {
+          "name": "job_id",
+          "value_name": "JOB_ID",
+          "required": true,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "The job_id from hipc sandbox jobs list"
+        }
+      ],
+      "flags": [
+        {
+          "name": "--tail",
+          "value_name": "LINES",
+          "required": false,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "Return only the last N lines of the log, 1 to 100000"
+        },
+        {
+          "name": "--stderr",
+          "value_name": null,
+          "required": false,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "Read stderr.log instead of stdout.log"
+        },
+        {
+          "name": "--direct",
+          "value_name": null,
+          "required": false,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "Connect directly over this device's enrolled isolated private network (https://<wt0_ip>:8443) instead of the default zero-install encrypted L4 byte tunnel"
+        },
+        {
+          "name": "--owner-key-file",
+          "value_name": "PATH",
+          "required": false,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "Mode-0600 Ed25519 owner key file (default ~/.config/hippius/sandbox_owner.key)"
+        }
+      ],
+      "required_groups": [],
+      "routes": [
+        {
+          "method": "GET",
+          "path": "/api/compute/sandboxes/{sandbox_id}/"
+        },
+        {
+          "method": "POST",
+          "path": "/api/compute/sandboxes/{sandbox_id}/tunnel-ticket/"
+        }
+      ]
+    },
+    {
+      "path": [
+        "sandbox",
+        "jobs",
+        "kill"
+      ],
+      "about": "Terminate a detached background job inside a ready confidential sandbox; needs --yes",
+      "effect": "idempotent",
+      "confirmation": true,
+      "reveal": false,
+      "pagination": false,
+      "confirmation_when": null,
+      "reveal_when": null,
+      "refused_when": null,
+      "guards": [],
+      "args": [
+        {
+          "name": "sandbox_id",
+          "value_name": "SANDBOX_ID",
+          "required": true,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "The sandbox_id from hipc sandbox list"
+        },
+        {
+          "name": "job_id",
+          "value_name": "JOB_ID",
+          "required": true,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "The job_id from hipc sandbox jobs list"
+        }
+      ],
+      "flags": [
+        {
+          "name": "--direct",
+          "value_name": null,
+          "required": false,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "Connect directly over this device's enrolled isolated private network (https://<wt0_ip>:8443) instead of the default zero-install encrypted L4 byte tunnel"
+        },
+        {
+          "name": "--owner-key-file",
+          "value_name": "PATH",
+          "required": false,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "Mode-0600 Ed25519 owner key file (default ~/.config/hippius/sandbox_owner.key)"
+        }
+      ],
+      "required_groups": [],
+      "routes": [
+        {
+          "method": "GET",
+          "path": "/api/compute/sandboxes/{sandbox_id}/"
+        },
+        {
+          "method": "POST",
+          "path": "/api/compute/sandboxes/{sandbox_id}/tunnel-ticket/"
+        }
+      ]
+    },
+    {
+      "path": [
+        "sandbox",
+        "forward"
+      ],
+      "about": "Forward local loopback connections to a guest port inside a ready confidential sandbox over RA-TLS mTLS",
+      "effect": "non_idempotent",
+      "confirmation": false,
+      "reveal": false,
+      "pagination": false,
+      "confirmation_when": null,
+      "reveal_when": null,
+      "refused_when": null,
+      "guards": [],
+      "args": [
+        {
+          "name": "sandbox_id",
+          "value_name": "SANDBOX_ID",
+          "required": true,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "The sandbox_id from hipc sandbox list"
+        },
+        {
+          "name": "port_map",
+          "value_name": "LOCAL_PORT:REMOTE_PORT",
+          "required": false,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "Optional shorthand port mapping LOCAL_PORT:REMOTE_PORT, such as 8080:8000 (alternative to --local-port and --remote-port)"
+        }
+      ],
+      "flags": [
+        {
+          "name": "--local-port",
+          "value_name": "PORT",
+          "required": false,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "Local loopback TCP port to listen on, 0 to 65535 (0 lets the OS assign a free port)"
+        },
+        {
+          "name": "--remote-port",
+          "value_name": "PORT",
+          "required": false,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "Target TCP port on 127.0.0.1 inside the sandbox guest, 1 to 65535"
+        },
+        {
+          "name": "--bind",
+          "value_name": "IP",
+          "required": false,
+          "repeats": false,
+          "possible_values": [],
+          "default": "127.0.0.1",
+          "help": "Local loopback IP address to bind (127.0.0.1 or ::1)"
+        },
+        {
+          "name": "--max-connections",
+          "value_name": "COUNT",
+          "required": false,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "Stop and exit 0 after forwarding this many local connections"
+        },
+        {
+          "name": "--direct",
+          "value_name": null,
+          "required": false,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "Connect directly over this device's enrolled isolated private network (https://<wt0_ip>:8443) instead of the default zero-install encrypted L4 byte tunnel"
+        },
+        {
+          "name": "--owner-key-file",
+          "value_name": "PATH",
+          "required": false,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "Mode-0600 Ed25519 owner key file (default ~/.config/hippius/sandbox_owner.key)"
+        }
+      ],
+      "required_groups": [],
+      "routes": [
+        {
+          "method": "GET",
+          "path": "/api/compute/sandboxes/{sandbox_id}/"
+        },
+        {
+          "method": "POST",
+          "path": "/api/compute/sandboxes/{sandbox_id}/tunnel-ticket/"
+        }
+      ]
+    },
+    {
+      "path": [
+        "sandbox",
+        "verify-receipt"
+      ],
+      "about": "Verify a hardware-attested sandbox execution receipt offline without an API token",
+      "effect": "read_only",
+      "confirmation": false,
+      "reveal": false,
+      "pagination": false,
+      "confirmation_when": null,
+      "reveal_when": null,
+      "refused_when": null,
+      "guards": [],
+      "args": [],
+      "flags": [
+        {
+          "name": "--receipt-file",
+          "value_name": "PATH",
+          "required": true,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "Path to the hippius.sandbox-exec-receipt.v1 JSON file to verify offline"
+        },
+        {
+          "name": "--expected-measurement",
+          "value_name": "HEX",
+          "required": false,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "Require the SEV-SNP launch measurement in the receipt to match this 96-character lowercase hex digest"
+        },
+        {
+          "name": "--expected-owner-pk",
+          "value_name": "HEX",
+          "required": false,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "Require the receipt signer and measured_cmdline owner public key to match this 64-character lowercase hex Ed25519 public key"
+        }
+      ],
+      "required_groups": [],
+      "routes": []
     },
     {
       "path": [
@@ -15871,7 +16324,17 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "help": "The sandbox_id from hipc sandbox list"
         }
       ],
-      "flags": [],
+      "flags": [
+        {
+          "name": "--idempotency-key",
+          "value_name": "KEY",
+          "required": false,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "Client idempotency key (1 to 128 visible ASCII characters) sent as Idempotency-Key for safe deduplicated retries"
+        }
+      ],
       "required_groups": [],
       "routes": [
         {

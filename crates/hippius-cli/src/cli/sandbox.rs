@@ -2,12 +2,15 @@
 //! end-to-end RA-TLS TLS 1.3 mTLS (zero-install L4 byte tunnel by default, or `--direct` over
 //! `wt0:8443`).
 
+use std::fmt;
+use std::net::IpAddr;
 use std::path::PathBuf;
 
 use clap::{Args, Subcommand, ValueEnum};
+use serde::Serialize;
 
-use crate::cli::values::catalog;
-use crate::cli::{SandboxTarget, examples, region};
+use crate::cli::values::{Charset, Dash, catalog, is_word};
+use crate::cli::{SandboxTarget, examples, new_file, region};
 
 #[derive(Debug, Subcommand)]
 pub(crate) enum Sandbox {
@@ -20,7 +23,9 @@ pub(crate) enum Sandbox {
     /// ready until destruction or TTL expiry (minimum 60 seconds once ready; 0 if boot or
     /// attestation fails) at the flavor's compute rate. A suspended sandbox remains billed until
     /// its end with no automatic refund or credit; contact support to review a manual credit
-    /// request. Eligible accounts must have a settled credit purchase or staff approval.
+    /// request. Eligible accounts must have a settled credit purchase, an eligible promo-trial
+    /// credit balance, or staff approval. Pass --idempotency-key to send Idempotency-Key so a
+    /// retried launch replays the original response instead of launching twice.
     ///
     /// Unless --no-wait is passed, hipc polls GET /api/compute/sandboxes/<sandbox_id>/ every 1.5
     /// seconds up to --wait-timeout (default 180 seconds) until status reaches ready. By default,
@@ -54,12 +59,12 @@ pub(crate) enum Sandbox {
     /// GET /api/compute/sandboxes/<sandbox_id>/: prints the sandbox object, including phases,
     /// phase_durations, wt0_ip, agent_endpoint, owner_ed25519_pk, attestation (verified, verdict,
     /// product, measurement, agent_ed25519_pk, ratls_spki_sha256, and the certificate, report, and
-    /// measured_cmdline blobs), billed_seconds, and estimated_cost.
+    /// measured_cmdline blobs), billed_seconds, billed, failed_by, and estimated_cost.
     #[command(after_help = examples(&[
         "hipc sandbox get sbx_0123456789abcdef01234567",
     ]))]
     Get(SandboxTarget),
-    /// Run a command inside a ready confidential sandbox over end-to-end RA-TLS mTLS
+    /// Run a foreground or detached command inside a ready confidential sandbox over end-to-end RA-TLS mTLS
     ///
     /// Fetches GET /api/compute/sandboxes/<sandbox_id>/, locally verifies the AMD SEV-SNP
     /// attestation chain (ARK -> ASK -> VCEK -> report), REPORT_DATA binding to ratls_spki_sha256,
@@ -71,35 +76,83 @@ pub(crate) enum Sandbox {
     /// encrypted end-to-end to the attested guest key.
     ///
     /// By default the words after -- are sent as an executable and argv vector without a shell;
-    /// with --shell they are joined by spaces and executed under /bin/bash -lc. In JSON mode, a
-    /// command that exits 0 prints the exec document (exit_code, stdout, stderr, stdout_b64,
-    /// stderr_b64, duration_ms) on stdout and exits 0; a non-zero exit code or timeout exits 1
-    /// with the full exec document in error.details on stderr. In text mode, command stdout goes
-    /// to stdout, command stderr lines are noted on stderr, and a non-zero exit code or timeout
-    /// exits 1.
+    /// with --shell they are joined by spaces and executed under /bin/bash -lc. With --detach, the
+    /// command starts in a detached background process group recorded under /tmp/.hippius-jobs/
+    /// inside the guest and returns its job_id and pid at once for hipc sandbox jobs. With
+    /// --receipt-out, hipc writes a mode-0600 hippius.sandbox-exec-receipt.v1 JSON receipt signed
+    /// by the owner Ed25519 key for offline verification with hipc sandbox verify-receipt.
+    ///
+    /// In JSON mode, a foreground command that exits 0 prints the exec document (exit_code,
+    /// stdout, stderr, stdout_b64, stderr_b64, duration_ms) on stdout and exits 0; a non-zero exit
+    /// code or timeout exits 1 with the full exec document in error.details on stderr. In text
+    /// mode, command stdout goes to stdout, command stderr lines are noted on stderr, and a
+    /// non-zero exit code or timeout exits 1.
     #[command(after_help = examples(&[
         "hipc sandbox exec sbx_0123456789abcdef01234567 -- python3 -V",
-        "hipc sandbox exec sbx_0123456789abcdef01234567 --cwd /workspace -- pytest -q",
+        "hipc sandbox exec sbx_0123456789abcdef01234567 --detach --cwd /workspace -- python3 -m http.server 8000",
+        "hipc sandbox exec sbx_0123456789abcdef01234567 --receipt-out exec-receipt.json -- uname -a",
         "hipc sandbox exec sbx_0123456789abcdef01234567 --direct --shell -- uname -a",
     ]))]
     Exec(SandboxExec),
+    /// Inspect, tail logs from, or terminate detached background jobs inside a confidential sandbox
+    ///
+    /// Detached jobs started with hipc sandbox exec --detach record their metadata, pid,
+    /// stdout.log, stderr.log, and exit_code under /tmp/.hippius-jobs/<job_id>/ (mode 0700) inside
+    /// the attested guest VM. Every subcommand verifies the sandbox SEV-SNP attestation locally
+    /// before talking to the guest agent over end-to-end TLS 1.3 mTLS.
+    #[command(subcommand)]
+    #[command(after_help = examples(&[
+        "hipc sandbox jobs list sbx_0123456789abcdef01234567",
+        "hipc sandbox jobs get sbx_0123456789abcdef01234567 job_0123456789abcdef01234567",
+        "hipc sandbox jobs logs sbx_0123456789abcdef01234567 job_0123456789abcdef01234567 --tail 50",
+        "hipc sandbox jobs kill sbx_0123456789abcdef01234567 job_0123456789abcdef01234567 --yes",
+    ]))]
+    Jobs(SandboxJobs),
+    /// Forward local loopback connections to a guest port inside a ready confidential sandbox over RA-TLS mTLS
+    ///
+    /// Verifies the sandbox AMD SEV-SNP attestation chain and owner Ed25519 key locally, binds a
+    /// local loopback listener (default 127.0.0.1) on --local-port (or the LOCAL_PORT:REMOTE_PORT
+    /// positional shorthand), and tunnels each inbound HTTP or TCP request (up to 4 MiB) end-to-end
+    /// encrypted over TLS 1.3 mTLS to 127.0.0.1:<remote_port> inside the guest VM, exposing no
+    /// public port. Only loopback --bind addresses (127.0.0.1 or ::1) are accepted.
+    #[command(after_help = examples(&[
+        "hipc sandbox forward sbx_0123456789abcdef01234567 8080:8000",
+        "hipc sandbox forward sbx_0123456789abcdef01234567 --local-port 8080 --remote-port 8000 --max-connections 1",
+    ]))]
+    Forward(SandboxForward),
+    /// Verify a hardware-attested sandbox execution receipt offline without an API token
+    ///
+    /// Reads a hippius.sandbox-exec-receipt.v1 JSON file written by hipc sandbox exec
+    /// --receipt-out, verifies the embedded AMD ARK -> ASK -> VCEK certificate chain and ECDSA
+    /// P-384 SEV-SNP attestation report signature (requiring VMPL 0, debug disabled, migration
+    /// agent disabled, and the built-in TCB floor), checks REPORT_DATA binding to
+    /// ratls_spki_sha256 and measured_cmdline binding to owner_public_key_hex and vm_id, and
+    /// verifies the owner's Ed25519 HIPPIUS_SANDBOX_EXEC_RECEIPT_V1 signature over the command and
+    /// I/O SHA-256 digests. Touching no network and needing no login, it exits 0 when valid and 1
+    /// validation on any tamper or mismatch.
+    #[command(after_help = examples(&[
+        "hipc sandbox verify-receipt --receipt-file receipt.json",
+    ]))]
+    VerifyReceipt(SandboxVerifyReceipt),
     /// Copy a file between the local machine and a ready confidential sandbox over end-to-end RA-TLS
     ///
     /// Exactly one of SRC or DST must be <sandbox_id>:/abs/path (confined to /workspace,
     /// /home/sandbox, or /tmp) and the other a local file path. hipc fetches
-    /// GET /api/compute/sandboxes/<sandbox_id>/, verifies the SEV-SNP attestation locally, and
-    /// transfers file bytes end-to-end encrypted over TLS 1.3 mTLS (through the zero-install L4
-    /// byte tunnel minted via POST /api/compute/sandboxes/<sandbox_id>/tunnel-ticket/ by default,
-    /// or directly to https://<wt0_ip>:8443 over the account's enrolled isolated private network with
-    /// --direct).
+    /// GET /api/compute/sandboxes/<sandbox_id>/ once, verifies the SEV-SNP attestation locally,
+    /// caches the verified pinned RA-TLS endpoint across all chunks, and transfers file bytes
+    /// end-to-end encrypted over TLS 1.3 mTLS (through the zero-install L4 byte tunnel minted via
+    /// POST /api/compute/sandboxes/<sandbox_id>/tunnel-ticket/ by default, or directly to
+    /// https://<wt0_ip>:8443 over the account's enrolled isolated private network with --direct).
     ///
     /// Upload (local SRC to sandbox DST): reads a regular local file of at most 512 MiB (never
     /// following a symbolic link, including in parent directories, and refusing the hipc config
-    /// file and AWS CLI files) and sends base64 chunks of at most 1 MiB to POST /v1/files/write
-    /// (append=false on the first chunk, append=true on subsequent chunks, with optional --mode).
+    /// file and AWS CLI files) and sends 12 MiB chunks to POST /v1/files/write (append=false on
+    /// the first chunk, append=true on subsequent chunks, with optional --mode).
     ///
-    /// Download (sandbox SRC to local DST): fetches file bytes from POST /v1/files/read into a new
-    /// local file of mode 0600, refusing to overwrite an existing file or follow a symbolic link.
+    /// Download (sandbox SRC to local DST): fetches files up to 16 MiB in one call via
+    /// POST /v1/files/read, and seamlessly switches to 12 MiB chunked reads up to 512 MiB (after
+    /// verifying confinement, no symlink escape, and exact regular-file byte length) into a new
+    /// private local file, refusing to overwrite an existing file or follow a symbolic link.
     #[command(after_help = examples(&[
         "hipc sandbox cp message.txt sbx_0123456789abcdef01234567:/workspace/message.txt",
         "hipc sandbox cp message.txt sbx_0123456789abcdef01234567:/workspace/run.sh --mode 0755",
@@ -134,8 +187,8 @@ pub(crate) enum Sandbox {
     ///
     /// POST /api/compute/sandboxes/<sandbox_id>/extend/ adds --ttl seconds (at least 60) to the
     /// sandbox's expiration time, up to the account's total sandbox lifetime ceiling (at most
-    /// 86400 seconds from launch). Extending the TTL lets the billed VM run longer, so it needs
-    /// --yes.
+    /// 86400 seconds from launch, or 3600 seconds on a promo-trial sandbox). Extending the TTL
+    /// lets the billed VM run longer, so it needs --yes.
     #[command(after_help = examples(&[
         "hipc sandbox extend sbx_0123456789abcdef01234567 --ttl 600 --yes",
     ]))]
@@ -143,11 +196,54 @@ pub(crate) enum Sandbox {
     /// Destroy a confidential sandbox at once and erase its disk; needs --yes
     ///
     /// DELETE /api/compute/sandboxes/<sandbox_id>/: terminates the VM immediately, stops
-    /// per-second billing, and erases the ephemeral disk key so no data survives.
+    /// per-second billing, and erases the ephemeral disk key so no data survives. Pass
+    /// --idempotency-key to send Idempotency-Key for safe deduplicated retries.
     #[command(after_help = examples(&[
         "hipc sandbox delete sbx_0123456789abcdef01234567 --yes",
     ]))]
-    Delete(SandboxTarget),
+    Delete(SandboxDelete),
+}
+
+/// Subcommands of `hipc sandbox jobs`.
+#[derive(Debug, Subcommand)]
+pub(crate) enum SandboxJobs {
+    /// Detached background jobs recorded inside a ready confidential sandbox
+    ///
+    /// Lists every job directory under /tmp/.hippius-jobs/ inside the attested guest VM over
+    /// end-to-end TLS 1.3 mTLS, returning items (job_id, sandbox_id, pid, status, exit_code, cmd,
+    /// cwd, started_at, stdout_bytes, stderr_bytes) with next_page_token null.
+    #[command(after_help = examples(&[
+        "hipc sandbox jobs list sbx_0123456789abcdef01234567",
+    ]))]
+    List(SandboxJobsList),
+    /// One detached background job inside a ready confidential sandbox, with its live status and exit code
+    ///
+    /// Inspects /tmp/.hippius-jobs/<job_id>/ inside the attested guest VM over end-to-end TLS 1.3
+    /// mTLS and prints the job's metadata, pid, running/succeeded/failed/killed status, exit_code,
+    /// and captured log sizes.
+    #[command(after_help = examples(&[
+        "hipc sandbox jobs get sbx_0123456789abcdef01234567 job_0123456789abcdef01234567",
+    ]))]
+    Get(SandboxJobGet),
+    /// Read captured stdout or stderr logs from a detached background job inside a confidential sandbox
+    ///
+    /// Reads stdout.log (or stderr.log with --stderr, optionally limited to the last --tail lines)
+    /// from /tmp/.hippius-jobs/<job_id>/ inside the attested guest VM over end-to-end TLS 1.3 mTLS.
+    #[command(after_help = examples(&[
+        "hipc sandbox jobs logs sbx_0123456789abcdef01234567 job_0123456789abcdef01234567",
+        "hipc sandbox jobs logs sbx_0123456789abcdef01234567 job_0123456789abcdef01234567 --tail 100 --stderr",
+    ]))]
+    Logs(SandboxJobLogs),
+    /// Terminate a detached background job inside a ready confidential sandbox; needs --yes
+    ///
+    /// Sends SIGTERM (followed by SIGKILL if still running) to the detached job's process group
+    /// inside the attested guest VM over end-to-end TLS 1.3 mTLS. Needs --yes because terminating
+    /// a running background job stops its work immediately.
+    #[command(alias = "cancel")]
+    #[command(after_help = examples(&[
+        "hipc sandbox jobs kill sbx_0123456789abcdef01234567 job_0123456789abcdef01234567 --yes",
+    ]))]
+    Kill(SandboxJobGet),
 }
 
 /// Flags of `hipc sandbox create`.
@@ -194,6 +290,10 @@ pub(crate) struct SandboxCreate {
         conflicts_with = "no_wait"
     )]
     pub(crate) env: Vec<(String, String)>,
+    /// Client idempotency key (1 to 128 visible ASCII characters) sent as Idempotency-Key so a
+    /// retried create replays the stored response instead of launching twice
+    #[arg(long, value_name = "KEY", value_parser = sandbox_idempotency_key)]
+    pub(crate) idempotency_key: Option<String>,
     /// Mode-0600 Ed25519 owner key file (default ~/.config/hippius/sandbox_owner.key,
     /// auto-generated if missing)
     #[arg(long, value_name = "PATH")]
@@ -285,6 +385,13 @@ pub(crate) struct SandboxExec {
     /// Run CMD as a shell string under /bin/bash -lc instead of a direct argv vector
     #[arg(long)]
     pub(crate) shell: bool,
+    /// Launch CMD in a detached background process group inside /tmp/.hippius-jobs/ and return its
+    /// job_id and pid at once
+    #[arg(long, conflicts_with_all = ["timeout", "receipt_out"])]
+    pub(crate) detach: bool,
+    /// Write a mode-0600 signed hardware-attested execution receipt JSON file to this new path
+    #[arg(long, alias = "receipt-file", value_name = "PATH", value_parser = receipt_out_file)]
+    pub(crate) receipt_out: Option<PathBuf>,
     /// Connect directly over this device's enrolled isolated private network (https://<wt0_ip>:8443)
     /// instead of the default zero-install encrypted L4 byte tunnel
     #[arg(long)]
@@ -295,6 +402,158 @@ pub(crate) struct SandboxExec {
     /// Command and arguments to run inside the sandbox; place after -- when passing flags
     #[arg(required = true, num_args = 1.., trailing_var_arg = true, value_name = "CMD")]
     pub(crate) cmd: Vec<String>,
+}
+
+/// A detached background job identifier (`job_...`) inside a confidential sandbox.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(transparent)]
+pub(crate) struct SandboxJobId(String);
+
+impl SandboxJobId {
+    pub(crate) fn parse(value: &str) -> Result<Self, String> {
+        if value.starts_with("job_") && is_word(value, 5..=64, Charset::Slug, Dash::Refused) {
+            Ok(Self(value.to_owned()))
+        } else {
+            Err(
+                "a sandbox job id starts with `job_` followed by 1 to 60 letters, digits, `-`, or \
+                 `_`, from `hipc sandbox jobs list`"
+                    .to_owned(),
+            )
+        }
+    }
+
+    pub(crate) fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Display for SandboxJobId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+/// Arguments of `hipc sandbox jobs list`.
+#[derive(Debug, Args)]
+pub(crate) struct SandboxJobsList {
+    #[command(flatten)]
+    pub(crate) sandbox: SandboxTarget,
+    /// Connect directly over this device's enrolled isolated private network (https://<wt0_ip>:8443)
+    /// instead of the default zero-install encrypted L4 byte tunnel
+    #[arg(long)]
+    pub(crate) direct: bool,
+    /// Mode-0600 Ed25519 owner key file (default ~/.config/hippius/sandbox_owner.key)
+    #[arg(long, value_name = "PATH")]
+    pub(crate) owner_key_file: Option<PathBuf>,
+}
+
+/// Arguments of `hipc sandbox jobs get` and `hipc sandbox jobs kill`.
+#[derive(Debug, Args)]
+pub(crate) struct SandboxJobGet {
+    #[command(flatten)]
+    pub(crate) sandbox: SandboxTarget,
+    /// The job_id from hipc sandbox jobs list
+    #[arg(value_name = "JOB_ID", value_parser = SandboxJobId::parse)]
+    pub(crate) job_id: SandboxJobId,
+    /// Connect directly over this device's enrolled isolated private network (https://<wt0_ip>:8443)
+    /// instead of the default zero-install encrypted L4 byte tunnel
+    #[arg(long)]
+    pub(crate) direct: bool,
+    /// Mode-0600 Ed25519 owner key file (default ~/.config/hippius/sandbox_owner.key)
+    #[arg(long, value_name = "PATH")]
+    pub(crate) owner_key_file: Option<PathBuf>,
+}
+
+/// Arguments and flags of `hipc sandbox jobs logs`.
+#[derive(Debug, Args)]
+pub(crate) struct SandboxJobLogs {
+    #[command(flatten)]
+    pub(crate) sandbox: SandboxTarget,
+    /// The job_id from hipc sandbox jobs list
+    #[arg(value_name = "JOB_ID", value_parser = SandboxJobId::parse)]
+    pub(crate) job_id: SandboxJobId,
+    /// Return only the last N lines of the log, 1 to 100000
+    #[arg(
+        long,
+        value_name = "LINES",
+        value_parser = clap::value_parser!(u32).range(1..=100_000)
+    )]
+    pub(crate) tail: Option<u32>,
+    /// Read stderr.log instead of stdout.log
+    #[arg(long)]
+    pub(crate) stderr: bool,
+    /// Connect directly over this device's enrolled isolated private network (https://<wt0_ip>:8443)
+    /// instead of the default zero-install encrypted L4 byte tunnel
+    #[arg(long)]
+    pub(crate) direct: bool,
+    /// Mode-0600 Ed25519 owner key file (default ~/.config/hippius/sandbox_owner.key)
+    #[arg(long, value_name = "PATH")]
+    pub(crate) owner_key_file: Option<PathBuf>,
+}
+
+/// Arguments and flags of `hipc sandbox forward`.
+#[derive(Debug, Args)]
+pub(crate) struct SandboxForward {
+    #[command(flatten)]
+    pub(crate) sandbox: SandboxTarget,
+    /// Optional shorthand port mapping LOCAL_PORT:REMOTE_PORT, such as 8080:8000 (alternative to
+    /// --local-port and --remote-port)
+    #[arg(
+        value_name = "LOCAL_PORT:REMOTE_PORT",
+        value_parser = port_mapping,
+        conflicts_with_all = ["local_port", "remote_port"]
+    )]
+    pub(crate) port_map: Option<(u16, u16)>,
+    /// Local loopback TCP port to listen on, 0 to 65535 (0 lets the OS assign a free port)
+    #[arg(long, value_name = "PORT")]
+    pub(crate) local_port: Option<u16>,
+    /// Target TCP port on 127.0.0.1 inside the sandbox guest, 1 to 65535
+    #[arg(
+        long,
+        alias = "guest-port",
+        value_name = "PORT",
+        value_parser = clap::value_parser!(u16).range(1..=65535)
+    )]
+    pub(crate) remote_port: Option<u16>,
+    /// Local loopback IP address to bind (127.0.0.1 or ::1)
+    #[arg(
+        long,
+        default_value = "127.0.0.1",
+        value_name = "IP",
+        value_parser = loopback_ip
+    )]
+    pub(crate) bind: IpAddr,
+    /// Stop and exit 0 after forwarding this many local connections
+    #[arg(
+        long,
+        alias = "max-requests",
+        value_name = "COUNT",
+        value_parser = clap::value_parser!(u64).range(1..=1_000_000)
+    )]
+    pub(crate) max_connections: Option<u64>,
+    /// Connect directly over this device's enrolled isolated private network (https://<wt0_ip>:8443)
+    /// instead of the default zero-install encrypted L4 byte tunnel
+    #[arg(long)]
+    pub(crate) direct: bool,
+    /// Mode-0600 Ed25519 owner key file (default ~/.config/hippius/sandbox_owner.key)
+    #[arg(long, value_name = "PATH")]
+    pub(crate) owner_key_file: Option<PathBuf>,
+}
+
+/// Flags of `hipc sandbox verify-receipt`.
+#[derive(Debug, Args)]
+pub(crate) struct SandboxVerifyReceipt {
+    /// Path to the hippius.sandbox-exec-receipt.v1 JSON file to verify offline
+    #[arg(long, value_name = "PATH")]
+    pub(crate) receipt_file: PathBuf,
+    /// Require the SEV-SNP launch measurement in the receipt to match this 96-character lowercase
+    /// hex digest
+    #[arg(long, value_name = "HEX", value_parser = hex48_lower)]
+    pub(crate) expected_measurement: Option<String>,
+    /// Require the receipt signer and measured_cmdline owner public key to match this 64-character
+    /// lowercase hex Ed25519 public key
+    #[arg(long, value_name = "HEX", value_parser = hex32_lower)]
+    pub(crate) expected_owner_pk: Option<String>,
 }
 
 /// Arguments and flags of `hipc sandbox cp`.
@@ -366,6 +625,84 @@ pub(crate) struct SandboxExtend {
         value_parser = clap::value_parser!(u64).range(60..=86400)
     )]
     pub(crate) ttl: u64,
+}
+
+/// Arguments and flags of `hipc sandbox delete`.
+#[derive(Debug, Args)]
+pub(crate) struct SandboxDelete {
+    #[command(flatten)]
+    pub(crate) sandbox: SandboxTarget,
+    /// Client idempotency key (1 to 128 visible ASCII characters) sent as Idempotency-Key for safe
+    /// deduplicated retries
+    #[arg(long, value_name = "KEY", value_parser = sandbox_idempotency_key)]
+    pub(crate) idempotency_key: Option<String>,
+}
+
+fn receipt_out_file(text: &str) -> Result<PathBuf, String> {
+    new_file(text, "an execution receipt")
+}
+
+/// Validates an `Idempotency-Key` header value (`1..=128` printable non-space ASCII `0x21..=0x7e`).
+pub(crate) fn sandbox_idempotency_key(raw: &str) -> Result<String, String> {
+    if (1..=128).contains(&raw.len()) && raw.bytes().all(|b| matches!(b, 0x21..=0x7e)) {
+        Ok(raw.to_owned())
+    } else {
+        Err(
+            "an idempotency key is 1 to 128 visible ASCII characters (`0x21..=0x7e`, with no \
+             spaces or control characters)"
+                .to_owned(),
+        )
+    }
+}
+
+/// Parses `LOCAL_PORT:REMOTE_PORT` (`0..=65535` local, `1..=65535` remote).
+pub(crate) fn port_mapping(raw: &str) -> Result<(u16, u16), String> {
+    let Some((local_raw, remote_raw)) = raw.split_once(':') else {
+        return Err(
+            "a port mapping is `LOCAL_PORT:REMOTE_PORT`, such as `8080:8000` (or pass \
+             `--local-port <PORT> --remote-port <PORT>`)"
+                .to_owned(),
+        );
+    };
+    let Ok(local) = local_raw.parse::<u16>() else {
+        return Err("`LOCAL_PORT` must be a TCP port between `0` and `65535`".to_owned());
+    };
+    let Ok(remote) = remote_raw.parse::<u16>() else {
+        return Err("`REMOTE_PORT` must be a TCP port between `1` and `65535`".to_owned());
+    };
+    if remote == 0 {
+        return Err("`REMOTE_PORT` must be between `1` and `65535`".to_owned());
+    }
+    Ok((local, remote))
+}
+
+/// Parses a loopback IP address (`127.0.0.0/8` or `::1`), refusing non-loopback binds so `hipc
+/// sandbox forward` never exposes an unauthenticated local forwarder to the network.
+pub(crate) fn loopback_ip(raw: &str) -> Result<IpAddr, String> {
+    match raw.parse::<IpAddr>() {
+        Ok(ip) if ip.is_loopback() => Ok(ip),
+        _ => Err(
+            "`--bind` must be a loopback IP address (`127.0.0.1` or `::1`), so no public port is \
+             exposed"
+                .to_owned(),
+        ),
+    }
+}
+
+fn hex32_lower(raw: &str) -> Result<String, String> {
+    if raw.len() == 64 && raw.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
+        Ok(raw.to_owned())
+    } else {
+        Err("expected 64 lowercase hexadecimal characters".to_owned())
+    }
+}
+
+fn hex48_lower(raw: &str) -> Result<String, String> {
+    if raw.len() == 96 && raw.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
+        Ok(raw.to_owned())
+    } else {
+        Err("expected 96 lowercase hexadecimal characters".to_owned())
+    }
 }
 
 /// Parses `KEY=VALUE` where `KEY` matches `^[A-Za-z_][A-Za-z0-9_]{0,127}$` and neither `KEY` nor
@@ -444,7 +781,7 @@ pub(crate) fn guest_path(raw: &str) -> Result<String, String> {
     Ok(normalized)
 }
 
-fn is_confined_guest_path(normalized: &str) -> bool {
+pub(crate) fn is_confined_guest_path(normalized: &str) -> bool {
     matches!(normalized, "/workspace" | "/home/sandbox" | "/tmp")
         || normalized.starts_with("/workspace/")
         || normalized.starts_with("/home/sandbox/")
@@ -498,7 +835,7 @@ mod tests {
     }
 
     #[test]
-    fn guest_path_and_octal_mode_enforce_sandbox_wire_rules() {
+    fn guest_path_octal_mode_idempotency_job_id_and_forward_parsers_enforce_wire_rules() {
         assert_eq!(guest_path("/workspace").unwrap(), "/workspace");
         assert_eq!(guest_path("/home/sandbox").unwrap(), "/home/sandbox");
         assert_eq!(guest_path("/tmp").unwrap(), "/tmp");
@@ -530,6 +867,40 @@ mod tests {
             assert_ne!(variant.code(), "");
         }
         assert_eq!(SandboxStatusFilter::Suspended.code(), "suspended");
+
+        assert_eq!(sandbox_idempotency_key("idem-key_1").unwrap(), "idem-key_1");
+        for bad in ["", "has space", "has\nnewline", &"x".repeat(129)] {
+            assert!(sandbox_idempotency_key(bad).is_err());
+        }
+
+        let jid = SandboxJobId::parse("job_0123456789abcdef").unwrap();
+        assert_eq!(jid.as_str(), "job_0123456789abcdef");
+        assert_eq!(jid.to_string(), "job_0123456789abcdef");
+        for bad in ["", "job_", "other_12345", "job_../bad", "-job_12345"] {
+            assert!(SandboxJobId::parse(bad).is_err());
+        }
+
+        assert_eq!(port_mapping("8080:8000").unwrap(), (8080, 8000));
+        assert_eq!(port_mapping("0:80").unwrap(), (0, 80));
+        for bad in ["8080", "bad:8000", "8080:bad", "8080:0", "70000:80"] {
+            assert!(port_mapping(bad).is_err());
+        }
+
+        assert!(loopback_ip("127.0.0.1").unwrap().is_loopback());
+        assert!(loopback_ip("::1").unwrap().is_loopback());
+        for bad in ["0.0.0.0", "192.168.1.10", "::", "not-an-ip"] {
+            assert!(loopback_ip(bad).is_err());
+        }
+
+        assert!(hex32_lower(&"ab".repeat(32)).is_ok());
+        assert!(hex32_lower("short").is_err());
+        assert!(hex48_lower(&"cd".repeat(48)).is_ok());
+        assert!(hex48_lower("short").is_err());
+
+        let tmp = std::env::temp_dir().join(format!("hipc-rcpt-parse-{}", std::process::id()));
+        drop(std::fs::remove_file(&tmp));
+        assert_eq!(receipt_out_file(tmp.to_str().unwrap()).unwrap(), tmp);
+        assert!(receipt_out_file("-").is_err());
     }
 
     #[test]
@@ -564,6 +935,21 @@ mod tests {
                 "A=1",
                 "--no-wait",
                 "--yes",
+            ])
+            .is_err()
+        );
+        assert!(
+            crate::cli::Cli::try_parse_from([
+                "hipc",
+                "sandbox",
+                "exec",
+                "sbx_123",
+                "--detach",
+                "--timeout",
+                "10",
+                "--",
+                "sleep",
+                "1",
             ])
             .is_err()
         );
