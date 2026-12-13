@@ -570,13 +570,14 @@ fn dns_domain(value: &str) -> Result<String, String> {
     }
 }
 
-/// Validates a DNS record owner name: `@` for the zone apex, `*` for a wildcard, or dot-separated
-/// labels (`*` only as the leftmost label, or 1 to 63 characters of ASCII letters, digits, `-`,
-/// and `_` for service/ACME/DMARC/DKIM/TLSA labels), at most 253 characters total.
+/// Validates a relative DNS record owner name: `@` for the zone apex, `*` for a wildcard, or
+/// dot-separated labels (`*` only as the leftmost label, or 1 to 63 characters of ASCII letters,
+/// digits, `-`, and `_` for service/ACME/DMARC/DKIM/TLSA labels), at most 253 characters total.
+/// Trailing dots are rejected so an absolute FQDN (`www.example.com.`) is never silently converted
+/// into a relative label (`www.example.com.example.com`).
 fn record_name(value: &str) -> Result<String, String> {
-    let stripped = value.strip_suffix('.').unwrap_or(value);
-    if stripped == "@" || stripped == "*" {
-        return Ok(stripped.to_owned());
+    if value == "@" || value == "*" {
+        return Ok(value.to_owned());
     }
     let valid_label = |part: &str| {
         (1..=63).contains(&part.len())
@@ -586,8 +587,8 @@ fn record_name(value: &str) -> Result<String, String> {
             && !part.starts_with('-')
             && !part.ends_with('-')
     };
-    let parts: Vec<&str> = stripped.split('.').collect();
-    let ok = (1..=253).contains(&stripped.len())
+    let parts: Vec<&str> = value.split('.').collect();
+    let ok = (1..=253).contains(&value.len())
         && !parts.is_empty()
         && parts.iter().enumerate().all(|(idx, part)| {
             if idx == 0 && *part == "*" {
@@ -597,11 +598,12 @@ fn record_name(value: &str) -> Result<String, String> {
             }
         });
     if ok {
-        Ok(stripped.to_owned())
+        Ok(value.to_owned())
     } else {
         Err(
-            "a DNS record name is `@`, `*`, or labels of 1 to 63 ASCII letters, digits, `-`, and \
-             `_` (with optional leading `*.`), joined by `.`, at most 253 characters"
+            "a relative DNS record name is `@`, `*`, or labels of 1 to 63 ASCII letters, digits, \
+             `-`, and `_` (with optional leading `*.`), joined by `.` with no trailing `.`, at \
+             most 253 characters"
                 .to_owned(),
         )
     }
@@ -652,13 +654,14 @@ mod tests {
             "_acme-challenge.sub",
             "*.staging",
             "_443._tcp.app",
-            "www.example.com.",
         ] {
             assert!(record_name(good_name).is_ok(), "{good_name}");
         }
         for bad_name in [
             "",
             ".",
+            "www.",
+            "www.example.com.",
             "a..b",
             "-lead",
             "trail-",

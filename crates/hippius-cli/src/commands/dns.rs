@@ -437,6 +437,17 @@ fn record_create(ctx: &Context<'_>, args: &DnsRecordCreate) -> Result<Printed> {
 }
 
 fn build_hippius_target(args: &DnsRecordCreate) -> Result<Option<HippiusTargetBody<'_>>> {
+    if args.proxied
+        && matches!(
+            args.target_mode,
+            Some(DnsTargetMode::DnsOnly | DnsTargetMode::DirectRatls)
+        )
+    {
+        return Err(Error::usage(
+            "`--proxied` conflicts with `--target-mode dns_only` and `--target-mode direct_ratls`",
+            "omit `--proxied`, or pass `--target-mode proxied`",
+        ));
+    }
     if let Some(bucket) = &args.target_s3_bucket {
         return Ok(Some(HippiusTargetBody {
             kind: "s3_bucket",

@@ -624,3 +624,23 @@ fn records_create_standard_and_hippius_targets() {
         ]
     );
 }
+
+#[test]
+fn records_create_rejects_trailing_dot_and_contradictory_proxy_mode() {
+    let server = Server::start(vec![]);
+    for bad_cmd in [
+        format!("records create {ZONE_ID} --record-type A --name www. --content 203.0.113.10"),
+        format!(
+            "records create {ZONE_ID} --record-type A --name www.example.com. --content 203.0.113.10"
+        ),
+        format!(
+            "records create {ZONE_ID} --name vm --target-vm vm-1 --proxied --target-mode dns_only"
+        ),
+        format!(
+            "records create {ZONE_ID} --name app --target-app app-1 --proxied --target-mode direct_ratls"
+        ),
+    ] {
+        hipc_words(&server, &bad_cmd).fails(2, "usage");
+    }
+    assert!(server.requests().is_empty());
+}
