@@ -1125,8 +1125,7 @@ mod tests {
 
     #[test]
     fn secret_store_refusal_resists_concurrent_atomic_renames_and_hard_links() {
-        let base =
-            std::fs::canonicalize(std::env::temp_dir()).unwrap_or_else(|_| std::env::temp_dir());
+        let base = std::fs::canonicalize(std::env::temp_dir()).expect("system temp_dir exists");
         let dir = base.join(format!("hipc-toctou-{}", std::process::id()));
         drop(std::fs::remove_dir_all(&dir));
         std::fs::create_dir_all(&dir).unwrap();
@@ -1211,8 +1210,7 @@ mod tests {
 
     #[test]
     fn open_regular_file_allows_macos_symlinked_ancestors_and_refuses_leaf_symlinks() {
-        let base =
-            std::fs::canonicalize(std::env::temp_dir()).unwrap_or_else(|_| std::env::temp_dir());
+        let base = std::fs::canonicalize(std::env::temp_dir()).expect("system temp_dir exists");
         let dir = base.join(format!("hipc-macos-tmp-{}", std::process::id()));
         drop(std::fs::remove_dir_all(&dir));
         let private_tmp = dir.join("private").join("tmp");
