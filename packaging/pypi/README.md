@@ -1,16 +1,26 @@
 # hippius
 
-This package installs `hipc`, the command-line tool for the Hippius console: accounts,
-billing, S3, Drive and Hub plans, CDN zones, Authoritative DNS, and confidential compute and
-sandboxes. It is a single binary with no Python code.
+This package builds the binary-only wheel for `hipc`, the command-line tool for the Hippius
+console: accounts, billing, S3, Drive and Hub plans, CDN zones, Authoritative DNS, and
+confidential compute and sandboxes. It is a single binary with no Python code.
+
+Until `PYPI_PUBLISH` is enabled on `thenervelab/hippius-cli` (`hippius` on PyPI currently
+serves the legacy 0.2.77 Python SDK), install `hipc` via one of the two live channels:
 
 ```sh
-pip install hippius-cli            # or: uv tool install hippius-cli, pipx install hippius-cli
-uvx --from hippius hipc --version  # or via the `hippius` wheel once PYPI_PUBLISH is enabled
-hipc --help
+curl -q --proto '=https' --tlsv1.2 -fsSL https://github.com/thenervelab/hippius-cli/releases/latest/download/install.sh | sh
+# or with Homebrew:
+brew trust thenervelab/tap && brew install thenervelab/tap/hipc
 ```
 
-Install `hippius-cli` (or `hippius` once `PYPI_PUBLISH` is enabled) to get the `hipc` command.
-Warning: `pip install hipc` on PyPI installs an unrelated third-party package, not Hippius.
+To install the official Python Confidential Sandboxes SDK (`hippius-sandbox`, which wraps
+`hipc`), install directly from GitHub:
 
-Wheels exist for macOS (Apple silicon and Intel) and Linux (x86_64 and aarch64).
+```sh
+pip install "git+https://github.com/thenervelab/hippius-cli.git#subdirectory=sdk/python"
+```
+
+**Warning:** do **not** run `pip install hipc` — `hipc` on PyPI is an unrelated third-party
+package, not Hippius.
+
+Wheels are built for macOS (Apple silicon and Intel) and Linux (x86_64 and aarch64).

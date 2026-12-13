@@ -145,9 +145,11 @@ pub(crate) enum Sandbox {
     /// https://<wt0_ip>:8443 over the account's enrolled isolated private network with --direct).
     ///
     /// Upload (local SRC to sandbox DST): reads a regular local file of at most 512 MiB (never
-    /// following a symbolic link, including in parent directories, and refusing the hipc config
-    /// file and AWS CLI files) and sends 12 MiB chunks to POST /v1/files/write (append=false on
-    /// the first chunk, append=true on subsequent chunks, with optional --mode).
+    /// following a symbolic link at SRC, while allowing symlinked ancestor directories such as
+    /// /tmp and $TMPDIR on macOS, and refusing the hipc config, sandbox owner key, and AWS CLI
+    /// files even through a symlinked parent directory) and sends 12 MiB chunks to
+    /// POST /v1/files/write (append=false on the first chunk, append=true on subsequent chunks,
+    /// with optional --mode).
     ///
     /// Download (sandbox SRC to local DST): fetches files up to 16 MiB in one call via
     /// POST /v1/files/read, and seamlessly switches to 12 MiB chunked reads up to 512 MiB (after

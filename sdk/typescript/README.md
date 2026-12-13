@@ -4,12 +4,15 @@ Typed, zero-dependency TypeScript/Node.js client for Hippius Confidential Sandbo
 
 ## Prerequisites
 
-Install the `hipc` CLI binary (`0.25.0` or newer):
+Install the `hipc` CLI binary (`0.25.1` or newer):
 
 ```sh
+curl -q --proto '=https' --tlsv1.2 -fsSL https://github.com/thenervelab/hippius-cli/releases/latest/download/install.sh | sh
+# or with Homebrew:
 brew trust thenervelab/tap && brew install thenervelab/tap/hipc
-# or: pip install hippius-cli
 ```
+
+> **Warning:** Do **not** run `pip install hipc` — `hipc` on PyPI is an unrelated third-party package, not Hippius.
 
 ## Quick Start
 

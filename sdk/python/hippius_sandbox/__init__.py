@@ -24,4 +24,4 @@ __all__ = [
     "TransferResult",
 ]
 
-__version__ = "0.25.0"
+__version__ = "0.25.1"

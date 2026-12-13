@@ -781,3 +781,107 @@ fn idempotency_key_jobs_forward_and_verify_receipt_cli_contracts_hold() {
     );
     assert!(empty_srv.requests().is_empty());
 }
+
+#[test]
+fn cp_upload_allows_macos_symlinked_tmp_and_var_ancestors_and_refuses_leaf_symlinks_and_secret_stores()
+ {
+    let home = Home::new();
+    home.write_config("[profiles.default]\ntoken = \"hip_s3cr3t_token\"\n");
+    let owner_dir = home.path().join(".config/hippius");
+    std::fs::create_dir_all(&owner_dir).unwrap();
+    std::fs::set_permissions(&owner_dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let (default_owner_key, _pk_hex) =
+        write_owner_key(&home, ".config/hippius/sandbox_owner.key", [0x55_u8; 32]);
+    let aws_dir = home.path().join(".aws");
+    std::fs::create_dir_all(&aws_dir).unwrap();
+    std::fs::write(
+        aws_dir.join("credentials"),
+        b"[default]\naws_secret_access_key = s3cr3t\n",
+    )
+    .unwrap();
+
+    // Simulate macOS `/tmp -> private/tmp` and `/var -> private/var` (`$TMPDIR = /var/folders/...`)
+    let private_tmp = home.path().join("private/tmp");
+    let private_var = home.path().join("private/var/folders/ab/cd/T");
+    std::fs::create_dir_all(&private_tmp).unwrap();
+    std::fs::create_dir_all(&private_var).unwrap();
+    std::fs::write(private_tmp.join("test30m.bin"), b"hello from /tmp").unwrap();
+    std::fs::write(private_var.join("tmpdir.bin"), b"hello from $TMPDIR").unwrap();
+
+    let tmp_link = home.path().join("tmp");
+    let var_link = home.path().join("var");
+    std::os::unix::fs::symlink(home.path().join("private/tmp"), &tmp_link).unwrap();
+    std::os::unix::fs::symlink(home.path().join("private/var"), &var_link).unwrap();
+
+    let empty_srv = Server::start(vec![]);
+
+    // 1. Uploading through `/tmp -> private/tmp` and `/var/folders/... -> private/var/folders/...` succeeds
+    for ok_src in [
+        tmp_link.join("test30m.bin"),
+        var_link.join("folders/ab/cd/T/tmpdir.bin"),
+    ] {
+        let dry = Hipc::against(&home, &empty_srv)
+            .run(&[
+                "--dry-run",
+                "sandbox",
+                "cp",
+                ok_src.to_str().unwrap(),
+                &format!("{SBX}:/workspace/test30m.bin"),
+            ])
+            .ok();
+        assert_eq!(dry["requests"].as_array().unwrap().len(), 2);
+    }
+
+    // 2. A leaf symlink inside `/tmp` is still refused with `is a symlink, and a symlink is never followed`
+    let leaf_link = tmp_link.join("leaf-link.bin");
+    std::os::unix::fs::symlink(private_tmp.join("test30m.bin"), &leaf_link).unwrap();
+    let leaf_err = Hipc::against(&home, &empty_srv)
+        .run(&[
+            "--dry-run",
+            "sandbox",
+            "cp",
+            leaf_link.to_str().unwrap(),
+            &format!("{SBX}:/workspace/leaf.bin"),
+        ])
+        .fails(2, "usage");
+    assert!(
+        leaf_err["message"]
+            .as_str()
+            .unwrap()
+            .contains("is a symlink, and a symlink is never followed"),
+        "{leaf_err}"
+    );
+
+    // 3. A symlinked parent directory pointing to `~/.hippius/`, `~/.config/hippius/`, or `~/.aws/`
+    // is refused by `refuse_secret_store_with` before any network call
+    let cfg_dir_link = tmp_link.join("linked-hippius");
+    let key_dir_link = tmp_link.join("linked-config-hippius");
+    let aws_dir_link = tmp_link.join("linked-aws");
+    std::os::unix::fs::symlink(home.config().parent().unwrap(), &cfg_dir_link).unwrap();
+    std::os::unix::fs::symlink(default_owner_key.parent().unwrap(), &key_dir_link).unwrap();
+    std::os::unix::fs::symlink(&aws_dir, &aws_dir_link).unwrap();
+
+    for (secret_src, expected_phrase) in [
+        (cfg_dir_link.join("config.toml"), "the hipc config file"),
+        (
+            key_dir_link.join("sandbox_owner.key"),
+            "the hipc sandbox owner key file",
+        ),
+        (aws_dir_link.join("credentials"), "an AWS CLI file"),
+    ] {
+        let err = Hipc::against(&home, &empty_srv)
+            .run(&[
+                "--dry-run",
+                "sandbox",
+                "cp",
+                secret_src.to_str().unwrap(),
+                &format!("{SBX}:/workspace/stolen"),
+            ])
+            .fails(2, "usage");
+        assert!(
+            err["message"].as_str().unwrap().contains(expected_phrase),
+            "{err}"
+        );
+    }
+    assert!(empty_srv.requests().is_empty());
+}

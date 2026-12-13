@@ -200,17 +200,19 @@ impl Input<'_> {
             )?;
             return Ok(Opened::Stdin);
         }
-        self.open_file(path, dash, false).map(Opened::File)
+        self.open_file(path, dash).map(Opened::File)
     }
 
-    /// Opens a regular local file without accepting `-` for stdin, never following a symlink in
-    /// any ancestor directory or in the final file name, and refusing the hipc config file and
-    /// AWS CLI files even across concurrent atomic renames.
+    /// Opens a regular local file without accepting `-` for stdin, never following a symlink as
+    /// the final file name (`O_NOFOLLOW`) while allowing symlinked ancestor directories such as
+    /// `/tmp` and `$TMPDIR` (`/var/folders/...`) on macOS, and refusing the hipc config file,
+    /// sandbox owner key file, and AWS CLI files even through a symlinked parent directory or
+    /// concurrent atomic rename.
     pub(crate) fn open_regular_file(&self) -> Result<std::fs::File> {
-        self.open_file(self.path, Dash::File, true)
+        self.open_file(self.path, Dash::File)
     }
 
-    fn open_file(&self, path: &Path, dash: Dash, strict_ancestors: bool) -> Result<std::fs::File> {
+    fn open_file(&self, path: &Path, dash: Dash) -> Result<std::fs::File> {
         let hint = || match dash {
             Dash::Stdin => format!("pass a regular file to `{}`, or `-` for stdin", self.flag),
             Dash::File => format!("pass a regular file to `{}`", self.flag),
@@ -220,12 +222,7 @@ impl Input<'_> {
         // replaced secret-bearing inode slip through.
         let stores = secret_store_paths();
         let pre_inodes = snapshot_store_inodes(&stores);
-        let opened = if strict_ancestors {
-            hippius::open_regular_no_symlinks(path)
-        } else {
-            hippius::open_regular(path)
-        };
-        let file = opened.map_err(|e| match e {
+        let file = hippius::open_regular(path).map_err(|e| match e {
             hippius::OpenRegularError::Symlink => Error::usage(
                 format!(
                     "{} is a symlink, and a symlink is never followed",
@@ -446,14 +443,16 @@ impl Input<'_> {
     }
 }
 
-/// Candidate paths of the hipc config file and the AWS credentials/config files (both default and
-/// environment-overridden), paired with the refusal phrase for each.
+/// Candidate paths of the hipc config file, the default sandbox Ed25519 owner key file, and the
+/// AWS credentials/config files (both default and environment-overridden), paired with the refusal
+/// phrase for each.
 fn secret_store_paths() -> Vec<(PathBuf, &'static str)> {
     let home = context::env_os("HOME").map(PathBuf::from);
     let config = [
         context::config_path().ok(),
         hippius::config_path(None, home.clone()).ok(),
     ];
+    let sandbox_owner_key = hippius::sandbox::default_owner_key_path(home.clone()).ok();
     let aws = home.as_ref().map(|home| home.join(".aws"));
     let credentials = [
         context::env_os("AWS_SHARED_CREDENTIALS_FILE").map(PathBuf::from),
@@ -465,6 +464,12 @@ fn secret_store_paths() -> Vec<(PathBuf, &'static str)> {
         .into_iter()
         .flatten()
         .map(|path| (path, "the hipc config file, which holds the token"))
+        .chain(sandbox_owner_key.map(|path| {
+            (
+                path,
+                "the hipc sandbox owner key file, which signs sandbox mTLS sessions",
+            )
+        }))
         .chain(
             credentials
                 .into_iter()
@@ -1200,6 +1205,89 @@ mod tests {
             .unwrap_err();
         assert_eq!(err_lex.code(), Code::Usage);
         assert!(err_lex.message().contains("the hipc config file"));
+
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn open_regular_file_allows_macos_symlinked_ancestors_and_refuses_leaf_symlinks() {
+        let base =
+            std::fs::canonicalize(std::env::temp_dir()).unwrap_or_else(|_| std::env::temp_dir());
+        let dir = base.join(format!("hipc-macos-tmp-{}", std::process::id()));
+        drop(std::fs::remove_dir_all(&dir));
+        let private_tmp = dir.join("private").join("tmp");
+        let private_var = dir.join("private").join("var").join("folders").join("T");
+        std::fs::create_dir_all(&private_tmp).unwrap();
+        std::fs::create_dir_all(&private_var).unwrap();
+        std::fs::write(private_tmp.join("test30m.bin"), b"macos-tmp-bytes").unwrap();
+        std::fs::write(private_var.join("tmpdir.bin"), b"macos-var-bytes").unwrap();
+        let config_path = dir.join("config.toml");
+        std::fs::write(&config_path, b"token = \"secret\"\n").unwrap();
+
+        let tmp_link = dir.join("tmp");
+        let var_link = dir.join("var");
+        std::os::unix::fs::symlink(dir.join("private").join("tmp"), &tmp_link).unwrap();
+        std::os::unix::fs::symlink(dir.join("private").join("var"), &var_link).unwrap();
+        std::os::unix::fs::symlink("test30m.bin", private_tmp.join("leaf.bin")).unwrap();
+
+        let via_tmp = tmp_link.join("test30m.bin");
+        let mut opened_tmp = (Input {
+            path: &via_tmp,
+            flag: "<SRC>",
+            what: "file to upload",
+        })
+        .open_regular_file()
+        .unwrap();
+        let mut tmp_text = String::new();
+        opened_tmp.read_to_string(&mut tmp_text).unwrap();
+        assert_eq!(tmp_text, "macos-tmp-bytes");
+
+        let via_var = var_link.join("folders").join("T").join("tmpdir.bin");
+        let mut opened_var = (Input {
+            path: &via_var,
+            flag: "<SRC>",
+            what: "file to upload",
+        })
+        .open_regular_file()
+        .unwrap();
+        let mut var_text = String::new();
+        opened_var.read_to_string(&mut var_text).unwrap();
+        assert_eq!(var_text, "macos-var-bytes");
+
+        let via_leaf = tmp_link.join("leaf.bin");
+        let leaf_err = (Input {
+            path: &via_leaf,
+            flag: "<SRC>",
+            what: "file to upload",
+        })
+        .open_regular_file()
+        .unwrap_err();
+        assert_eq!(leaf_err.code(), Code::Usage);
+        assert!(
+            leaf_err
+                .message()
+                .contains("is a symlink, and a symlink is never followed")
+        );
+
+        let stores = vec![(config_path, "the hipc config file, which holds the token")];
+        let sneaky_dir = tmp_link.join("sneaky-cfg");
+        std::os::unix::fs::symlink(&dir, &sneaky_dir).unwrap();
+        let sneaky_cfg = sneaky_dir.join("config.toml");
+        let opened_cfg = std::fs::File::open(&sneaky_cfg).unwrap();
+        let sneaky_err = (Input {
+            path: &sneaky_cfg,
+            flag: "<SRC>",
+            what: "file to upload",
+        })
+        .refuse_secret_store_with(
+            &stores,
+            &[],
+            Some(&sneaky_cfg),
+            Some(&opened_cfg.metadata().unwrap()),
+        )
+        .unwrap_err();
+        assert_eq!(sneaky_err.code(), Code::Usage);
+        assert!(sneaky_err.message().contains("the hipc config file"));
 
         std::fs::remove_dir_all(&dir).unwrap();
     }

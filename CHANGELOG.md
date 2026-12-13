@@ -6,6 +6,13 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the versio
 
 ## [Unreleased]
 
+## [0.25.1] - 2026-12-13
+
+### Fixed
+
+- `hipc sandbox cp` uploads from `/tmp/...` and `$TMPDIR/...` (`/var/folders/...`) on macOS succeed instead of failing with `is a symlink, and a symlink is never followed` on macOS's root symlinks (`/tmp -> private/tmp` and `/var -> private/var`): `Input::open_regular_file` uses `O_NOFOLLOW` on the target file itself (`hippius::open_regular`) while still refusing leaf symlinks, non-regular files, and secret-bearing files (`~/.hippius/config.toml`, `$HIPPIUS_CONFIG`, `~/.config/hippius/sandbox_owner.key`, and AWS CLI credential/config files) even through symlinked parent directories, hard links, or concurrent atomic renames.
+- Installation docs (`README.md`, `docs/getting-started.md`, `packaging/pypi/README.md`, `sdk/python/README.md`, and `sdk/typescript/README.md`) show the two live `hipc` install channels (`install.sh` and `brew install thenervelab/tap/hipc`), document installing `hippius-sandbox` from GitHub (`pip install "git+https://github.com/thenervelab/hippius-cli.git#subdirectory=sdk/python"`), note that PyPI binary wheels (`hippius`) await `PYPI_PUBLISH`, and warn not to run `pip install hipc` (an unrelated third-party PyPI package).
+
 ## [0.25.0] - 2026-12-13
 
 ### Added
