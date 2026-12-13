@@ -25,6 +25,7 @@ mod contract;
 mod databases;
 #[path = "../shared/dead_port.rs"]
 mod dead_port;
+mod dns;
 mod dns_setup;
 mod drive;
 mod drive_dispatch;

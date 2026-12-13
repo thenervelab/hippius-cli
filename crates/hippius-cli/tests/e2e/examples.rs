@@ -211,6 +211,10 @@ fn example_home() -> Home {
     home.file("cloudflare.json", br#"{"api_token":"cf-example-token"}"#);
     home.file("compose.yaml", b"services:\n  web:\n    image: nginx\n");
     home.file("secrets.json", br#"{"DB_PASSWORD":"example"}"#);
+    home.file(
+        "zone.txt",
+        b"$ORIGIN example.com.\n@ 300 IN A 203.0.113.10\n",
+    );
     write_app_engine_example_files(&home);
     home
 }

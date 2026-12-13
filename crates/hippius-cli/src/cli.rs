@@ -24,6 +24,7 @@ mod billing;
 mod cdn;
 mod compute;
 mod databases;
+mod dns;
 mod drive;
 mod exposures;
 mod firewall;
@@ -51,8 +52,9 @@ pub(crate) use crate::cli::app_engine::{
 pub(crate) use crate::cli::hub_keys::{HubKeys, KeyCreate};
 pub(crate) use crate::cli::hub_models::{HubEvents, HubModels};
 pub(crate) use crate::cli::ids::{
-    AppTarget, BillingAccount, BucketName, ClusterTarget, DatabaseTarget, Namespace, ProjectTarget,
-    SandboxId, SandboxTarget, TokenId, VmId, VmTarget, ZoneId, ZoneTarget,
+    AppTarget, BillingAccount, BucketName, ClusterTarget, DatabaseTarget, DnsRecordId, DnsZoneId,
+    DnsZoneTarget, Namespace, ProjectTarget, SandboxId, SandboxTarget, TokenId, VmId, VmTarget,
+    ZoneId, ZoneTarget,
 };
 pub(crate) use crate::cli::kubernetes::{
     ClusterKubeconfig, Clusters, Kubernetes, KubernetesBackups, NodePoolCreate, NodePoolScale,
@@ -100,6 +102,13 @@ pub(crate) use crate::cli::compute::{
 pub(crate) use crate::cli::databases::{
     CREDENTIALS_JSON, DatabaseCreate, DatabaseExposure, DatabaseRestore, Databases, ENV_FILE,
     TLS_FILES,
+};
+#[cfg(test)]
+use crate::cli::dns::DnsAnalyticsWindow;
+pub(crate) use crate::cli::dns::{
+    Dns, DnsRecordCreate, DnsRecordList, DnsRecordType, DnsRecordUpdate, DnsRecords, DnsTargetMode,
+    DnsTier, DnsZoneAnalytics, DnsZoneCreate, DnsZoneDnssec, DnsZoneDnssecUpdate, DnsZoneExport,
+    DnsZoneImport, DnsZoneScan, DnsZoneUpdate, DnsZones,
 };
 pub(crate) use crate::cli::drive::{
     Drive, DriveChange, DriveSubscribe, DriveSubscription, PayFrom, Period,
@@ -180,8 +189,8 @@ pub(crate) struct Global {
     /// HIPPIUS_PROJECT
     ///
     /// Only compute, Agent Core, databases, Kubernetes, runners, S3 buckets and sub tokens, CDN,
-    /// and the S3 plan reads take a project; a master S3 token does not. A personal route goes out
-    /// without it, and any other request exits 2 until --project default is passed. A project
+    /// DNS, and the S3 plan reads take a project; a master S3 token does not. A personal route goes
+    /// out without it, and any other request exits 2 until --project default is passed. A project
     /// stored with hipc account projects use is skipped on reads and refused on writes of the
     /// routes that do not take it, apart from the writes to a route that names a project or a
     /// billing account in its path, which skip it too.
@@ -462,6 +471,17 @@ pub(crate) enum Command {
     #[command(subcommand)]
     #[command(after_help = examples_with_guide(CDN_EXAMPLES, "/use/cdn"))]
     Cdn(Cdn),
+    /// Authoritative DNS zones on hippiusdns.com: nameserver delegation, records, BIND zonefiles,
+    /// offline control-plane DNSSEC, query analytics, and Hippius resource targets
+    ///
+    /// Free zones allow up to 200 records with a 60-second minimum TTL; Pro zones are billed
+    /// hourly from the balance (waived while a paid WAF is active on a linked CDN zone) and add
+    /// 10-second minimum TTLs, 5000 records, 30-day analytics, failover, and GeoDNS steering.
+    /// Zones start in pending_ns and serve on authoritative POPs only once delegation to their
+    /// assigned *.ns.hippiusdns.com pair is verified.
+    #[command(subcommand)]
+    #[command(after_help = examples_with_guide(DNS_EXAMPLES, "/use/dns"))]
+    Dns(Dns),
     /// Support tickets: open one, list them, read one, reply, read its messages, attach a file,
     /// and close it
     ///
@@ -561,6 +581,13 @@ const CDN_EXAMPLES: &[&str] = &[
     "hipc cdn zones list",
     "hipc cdn zones create --name site --bucket photos --public --yes",
     "hipc cdn purges create zab12cd34ef56 --everything",
+];
+const DNS_EXAMPLES: &[&str] = &[
+    "hipc dns zones list",
+    "hipc dns zones create example.com --yes",
+    "hipc dns zones verify dz_a1b2c3d4e5f6a7b8",
+    "hipc dns records create dz_a1b2c3d4e5f6a7b8 --record-type A --name @ --content 203.0.113.10",
+    "hipc dns zones dnssec update dz_a1b2c3d4e5f6a7b8 --enable --yes",
 ];
 const SUPPORT_EXAMPLES: &[&str] = &[
     "hipc support tickets list --status open",
@@ -834,7 +861,7 @@ fn decimal(text: &str) -> Option<String> {
 /// so a usage error comes before anything is sent. The file is still created exclusively
 /// (`create_new`), so one made after this check is not overwritten either, and a directory
 /// that cannot be written is found only then.
-fn new_file(text: &str, what: &str) -> Result<PathBuf, String> {
+pub(crate) fn new_file(text: &str, what: &str) -> Result<PathBuf, String> {
     if text == "-" {
         return Err(format!(
             "{what} is written only to a file, never to stdout: name a path"
@@ -1062,6 +1089,10 @@ mod tests {
             StatsStep,
             GuestPoweroff,
             DiskTier,
+            DnsAnalyticsWindow,
+            DnsRecordType,
+            DnsTargetMode,
+            DnsTier,
             compute::UsageRange,
             drive::DrivePlan,
             drive::Period,
@@ -1228,7 +1259,7 @@ mod tests {
 
     /// The help pages that link a guide on the docs site, and the page each links: every
     /// top-level group, `hipc api`, and each group below that a guide page covers.
-    const GUIDES: [(&str, &str); 25] = [
+    const GUIDES: [(&str, &str); 26] = [
         ("auth", "/use/console/settings"),
         ("account", "/use/console/team"),
         ("account projects", "/use/console/projects"),
@@ -1249,6 +1280,7 @@ mod tests {
         ("cdn", "/use/cdn"),
         ("cdn waf", "/use/cdn/firewall"),
         ("cdn lists", "/use/cdn/firewall"),
+        ("dns", "/use/dns"),
         ("support", "/use/console/support"),
         ("support tickets", "/use/console/support"),
         ("network", "/use/compute/networking#your-private-network"),
@@ -1926,7 +1958,7 @@ mod tests {
     /// The name and id parsers: a command line with `{}` where the value goes (a positional
     /// value follows `--`, so a leading `-` reaches the parser), the longest value, the
     /// characters, whether a leading `-` is taken, and the refusal.
-    const WORD_PARSERS: [(&[&str], usize, values::Charset, values::Dash, &str); 12] = [
+    const WORD_PARSERS: [(&[&str], usize, values::Charset, values::Dash, &str); 14] = [
         (
             &["compute", "vms", "get", "--", "{}"],
             64,
@@ -1940,6 +1972,21 @@ mod tests {
             values::Charset::Slug,
             values::Dash::Taken,
             "a sandbox id is 1 to 64 letters, digits, `-`, and `_`, from `hipc sandbox list`",
+        ),
+        (
+            &["dns", "zones", "get", "--", "{}"],
+            64,
+            values::Charset::Slug,
+            values::Dash::Taken,
+            "a DNS zone id is 1 to 64 letters, digits, `-`, and `_`, from `hipc dns zones list`",
+        ),
+        (
+            &["dns", "records", "get", "dz_1", "--", "{}"],
+            64,
+            values::Charset::Slug,
+            values::Dash::Taken,
+            "a DNS record id is 1 to 64 letters, digits, `-`, and `_`, from `hipc dns records \
+             list`",
         ),
         (
             &["compute", "backups", "restore", "vm-1", "--run-id={}"],

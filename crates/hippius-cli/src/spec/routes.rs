@@ -6,7 +6,7 @@
 //! is listed.
 
 use hippius::routes::{
-    Endpoint, Route, account, auth, billing, cdn, compute, databases, drive, hub, kubernetes,
+    Endpoint, Route, account, auth, billing, cdn, compute, databases, dns, drive, hub, kubernetes,
     network, operator, runners, s3, sandboxes, support,
 };
 
@@ -46,6 +46,7 @@ pub(super) fn routes(path: &[&str]) -> Vec<&'static Endpoint> {
         ["hub", rest @ ..] => of_hub(rest),
         ["compute", rest @ ..] => of_compute(rest),
         ["cdn", rest @ ..] => of_cdn(rest),
+        ["dns", rest @ ..] => of_dns(rest),
         ["support", rest @ ..] => of_support(rest),
         ["network", rest @ ..] => of_network(rest),
         ["sandbox", rest @ ..] => of_sandbox(rest),
@@ -461,6 +462,31 @@ fn of_cdn(path: &[&str]) -> Vec<&'static Endpoint> {
         ["lists", "items", "create"] => sends![cdn::LIST_ITEMS_ADD],
         ["lists", "items", "update"] => sends![cdn::LIST_ITEMS_REPLACE, cdn::LIST],
         ["lists", "items", "delete"] => sends![cdn::LIST_ITEMS_REMOVE],
+        _ => Vec::new(),
+    }
+}
+
+/// The routes of `hipc dns ...`, by the rest of the path.
+fn of_dns(path: &[&str]) -> Vec<&'static Endpoint> {
+    match path {
+        ["prices"] => sends![dns::PRICES],
+        ["targets"] => sends![dns::TARGETS],
+        ["zones", "list"] => sends![dns::ZONES],
+        ["zones", "get"] | ["zones", "dnssec", "get"] => sends![dns::ZONE],
+        ["zones", "create"] => sends![dns::ZONE_CREATE],
+        ["zones", "update"] => sends![dns::ZONE_UPDATE],
+        ["zones", "delete"] => sends![dns::ZONE_DELETE],
+        ["zones", "verify"] => sends![dns::ZONE_VERIFY],
+        ["zones", "scan"] => sends![dns::ZONE_SCAN],
+        ["zones", "import"] => sends![dns::ZONE_IMPORT],
+        ["zones", "export"] => sends![dns::ZONE_EXPORT],
+        ["zones", "dnssec", "update"] => sends![dns::ZONE_DNSSEC],
+        ["zones", "analytics"] => sends![dns::ZONE_ANALYTICS],
+        ["records", "list"] => sends![dns::RECORDS],
+        ["records", "get"] => sends![dns::RECORD],
+        ["records", "create"] => sends![dns::RECORD_CREATE],
+        ["records", "update"] => sends![dns::RECORD_UPDATE],
+        ["records", "delete"] => sends![dns::RECORD_DELETE],
         _ => Vec::new(),
     }
 }

@@ -2099,21 +2099,21 @@ fn insufficient_scope_hint(
             ("sandbox:read", TokenFrom::Variable) => {
                 "set `HIPPIUS_TOKEN` to a token with the `sandbox:read` or `sandbox` scope, or \
                  unset `HIPPIUS_TOKEN` and run `hipc auth login --web --scopes \
-                 billing,compute,read,registry,storage,sandbox:read`"
+                 billing,compute,dns,read,registry,storage,sandbox:read`"
                     .to_owned()
             }
             ("sandbox:read", TokenFrom::Stored) => "run `hipc auth login --web --scopes \
-                 billing,compute,read,registry,storage,sandbox:read` (or `...,sandbox` for full \
-                 sandbox access) to sign in with the opt-in `sandbox:read` scope"
+                 billing,compute,dns,read,registry,storage,sandbox:read` (or `...,sandbox` for \
+                 full sandbox access) to sign in with the opt-in `sandbox:read` scope"
                 .to_owned(),
             (_, TokenFrom::Variable) => {
                 "set `HIPPIUS_TOKEN` to a token with the `sandbox` scope, or unset \
                  `HIPPIUS_TOKEN` and run `hipc auth login --web --scopes \
-                 billing,compute,read,registry,storage,sandbox`"
+                 billing,compute,dns,read,registry,storage,sandbox`"
                     .to_owned()
             }
             (_, TokenFrom::Stored) => "run `hipc auth login --web --scopes \
-                 billing,compute,read,registry,storage,sandbox` to sign in with the opt-in \
+                 billing,compute,dns,read,registry,storage,sandbox` to sign in with the opt-in \
                  `sandbox` scope"
                 .to_owned(),
         });

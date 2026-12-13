@@ -12501,6 +12501,1001 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
     },
     {
       "path": [
+        "dns",
+        "prices"
+      ],
+      "about": "The public Authoritative DNS tier catalog, nameserver domain, and limits",
+      "effect": "read_only",
+      "confirmation": false,
+      "reveal": false,
+      "pagination": false,
+      "confirmation_when": null,
+      "reveal_when": null,
+      "refused_when": null,
+      "guards": [],
+      "args": [],
+      "flags": [],
+      "required_groups": [],
+      "routes": [
+        {
+          "method": "GET",
+          "path": "/api/dns/prices/"
+        }
+      ]
+    },
+    {
+      "path": [
+        "dns",
+        "targets"
+      ],
+      "about": "List connectable S3 buckets, Compute VMs, and App Engine apps in the selected project",
+      "effect": "read_only",
+      "confirmation": false,
+      "reveal": false,
+      "pagination": false,
+      "confirmation_when": null,
+      "reveal_when": null,
+      "refused_when": null,
+      "guards": [],
+      "args": [],
+      "flags": [],
+      "required_groups": [],
+      "routes": [
+        {
+          "method": "GET",
+          "path": "/api/dns/targets/"
+        }
+      ]
+    },
+    {
+      "path": [
+        "dns",
+        "zones",
+        "list"
+      ],
+      "about": "List the DNS zones in the selected account and project, with zone quota usage",
+      "effect": "read_only",
+      "confirmation": false,
+      "reveal": false,
+      "pagination": false,
+      "confirmation_when": null,
+      "reveal_when": null,
+      "refused_when": null,
+      "guards": [],
+      "args": [],
+      "flags": [],
+      "required_groups": [],
+      "routes": [
+        {
+          "method": "GET",
+          "path": "/api/dns/zones/"
+        }
+      ]
+    },
+    {
+      "path": [
+        "dns",
+        "zones",
+        "get"
+      ],
+      "about": "Read one DNS zone, its assigned nameservers, delegation state, and DNSSEC status",
+      "effect": "read_only",
+      "confirmation": false,
+      "reveal": false,
+      "pagination": false,
+      "confirmation_when": null,
+      "reveal_when": null,
+      "refused_when": null,
+      "guards": [],
+      "args": [
+        {
+          "name": "zone_id",
+          "value_name": "ZONE_ID",
+          "required": true,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "The zone_id from hipc dns zones list"
+        }
+      ],
+      "flags": [],
+      "required_groups": [],
+      "routes": [
+        {
+          "method": "GET",
+          "path": "/api/dns/zones/{zone_id}/"
+        }
+      ]
+    },
+    {
+      "path": [
+        "dns",
+        "zones",
+        "create"
+      ],
+      "about": "Claim a domain as an authoritative DNS zone; needs --yes",
+      "effect": "non_idempotent",
+      "confirmation": true,
+      "reveal": false,
+      "pagination": false,
+      "confirmation_when": null,
+      "reveal_when": null,
+      "refused_when": null,
+      "guards": [],
+      "args": [
+        {
+          "name": "domain",
+          "value_name": "DOMAIN",
+          "required": true,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "The registrable domain to host, such as example.com"
+        }
+      ],
+      "flags": [
+        {
+          "name": "--tier",
+          "value_name": "TIER",
+          "required": false,
+          "repeats": false,
+          "possible_values": [
+            "free",
+            "pro"
+          ],
+          "default": "free",
+          "help": "The billing tier for the zone: free or pro"
+        },
+        {
+          "name": "--no-scan",
+          "value_name": null,
+          "required": false,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "Skip scanning existing public DNS records on creation"
+        }
+      ],
+      "required_groups": [],
+      "routes": [
+        {
+          "method": "POST",
+          "path": "/api/dns/zones/"
+        }
+      ]
+    },
+    {
+      "path": [
+        "dns",
+        "zones",
+        "update"
+      ],
+      "about": "Change a DNS zone's tier between free and pro; needs --yes",
+      "effect": "idempotent",
+      "confirmation": true,
+      "reveal": false,
+      "pagination": false,
+      "confirmation_when": null,
+      "reveal_when": null,
+      "refused_when": null,
+      "guards": [],
+      "args": [
+        {
+          "name": "zone_id",
+          "value_name": "ZONE_ID",
+          "required": true,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "The zone_id from hipc dns zones list"
+        }
+      ],
+      "flags": [
+        {
+          "name": "--tier",
+          "value_name": "TIER",
+          "required": true,
+          "repeats": false,
+          "possible_values": [
+            "free",
+            "pro"
+          ],
+          "default": null,
+          "help": "The new billing tier for the zone: free or pro"
+        }
+      ],
+      "required_groups": [],
+      "routes": [
+        {
+          "method": "PATCH",
+          "path": "/api/dns/zones/{zone_id}/"
+        }
+      ]
+    },
+    {
+      "path": [
+        "dns",
+        "zones",
+        "delete"
+      ],
+      "about": "Delete a DNS zone and stop serving its records; needs --yes",
+      "effect": "idempotent",
+      "confirmation": true,
+      "reveal": false,
+      "pagination": false,
+      "confirmation_when": null,
+      "reveal_when": null,
+      "refused_when": null,
+      "guards": [],
+      "args": [
+        {
+          "name": "zone_id",
+          "value_name": "ZONE_ID",
+          "required": true,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "The zone_id from hipc dns zones list"
+        }
+      ],
+      "flags": [],
+      "required_groups": [],
+      "routes": [
+        {
+          "method": "DELETE",
+          "path": "/api/dns/zones/{zone_id}/"
+        }
+      ]
+    },
+    {
+      "path": [
+        "dns",
+        "zones",
+        "verify"
+      ],
+      "about": "Check live NS delegation and parent DS records to activate a pending zone",
+      "effect": "idempotent",
+      "confirmation": false,
+      "reveal": false,
+      "pagination": false,
+      "confirmation_when": null,
+      "reveal_when": null,
+      "refused_when": null,
+      "guards": [],
+      "args": [
+        {
+          "name": "zone_id",
+          "value_name": "ZONE_ID",
+          "required": true,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "The zone_id from hipc dns zones list"
+        }
+      ],
+      "flags": [],
+      "required_groups": [],
+      "routes": [
+        {
+          "method": "POST",
+          "path": "/api/dns/zones/{zone_id}/verify/"
+        }
+      ]
+    },
+    {
+      "path": [
+        "dns",
+        "zones",
+        "scan"
+      ],
+      "about": "Discover common public DNS records for a zone, or create them with --apply; needs --yes with --apply",
+      "effect": "non_idempotent",
+      "confirmation": true,
+      "reveal": false,
+      "pagination": false,
+      "confirmation_when": "`--apply` is passed: without it, `preview` changes nothing",
+      "reveal_when": null,
+      "refused_when": null,
+      "guards": [],
+      "args": [
+        {
+          "name": "zone_id",
+          "value_name": "ZONE_ID",
+          "required": true,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "The zone_id from hipc dns zones list"
+        }
+      ],
+      "flags": [
+        {
+          "name": "--apply",
+          "value_name": null,
+          "required": false,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "Create the discovered records in the zone instead of running a read-only preview"
+        }
+      ],
+      "required_groups": [],
+      "routes": [
+        {
+          "method": "POST",
+          "path": "/api/dns/zones/{zone_id}/scan/"
+        }
+      ]
+    },
+    {
+      "path": [
+        "dns",
+        "zones",
+        "import"
+      ],
+      "about": "Preview or import records from an RFC 1035 BIND zonefile; needs --yes with --apply",
+      "effect": "non_idempotent",
+      "confirmation": true,
+      "reveal": false,
+      "pagination": false,
+      "confirmation_when": "`--apply` is passed: without it, `preview` changes nothing",
+      "reveal_when": null,
+      "refused_when": null,
+      "guards": [],
+      "args": [
+        {
+          "name": "zone_id",
+          "value_name": "ZONE_ID",
+          "required": true,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "The zone_id from hipc dns zones list"
+        }
+      ],
+      "flags": [
+        {
+          "name": "--file",
+          "value_name": "PATH",
+          "required": true,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "Path to the RFC 1035 BIND zonefile to read, or - for stdin"
+        },
+        {
+          "name": "--apply",
+          "value_name": null,
+          "required": false,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "Write the parsed records into the zone instead of running a read-only preview"
+        },
+        {
+          "name": "--replace-existing",
+          "value_name": null,
+          "required": false,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "Replace existing records in the zone when --apply is passed; also spelled --replace"
+        }
+      ],
+      "required_groups": [],
+      "routes": [
+        {
+          "method": "POST",
+          "path": "/api/dns/zones/{zone_id}/import/"
+        }
+      ]
+    },
+    {
+      "path": [
+        "dns",
+        "zones",
+        "export"
+      ],
+      "about": "Export a zone's records as an RFC 1035 BIND zonefile, optionally saving it to a new file",
+      "effect": "idempotent",
+      "confirmation": false,
+      "reveal": false,
+      "pagination": false,
+      "confirmation_when": null,
+      "reveal_when": null,
+      "refused_when": null,
+      "guards": [],
+      "args": [
+        {
+          "name": "zone_id",
+          "value_name": "ZONE_ID",
+          "required": true,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "The zone_id from hipc dns zones list"
+        }
+      ],
+      "flags": [
+        {
+          "name": "--output-file",
+          "value_name": "PATH",
+          "required": false,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "Write the exported BIND zonefile text to a new mode-0600 file at this path"
+        }
+      ],
+      "required_groups": [],
+      "routes": [
+        {
+          "method": "GET",
+          "path": "/api/dns/zones/{zone_id}/export/"
+        }
+      ]
+    },
+    {
+      "path": [
+        "dns",
+        "zones",
+        "dnssec",
+        "get"
+      ],
+      "about": "Read a zone's DNSSEC state and its parent registrar DS record",
+      "effect": "read_only",
+      "confirmation": false,
+      "reveal": false,
+      "pagination": false,
+      "confirmation_when": null,
+      "reveal_when": null,
+      "refused_when": null,
+      "guards": [],
+      "args": [
+        {
+          "name": "zone_id",
+          "value_name": "ZONE_ID",
+          "required": true,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "The zone_id from hipc dns zones list"
+        }
+      ],
+      "flags": [],
+      "required_groups": [],
+      "routes": [
+        {
+          "method": "GET",
+          "path": "/api/dns/zones/{zone_id}/"
+        }
+      ]
+    },
+    {
+      "path": [
+        "dns",
+        "zones",
+        "dnssec",
+        "update"
+      ],
+      "about": "Enable or disable offline control-plane ECDSAP256SHA256 DNSSEC signing; needs --yes",
+      "effect": "idempotent",
+      "confirmation": true,
+      "reveal": false,
+      "pagination": false,
+      "confirmation_when": null,
+      "reveal_when": null,
+      "refused_when": null,
+      "guards": [],
+      "args": [
+        {
+          "name": "zone_id",
+          "value_name": "ZONE_ID",
+          "required": true,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "The zone_id from hipc dns zones list"
+        }
+      ],
+      "flags": [
+        {
+          "name": "--enable",
+          "value_name": null,
+          "required": false,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "Enable ECDSAP256SHA256 DNSSEC signing and compute the zone's DS record"
+        },
+        {
+          "name": "--disable",
+          "value_name": null,
+          "required": false,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "Disable DNSSEC signing on the zone"
+        }
+      ],
+      "required_groups": [
+        {
+          "names": [
+            "--enable",
+            "--disable"
+          ],
+          "multiple": false
+        }
+      ],
+      "routes": [
+        {
+          "method": "POST",
+          "path": "/api/dns/zones/{zone_id}/dnssec/"
+        }
+      ]
+    },
+    {
+      "path": [
+        "dns",
+        "zones",
+        "analytics"
+      ],
+      "about": "Query volume, NXDOMAIN, proxied queries, regional breakdown, and QTYPE breakdown for a zone",
+      "effect": "read_only",
+      "confirmation": false,
+      "reveal": false,
+      "pagination": false,
+      "confirmation_when": null,
+      "reveal_when": null,
+      "refused_when": null,
+      "guards": [],
+      "args": [
+        {
+          "name": "zone_id",
+          "value_name": "ZONE_ID",
+          "required": true,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "The zone_id from hipc dns zones list"
+        }
+      ],
+      "flags": [
+        {
+          "name": "--window",
+          "value_name": "WINDOW",
+          "required": false,
+          "repeats": false,
+          "possible_values": [
+            "24h",
+            "7d",
+            "30d"
+          ],
+          "default": "24h",
+          "help": "Analytics time window: 24h, 7d, or 30d"
+        }
+      ],
+      "required_groups": [],
+      "routes": [
+        {
+          "method": "GET",
+          "path": "/api/dns/zones/{zone_id}/analytics/"
+        }
+      ]
+    },
+    {
+      "path": [
+        "dns",
+        "records",
+        "list"
+      ],
+      "about": "List the DNS records in a zone, optionally filtered by record type or search query",
+      "effect": "read_only",
+      "confirmation": false,
+      "reveal": false,
+      "pagination": false,
+      "confirmation_when": null,
+      "reveal_when": null,
+      "refused_when": null,
+      "guards": [],
+      "args": [
+        {
+          "name": "zone_id",
+          "value_name": "ZONE_ID",
+          "required": true,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "The zone_id from hipc dns zones list"
+        }
+      ],
+      "flags": [
+        {
+          "name": "--record-type",
+          "value_name": "TYPE",
+          "required": false,
+          "repeats": false,
+          "possible_values": [
+            "A",
+            "AAAA",
+            "CNAME",
+            "ALIAS",
+            "MX",
+            "TXT",
+            "SRV",
+            "CAA",
+            "NS",
+            "TLSA"
+          ],
+          "default": null,
+          "help": "Filter records by DNS record type"
+        },
+        {
+          "name": "--query",
+          "value_name": "QUERY",
+          "required": false,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "Filter records whose name, FQDN, content, or comment matches this text"
+        }
+      ],
+      "required_groups": [],
+      "routes": [
+        {
+          "method": "GET",
+          "path": "/api/dns/zones/{zone_id}/records/"
+        }
+      ]
+    },
+    {
+      "path": [
+        "dns",
+        "records",
+        "get"
+      ],
+      "about": "Read one DNS record in a zone",
+      "effect": "read_only",
+      "confirmation": false,
+      "reveal": false,
+      "pagination": false,
+      "confirmation_when": null,
+      "reveal_when": null,
+      "refused_when": null,
+      "guards": [],
+      "args": [
+        {
+          "name": "zone_id",
+          "value_name": "ZONE_ID",
+          "required": true,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "The zone_id from hipc dns zones list"
+        },
+        {
+          "name": "record_id",
+          "value_name": "RECORD_ID",
+          "required": true,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "The record_id from hipc dns records list"
+        }
+      ],
+      "flags": [],
+      "required_groups": [],
+      "routes": [
+        {
+          "method": "GET",
+          "path": "/api/dns/zones/{zone_id}/records/{record_id}/"
+        }
+      ]
+    },
+    {
+      "path": [
+        "dns",
+        "records",
+        "create"
+      ],
+      "about": "Create a DNS record in a zone, or link a Hippius S3 bucket, Compute VM, or App Engine app",
+      "effect": "non_idempotent",
+      "confirmation": false,
+      "reveal": false,
+      "pagination": false,
+      "confirmation_when": null,
+      "reveal_when": null,
+      "refused_when": null,
+      "guards": [],
+      "args": [
+        {
+          "name": "zone_id",
+          "value_name": "ZONE_ID",
+          "required": true,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "The zone_id from hipc dns zones list"
+        }
+      ],
+      "flags": [
+        {
+          "name": "--record-type",
+          "value_name": "TYPE",
+          "required": false,
+          "repeats": false,
+          "possible_values": [
+            "A",
+            "AAAA",
+            "CNAME",
+            "ALIAS",
+            "MX",
+            "TXT",
+            "SRV",
+            "CAA",
+            "NS",
+            "TLSA"
+          ],
+          "default": null,
+          "help": "DNS record type; optional when a Hippius target flag auto-fills it"
+        },
+        {
+          "name": "--name",
+          "value_name": "NAME",
+          "required": true,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "Record owner name relative to the zone (@ for apex, or a subdomain such as www or _acme-challenge)"
+        },
+        {
+          "name": "--content",
+          "value_name": "CONTENT",
+          "required": false,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "Record value (such as 203.0.113.10, target.example.com, or a TXT string); optional when a Hippius target flag resolves it"
+        },
+        {
+          "name": "--ttl",
+          "value_name": "SECONDS",
+          "required": false,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "Time to live in seconds (minimum 60 on free zones, 10 on pro zones)"
+        },
+        {
+          "name": "--priority",
+          "value_name": "PRIORITY",
+          "required": false,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "Priority for MX records (0 to 65535)"
+        },
+        {
+          "name": "--proxied",
+          "value_name": null,
+          "required": false,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "Proxy HTTP/HTTPS traffic for this record through the Hippius Anycast edge"
+        },
+        {
+          "name": "--comment",
+          "value_name": "TEXT",
+          "required": false,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "Operator comment stored with the record (up to 256 characters)"
+        },
+        {
+          "name": "--target-s3-bucket",
+          "value_name": "BUCKET",
+          "required": false,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "Link the record to a Hippius S3 bucket in the selected project"
+        },
+        {
+          "name": "--target-vm",
+          "value_name": "VM_ID",
+          "required": false,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "Link the record to a Hippius Compute VM (vm_id from hipc dns targets)"
+        },
+        {
+          "name": "--target-app",
+          "value_name": "VM_ID",
+          "required": false,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "Link the record to a Hippius App Engine app (vm_id from hipc dns targets)"
+        },
+        {
+          "name": "--target-mode",
+          "value_name": "MODE",
+          "required": false,
+          "repeats": false,
+          "possible_values": [
+            "direct_ratls",
+            "proxied",
+            "dns_only"
+          ],
+          "default": null,
+          "help": "Routing mode for --target-vm (dns_only or proxied) or --target-app (direct_ratls or proxied)"
+        }
+      ],
+      "required_groups": [],
+      "routes": [
+        {
+          "method": "POST",
+          "path": "/api/dns/zones/{zone_id}/records/"
+        }
+      ]
+    },
+    {
+      "path": [
+        "dns",
+        "records",
+        "update"
+      ],
+      "about": "Update fields of an existing DNS record in a zone",
+      "effect": "idempotent",
+      "confirmation": false,
+      "reveal": false,
+      "pagination": false,
+      "confirmation_when": null,
+      "reveal_when": null,
+      "refused_when": null,
+      "guards": [],
+      "args": [
+        {
+          "name": "zone_id",
+          "value_name": "ZONE_ID",
+          "required": true,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "The zone_id from hipc dns zones list"
+        },
+        {
+          "name": "record_id",
+          "value_name": "RECORD_ID",
+          "required": true,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "The record_id from hipc dns records list"
+        }
+      ],
+      "flags": [
+        {
+          "name": "--name",
+          "value_name": "NAME",
+          "required": false,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "New owner name relative to the zone (@ for apex, or a subdomain such as www)"
+        },
+        {
+          "name": "--content",
+          "value_name": "CONTENT",
+          "required": false,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "New record value"
+        },
+        {
+          "name": "--ttl",
+          "value_name": "SECONDS",
+          "required": false,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "New time to live in seconds"
+        },
+        {
+          "name": "--priority",
+          "value_name": "PRIORITY",
+          "required": false,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "New priority for MX records (0 to 65535)"
+        },
+        {
+          "name": "--proxied",
+          "value_name": null,
+          "required": false,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "Enable Anycast HTTP/HTTPS proxying on the record"
+        },
+        {
+          "name": "--no-proxied",
+          "value_name": null,
+          "required": false,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "Disable Anycast HTTP/HTTPS proxying on the record (DNS-only mode)"
+        },
+        {
+          "name": "--comment",
+          "value_name": "TEXT",
+          "required": false,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "New operator comment stored with the record (empty string clears it)"
+        }
+      ],
+      "required_groups": [],
+      "routes": [
+        {
+          "method": "PATCH",
+          "path": "/api/dns/zones/{zone_id}/records/{record_id}/"
+        }
+      ]
+    },
+    {
+      "path": [
+        "dns",
+        "records",
+        "delete"
+      ],
+      "about": "Delete a DNS record from a zone; needs --yes",
+      "effect": "idempotent",
+      "confirmation": true,
+      "reveal": false,
+      "pagination": false,
+      "confirmation_when": null,
+      "reveal_when": null,
+      "refused_when": null,
+      "guards": [],
+      "args": [
+        {
+          "name": "zone_id",
+          "value_name": "ZONE_ID",
+          "required": true,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "The zone_id from hipc dns zones list"
+        },
+        {
+          "name": "record_id",
+          "value_name": "RECORD_ID",
+          "required": true,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "The record_id from hipc dns records list"
+        }
+      ],
+      "flags": [],
+      "required_groups": [],
+      "routes": [
+        {
+          "method": "DELETE",
+          "path": "/api/dns/zones/{zone_id}/records/{record_id}/"
+        }
+      ]
+    },
+    {
+      "path": [
         "support",
         "tickets",
         "list"

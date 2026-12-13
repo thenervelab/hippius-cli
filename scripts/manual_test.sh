@@ -3759,7 +3759,26 @@ sandbox cp: copies files into or out of a running confidential sandbox VM; the s
 sandbox ls: lists files inside a running confidential sandbox VM; the script launches no sandbox VM
 sandbox rm: removes a file inside a running confidential sandbox VM; the script launches no sandbox VM
 sandbox extend: extends the billed TTL of an active confidential sandbox VM; the script launches no sandbox VM
-sandbox delete: destroys a running confidential sandbox VM and erases its disk key; the script launches no sandbox VM'
+sandbox delete: destroys a running confidential sandbox VM and erases its disk key; the script launches no sandbox VM
+dns prices: covered by the dns end-to-end suite and release check dry runs
+dns targets: covered by the dns end-to-end suite and release check dry runs
+dns zones list: covered by the dns end-to-end suite and release check dry runs
+dns zones get: covered by the dns end-to-end suite and release check dry runs
+dns zones create: claims a domain on hippiusdns.com; covered by the dns end-to-end suite and release check dry runs
+dns zones update: changes a DNS zone tier; covered by the dns end-to-end suite and release check dry runs
+dns zones delete: deletes an authoritative DNS zone; covered by the dns end-to-end suite and release check dry runs
+dns zones verify: checks live registrar NS delegation; covered by the dns end-to-end suite and release check dry runs
+dns zones scan: scans public DNS records for a claimed domain; covered by the dns end-to-end suite and release check dry runs
+dns zones import: imports an RFC 1035 BIND zonefile; covered by the dns end-to-end suite and release check dry runs
+dns zones export: exports an RFC 1035 BIND zonefile; covered by the dns end-to-end suite and release check dry runs
+dns zones dnssec get: reads DNSSEC state and DS record; covered by the dns end-to-end suite and release check dry runs
+dns zones dnssec update: toggles control-plane DNSSEC signing; covered by the dns end-to-end suite and release check dry runs
+dns zones analytics: reads DNS query analytics; covered by the dns end-to-end suite and release check dry runs
+dns records list: lists DNS records of a zone; covered by the dns end-to-end suite and release check dry runs
+dns records get: reads one DNS record of a zone; covered by the dns end-to-end suite and release check dry runs
+dns records create: creates a DNS record in a zone; covered by the dns end-to-end suite and release check dry runs
+dns records update: updates a DNS record in a zone; covered by the dns end-to-end suite and release check dry runs
+dns records delete: deletes a DNS record from a zone; covered by the dns end-to-end suite and release check dry runs'
 
 if [[ $EXCLUDED_ONLY == 1 ]]; then
   printf '%s\n' "$EXCLUDED"

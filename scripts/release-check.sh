@@ -1567,6 +1567,16 @@ confirmation_required|POST|7 3|{"file":{"filename":"message","content_type":"tex
 confirmation_required|POST|-|{"owner_ed25519_pk":"3b6a27bcceb6a42d62a3a8d02a6f0d73653215771de243a63ac048a18b59da29","template":"python-3.12","flavor":"medium"}|sandbox create --template python-3.12 --flavor medium --owner-key-file @DIR@/sandbox-owner.key
 confirmation_required|POST|sbx_0123456789abcdef01234567|{"ttl_seconds":600}|sandbox extend sbx_0123456789abcdef01234567 --ttl 600
 confirmation_required|DELETE|sbx_0123456789abcdef01234567|null|sandbox delete sbx_0123456789abcdef01234567
+confirmation_required|POST|-|{"domain":"example.com","auto_scan":true,"tier":"free"}|dns zones create example.com
+confirmation_required|PATCH|dz_a1b2c3d4e5f6a7b8|{"tier":"pro"}|dns zones update dz_a1b2c3d4e5f6a7b8 --tier pro
+confirmation_required|DELETE|dz_a1b2c3d4e5f6a7b8|null|dns zones delete dz_a1b2c3d4e5f6a7b8
+-|POST|dz_a1b2c3d4e5f6a7b8|{}|dns zones verify dz_a1b2c3d4e5f6a7b8
+confirmation_required|POST|dz_a1b2c3d4e5f6a7b8|{"mode":"apply"}|dns zones scan dz_a1b2c3d4e5f6a7b8 --apply
+confirmation_required|POST|dz_a1b2c3d4e5f6a7b8|{"zonefile":"@ 300 IN A 203.0.113.10\n","mode":"apply","replace":false}|dns zones import dz_a1b2c3d4e5f6a7b8 --file @DIR@/bind.zone --apply
+confirmation_required|POST|dz_a1b2c3d4e5f6a7b8|{"enabled":true}|dns zones dnssec update dz_a1b2c3d4e5f6a7b8 --enable
+-|POST|dz_a1b2c3d4e5f6a7b8|{"type":"A","name":"@","content":"203.0.113.10"}|dns records create dz_a1b2c3d4e5f6a7b8 --record-type A --name @ --content 203.0.113.10
+-|PATCH|dz_a1b2c3d4e5f6a7b8 dr_1a2b3c4d5e6f7a8b|{"content":"203.0.113.20"}|dns records update dz_a1b2c3d4e5f6a7b8 dr_1a2b3c4d5e6f7a8b --content 203.0.113.20
+confirmation_required|DELETE|dz_a1b2c3d4e5f6a7b8 dr_1a2b3c4d5e6f7a8b|null|dns records delete dz_a1b2c3d4e5f6a7b8 dr_1a2b3c4d5e6f7a8b
 EOF
 }
 
@@ -1742,6 +1752,7 @@ dry_run_checks() {
   printf '{"path": "/"}\n' >"$dir/waf-request.json"
   printf '192.0.2.1 # a documentation address\n' >"$dir/items.txt"
   printf 'release check message\n' >"$dir/message"
+  printf '@ 300 IN A 203.0.113.10\n' >"$dir/bind.zone"
   printf 'services:\n  web:\n    image: nginx\n' >"$dir/compose.yaml"
   printf 'name: caf\xe9\n' >"$dir/latin1.yaml"
   ln -s compose.yaml "$dir/linked.yaml"
@@ -1840,6 +1851,34 @@ dry_run_checks() {
     sbx_0123456789abcdef01234567:/workspace/out.txt "$dir/sandbox-dl.txt" \
     --owner-key-file "$dir/sandbox-owner.key"
   check "sandbox cp dry-run writes no file" "$dir/sandbox-dl.txt" test ! -e "$dir/sandbox-dl.txt"
+  offline "dns prices --dry-run" 0 --dry-run dns prices
+  expect_requests "dns prices is one GET" "GET $(route "dns prices" GET)"
+  offline "dns targets --dry-run" 0 --dry-run dns targets
+  expect_requests "dns targets is one GET" "GET $(route "dns targets" GET)"
+  offline "dns zones list --dry-run" 0 --dry-run dns zones list
+  expect_requests "dns zones list is one GET" "GET $(route "dns zones list" GET)"
+  offline "dns zones get --dry-run" 0 --dry-run dns zones get dz_a1b2c3d4e5f6a7b8
+  expect_requests "dns zones get is one GET" \
+    "GET $(route "dns zones get" GET dz_a1b2c3d4e5f6a7b8)"
+  offline "dns zones export --dry-run" 0 --dry-run dns zones export dz_a1b2c3d4e5f6a7b8 \
+    --output-file "$dir/dns-export.zone"
+  check "dns zones export dry-run writes no file" "$dir/dns-export.zone" \
+    test ! -e "$dir/dns-export.zone"
+  offline "dns zones dnssec get --dry-run" 0 --dry-run dns zones dnssec get dz_a1b2c3d4e5f6a7b8
+  expect_requests "dns zones dnssec get is one GET" \
+    "GET $(route "dns zones dnssec get" GET dz_a1b2c3d4e5f6a7b8)"
+  offline "dns zones analytics --dry-run" 0 --dry-run dns zones analytics dz_a1b2c3d4e5f6a7b8 \
+    --window 7d
+  expect_requests "dns zones analytics sends window" \
+    "GET $(route "dns zones analytics" GET dz_a1b2c3d4e5f6a7b8)?window=7d"
+  offline "dns records list --dry-run" 0 --dry-run dns records list dz_a1b2c3d4e5f6a7b8 \
+    --record-type TXT --query _acme
+  expect_requests "dns records list sends type and q" \
+    "GET $(route "dns records list" GET dz_a1b2c3d4e5f6a7b8)?type=TXT&q=_acme"
+  offline "dns records get --dry-run" 0 --dry-run dns records get dz_a1b2c3d4e5f6a7b8 \
+    dr_1a2b3c4d5e6f7a8b
+  expect_requests "dns records get is one GET" \
+    "GET $(route "dns records get" GET dz_a1b2c3d4e5f6a7b8 dr_1a2b3c4d5e6f7a8b)"
   offline "hub subscribe --replace --dry-run" 0 --dry-run hub subscription subscribe --plan 1 --replace
   expect "replace may cancel first" '.may_cancel_first.method == "DELETE"'
   expect "replace lists every request" \

@@ -88,8 +88,8 @@ pub(crate) enum Account {
     Invites(Invites),
     /// The account's projects, and the one later commands act in
     ///
-    /// A project holds VMs, databases, clusters, runners, S3 buckets and sub tokens, and CDN
-    /// zones; a master S3 token stays with the account.
+    /// A project holds VMs, databases, clusters, runners, S3 buckets and sub tokens, CDN zones,
+    /// and DNS zones; a master S3 token stays with the account.
     /// The account itself is the Default project.
     #[command(subcommand)]
     #[command(after_help = examples_with_guide(&[
@@ -523,8 +523,8 @@ pub(crate) struct Access {
     /// A grant, SCOPE=LEVEL, such as vms=operator, or SCOPE=LEVEL@ID for one project or
     /// billing account; repeat for more
     ///
-    /// SCOPE is vms, databases, kubernetes, runners, s3, cdn, network, compute:*, storage:*, or
-    /// billing; LEVEL is viewer, operator, or admin, and viewer or admin for billing. A grant
+    /// SCOPE is vms, databases, kubernetes, runners, s3, cdn, dns, network, compute:*, storage:*,
+    /// or billing; LEVEL is viewer, operator, or admin, and viewer or admin for billing. A grant
     /// without @ID covers the whole account. @ID is a project id (proj_...) for every scope but
     /// network and billing, which is account-wide, and a billing account id (bill_...) for
     /// billing. none alone means no grants.
@@ -623,13 +623,14 @@ pub(crate) struct InviteCreate {
 
 /// The grant scopes: the products, the console's two groups, and the billing scope,
 /// as the console's account-sharing types list them.
-const GRANT_SCOPES: [&str; 10] = [
+const GRANT_SCOPES: [&str; 11] = [
     "vms",
     "databases",
     "kubernetes",
     "runners",
     "s3",
     "cdn",
+    "dns",
     "network",
     "compute:*",
     "storage:*",
@@ -803,8 +804,8 @@ mod tests {
 
     #[test]
     fn a_bad_grant_says_what_is_wrong_in_both_commands() {
-        let scopes = "use `vms`, `databases`, `kubernetes`, `runners`, `s3`, `cdn`, `network`, \
-                      `compute:*`, `storage:*`, or `billing`";
+        let scopes = "use `vms`, `databases`, `kubernetes`, `runners`, `s3`, `cdn`, `dns`, \
+                      `network`, `compute:*`, `storage:*`, or `billing`";
         let shape = "a grant is `SCOPE=LEVEL`, such as `vms=operator`, `SCOPE=LEVEL@ID`, or `none`";
         let not_a_project = |id: &str| {
             format!(

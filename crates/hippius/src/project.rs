@@ -47,6 +47,7 @@ const PROJECT_PREFIXES: &[&str] = &[
     "/api/runners/",
     "/api/objectstore/",
     "/api/cdn/",
+    "/api/dns/",
 ];
 
 /// Inside those prefixes, the compute billing reads, which take a billing account instead.
@@ -425,6 +426,9 @@ mod tests {
             ),
             ("/api/cdn/lists/blocked/items/", Send, Send, Refuse),
             ("/api/cdn/estimate/", Send, Send, Refuse),
+            ("/api/dns/zones/", Send, Send, Refuse),
+            ("/api/dns/zones/dz_1/records/", Send, Send, Refuse),
+            ("/api/dns/targets/", Send, Send, Refuse),
             // The master keys belong to the Default project only.
             ("/api/objectstore/master-tokens/", Refuse, Refuse, Refuse),
             (
@@ -649,6 +653,9 @@ mod tests {
             ("/api/runners/agent", Skip, Skip, Skip),
             ("/api/cdn/node/", Skip, Skip, Skip),
             ("/api/cdn/node", Skip, Skip, Skip),
+            ("/api/dns/prices/", Skip, Skip, Skip),
+            ("/api/dns/node/", Skip, Skip, Skip),
+            ("/api/dns/node", Skip, Skip, Skip),
             ("/api/objectstore/tokens/", Skip, Skip, Skip),
             ("/api/objectstore/tokens", Skip, Skip, Skip),
             ("/api/databases/metrics/", Skip, Skip, Skip),
@@ -741,6 +748,10 @@ mod tests {
             "/api/runners/agent",
             "/api/cdn/node/",
             "/api/cdn/node",
+            "/api/dns/prices/",
+            "/api/dns/prices",
+            "/api/dns/node/",
+            "/api/dns/node",
             "/api/objectstore/tokens/",
             "/api/objectstore/tokens",
         ];

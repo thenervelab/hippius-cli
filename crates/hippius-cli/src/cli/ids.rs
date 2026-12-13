@@ -313,6 +313,65 @@ pub(crate) struct SandboxTarget {
     pub(crate) sandbox_id: SandboxId,
 }
 
+/// An authoritative DNS zone id (`dz_...`), which goes into the URL path: 1 to 64 letters, digits,
+/// `-`, and `_`, so no `/` or `?` can change the route.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(transparent)]
+pub(crate) struct DnsZoneId(String);
+
+impl DnsZoneId {
+    pub(crate) fn parse(value: &str) -> Result<Self, String> {
+        word(
+            value,
+            1..=64,
+            Charset::Slug,
+            Dash::Taken,
+            "a DNS zone id is 1 to 64 letters, digits, `-`, and `_`, from `hipc dns zones list`",
+        )
+        .map(Self)
+    }
+}
+
+impl fmt::Display for DnsZoneId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+/// The authoritative DNS zone a command acts on.
+#[derive(Debug, Args)]
+pub(crate) struct DnsZoneTarget {
+    /// The zone_id from hipc dns zones list
+    #[arg(value_parser = DnsZoneId::parse)]
+    pub(crate) zone_id: DnsZoneId,
+}
+
+/// An authoritative DNS record id (`dr_...`), which goes into the URL path: 1 to 64 letters,
+/// digits, `-`, and `_`, so no `/` or `?` can change the route.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(transparent)]
+pub(crate) struct DnsRecordId(String);
+
+impl DnsRecordId {
+    pub(crate) fn parse(value: &str) -> Result<Self, String> {
+        word(
+            value,
+            1..=64,
+            Charset::Slug,
+            Dash::Taken,
+            "a DNS record id is 1 to 64 letters, digits, `-`, and `_`, from `hipc dns records \
+             list`",
+        )
+        .map(Self)
+    }
+}
+
+impl fmt::Display for DnsRecordId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
 /// The project a command acts on, by its id: the Default project has none.
 #[derive(Debug, Args)]
 pub(crate) struct ProjectTarget {
@@ -469,6 +528,18 @@ mod tests {
                 ),
                 "{bad}"
             );
+        }
+    }
+
+    #[test]
+    fn dns_zone_and_record_ids_are_slugs_of_1_to_64_and_print_as_given() {
+        let zone = DnsZoneId::parse("dz_a1b2c3d4e5f6a7b8").unwrap();
+        assert_eq!(zone.to_string(), "dz_a1b2c3d4e5f6a7b8");
+        let rec = DnsRecordId::parse("dr_1a2b3c4d5e6f7a8b").unwrap();
+        assert_eq!(rec.to_string(), "dr_1a2b3c4d5e6f7a8b");
+        for bad in ["", "dz/1", "dz?1", "dz.1", &"a".repeat(65)] {
+            assert!(DnsZoneId::parse(bad).is_err(), "{bad}");
+            assert!(DnsRecordId::parse(bad).is_err(), "{bad}");
         }
     }
 }

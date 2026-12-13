@@ -367,8 +367,8 @@ fn a_bad_grant_is_usage_without_a_request_and_lists_the_valid_values() {
         assert_eq!(
             error["message"],
             "invalid value `drive=admin` for `--grant <SCOPE=LEVEL>`: `drive` is not a grant \
-             scope: use `vms`, `databases`, `kubernetes`, `runners`, `s3`, `cdn`, `network`, \
-             `compute:*`, `storage:*`, or `billing`",
+             scope: use `vms`, `databases`, `kubernetes`, `runners`, `s3`, `cdn`, `dns`, \
+             `network`, `compute:*`, `storage:*`, or `billing`",
             "{argv:?}"
         );
     }

@@ -175,12 +175,14 @@
     "ls",
     "rm",
     "extend",
+    "scan",
+    "import",
+    "export",
     "upload",
     "download",
     "move",
     "search",
-    "sync",
-    "import"
+    "sync"
   ],
   "nouns": [
     "api",
@@ -226,6 +228,7 @@
     "stripe",
     "subscriptions",
     "summary",
+    "targets",
     "top-up-status",
     "topology",
     "update-status",

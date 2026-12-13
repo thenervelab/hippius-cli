@@ -149,6 +149,12 @@ const READ_WHOLE: &[(&[&str], &str, &str)] = &[
         "versions",
     ),
     (&["cdn", "lists", "list"], "/api/cdn/lists/", "lists"),
+    (&["dns", "zones", "list"], "/api/dns/zones/", "zones"),
+    (
+        &["dns", "records", "list", "dz_a1b2c3d4e5f6a7b8"],
+        "/api/dns/zones/dz_a1b2c3d4e5f6a7b8/records/",
+        "records",
+    ),
     (
         &["network", "peers", "list"],
         "/api/network/peers/",

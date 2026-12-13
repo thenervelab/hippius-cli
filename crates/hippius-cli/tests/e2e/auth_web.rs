@@ -27,7 +27,7 @@ fn start_json(verification_uri: &str, expires_in: u64, interval: u64) -> String 
         "expires_in": expires_in,
         "interval": interval,
         "label": "macbook-pro",
-        "scopes": ["billing", "compute", "read", "registry", "storage"],
+        "scopes": ["billing", "compute", "dns", "read", "registry", "storage"],
     })
     .to_string()
 }
@@ -207,7 +207,7 @@ fn web_login_dry_run_and_preflight_guards_send_nothing() {
     assert_eq!(dry["token_origin"], "https://api.hippius.com");
     assert_eq!(
         dry["scopes"],
-        json!(["billing", "compute", "read", "registry", "storage"])
+        json!(["billing", "compute", "dns", "read", "registry", "storage"])
     );
     assert!(dry["label"].as_str().is_some_and(|s| !s.is_empty()));
     assert_eq!(dry["opens_browser"], false);
@@ -219,12 +219,12 @@ fn web_login_dry_run_and_preflight_guards_send_nothing() {
             "login",
             "--web",
             "--scopes",
-            "compute,sandbox,sandbox:read",
+            "compute,dns,dns:read,sandbox,sandbox:read",
         ])
         .ok();
     assert_eq!(
         opt_in_dry["scopes"],
-        json!(["compute", "sandbox", "sandbox:read"])
+        json!(["compute", "dns", "dns:read", "sandbox", "sandbox:read"])
     );
     assert!(!home.config().exists());
 

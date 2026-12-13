@@ -10,9 +10,10 @@ use hippius::Code;
 
 use super::{
     API_CONFIRMATION, API_GUARDS, API_REFUSED_WHEN, API_REVEAL_WHEN, ATTACHMENT_HOLDS_A_TOKEN,
-    Asks, CDN_CAP_RAISED, Effect, Guard, HUB_REPLACE_WHEN, NO_CREDENTIALS_DIR, NO_SECRET_FILE,
-    NOT_DEFAULT_ORIGIN, NOTIFICATION_ALERT_OFF, READ_ONLY, RELOAD_CHARGES_MORE, RUNNER_CAP_RAISED,
-    RUNNER_SETTINGS_SPEND_MORE, SPEND, Spec, TICKET_HOLDS_A_TOKEN, UNDO, UNGATED_WRITE, WAF_CHECK,
+    Asks, CDN_CAP_RAISED, DNS_APPLY, Effect, Guard, HUB_REPLACE_WHEN, NO_CREDENTIALS_DIR,
+    NO_SECRET_FILE, NOT_DEFAULT_ORIGIN, NOTIFICATION_ALERT_OFF, READ_ONLY, RELOAD_CHARGES_MORE,
+    RUNNER_CAP_RAISED, RUNNER_SETTINGS_SPEND_MORE, SPEND, Spec, TICKET_HOLDS_A_TOKEN, UNDO,
+    UNGATED_WRITE, WAF_CHECK,
 };
 
 /// A write that spends nothing and is not gated, whose repeat does the work again.
@@ -528,6 +529,34 @@ pub(super) fn of_cdn(path: &[&str]) -> Option<Spec> {
             }],
             ..UNDO
         }),
+        _ => None,
+    }
+}
+
+/// The rows of `hipc dns ...`, by the rest of the path.
+pub(super) fn of_dns(path: &[&str]) -> Option<Spec> {
+    match path {
+        ["prices" | "targets"]
+        | ["zones", "list" | "get" | "analytics"]
+        | ["zones", "dnssec", "get"]
+        | ["records", "list" | "get"] => Some(READ_ONLY),
+        // `verify` re-checks live NS delegation; `export --output-file` writes a new local file;
+        // `records update` sets the fields given without spending money.
+        ["zones", "verify" | "export"] | ["records", "update"] => Some(UNGATED_WRITE),
+        // Creating a DNS record spends nothing; a repeat creates another record.
+        ["records", "create"] => Some(REPEATS),
+        // `scan` and `import` run in read-only `preview` mode unless `--apply` is passed.
+        ["zones", "scan" | "import"] => Some(Spec {
+            confirmation: Asks::When(DNS_APPLY),
+            ..REPEATS
+        }),
+        // Claiming a zone uses a zone slot and bills hourly on `pro`.
+        ["zones", "create"] => Some(SPEND),
+        // Changing a zone's tier, deleting a zone or record, or toggling DNSSEC signing changes
+        // billing or live authoritative resolution.
+        ["zones", "update" | "delete"] | ["zones", "dnssec", "update"] | ["records", "delete"] => {
+            Some(UNDO)
+        }
         _ => None,
     }
 }

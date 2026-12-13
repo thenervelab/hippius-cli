@@ -6,6 +6,14 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the versio
 
 ## [Unreleased]
 
+### Added
+
+- `hipc dns` manages Hippius Authoritative DNS (`hippiusdns.com`, `/api/dns/`):
+  - `hipc dns prices` reads public tier pricing and limits (`AllowAny`, no token or selector header required), and `hipc dns targets` lists connectable S3 buckets, Compute VMs, and App Engine apps in the selected project.
+  - `hipc dns zones` (`list`, `get`, `create`, `update`, `delete`, `verify`, `scan`, `import`, `export`, `dnssec get`, `dnssec update`, and `analytics`) claims domains on `*.ns.hippiusdns.com` nameserver pairs (noting assigned nameservers and warning on parent TLD `DS` records), verifies live delegation (`pending_ns -> active`), previews or applies public record discovery and RFC 1035 BIND zonefiles (`--apply --yes`, `--replace-existing` / `--replace`), exports BIND zonefiles (`--output-file` mode `0600`), manages offline control-plane ECDSAP256SHA256 DNSSEC signing and prints the registrar `DS` record, and queries `24h`, `7d`, or `30d` DNS analytics.
+  - `hipc dns records` (`list`, `get`, `create`, `update`, and `delete`) manages `A`, `AAAA`, `CNAME`, `ALIAS`, `MX`, `TXT`, `SRV`, `CAA`, `NS`, and `TLSA` resource records, Anycast edge proxying (`--proxied` / `--no-proxied`), and direct Hippius targets (`--target-s3-bucket`, `--target-vm`, and `--target-app` with `--target-mode direct_ratls|proxied|dns_only`).
+- `hipc auth login` (`--web`) adds `dns` and `dns:read` personal access token scopes (`dns` is included in the default `--web` scope set), and `hipc account members update` / `hipc account invites create` accept `--grant dns=viewer|operator|admin[@proj_...]`.
+
 ## [0.23.0] - 2026-12-12
 
 ### Added

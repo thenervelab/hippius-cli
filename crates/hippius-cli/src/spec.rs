@@ -23,7 +23,7 @@ use crate::cli::api::rules::{self, Voice};
 /// The verb shelf of tenet 2: every word a leaf may end in as a verb, in the order tenet 2
 /// lists them. A test holds every leaf to it.
 #[cfg(test)]
-const VERBS: [&str; 48] = [
+const VERBS: [&str; 51] = [
     "list",
     "get",
     "create",
@@ -72,13 +72,16 @@ const VERBS: [&str; 48] = [
     "ls",
     "rm",
     "extend",
+    "scan",
+    "import",
+    "export",
 ];
 
 /// The verbs tenet 2 lists after [`VERBS`]: the first-party extensions' words, on the shelf
 /// so an extension's leaves end in a shelf verb, though no `hipc` command uses them yet. The
 /// conformance kit (`extensions/conformance/contract-v1.json`) holds an extension to the shelf.
 #[cfg(test)]
-const EXTENSION_VERBS: [&str; 6] = ["upload", "download", "move", "search", "sync", "import"];
+const EXTENSION_VERBS: [&str; 5] = ["upload", "download", "move", "search", "sync"];
 
 /// `schema_version` in the `hipc schema` document. Bump it when a field of a document `hipc`
 /// prints is renamed, removed, or changes meaning (tenet 15). 2: `hipc api`'s route flags
@@ -196,6 +199,9 @@ const SPEND: Spec = Spec {
 
 /// When a WAF rule or rate limit update is confirmed: `--check` publishes nothing.
 const WAF_CHECK: &str = "`--check` is not passed: a check publishes nothing";
+
+/// When a DNS zone scan or BIND zonefile import is confirmed: without `--apply` it previews only.
+const DNS_APPLY: &str = "`--apply` is passed: without it, `preview` changes nothing";
 
 /// A write that undoes, replaces, or attaches what a repeat returns unchanged, and so runs
 /// only when confirmed. A repeat is safe.
@@ -371,6 +377,7 @@ fn spec(path: &[&str]) -> Option<Spec> {
         ["compute", "kubernetes", rest @ ..] => rows::of_compute_kubernetes(rest),
         ["compute", rest @ ..] => rows::of_compute(rest),
         ["cdn", rest @ ..] => rows::of_cdn(rest),
+        ["dns", rest @ ..] => rows::of_dns(rest),
         ["support", rest @ ..] => rows::of_support(rest),
         ["network", rest @ ..] => rows::of_network(rest),
         ["sandbox", rest @ ..] => rows::of_sandbox(rest),
@@ -865,7 +872,7 @@ mod tests {
     /// The leaves that end in a noun: each reads the thing it names and changes nothing
     /// (tenet 2), or is one of the top-level commands that are not resources. Two can write,
     /// as tenet 2 says: `api` and `kubeconfig`.
-    const NOUN_LEAVES: [&str; 47] = [
+    const NOUN_LEAVES: [&str; 48] = [
         "api",
         "schema",
         "version",
@@ -909,6 +916,7 @@ mod tests {
         "stripe",
         "subscriptions",
         "summary",
+        "targets",
         "top-up-status",
         "topology",
         "update-status",
@@ -1148,6 +1156,8 @@ mod tests {
                 ),
                 ("cdn waf rules update".to_owned(), WAF_CHECK),
                 ("cdn waf rate-limits update".to_owned(), WAF_CHECK),
+                ("dns zones scan".to_owned(), DNS_APPLY),
+                ("dns zones import".to_owned(), DNS_APPLY),
                 (
                     "network groups update".to_owned(),
                     "the peers given are not the group's peers now"
@@ -1750,6 +1760,11 @@ mod tests {
                 &["--everything", "--path", "--prefix"],
                 false,
             ),
+            group(
+                &["dns", "zones", "dnssec", "update"],
+                &["--enable", "--disable"],
+                false,
+            ),
             group(&["network", "policies", "update"], &POLICY_FIELDS, true),
             group(
                 &["network", "vpcs", "resources", "update"],
@@ -1833,7 +1848,7 @@ mod tests {
     /// row lookup splits by.
     #[test]
     fn a_path_that_names_no_command_has_no_row() {
-        let groups: [&[&str]; 16] = [
+        let groups: [&[&str]; 17] = [
             &[],
             &["auth"],
             &["account"],
@@ -1847,6 +1862,7 @@ mod tests {
             &["compute", "kubernetes"],
             &["compute", "runners"],
             &["cdn"],
+            &["dns"],
             &["network"],
             &["sandbox"],
             &["support"],
@@ -2101,7 +2117,7 @@ mod tests {
     /// the route lookup splits by.
     #[test]
     fn a_path_that_names_no_command_lists_no_route() {
-        let groups: [&[&str]; 15] = [
+        let groups: [&[&str]; 16] = [
             &["auth"],
             &["account"],
             &["billing"],
@@ -2114,6 +2130,7 @@ mod tests {
             &["compute", "kubernetes"],
             &["compute", "runners"],
             &["cdn"],
+            &["dns"],
             &["network"],
             &["sandbox"],
             &["support"],

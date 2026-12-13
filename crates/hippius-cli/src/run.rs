@@ -297,6 +297,7 @@ fn execute(ctx: &Context<'_>, command: &Command) -> Result<Printed> {
         Command::Hub(hub) => commands::hub::run(ctx, hub),
         Command::Compute(compute) => commands::compute::run(ctx, compute),
         Command::Cdn(cdn) => commands::cdn::run(ctx, cdn),
+        Command::Dns(dns) => commands::dns::run(ctx, dns),
         Command::Support(support) => commands::support::run(ctx, support),
         Command::Network(network) => commands::network::run(ctx, network),
         Command::Sandbox(sandbox) => commands::sandbox::run(ctx, sandbox),

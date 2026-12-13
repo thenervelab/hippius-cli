@@ -8,6 +8,7 @@ pub(crate) mod billing;
 pub(crate) mod cdn;
 pub(crate) mod compute;
 pub(crate) mod credits;
+pub(crate) mod dns;
 pub(crate) mod drive;
 pub(crate) mod files;
 pub(crate) mod gamma;

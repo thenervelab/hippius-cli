@@ -37,6 +37,7 @@ const SCOPED_PREFIXES: &[&str] = &[
     "/api/kubernetes/",
     "/api/runners/",
     "/api/cdn/",
+    "/api/dns/",
     "/api/network/",
     "/api/objectstore/",
     "/api/s3/",
@@ -56,6 +57,7 @@ const PERSONAL_PREFIXES: &[&str] = &[
     "/api/kubernetes/agent/",
     "/api/runners/agent/",
     "/api/cdn/node/",
+    "/api/dns/node/",
     "/api/network/infra/",
     "/api/objectstore/tokens/",
     "/api/ssh-keys/",
@@ -81,6 +83,7 @@ const PERSONAL_PREFIXES: &[&str] = &[
 /// authenticated customer's".
 pub(crate) const PERSONAL_PATHS: &[&str] = &[
     "/api/accounts/",
+    "/api/dns/prices/",
     "/api/drive/plans/",
     "/api/registry/plans/",
     "/api/accounts/invites/accept/",

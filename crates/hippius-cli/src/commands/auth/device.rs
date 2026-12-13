@@ -22,16 +22,16 @@ use crate::context::Context;
 
 /// Default scopes requested when `--scopes` is omitted: every product scope except the opt-in
 /// `account` and `sandbox` scopes.
-const DEFAULT_SCOPES: [&str; 5] = ["billing", "compute", "read", "registry", "storage"];
+const DEFAULT_SCOPES: [&str; 6] = ["billing", "compute", "dns", "read", "registry", "storage"];
 
 /// Maximum number of scope items accepted on `--scopes` or from the server.
 const MAX_SCOPES: usize = 16;
 
 /// Hint listing all canonical scopes and the `s3` / `s3:read` aliases.
 const VALID_SCOPES_HINT: &str = "pass one or more of `account`, `account:read`, `billing`, \
-    `billing:read`, `compute`, `compute:read`, `read`, `registry`, `registry:read`, `sandbox`, \
-    `sandbox:read`, `storage`, or `storage:read` (`s3` and `s3:read` alias `storage` and \
-    `storage:read`)";
+    `billing:read`, `compute`, `compute:read`, `dns`, `dns:read`, `read`, `registry`, \
+    `registry:read`, `sandbox`, `sandbox:read`, `storage`, or `storage:read` (`s3` and `s3:read` \
+    alias `storage` and `storage:read`)";
 
 /// Hint for an invalid `--label`.
 const VALID_LABEL_HINT: &str = "pass `--label` 1 to 64 characters of `A-Z`, `a-z`, `0-9`, `.`, \
@@ -261,6 +261,8 @@ fn canonical_scope(value: &str) -> Option<&'static str> {
         "billing:read" => "billing:read",
         "compute" => "compute",
         "compute:read" => "compute:read",
+        "dns" => "dns",
+        "dns:read" => "dns:read",
         "read" => "read",
         "registry" => "registry",
         "registry:read" => "registry:read",
@@ -948,7 +950,7 @@ mod tests {
     fn scopes_default_normalize_deduplicate_and_reject_invalid() {
         assert_eq!(
             resolve_scopes(None).unwrap(),
-            ["billing", "compute", "read", "registry", "storage"]
+            ["billing", "compute", "dns", "read", "registry", "storage"]
         );
         let input = [
             "s3".to_owned(),
@@ -960,6 +962,8 @@ mod tests {
             "billing".to_owned(),
             "billing:read".to_owned(),
             "compute:read".to_owned(),
+            "dns".to_owned(),
+            "dns:read".to_owned(),
             "read".to_owned(),
             "registry".to_owned(),
             "registry:read".to_owned(),
@@ -975,6 +979,8 @@ mod tests {
                 "billing:read",
                 "compute",
                 "compute:read",
+                "dns",
+                "dns:read",
                 "read",
                 "registry",
                 "registry:read",
