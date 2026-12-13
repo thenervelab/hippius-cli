@@ -1,0 +1,531 @@
+import { execFile } from "node:child_process";
+
+const SANDBOX_ID_RE = /^sbx_[A-Za-z0-9_-]{1,60}$/;
+const JOB_ID_RE = /^job_[A-Za-z0-9_-]{1,60}$/;
+
+function validateSandboxId(sandboxId) {
+  if (typeof sandboxId !== "string" || !SANDBOX_ID_RE.test(sandboxId)) {
+    throw new TypeError(
+      "invalid `sandboxId`: expected `sbx_` followed by 1..60 ASCII letters, digits, `_`, or `-`",
+    );
+  }
+  return sandboxId;
+}
+
+function validateJobId(jobId) {
+  if (typeof jobId !== "string" || !JOB_ID_RE.test(jobId)) {
+    throw new TypeError(
+      "invalid `jobId`: expected `job_` followed by 1..60 ASCII letters, digits, `_`, or `-`",
+    );
+  }
+  return jobId;
+}
+
+export class HipcError extends Error {
+  constructor(shape, exitCode, partialResult = null) {
+    super(`[${shape.code}] ${shape.message}`);
+    this.name = "HipcError";
+    this.code = shape.code;
+    this.exitCode = exitCode;
+    this.hint = shape.hint;
+    this.httpStatus = shape.http_status;
+    this.retryable = shape.retryable;
+    this.sideEffects = shape.side_effects;
+    this.details = shape.details;
+    this.partialResult = partialResult;
+  }
+}
+
+function isRecord(val) {
+  return typeof val === "object" && val !== null && !Array.isArray(val);
+}
+
+function parsePartialStdout(stdout) {
+  const trimmed = stdout.trim();
+  if (!trimmed) {
+    return null;
+  }
+  try {
+    return JSON.parse(trimmed);
+  } catch {
+    return trimmed;
+  }
+}
+
+function parseHipcError(stderr, exitCode, stdout = "") {
+  const partialResult = parsePartialStdout(stdout);
+  const lines = stderr.split(/\r?\n/).reverse();
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (!trimmed.startsWith("{")) {
+      continue;
+    }
+    try {
+      const parsed = JSON.parse(trimmed);
+      if (isRecord(parsed) && isRecord(parsed.error)) {
+        const err = parsed.error;
+        return new HipcError(
+          {
+            code: typeof err.code === "string" ? err.code : "internal",
+            message: typeof err.message === "string" ? err.message : "hipc command failed",
+            hint: typeof err.hint === "string" ? err.hint : null,
+            http_status: typeof err.http_status === "number" ? err.http_status : null,
+            retryable: Boolean(err.retryable),
+            side_effects: typeof err.side_effects === "string" ? err.side_effects : "none",
+            details: err.details ?? null,
+          },
+          exitCode,
+          partialResult,
+        );
+      }
+    } catch {
+      // Ignore non-JSON stderr line
+    }
+  }
+  return new HipcError(
+    {
+      code: "internal",
+      message: stderr.trim() || `hipc exited with status ${String(exitCode)}`,
+      hint: null,
+      http_status: null,
+      retryable: false,
+      side_effects: "none",
+      details: null,
+    },
+    exitCode,
+    partialResult,
+  );
+}
+
+async function runHipc(options, args) {
+  const bin = options.hipcBin ?? "hipc";
+  const argv = ["--output", "json", "--no-input"];
+  if (options.apiUrl) {
+    argv.push(`--api-url=${options.apiUrl}`);
+  }
+  if (options.profile) {
+    argv.push(`--profile=${options.profile}`);
+  }
+  if (options.account) {
+    argv.push(`--account=${options.account}`);
+  }
+  if (options.project) {
+    argv.push(`--project=${options.project}`);
+  }
+  if (options.requestTimeout !== undefined) {
+    argv.push("--request-timeout", String(options.requestTimeout));
+  }
+  argv.push(...args);
+
+  const env = { ...process.env };
+  if (options.token !== undefined) {
+    // Never pass tokens on argv where `ps` exposes them (hipc Tenet 8), and always bind
+    // HIPPIUS_TOKEN_ORIGIN explicitly so an inherited HIPPIUS_API_URL/HIPPIUS_TOKEN_ORIGIN cannot
+    // redirect the programmatic token to another host.
+    env.HIPPIUS_TOKEN = options.token;
+    env.HIPPIUS_TOKEN_ORIGIN = options.apiUrl ?? "https://api.hippius.com";
+  }
+
+  return await new Promise((resolve, reject) => {
+    execFile(
+      bin,
+      argv,
+      { env, maxBuffer: 64 * 1024 * 1024 },
+      (error, stdout, stderr) => {
+        if (error) {
+          const code = typeof error.code === "number" ? error.code : 1;
+          reject(parseHipcError(stderr, code, stdout));
+          return;
+        }
+        const trimmed = stdout.trim();
+        if (!trimmed) {
+          resolve({});
+          return;
+        }
+        try {
+          resolve(JSON.parse(trimmed));
+        } catch (parseErr) {
+          reject(
+            new HipcError(
+              {
+                code: "internal",
+                message: `failed to parse hipc JSON output: ${String(parseErr)}`,
+                hint: null,
+                http_status: null,
+                retryable: false,
+                side_effects: "none",
+                details: null,
+              },
+              1,
+            ),
+          );
+        }
+      },
+    );
+  });
+}
+
+function normalizeCmd(cmd) {
+  if (typeof cmd === "string") {
+    if (!cmd.trim()) {
+      throw new Error("cmd must not be empty");
+    }
+    return [cmd];
+  }
+  if (!Array.isArray(cmd) || cmd.length === 0 || !cmd[0]) {
+    throw new Error("cmd must contain at least one non-empty executable argument");
+  }
+  return cmd.map((part) => String(part));
+}
+
+export class Sandbox {
+  #doc;
+  #options;
+
+  constructor(data, options = {}) {
+    if (!isRecord(data)) {
+      throw new TypeError("sandbox document must be an object");
+    }
+    const resolvedId = validateSandboxId(data.sandbox_id || data.id);
+    this.#doc = { ...data, sandbox_id: resolvedId };
+    this.#options = options;
+  }
+
+  get sandboxId() {
+    return this.#doc.sandbox_id;
+  }
+
+  get vmId() {
+    return typeof this.#doc.vm_id === "string" ? this.#doc.vm_id : null;
+  }
+
+  get status() {
+    return typeof this.#doc.status === "string" ? this.#doc.status : null;
+  }
+
+  get template() {
+    return typeof this.#doc.template === "string" ? this.#doc.template : null;
+  }
+
+  get flavor() {
+    const val = this.#doc.flavor ?? this.#doc.size;
+    return typeof val === "string" ? val : null;
+  }
+
+  get expiresAt() {
+    return typeof this.#doc.expires_at === "string" ? this.#doc.expires_at : null;
+  }
+
+  get attestation() {
+    return isRecord(this.#doc.attestation) ? this.#doc.attestation : null;
+  }
+
+  get data() {
+    return { ...this.#doc };
+  }
+
+  async [Symbol.asyncDispose]() {
+    try {
+      await this.delete();
+    } catch (err) {
+      if (!(err instanceof HipcError) || err.code !== "not_found") {
+        throw err;
+      }
+    }
+  }
+
+  static async create(options = {}) {
+    const args = ["sandbox", "create", "--yes"];
+    const template = options.template ?? "python-3.12";
+    const flavor = options.flavor ?? "small";
+    if (template) {
+      args.push(`--template=${template}`);
+    }
+    if (flavor) {
+      args.push(`--flavor=${flavor}`);
+    }
+    if (options.region) {
+      args.push(`--region=${options.region}`);
+    }
+    if (options.ttl !== undefined) {
+      args.push("--ttl", String(options.ttl));
+    }
+    if (options.idempotencyKey) {
+      args.push(`--idempotency-key=${options.idempotencyKey}`);
+    }
+    if (options.ownerKeyFile) {
+      args.push(`--owner-key-file=${options.ownerKeyFile}`);
+    }
+    if (options.direct) {
+      args.push("--direct");
+    }
+    if (options.wait === false) {
+      args.push("--no-wait");
+    } else if (options.waitTimeout !== undefined) {
+      args.push("--wait-timeout", String(options.waitTimeout));
+    }
+    if (options.env) {
+      for (const [key, value] of Object.entries(options.env)) {
+        args.push(`--env=${key}=${value}`);
+      }
+    }
+    const raw = await runHipc(options, args);
+    return new Sandbox(raw, options);
+  }
+
+  static async get(sandboxId, options = {}) {
+    const validId = validateSandboxId(sandboxId);
+    const raw = await runHipc(options, ["sandbox", "get", "--", validId]);
+    return new Sandbox(raw, options);
+  }
+
+  static async list(options = {}) {
+    const args = ["sandbox", "list"];
+    if (options.status) {
+      args.push(`--status=${options.status}`);
+    }
+    if (options.limit !== undefined) {
+      args.push("--limit", String(options.limit));
+    }
+    const raw = await runHipc(options, args);
+    const items = isRecord(raw) && Array.isArray(raw.items) ? raw.items : [];
+    return items
+      .filter((item) => isRecord(item) && typeof item.sandbox_id === "string")
+      .map((item) => new Sandbox(item, options));
+  }
+
+  static async verifyReceipt(receiptFile, options = {}) {
+    const args = ["sandbox", "verify-receipt", `--receipt-file=${receiptFile}`];
+    if (options.expectedMeasurement) {
+      args.push(`--expected-measurement=${options.expectedMeasurement}`);
+    }
+    if (options.expectedOwnerPk) {
+      args.push(`--expected-owner-pk=${options.expectedOwnerPk}`);
+    }
+    return await runHipc({ hipcBin: options.hipcBin }, args);
+  }
+
+  #workloadFlags() {
+    const flags = [];
+    if (this.#options.direct) {
+      flags.push("--direct");
+    }
+    if (this.#options.ownerKeyFile) {
+      flags.push(`--owner-key-file=${this.#options.ownerKeyFile}`);
+    }
+    return flags;
+  }
+
+  async refresh() {
+    const raw = await runHipc(this.#options, ["sandbox", "get", "--", this.sandboxId]);
+    if (isRecord(raw)) {
+      this.#doc = { ...raw, sandbox_id: this.sandboxId };
+    }
+    return this;
+  }
+
+  async exec(cmd, options = {}) {
+    const useShell = Boolean(options.shell) || typeof cmd === "string";
+    const argvParts = normalizeCmd(cmd);
+    const args = ["sandbox", "exec", this.sandboxId, ...this.#workloadFlags()];
+    if (options.cwd) {
+      args.push(`--cwd=${options.cwd}`);
+    }
+    if (options.timeout !== undefined) {
+      args.push("--timeout", String(options.timeout));
+    }
+    if (useShell) {
+      args.push("--shell");
+    }
+    if (options.receiptOut) {
+      args.push(`--receipt-out=${options.receiptOut}`);
+    }
+    if (options.env) {
+      for (const [key, value] of Object.entries(options.env)) {
+        args.push(`--env=${key}=${value}`);
+      }
+    }
+    args.push("--", ...argvParts);
+    try {
+      return await runHipc(this.#options, args);
+    } catch (err) {
+      if (
+        options.check === false &&
+        err instanceof HipcError &&
+        isRecord(err.details) &&
+        typeof err.details.stdout === "string"
+      ) {
+        return err.details;
+      }
+      throw err;
+    }
+  }
+
+  async execDetach(cmd, options = {}) {
+    const useShell = Boolean(options.shell) || typeof cmd === "string";
+    const argvParts = normalizeCmd(cmd);
+    const args = [
+      "sandbox",
+      "exec",
+      this.sandboxId,
+      "--detach",
+      ...this.#workloadFlags(),
+    ];
+    if (options.cwd) {
+      args.push(`--cwd=${options.cwd}`);
+    }
+    if (useShell) {
+      args.push("--shell");
+    }
+    if (options.env) {
+      for (const [key, value] of Object.entries(options.env)) {
+        args.push(`--env=${key}=${value}`);
+      }
+    }
+    args.push("--", ...argvParts);
+    return await runHipc(this.#options, args);
+  }
+
+  async jobs() {
+    const raw = await runHipc(this.#options, [
+      "sandbox",
+      "jobs",
+      "list",
+      ...this.#workloadFlags(),
+      "--",
+      this.sandboxId,
+    ]);
+    return isRecord(raw) && Array.isArray(raw.items) ? raw.items : [];
+  }
+
+  async listJobs() {
+    return await this.jobs();
+  }
+
+  async getJob(jobId) {
+    const validJobId = validateJobId(jobId);
+    return await runHipc(this.#options, [
+      "sandbox",
+      "jobs",
+      "get",
+      ...this.#workloadFlags(),
+      "--",
+      this.sandboxId,
+      validJobId,
+    ]);
+  }
+
+  async jobLogs(jobId, options = {}) {
+    const validJobId = validateJobId(jobId);
+    const args = ["sandbox", "jobs", "logs", ...this.#workloadFlags()];
+    if (options.tail !== undefined) {
+      args.push("--tail", String(options.tail));
+    }
+    if (options.stderr) {
+      args.push("--stderr");
+    }
+    args.push("--", this.sandboxId, validJobId);
+    return await runHipc(this.#options, args);
+  }
+
+  async killJob(jobId) {
+    const validJobId = validateJobId(jobId);
+    const raw = await runHipc(this.#options, [
+      "sandbox",
+      "jobs",
+      "kill",
+      "--yes",
+      ...this.#workloadFlags(),
+      "--",
+      this.sandboxId,
+      validJobId,
+    ]);
+    return isRecord(raw) ? raw : {};
+  }
+
+  async upload(localPath, remotePath, mode) {
+    if (typeof localPath !== "string" || !localPath) {
+      throw new TypeError("localPath must be a non-empty string");
+    }
+    if (typeof remotePath !== "string" || !remotePath) {
+      throw new TypeError("remotePath must be a non-empty string");
+    }
+    const args = ["sandbox", "cp", ...this.#workloadFlags()];
+    if (mode) {
+      args.push("--mode", mode);
+    }
+    args.push("--", localPath, `${this.sandboxId}:${remotePath}`);
+    return await runHipc(this.#options, args);
+  }
+
+  async download(remotePath, localPath) {
+    if (typeof remotePath !== "string" || !remotePath) {
+      throw new TypeError("remotePath must be a non-empty string");
+    }
+    if (typeof localPath !== "string" || !localPath) {
+      throw new TypeError("localPath must be a non-empty string");
+    }
+    return await runHipc(this.#options, [
+      "sandbox",
+      "cp",
+      ...this.#workloadFlags(),
+      "--",
+      `${this.sandboxId}:${remotePath}`,
+      localPath,
+    ]);
+  }
+
+  async listFiles(path = "/workspace") {
+    const raw = await runHipc(this.#options, [
+      "sandbox",
+      "ls",
+      ...this.#workloadFlags(),
+      "--",
+      this.sandboxId,
+      path,
+    ]);
+    return isRecord(raw) && Array.isArray(raw.items) ? raw.items : [];
+  }
+
+  async removeFile(path) {
+    const raw = await runHipc(this.#options, [
+      "sandbox",
+      "rm",
+      ...this.#workloadFlags(),
+      "--",
+      this.sandboxId,
+      path,
+    ]);
+    return isRecord(raw) ? raw : {};
+  }
+
+  async extend(ttlSeconds) {
+    const raw = await runHipc(this.#options, [
+      "sandbox",
+      "extend",
+      "--ttl",
+      String(ttlSeconds),
+      "--yes",
+      "--",
+      this.sandboxId,
+    ]);
+    if (isRecord(raw)) {
+      this.#doc = { ...this.#doc, ...raw, sandbox_id: this.sandboxId };
+    }
+    return this;
+  }
+
+  async delete(idempotencyKey) {
+    const args = ["sandbox", "delete", "--yes"];
+    if (idempotencyKey) {
+      args.push(`--idempotency-key=${idempotencyKey}`);
+    }
+    args.push("--", this.sandboxId);
+    const raw = await runHipc(this.#options, args);
+    if (isRecord(raw)) {
+      this.#doc = { ...this.#doc, ...raw, sandbox_id: this.sandboxId };
+      return raw;
+    }
+    return {};
+  }
+}

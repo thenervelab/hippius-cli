@@ -4,11 +4,31 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
 from types import TracebackType
 from typing import Any, Mapping, Sequence
+
+_SANDBOX_ID_RE = re.compile(r"^sbx_[A-Za-z0-9_-]{1,60}$")
+_JOB_ID_RE = re.compile(r"^job_[A-Za-z0-9_-]{1,60}$")
+
+
+def _validate_sandbox_id(sandbox_id: object) -> str:
+    if not isinstance(sandbox_id, str) or not _SANDBOX_ID_RE.fullmatch(sandbox_id):
+        raise ValueError(
+            "invalid `sandbox_id`: expected `sbx_` followed by 1..60 ASCII letters, digits, `_`, or `-`"
+        )
+    return sandbox_id
+
+
+def _validate_job_id(job_id: object) -> str:
+    if not isinstance(job_id, str) or not _JOB_ID_RE.fullmatch(job_id):
+        raise ValueError(
+            "invalid `job_id`: expected `job_` followed by 1..60 ASCII letters, digits, `_`, or `-`"
+        )
+    return job_id
 
 
 class HipcError(RuntimeError):
@@ -323,9 +343,7 @@ class Sandbox:
 
     def __init__(self, data: Mapping[str, Any], options: SandboxClientOptions) -> None:
         resolved_id = data.get("sandbox_id") or data.get("id")
-        if not isinstance(resolved_id, str) or not resolved_id:
-            raise ValueError("sandbox document is missing `sandbox_id`")
-        self._sandbox_id = resolved_id
+        self._sandbox_id = _validate_sandbox_id(resolved_id)
         self._data: dict[str, Any] = dict(data)
         self._options = options
 
@@ -418,17 +436,17 @@ class Sandbox:
         )
         args: list[str] = ["sandbox", "create", "--yes"]
         if template:
-            args.extend(["--template", template])
+            args.append(f"--template={template}")
         if flavor:
-            args.extend(["--flavor", flavor])
+            args.append(f"--flavor={flavor}")
         if region:
-            args.extend(["--region", region])
+            args.append(f"--region={region}")
         if ttl is not None:
             args.extend(["--ttl", str(ttl)])
         if idempotency_key:
-            args.extend(["--idempotency-key", idempotency_key])
+            args.append(f"--idempotency-key={idempotency_key}")
         if opts.owner_key_file is not None:
-            args.extend(["--owner-key-file", str(opts.owner_key_file)])
+            args.append(f"--owner-key-file={opts.owner_key_file}")
         if opts.direct:
             args.append("--direct")
         if not wait:
@@ -437,7 +455,7 @@ class Sandbox:
             args.extend(["--wait-timeout", str(wait_timeout)])
         if env:
             for key, value in env.items():
-                args.extend(["--env", f"{key}={value}"])
+                args.append(f"--env={key}={value}")
         doc = _run_hipc(opts, args)
         return cls(doc, opts)
 
@@ -457,6 +475,7 @@ class Sandbox:
         direct: bool = False,
         request_timeout: int | None = None,
     ) -> Sandbox:
+        valid_id = _validate_sandbox_id(sandbox_id)
         opts = options or SandboxClientOptions(
             hipc_bin=hipc_bin,
             api_url=api_url,
@@ -468,7 +487,7 @@ class Sandbox:
             direct=direct,
             request_timeout=request_timeout,
         )
-        doc = _run_hipc(opts, ["sandbox", "get", sandbox_id])
+        doc = _run_hipc(opts, ["sandbox", "get", "--", valid_id])
         return cls(doc, opts)
 
     @classmethod
@@ -501,7 +520,7 @@ class Sandbox:
         )
         args: list[str] = ["sandbox", "list"]
         if status:
-            args.extend(["--status", status])
+            args.append(f"--status={status}")
         if limit is not None:
             args.extend(["--limit", str(limit)])
         doc = _run_hipc(opts, args)
@@ -517,11 +536,11 @@ class Sandbox:
         hipc_bin: str = "hipc",
     ) -> ReceiptVerification:
         opts = SandboxClientOptions(hipc_bin=hipc_bin)
-        args: list[str] = ["sandbox", "verify-receipt", "--receipt-file", str(receipt_file)]
+        args: list[str] = ["sandbox", "verify-receipt", f"--receipt-file={receipt_file}"]
         if expected_measurement:
-            args.extend(["--expected-measurement", expected_measurement])
+            args.append(f"--expected-measurement={expected_measurement}")
         if expected_owner_pk:
-            args.extend(["--expected-owner-pk", expected_owner_pk])
+            args.append(f"--expected-owner-pk={expected_owner_pk}")
         doc = _run_hipc(opts, args)
         return ReceiptVerification.from_dict(doc)
 
@@ -530,11 +549,11 @@ class Sandbox:
         if self._options.direct:
             flags.append("--direct")
         if self._options.owner_key_file is not None:
-            flags.extend(["--owner-key-file", str(self._options.owner_key_file)])
+            flags.append(f"--owner-key-file={self._options.owner_key_file}")
         return flags
 
     def refresh(self) -> Sandbox:
-        doc = _run_hipc(self._options, ["sandbox", "get", self._sandbox_id])
+        doc = _run_hipc(self._options, ["sandbox", "get", "--", self._sandbox_id])
         self._data = dict(doc)
         return self
 
@@ -553,16 +572,16 @@ class Sandbox:
         argv_parts = _normalize_cmd(cmd)
         args: list[str] = ["sandbox", "exec", self._sandbox_id, *self._workload_flags()]
         if cwd:
-            args.extend(["--cwd", cwd])
+            args.append(f"--cwd={cwd}")
         if timeout is not None:
             args.extend(["--timeout", str(timeout)])
         if use_shell:
             args.append("--shell")
         if receipt_out is not None:
-            args.extend(["--receipt-out", str(receipt_out)])
+            args.append(f"--receipt-out={receipt_out}")
         if env:
             for key, value in env.items():
-                args.extend(["--env", f"{key}={value}"])
+                args.append(f"--env={key}={value}")
         args.append("--")
         args.extend(argv_parts)
         try:
@@ -591,19 +610,19 @@ class Sandbox:
             *self._workload_flags(),
         ]
         if cwd:
-            args.extend(["--cwd", cwd])
+            args.append(f"--cwd={cwd}")
         if use_shell:
             args.append("--shell")
         if env:
             for key, value in env.items():
-                args.extend(["--env", f"{key}={value}"])
+                args.append(f"--env={key}={value}")
         args.append("--")
         args.extend(argv_parts)
         doc = _run_hipc(self._options, args)
         return DetachedJob.from_dict(doc)
 
     def jobs(self) -> list[DetachedJob]:
-        args = ["sandbox", "jobs", "list", self._sandbox_id, *self._workload_flags()]
+        args = ["sandbox", "jobs", "list", *self._workload_flags(), "--", self._sandbox_id]
         doc = _run_hipc(self._options, args)
         items = doc.get("items", [])
         return [DetachedJob.from_dict(item) for item in items if isinstance(item, Mapping)]
@@ -612,7 +631,16 @@ class Sandbox:
         return self.jobs()
 
     def get_job(self, job_id: str) -> DetachedJob:
-        args = ["sandbox", "jobs", "get", self._sandbox_id, job_id, *self._workload_flags()]
+        valid_job_id = _validate_job_id(job_id)
+        args = [
+            "sandbox",
+            "jobs",
+            "get",
+            *self._workload_flags(),
+            "--",
+            self._sandbox_id,
+            valid_job_id,
+        ]
         doc = _run_hipc(self._options, args)
         return DetachedJob.from_dict(doc)
 
@@ -623,23 +651,27 @@ class Sandbox:
         tail: int | None = None,
         stderr: bool = False,
     ) -> JobLog:
-        args = ["sandbox", "jobs", "logs", self._sandbox_id, job_id, *self._workload_flags()]
+        valid_job_id = _validate_job_id(job_id)
+        args = ["sandbox", "jobs", "logs", *self._workload_flags()]
         if tail is not None:
             args.extend(["--tail", str(tail)])
         if stderr:
             args.append("--stderr")
+        args.extend(["--", self._sandbox_id, valid_job_id])
         doc = _run_hipc(self._options, args)
         return JobLog.from_dict(doc)
 
     def kill_job(self, job_id: str) -> dict[str, Any]:
+        valid_job_id = _validate_job_id(job_id)
         args = [
             "sandbox",
             "jobs",
             "kill",
-            self._sandbox_id,
-            job_id,
             "--yes",
             *self._workload_flags(),
+            "--",
+            self._sandbox_id,
+            valid_job_id,
         ]
         return dict(_run_hipc(self._options, args))
 
@@ -650,15 +682,15 @@ class Sandbox:
         *,
         mode: str | None = None,
     ) -> TransferResult:
-        args = [
-            "sandbox",
-            "cp",
-            str(local_path),
-            f"{self._sandbox_id}:{remote_path}",
-            *self._workload_flags(),
-        ]
+        local_str = str(local_path)
+        if not local_str:
+            raise ValueError("local_path must not be empty")
+        if not remote_path:
+            raise ValueError("remote_path must not be empty")
+        args = ["sandbox", "cp", *self._workload_flags()]
         if mode:
             args.extend(["--mode", mode])
+        args.extend(["--", local_str, f"{self._sandbox_id}:{remote_path}"])
         doc = _run_hipc(self._options, args)
         return TransferResult.from_dict(doc)
 
@@ -667,38 +699,45 @@ class Sandbox:
         remote_path: str,
         local_path: str | Path,
     ) -> TransferResult:
+        local_str = str(local_path)
+        if not remote_path:
+            raise ValueError("remote_path must not be empty")
+        if not local_str:
+            raise ValueError("local_path must not be empty")
         args = [
             "sandbox",
             "cp",
-            f"{self._sandbox_id}:{remote_path}",
-            str(local_path),
             *self._workload_flags(),
+            "--",
+            f"{self._sandbox_id}:{remote_path}",
+            local_str,
         ]
         doc = _run_hipc(self._options, args)
         return TransferResult.from_dict(doc)
 
     def list_files(self, path: str = "/workspace") -> list[DirectoryEntry]:
-        args = ["sandbox", "ls", self._sandbox_id, path, *self._workload_flags()]
+        args = ["sandbox", "ls", *self._workload_flags(), "--", self._sandbox_id, path]
         doc = _run_hipc(self._options, args)
         items = doc.get("items", [])
         return [DirectoryEntry.from_dict(item) for item in items if isinstance(item, Mapping)]
 
     def remove_file(self, path: str) -> dict[str, Any]:
-        args = ["sandbox", "rm", self._sandbox_id, path, *self._workload_flags()]
+        args = ["sandbox", "rm", *self._workload_flags(), "--", self._sandbox_id, path]
         return dict(_run_hipc(self._options, args))
 
     def extend(self, ttl_seconds: int) -> Sandbox:
         doc = _run_hipc(
             self._options,
-            ["sandbox", "extend", self._sandbox_id, "--ttl", str(ttl_seconds), "--yes"],
+            ["sandbox", "extend", "--ttl", str(ttl_seconds), "--yes", "--", self._sandbox_id],
         )
         self._data = dict(doc)
         return self
 
     def delete(self, *, idempotency_key: str | None = None) -> dict[str, Any]:
-        args = ["sandbox", "delete", self._sandbox_id, "--yes"]
+        args = ["sandbox", "delete", "--yes"]
         if idempotency_key:
-            args.extend(["--idempotency-key", idempotency_key])
+            args.append(f"--idempotency-key={idempotency_key}")
+        args.extend(["--", self._sandbox_id])
         doc = dict(_run_hipc(self._options, args))
         self._data = doc
         return doc

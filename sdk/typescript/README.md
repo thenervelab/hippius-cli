@@ -16,16 +16,21 @@ brew trust thenervelab/tap && brew install thenervelab/tap/hipc
 ```ts
 import { Sandbox } from "@hippius/sandbox";
 
-await using sbx = await Sandbox.create({ template: "node-22", flavor: "small", ttl: 900 });
+const sbx = await Sandbox.create({ template: "node-22", flavor: "small", ttl: 900 });
+try {
+  const res = await sbx.exec(["node", "-e", "console.log(6 * 7)"], {
+    receiptOut: "receipt.json",
+  });
+  console.log(res.stdout); // "42\n"
 
-const res = await sbx.exec(["node", "-e", "console.log(6 * 7)"], {
-  receiptOut: "receipt.json",
-});
-console.log(res.stdout); // "42\n"
+  const verdict = await Sandbox.verifyReceipt("receipt.json");
+  console.log(verdict.verified); // true
 
-const verdict = await Sandbox.verifyReceipt("receipt.json");
-console.log(verdict.verified); // true
-
-const job = await sbx.execDetach(["node", "-e", "setInterval(() => {}, 1000)"]);
-await sbx.killJob(job.job_id);
+  const job = await sbx.execDetach(["node", "-e", "setInterval(() => {}, 1000)"]);
+  await sbx.killJob(job.job_id);
+} finally {
+  await sbx.delete();
+}
 ```
+
+`Sandbox` also implements `[Symbol.asyncDispose]()` for TypeScript 5.2+ `await using`.

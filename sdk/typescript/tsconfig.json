@@ -1,15 +1,15 @@
 {
   "compilerOptions": {
     "target": "ES2023",
+    "lib": ["ES2023", "ESNext.Disposable"],
     "module": "NodeNext",
     "moduleResolution": "NodeNext",
     "strict": true,
     "noImplicitAny": true,
     "exactOptionalPropertyTypes": false,
-    "declaration": true,
-    "outDir": "./dist",
+    "noEmit": true,
     "rootDir": "./src",
-    "skipLibCheck": true
+    "skipLibCheck": false
   },
-  "include": ["src/**/*.ts"]
+  "include": ["src/**/*.d.ts"]
 }

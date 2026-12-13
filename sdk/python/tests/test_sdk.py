@@ -34,6 +34,14 @@ FAKE_HIPC_SCRIPT = textwrap.dedent(
         sys.exit(2)
     idx = args.index("sandbox")
     sub = args[idx + 1]
+    tail_args = args[idx + 2:]
+
+    def positionals_after_dd(items):
+        if "--" not in items:
+            sys.stderr.write("missing `--` before positional operands\\n")
+            sys.exit(2)
+        dd = items.index("--")
+        return items[dd + 1:]
 
     if sub == "create":
         print(json.dumps({
@@ -46,7 +54,8 @@ FAKE_HIPC_SCRIPT = textwrap.dedent(
             "attestation": {"verified": True, "product": "Genoa"},
         }))
     elif sub == "get":
-        print(json.dumps({"sandbox_id": args[idx + 2], "vm_id": "vm-py-1", "status": "ready"}))
+        pos = positionals_after_dd(tail_args)
+        print(json.dumps({"sandbox_id": pos[0], "vm_id": "vm-py-1", "status": "ready"}))
     elif sub == "list":
         print(json.dumps({"items": [{"sandbox_id": "sbx_py_1", "status": "ready"}], "next_page_token": None}))
     elif sub == "exec":
@@ -91,12 +100,13 @@ FAKE_HIPC_SCRIPT = textwrap.dedent(
                 "signal": None,
             }))
     elif sub == "jobs":
-        action = args[idx + 2]
+        action = tail_args[0]
+        pos = positionals_after_dd(tail_args[1:])
         if action == "list":
             print(json.dumps({
                 "items": [{
                     "job_id": "job_abc123",
-                    "sandbox_id": "sbx_py_1",
+                    "sandbox_id": pos[0],
                     "pid": 4242,
                     "status": "running",
                     "exit_code": None,
@@ -110,8 +120,8 @@ FAKE_HIPC_SCRIPT = textwrap.dedent(
             }))
         elif action == "get":
             print(json.dumps({
-                "job_id": args[idx + 4],
-                "sandbox_id": args[idx + 3],
+                "job_id": pos[1],
+                "sandbox_id": pos[0],
                 "pid": 4242,
                 "status": "succeeded",
                 "exit_code": 0,
@@ -122,36 +132,43 @@ FAKE_HIPC_SCRIPT = textwrap.dedent(
                 "stderr_bytes": 0,
             }))
         elif action == "logs":
-            stream = "stderr" if "--stderr" in args else "stdout"
+            stream = "stderr" if "--stderr" in tail_args[:tail_args.index("--")] else "stdout"
             print(json.dumps({
-                "job_id": args[idx + 4],
-                "sandbox_id": args[idx + 3],
+                "job_id": pos[1],
+                "sandbox_id": pos[0],
                 "stream": stream,
                 "output": "serving...\\n",
                 "output_b64": "c2VydmluZy4uLgo=",
                 "bytes": 11,
             }))
         elif action == "kill":
-            print(json.dumps({"job_id": args[idx + 4], "sandbox_id": args[idx + 3], "pid": 4242, "status": "killed", "already_exited": False}))
+            print(json.dumps({"job_id": pos[1], "sandbox_id": pos[0], "pid": 4242, "status": "killed", "already_exited": False}))
     elif sub == "cp":
-        src, dst = args[idx + 2], args[idx + 3]
+        pos = positionals_after_dd(tail_args)
+        src, dst = pos[0], pos[1]
         direction = "download" if src.startswith("sbx_") else "upload"
+        remote_spec = src if direction == "download" else dst
+        remote_path = remote_spec.split(":", 1)[1]
         print(json.dumps({
             "direction": direction,
             "sandbox_id": "sbx_py_1",
             "local_path": dst if direction == "download" else src,
-            "remote_path": "/workspace/data.bin",
+            "remote_path": remote_path,
             "bytes": 1024,
             "chunks": 1,
         }))
     elif sub == "ls":
-        print(json.dumps({"path": "/workspace", "items": [{"name": "app.py", "size": 99, "type": "file"}], "next_page_token": None}))
+        pos = positionals_after_dd(tail_args)
+        print(json.dumps({"path": pos[1], "items": [{"name": "app.py", "size": 99, "type": "file"}], "next_page_token": None}))
     elif sub == "rm":
+        _ = positionals_after_dd(tail_args)
         print(json.dumps({"ok": True}))
     elif sub == "extend":
-        print(json.dumps({"sandbox_id": "sbx_py_1", "status": "ready", "expires_at": "2026-12-13T13:00:00Z"}))
+        pos = positionals_after_dd(tail_args)
+        print(json.dumps({"sandbox_id": pos[0], "status": "ready", "expires_at": "2026-12-13T13:00:00Z"}))
     elif sub == "delete":
-        print(json.dumps({"sandbox_id": "sbx_py_1", "status": "stopped"}))
+        pos = positionals_after_dd(tail_args)
+        print(json.dumps({"sandbox_id": pos[0], "status": "stopped"}))
     elif sub == "verify-receipt":
         print(json.dumps({
             "verified": True,
@@ -314,6 +331,51 @@ class SandboxPythonSdkTests(unittest.TestCase):
         self.assertEqual(res.exit_code, 0)
         self.assertEqual(len(sbx.list_jobs()), 1)
         sbx.delete(idempotency_key="idem-del-py")
+
+    def test_flag_injection_hardening_and_id_validation(self) -> None:
+        opts = SandboxClientOptions(
+            hipc_bin=str(self.hipc_path),
+            direct=True,
+            owner_key_file=self.dir / "owner.key",
+        )
+        for bad_sbx in ("", "--help", "vm_123", "sbx_bad/id", "sbx_" + "a" * 61, "sbx_bad\n"):
+            with self.assertRaises(ValueError):
+                Sandbox({"sandbox_id": bad_sbx}, opts)
+            with self.assertRaises(ValueError):
+                Sandbox.get(bad_sbx, options=opts)
+
+        sbx = Sandbox({"sandbox_id": "sbx_valid-01_OK"}, opts)
+        for bad_job in ("", "--yes", "sbx_123", "job_../etc", "job_" + "a" * 61, "job_bad\n"):
+            with self.assertRaises(ValueError):
+                sbx.get_job(bad_job)
+            with self.assertRaises(ValueError):
+                sbx.job_logs(bad_job)
+            with self.assertRaises(ValueError):
+                sbx.kill_job(bad_job)
+
+        # Leading-hyphen local filenames must appear strictly after `--` so clap never treats them as flags
+        up = sbx.upload("-bundle.tar", "/workspace/b.tar", mode="0640")
+        self.assertEqual(up.direction, "upload")
+        self.assertEqual(up.local_path, "-bundle.tar")
+        self.assertEqual(up.remote_path, "/workspace/b.tar")
+
+        dl = sbx.download("/workspace/b.tar", "-out.tar")
+        self.assertEqual(dl.direction, "download")
+        self.assertEqual(dl.local_path, "-out.tar")
+        self.assertEqual(dl.remote_path, "/workspace/b.tar")
+
+        calls = self._logged_calls()
+        self.assertEqual(len(calls), 2)
+        up_argv: list[str] = calls[0]["argv"]  # type: ignore[assignment]
+        dl_argv: list[str] = calls[1]["argv"]  # type: ignore[assignment]
+        up_dd = up_argv.index("--")
+        self.assertEqual(up_argv[up_dd + 1 :], ["-bundle.tar", "sbx_valid-01_OK:/workspace/b.tar"])
+        self.assertIn("--mode", up_argv[:up_dd])
+        self.assertIn("--direct", up_argv[:up_dd])
+
+        dl_dd = dl_argv.index("--")
+        self.assertEqual(dl_argv[dl_dd + 1 :], ["sbx_valid-01_OK:/workspace/b.tar", "-out.tar"])
+        self.assertIn("--direct", dl_argv[:dl_dd])
 
 
 if __name__ == "__main__":
