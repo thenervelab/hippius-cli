@@ -349,6 +349,19 @@ fn the_read_tier_lists_no_write() {
     assert!(listing.contains("[dry-run] hipc --output text s3 buckets create <bucket> --dry-run"));
 }
 
+/// `--offline --list` prints the whole listing in every tier: list mode has no work directory
+/// and no home, so the stand-in files an offline run writes are not written.
+#[test]
+fn an_offline_listing_is_whole_in_every_tier() {
+    let home = Home::new();
+    for tier in ["read", "write", "spend"] {
+        let output = manual_test(&home, &["--offline", "--list", "--tier", tier]);
+        assert!(output.status.success(), "{tier}");
+        let names = listed_scenarios(stdout(&output));
+        assert_eq!(names.last().map(String::as_str), Some("teardown"), "{tier}");
+    }
+}
+
 /// The spend tier is opt-in: neither the default tier nor `write` lists a purchase or its
 /// question, and `spend` lists each purchase after the question that guards it.
 #[test]

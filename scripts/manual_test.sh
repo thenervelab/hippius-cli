@@ -1282,9 +1282,10 @@ scenario_s3() {
     local token_created=$LAST_EXIT
     token_id="$(pick "<token-id>" "$MISSING_UUID" '.id')"
     ledger_created s3-token "$token_name" "$token_created" "$token_id"
-    if [[ $OFFLINE == 1 ]]; then
+    if [[ $OFFLINE == 1 && $LIST == 0 ]]; then
       # The create failed against the dead origin; a stand-in document lets the configure
-      # step run, and its secret proves the mask works.
+      # step run, and its secret proves the mask works. Never in --list mode, which has no
+      # work directory and no home to write to.
       fake="hipc-manual-test-offline-s3-secret"
       add_secret "$fake" "<redacted>"
       printf '{"kind":"sub","access_key_id":"hip_OFFLINEMANUALTEST","secret":"%s"}\n' "$fake" \
