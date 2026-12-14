@@ -5906,7 +5906,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "Expected 64-hex SHA-256 digest of the measured compose when --compose-file is not given"
+          "help": "Expected 64-hex SHA-256 digest of the measured compose; with no compose bytes to compare services against, the verdict stops at launched unless the VM publishes its compose"
         },
         {
           "name": "--compose-from-evidence",
@@ -6634,7 +6634,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "Expected 64-hex SHA-256 digest of the measured compose when --compose-file is not given"
+          "help": "Expected 64-hex SHA-256 digest of the measured compose; the API's compose is compared against the services when it has this digest, else the verdict stops at launched"
         },
         {
           "name": "--trust-api-compose",
@@ -6652,7 +6652,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "Minimum guest components release number accepted; defaults to the newest indexed release"
+          "help": "Minimum guest components release number accepted; defaults to the newest release the signed index lists for the attested image"
         }
       ],
       "required_groups": [
@@ -6764,7 +6764,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "Minimum guest components release number accepted; defaults to the newest indexed release"
+          "help": "Minimum guest components release number accepted; defaults to the newest release the signed index lists for the attested image"
         }
       ],
       "required_groups": [],
@@ -6858,7 +6858,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "Minimum guest components release number accepted; defaults to the newest indexed release"
+          "help": "Minimum guest components release number accepted; defaults to the newest release the signed index lists for the attested image"
         }
       ],
       "required_groups": [],

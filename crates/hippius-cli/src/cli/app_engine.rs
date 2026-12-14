@@ -199,8 +199,10 @@ pub(crate) enum AppEngineApps {
     /// secrets_source is owner, else http://<public_ip>:9080) with a fresh 32-byte nonce. Exits 0
     /// when level is running and 1 validation otherwise. Keeps local state: the highest index
     /// head seen, in the app-engine directory beside the config file, rewritten only when a
-    /// higher head arrives; a lower head is refused, and a floor file it cannot use exits 2
-    /// usage.
+    /// higher head arrives, and the manifests read, by SHA-256; a lower head is refused, and a
+    /// floor file it cannot use exits 2 usage. --dry-run lists each request the first time a
+    /// real run sends it, the requests to the VM included: a poll repeats one, and a cached
+    /// manifest or a VCEK in the evidence skips one.
     #[command(after_help = examples(&[
         "hipc compute app-engine apps verify vm-1a2b --compose-file owner-compose.yaml",
         "hipc compute app-engine apps verify vm-1a2b --trust-api-compose",

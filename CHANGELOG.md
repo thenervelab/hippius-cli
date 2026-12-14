@@ -6,6 +6,26 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the versio
 
 ## [Unreleased]
 
+### Fixed
+
+- `hipc compute app-engine apps push-secrets` sends a secrets body over 64 KiB: the RA-TLS session wrote the whole body into a buffer that holds 64 KiB, and the write failed with "failed to write whole buffer". The client was at fault, not the server; it now sends the body in TLS records of 16 KiB, up to the 384 KiB the client accepts (#149).
+- `hipc compute app-engine apps verify --compose-sha256` can reach `running`: when the app's API document holds a compose with that digest, its services are compared, as `--trust-api-compose` does. Without compose bytes the verdict stops at `launched`, and the reason names `--compose-file` (it named `--compose`) (#143).
+- A one-shot service reaches `running`: an `exited` service counts when its `restart` is unset or `"no"` and a service the runner observes `running` depends on it with `condition: service_completed_successfully`, since compose starts that dependent only after the one-shot exits 0. Any other `exited` service still keeps the verdict at `launched` (#148).
+- One entry of the signed release index no longer breaks verification for every VM (#145):
+  - A manifest the index publishes again for the same image, source commit, bake and guest release (a higher `min_tcb`, say) is accepted beside the hinted one, as pinned manifests already were; one naming another identity is still refused.
+  - The default `--min-guest-release` of `apps verify`, `apps logs` and `apps push-secrets` is the newest release the index lists for the attested image, not for any image, so a release for another image no longer refuses a VM with no upgrade to it. A VM whose image the index does not list gets the newest of any.
+  - The relay commands keep the manifests they read in the cache directory, by SHA-256, and read them from there on the next run.
+  - An indexed manifest that this `hipc` cannot parse still fails closed: such an index needs a newer `hipc`.
+- Cache and head-floor problems are reported as what they are (#146):
+  - A cache directory, head-floor file or `--manifests` directory that cannot be used, a floor file that does not parse, or no `HOME` and no `--cache-dir`, exits 2 `usage` with a hint naming the path or flag, not 1 `validation`. A floor file others can read gets the `chmod` hint.
+  - `--no-index-max-age` with an empty rollback cache and neither `--index-min-seq` nor `--index-tofu` is `usage`.
+  - An unchanged head floor is no longer rewritten, so a run that sees the same head writes nothing.
+  - A recorded evidence check refused by a higher floor says to pass a separate `--cache-dir`. A read-only home directory still fails, as `usage`: the floor file needs a directory it can lock.
+- A failed read is reported with the code of what happened (#147):
+  - A VM, release index, manifest or OVMF image that answers with an error status gets the code of that status (`rate_limited` for 429, `unavailable` for 502 to 504, `internal` for 500), and one that does not answer gets `unavailable`, retryable. Both were `validation`, as attestation failures, or a manifest or OVMF image read that failed was skipped as missing.
+  - A 404 is still read as missing. The AMD VCEK lookups stay best-effort, since the AMD KDS answers 404 or 429 for a chip it does not serve.
+- `--dry-run` of `hipc compute app-engine apps verify`, `apps logs` and `apps push-secrets` lists every request a real run sends, in the order it first sends it: the manifest, OVMF and VCEK reads, the runtime read of a failed poll, the evidence challenge to the VM, `GET /logs`, and the signed `POST /secrets`, with placeholders such as `<the app's public IP>` and a body that shows no secret. `push-secrets` lists the index first, as it reads it. `verify` and `verify-quote` list the evidence challenge and the public trust reads beside their `action` and `mode` (#144).
+
 ## [0.27.0] - 2026-12-14
 
 ### Added
