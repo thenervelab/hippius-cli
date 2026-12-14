@@ -829,6 +829,45 @@ mod tests {
         });
     }
 
+    // A wait whose deadline has passed when the evidence fetch fails is a timeout that names
+    // the address it waited on, whatever the fetch's own error: the loop does not depend on
+    // how long a refused connection takes on the runner.
+    #[test]
+    fn a_failed_fetch_after_the_deadline_is_a_timeout() {
+        let fx = Arc::new(AttestedEnv::new("push-deadline"));
+        let yes_cli = parse_cli(&["hipc", "--yes", "version"]);
+        let api = super::super::test_support::start_relay_api(
+            &fx,
+            Arc::new(|| {
+                br#"{"vm_id":"vm-1a2b","status":"running","public_ip":"127.0.0.1"}"#.to_vec()
+            }),
+        );
+        let cfg = fx.relay_cfg(&api.url(), 9);
+        with_ctx(&yes_cli.global, Mode::Json, Asks::Always, |ctx| {
+            let client = cfg.load_client(ctx).unwrap();
+            let warm = RelayWarm::fetch_index(ctx, &client, &cfg).unwrap();
+            let mut run = RelayRun {
+                ctx,
+                client: &client,
+                cfg: &cfg,
+                warm,
+                gate: IpGate::with_timings(cfg.poll_gap, cfg.pre_keep_pause),
+                min_guest_release: 0,
+            };
+            let error = run
+                .wait_for_awaiting_secrets("vm-1a2b", "127.0.0.1", Instant::now())
+                .unwrap_err();
+            assert_eq!(error.code(), Code::Timeout, "{}", error.message());
+            assert!(
+                error
+                    .message()
+                    .starts_with("timed out waiting for `vm-1a2b` at `127.0.0.1:9`"),
+                "{}",
+                error.message()
+            );
+        });
+    }
+
     // A VM that stops answering is a timeout, not a failed attestation or an unreachable host.
     #[test]
     fn push_secrets_reports_a_stalled_vm_as_a_timeout() {

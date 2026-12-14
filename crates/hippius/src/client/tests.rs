@@ -650,6 +650,17 @@ fn issue_115_the_refusal_names_the_target_and_leaves_api_urls_alone() {
         .message()
         .to_owned();
     assert_eq!(message, "`ftp://e.co/` is not an `http` or `https` URL");
+    // A target without `://` never reaches `split_url` from a request, but a page URL may.
+    assert_eq!(
+        split_url("no-scheme-at-all-in-this-long-url")
+            .unwrap_err()
+            .message(),
+        "the URL is not a URL; it is not repeated here, in case it is a secret"
+    );
+    assert_eq!(
+        split_url("e.co").unwrap_err().message(),
+        "`e.co` is not a URL"
+    );
     // Another origin keeps its own refusal, whatever its path.
     let error = c
         .resolve(&Request::get("https://evil.example/agentcore/"))
