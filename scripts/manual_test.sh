@@ -2920,7 +2920,8 @@ sandbox_dry_runs() {
 # it back with a command, and removes it, each over the attested tunnel with the throwaway
 # owner key; then it destroys the sandbox and reads it once more. The sandbox is in the
 # ledger before the launch, by its tag: it has no name, so the exit trap destroys it by the
-# id the launch answered, and sends nothing without one (see cleanup_state).
+# id the launch answered, or without one by what is new since the list taken before the
+# launch (see cleanup_lost_sandbox).
 sandbox_spend() {
   local tag="$1" key="$2" unscoped="$3" created launched
   SPEND_OK=0
@@ -2934,6 +2935,13 @@ sandbox_spend() {
   [[ -n "$BLOCK_SKIP" ]] ||
     spend_gate "a confidential sandbox of the smallest flavor (small), destroyed at the end" \
       "its compute rate by the second while it is ready: at least 60 seconds, at most $((SANDBOX_TTL / 60)) minutes"
+  # What the account holds before the launch, in any state: a launch cut off while it
+  # provisions leaves a sandbox the ready-only snapshot cannot see, and the exit trap finds
+  # it by what is new against this list (see cleanup_lost_sandbox).
+  rm -f "$WORK/sandbox-before"
+  if [[ $LIST == 0 && -z "$BLOCK_SKIP" ]]; then
+    sandbox_ids >"$WORK/sandbox-before" || rm -f "$WORK/sandbox-before"
+  fi
   ledger_add sandbox "$tag"
   step spend net "Launch a sandbox" \
     "the smallest flavor, bound to the throwaway owner key, waiting until it is attested and ready" \
@@ -2980,6 +2988,15 @@ sandbox_spend() {
     ledger_remove sandbox "$tag"
   fi
   block_end
+}
+
+# The ids of the account's sandboxes in any state (the list returns at most 50), one per
+# line; fails when the list cannot be read, so an empty answer is never mistaken for a read.
+sandbox_ids() {
+  local out
+  out="$("$HIPC" --json sandbox list --limit 50 2>/dev/null </dev/null)" || return 1
+  jq -r '(if type == "array" then . else (.sandboxes // .items // []) end)
+    | map((.sandbox_id // .id // empty) | tostring) | .[]' <<<"$out" 2>/dev/null
 }
 
 # Whether the last step, a read of the sandbox, shows it destroyed: an answer that says so
@@ -3375,6 +3392,40 @@ cleanup_list() {
 # ticket is closed, the public IP is released, and the sandbox, which has an id and no name,
 # is destroyed. Each is proved by a read afterwards, as a delete is by a list.
 # $WORK/clean.out holds the read.
+# A launch that answered no id (cut off, or lost during the wait) may still have made a
+# sandbox, in any state. It has no name, so it is found by what the account holds now that
+# it did not before the launch (sandbox_spend), and destroyed by its id. With no list from
+# before the launch, or none now, nothing is sent: the sandbox ends by itself
+# $SANDBOX_TTL seconds after its launch. The run owns the account for its length, so a
+# sandbox that appeared meanwhile is taken to be this run's.
+cleanup_lost_sandbox() {
+  local name="$1" state="$2" i found=0 failed=0
+  if [[ ! -e "$WORK/sandbox-before" ]]; then
+    say "cleanup: sandbox $name ($state): no list from before the launch, so nothing is" \
+      "deleted; it ends by itself $SANDBOX_TTL seconds after its launch"
+    return 0
+  fi
+  if ! sandbox_ids >"$WORK/sandbox-now"; then
+    say "cleanup: sandbox $name ($state): the list cannot be read, so nothing is deleted;" \
+      "it ends by itself $SANDBOX_TTL seconds after its launch"
+    return 0
+  fi
+  while IFS= read -r i; do
+    [[ -n "$i" ]] || continue
+    found=1
+    say "cleanup: sandbox $name ($state): $i is new since the launch; destroying it"
+    cleanup_undo sandbox sandbox delete "$i"
+    if "$HIPC" --json sandbox get "$i" >"$WORK/clean.out" 2>"$WORK/clean.err" </dev/null &&
+      ! undone sandbox "$WORK/clean.out"; then
+      failed=1
+    fi
+  done < <(grep -vxFf "$WORK/sandbox-before" "$WORK/sandbox-now")
+  if [[ $found == 0 ]]; then
+    say "cleanup: sandbox $name ($state): no sandbox is new since the launch; nothing to delete"
+  fi
+  [[ $failed == 1 ]] || ledger_remove sandbox "$name"
+}
+
 cleanup_state() {
   local kind="$1" name="$2" id="$3" state="$4" code
   local -a undo=() read=()
@@ -3420,9 +3471,7 @@ cleanup_state() {
     # sandbox this run did not launch. Without an id nothing is sent: the snapshot diff
     # shows a ready sandbox that was not there before, and it ends by itself at its TTL.
     if [[ "$id" == - ]]; then
-      say "cleanup: sandbox $name ($state): the launch answered no id, so nothing is deleted;" \
-        "the snapshot diff shows a ready sandbox that was not there before, and one this run" \
-        "launched ends by itself $SANDBOX_TTL seconds after its launch"
+      cleanup_lost_sandbox "$name" "$state"
       return 0
     fi
     undo=(sandbox delete "$id")

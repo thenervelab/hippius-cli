@@ -886,9 +886,10 @@ fn an_offline_spend_run_passes_and_announces_each_cost() {
     }
     assert!(!log.contains("cleanup: drive-sub"), "{log}");
     assert!(log.contains("cleanup: ticket hipc-manual-"), "{log}");
-    // The launch answered no id, and a sandbox has no name, so the trap sends no delete.
+    // The launch answered no id, and the list from before the launch could not be read
+    // (offline), so the trap cannot tell which sandbox is new and sends no delete.
     assert!(
-        log.contains("(pending): the launch answered no id, so nothing is deleted"),
+        log.contains("(pending): no list from before the launch, so nothing is deleted"),
         "{log}"
     );
 }
@@ -1033,6 +1034,69 @@ fn a_launched_sandbox_is_destroyed_by_its_id_and_left_out_of_the_diff() {
             );
         }
     }
+}
+
+/// A launch cut off while it provisions answers no id, and the ready-only snapshot cannot
+/// see the sandbox it left. The exit trap finds it by what is new against the list taken
+/// before the launch, in any state, destroys it by its id, and takes the line out of the
+/// ledger: nothing is left to the lifetime alone. A sandbox that was already there is never
+/// touched.
+#[test]
+fn a_sandbox_lost_during_the_launch_is_found_by_the_list_and_destroyed() {
+    let home = Home::new();
+    let (old, lost) = (
+        "sbx_00000000000000000000aaaa",
+        "sbx_11111111111111111111bbbb",
+    );
+    let launched = home.path().join("launched");
+    let launch = format!("touch '{}'; exit 1", launched.display());
+    // The list in any state: the old sandbox before the launch, both after it.
+    let list = format!(
+        concat!(
+            "case \" $* \" in *\" --status \"*) printf '%s\\n' ",
+            "'{{\"items\":[],\"next_page_token\":null}}'; exit 0 ;; esac; ",
+            "if [ -e '{0}' ]; then printf '%s\\n' '{{\"items\":[{{\"sandbox_id\":\"{1}\",",
+            "\"status\":\"stopped\"}},{{\"sandbox_id\":\"{2}\",\"status\":\"pending\"}}]}}'; ",
+            "else printf '%s\\n' '{{\"items\":[{{\"sandbox_id\":\"{1}\",\"status\":\"stopped\"}}]}}'; fi; ",
+            "exit 0"
+        ),
+        launched.display(),
+        old,
+        lost
+    );
+    let read =
+        format!("printf '%s\\n' '{{\"sandbox_id\":\"{lost}\",\"status\":\"stopped\"}}'; exit 0");
+    let (wrapper, calls) = scripted_hipc(
+        &home,
+        "",
+        &[
+            ("*\" sandbox list \"*", &list),
+            ("*\" sandbox create \"*", &launch),
+            ("*\" sandbox delete \"*", "exit 0"),
+            ("*\" sandbox get \"*", &read),
+        ],
+    );
+    let (_, log) = offline(
+        &home,
+        wrapper.to_str().expect("UTF-8"),
+        &["--tier", "spend", "--yes-spend", "sandbox"],
+    );
+    let sent = real_calls(&calls);
+    let deletes = |id: &str| {
+        sent.iter()
+            .filter(|call| call.contains(&format!("sandbox delete {id} --yes")))
+            .count()
+    };
+    assert_eq!(deletes(lost), 1, "{log}");
+    assert_eq!(deletes(old), 0, "{log}");
+    assert!(
+        log.contains(&format!("{lost} is new since the launch")),
+        "{log}"
+    );
+    assert!(
+        !home.path().join("manual_test.log.ledger").exists(),
+        "the ledger is empty once the lost sandbox is destroyed: {log}"
+    );
 }
 
 /// When the Drive subscription cannot be read, there is no telling whether a
