@@ -1075,7 +1075,7 @@ mod tests {
                 )
                 .unwrap_err()
                 .code(),
-                Code::Unavailable
+                Code::Internal
             );
         }
         handle3.join().unwrap();

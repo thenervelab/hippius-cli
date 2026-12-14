@@ -502,6 +502,7 @@ export class Sandbox {
     const raw = await runHipc(this.#options, [
       "sandbox",
       "rm",
+      "--yes",
       ...this.#workloadFlags(),
       "--",
       this.sandboxId,

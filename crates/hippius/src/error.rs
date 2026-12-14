@@ -742,6 +742,14 @@ impl Error {
         self
     }
 
+    /// The error with `retryable` false and no `retry_after_ms`: for a refusal the command knows
+    /// a retry soon cannot pass, such as a daily quota answered with `429`.
+    #[must_use]
+    pub fn not_retryable(mut self) -> Self {
+        self.0.retry = Retry::No;
+        self
+    }
+
     #[must_use]
     pub(crate) fn with_retry_after_over_limit(mut self) -> Self {
         self.0.retry_after_over_limit = true;
@@ -1101,6 +1109,18 @@ mod tests {
                 .is_retryable()
         );
         assert_eq!(error.to_json()["error"]["side_effects"], "partial");
+    }
+
+    #[test]
+    fn a_quota_refusal_is_not_retryable_and_keeps_its_code() {
+        let error = Error::new(Failure::RateLimited, "daily cap")
+            .retryable(Some(60_000))
+            .not_retryable();
+        assert_eq!(error.code(), Code::RateLimited);
+        assert!(!error.is_retryable());
+        assert_eq!(error.to_json()["error"]["retryable"], false);
+        assert_eq!(error.to_json()["error"]["retry_after_ms"], Value::Null);
+        assert_eq!(error.to_json()["error"]["side_effects"], "none");
     }
 
     #[test]

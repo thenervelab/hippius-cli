@@ -412,10 +412,6 @@ fn kill_job(
     connect: &AgentConnect<'_>,
 ) -> Result<Printed> {
     let id = &args.sandbox.sandbox_id;
-    let owner_key = hippius::sandbox::SandboxOwnerKey::load_existing(
-        args.owner_key_file.as_deref(),
-        super::home_dir(),
-    )?;
     let client = connect.load_client(ctx)?;
     let get_req = Request::to(&sandboxes::SANDBOX, [&id])
         .listed_by(SANDBOX_LIST_COMMAND)
@@ -424,28 +420,26 @@ fn kill_job(
         "terminate the background job `{}` in the sandbox `{id}`",
         args.job_id
     );
-    if args.direct {
-        let checked = match ctx.check_write(&client, &WritePlan::new(&[], &get_req))? {
-            Write::DryRun(doc) => return Ok(doc.into()),
-            Write::Checked(checked) => checked,
-        };
-        let _confirmed = ctx.confirm_write(
-            checked,
-            &action,
-            Some("the running background process group stops immediately"),
-        )?;
+    let ticket_req = build_tunnel_ticket_request(&id);
+    let plan = if args.direct {
+        WritePlan::new(&[], &get_req)
     } else {
-        let ticket_req = build_tunnel_ticket_request(&id);
-        let checked = match ctx.check_write(&client, &WritePlan::new(&[&get_req], &ticket_req))? {
-            Write::DryRun(doc) => return Ok(doc.into()),
-            Write::Checked(checked) => checked,
-        };
-        let _confirmed = ctx.confirm_write(
-            checked,
-            &action,
-            Some("the running background process group stops immediately"),
-        )?;
-    }
+        WritePlan::new(&[&get_req], &ticket_req)
+    };
+    let checked = match ctx.check_write(&client, &plan)? {
+        Write::DryRun(doc) => return Ok(doc.into()),
+        Write::Checked(checked) => checked,
+    };
+    // A dry run names no value of the owner key, so the key file is read only after it.
+    let owner_key = hippius::sandbox::SandboxOwnerKey::load_existing(
+        args.owner_key_file.as_deref(),
+        super::home_dir(),
+    )?;
+    let _confirmed = ctx.confirm_write(
+        checked,
+        &action,
+        Some("the running background process group stops immediately"),
+    )?;
 
     let agent = verify_connected_agent_from_client(
         ctx,

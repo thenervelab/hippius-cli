@@ -175,15 +175,16 @@ pub(crate) enum Sandbox {
         "hipc sandbox ls sbx_0123456789abcdef01234567 /workspace/src",
     ]))]
     Ls(SandboxLs),
-    /// Delete a file inside a ready confidential sandbox over end-to-end RA-TLS mTLS
+    /// Delete a file inside a ready confidential sandbox over end-to-end RA-TLS mTLS; needs --yes
     ///
     /// Fetches GET /api/compute/sandboxes/<sandbox_id>/, verifies the SEV-SNP attestation locally,
     /// and calls POST /v1/files/delete over end-to-end TLS 1.3 mTLS (through the zero-install L4
     /// byte tunnel minted via POST /api/compute/sandboxes/<sandbox_id>/tunnel-ticket/ by default,
     /// or directly to https://<wt0_ip>:8443 over the account's enrolled isolated private network with
-    /// --direct) for PATH (confined to /workspace, /home/sandbox, or /tmp).
+    /// --direct) for PATH (inside /workspace, /home/sandbox, or /tmp; the three directories
+    /// themselves are refused). The deleted file cannot be restored, so it needs --yes.
     #[command(after_help = examples(&[
-        "hipc sandbox rm sbx_0123456789abcdef01234567 /workspace/tmp.txt",
+        "hipc sandbox rm sbx_0123456789abcdef01234567 /workspace/tmp.txt --yes",
     ]))]
     Rm(SandboxRm),
     /// Extend the lifetime of an active confidential sandbox; spends money: needs --yes
@@ -633,8 +634,9 @@ pub(crate) struct SandboxLs {
 pub(crate) struct SandboxRm {
     #[command(flatten)]
     pub(crate) sandbox: SandboxTarget,
-    /// Absolute file path inside the sandbox, under /workspace, /home/sandbox, or /tmp
-    #[arg(value_name = "PATH", value_parser = guest_path)]
+    /// Absolute file path inside /workspace, /home/sandbox, or /tmp (not one of those three
+    /// directories itself)
+    #[arg(value_name = "PATH", value_parser = guest_path_below_root)]
     pub(crate) path: String,
     /// Connect directly over this device's enrolled isolated private network (https://<wt0_ip>:8443)
     /// instead of the default zero-install encrypted L4 byte tunnel
@@ -848,6 +850,19 @@ pub(crate) fn guest_path(raw: &str) -> Result<String, String> {
     Ok(normalized)
 }
 
+/// [`guest_path`], refusing the three confinement roots themselves: `hipc sandbox rm` deletes a
+/// path inside one of them, never the directory the sandbox is confined to.
+pub(crate) fn guest_path_below_root(raw: &str) -> Result<String, String> {
+    let normalized = guest_path(raw)?;
+    if matches!(normalized.as_str(), "/workspace" | "/home/sandbox" | "/tmp") {
+        return Err(format!(
+            "`{normalized}` is a directory the sandbox is confined to, so it is not deleted; name \
+             a path inside it, such as `{normalized}/file.txt`"
+        ));
+    }
+    Ok(normalized)
+}
+
 pub(crate) fn is_confined_guest_path(normalized: &str) -> bool {
     matches!(normalized, "/workspace" | "/home/sandbox" | "/tmp")
         || normalized.starts_with("/workspace/")
@@ -906,6 +921,16 @@ mod tests {
         assert_eq!(guest_path("/workspace").unwrap(), "/workspace");
         assert_eq!(guest_path("/home/sandbox").unwrap(), "/home/sandbox");
         assert_eq!(guest_path("/tmp").unwrap(), "/tmp");
+        // `rm` refuses the three roots, however they are written, and keeps paths inside them.
+        for root in ["/workspace", "/home/sandbox/", "//tmp/.", "/workspace/./"] {
+            let err = guest_path_below_root(root).unwrap_err();
+            assert!(
+                err.contains("is a directory the sandbox is confined to"),
+                "{err}"
+            );
+        }
+        assert_eq!(guest_path_below_root("/tmp//a.txt").unwrap(), "/tmp/a.txt");
+        assert!(guest_path_below_root("/etc/passwd").is_err());
         assert_eq!(
             guest_path("///workspace//app/./main.py/").unwrap(),
             "/workspace/app/main.py"

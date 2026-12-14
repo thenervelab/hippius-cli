@@ -2793,17 +2793,13 @@ scenario_agent() {
 # Confidential sandboxes, for a coding agent: the reads, and every write as a dry run. A
 # sandbox is a billed VM, so only the spend tier launches one (sandbox_spend).
 #
-# The commands that reach into the guest (exec, cp, ls, rm, jobs, forward) read the owner key
-# file before they decide to send nothing: today their dry runs exit 2 `usage` on a machine
-# that never launched a sandbox. So the scenario writes a throwaway key, 32 random bytes as
-# hex, into the temporary home under the script's umask 077, and names it with
-# --owner-key-file. It is in the mask from the moment it is made, and no step's raw output
-# may hold it. The spend tier's sandbox is bound to the same key, which is removed with the
-# home.
-#
-# Every in-guest dry run names the key because they read it before they decide to send
-# nothing (a bug in itself: dry-run on a machine with no key exits 2 `usage`); a fix on the
-# hipc side would let the key be dropped from the dry runs.
+# The dry runs of the commands that reach into the guest (exec, cp, ls, rm, jobs, forward)
+# read no owner key file, so they name none: they run on a machine that never launched a
+# sandbox. The launch's dry run and the spend tier name a throwaway key, 32 random bytes as
+# hex, written into the temporary home under the script's umask 077 and named with
+# --owner-key-file, so the dry run shows the public half the launch sends. It is in the mask
+# from the moment it is made, and no step's raw output may hold it. The spend tier's sandbox
+# is bound to the same key, which is removed with the home.
 #
 # The `sandbox` token scope is opt-in. A token without it is answered `token_scope_missing`
 # (see error_code) by the list, which is then a state, not a failure: the dry runs still
@@ -2844,7 +2840,7 @@ scenario_sandbox() {
       -- hipc --json sandbox get "$sandbox"
     block_end
   fi
-  sandbox_dry_runs "${sandbox:-$MISSING_SANDBOX}" "$key"
+  sandbox_dry_runs "${sandbox:-$MISSING_SANDBOX}"
   check always "no step output holds the owner key" -- owner_key_not_printed "$key"
   logout
   end_scenario
@@ -2871,40 +2867,39 @@ owner_key_not_printed() {
 # Every sandbox write as a dry run, in every tier: a launch is billed, and the rest act on
 # a running sandbox. The in-guest ones show the two requests hipc sends the API, the read
 # of the sandbox and the tunnel ticket; what goes to the guest itself is not in a dry run.
+# None of them reads the owner key file, so none names one.
 sandbox_dry_runs() {
-  local sandbox="$1" key="$2" job="job_hipcmanual"
+  local sandbox="$1" job="job_hipcmanual"
   # Everything after `--` is the guest's command, so --dry-run comes before it.
   step dry-run ok "Preview running a command" \
     "see the read and the tunnel ticket a command needs; the command itself goes only to the guest" \
-    -- hipc --output text sandbox exec "$sandbox" --owner-key-file "$key" --dry-run -- uname -a
+    -- hipc --output text sandbox exec "$sandbox" --dry-run -- uname -a
   step dry-run ok "Preview a background job" "see the requests; a detached command answers a job id" \
-    -- hipc --output text sandbox exec "$sandbox" --detach --owner-key-file "$key" --dry-run \
+    -- hipc --output text sandbox exec "$sandbox" --detach --dry-run \
     -- sleep 60
   step dry-run ok "Preview listing the jobs" "see the requests" \
-    -- hipc --output text sandbox jobs list "$sandbox" --owner-key-file "$key" --dry-run
+    -- hipc --output text sandbox jobs list "$sandbox" --dry-run
   step dry-run ok "Preview reading a job" "see the requests" \
-    -- hipc --output text sandbox jobs get "$sandbox" "$job" --owner-key-file "$key" --dry-run
+    -- hipc --output text sandbox jobs get "$sandbox" "$job" --dry-run
   step dry-run ok "Preview reading a job's logs" "see the requests" \
-    -- hipc --output text sandbox jobs logs "$sandbox" "$job" --owner-key-file "$key" --dry-run
+    -- hipc --output text sandbox jobs logs "$sandbox" "$job" --dry-run
   step dry-run ok "Preview killing a job" "see the requests; nothing is killed" \
-    -- hipc --output text sandbox jobs kill "$sandbox" "$job" --owner-key-file "$key" --yes \
-    --dry-run
+    -- hipc --output text sandbox jobs kill "$sandbox" "$job" --yes --dry-run
   step dry-run ok "Preview copying a file in" "see the requests; the file's bytes go only to the guest" \
     -- hipc --output text sandbox cp "$H/sandbox-file.txt" "$sandbox:/workspace/hipc-manual.txt" \
-    --owner-key-file "$key" --dry-run
+    --dry-run
   step dry-run ok "Preview copying a file out" "see the requests; a real one writes a new local file" \
     -- hipc --output text sandbox cp "$sandbox:/workspace/hipc-manual.txt" \
-    "$H/sandbox-download.txt" --owner-key-file "$key" --dry-run
+    "$H/sandbox-download.txt" --dry-run
   check always "the dry run wrote no file" -- test ! -e "$H/sandbox-download.txt"
   step dry-run ok "Preview listing a directory" "see the requests" \
-    -- hipc --output text sandbox ls "$sandbox" /workspace --owner-key-file "$key" --dry-run
+    -- hipc --output text sandbox ls "$sandbox" /workspace --dry-run
   step dry-run ok "Preview removing a file" \
-    "see the requests; a real one removes the file without a question" \
-    -- hipc --output text sandbox rm "$sandbox" /workspace/hipc-manual.txt \
-    --owner-key-file "$key" --dry-run
+    "see the requests; a real one asks, and removes the file for good" \
+    -- hipc --output text sandbox rm "$sandbox" /workspace/hipc-manual.txt --yes --dry-run
   step dry-run ok "Preview forwarding a port" \
     "see the requests; a real one listens on this machine's loopback until it is stopped" \
-    -- hipc --output text sandbox forward "$sandbox" 8080:8000 --owner-key-file "$key" --dry-run
+    -- hipc --output text sandbox forward "$sandbox" 8080:8000 --dry-run
   step dry-run ok "Preview a longer lifetime" "see the request; the added time is billed" \
     -- hipc --output text sandbox extend "$sandbox" --ttl "$SANDBOX_TTL" --yes --dry-run
   step dry-run ok "Preview pausing a persistent sandbox" "see the request; nothing is paused" \
@@ -2985,7 +2980,8 @@ sandbox_spend() {
   check online "the command printed the file" \
     -- last_is '.exit_code == 0 and ((.stdout // "") | contains("hipc manual test"))'
   step undo net "Remove the file" "undo the copy" \
-    -- hipc --output text sandbox rm "$sandbox" /workspace/hipc-manual.txt --owner-key-file "$key"
+    -- hipc --output text sandbox rm "$sandbox" /workspace/hipc-manual.txt --owner-key-file "$key" \
+    --yes
   step undo net "Destroy the sandbox" "undo the launch: billing stops, and its disk key is erased" \
     -- hipc --output text sandbox delete "$sandbox" --yes
   local deleted=$LAST_EXIT

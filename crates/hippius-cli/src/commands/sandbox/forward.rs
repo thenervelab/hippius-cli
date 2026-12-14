@@ -10,12 +10,13 @@ use std::time::Duration;
 use hippius::app_verify::{TrustRoots, to_b64};
 use hippius::sandbox::{AgentExecRequest, SandboxAgentClient};
 use hippius::{Error, Result, phrase};
-use serde_json::json;
+use serde_json::{Value, json};
 
 use super::{AgentConnect, AgentOptions, AgentStep, connect_verified_agent};
 use crate::cli::{SandboxForward, SandboxId};
 use crate::commands::Printed;
 use crate::context::Context;
+use crate::output;
 
 /// Maximum inbound request size forwarded per local connection (`4 MiB`).
 pub(super) const MAX_FORWARD_REQUEST_BYTES: usize = 4 * 1024 * 1024;
@@ -75,6 +76,25 @@ pub(super) fn run_with_connect(
 ) -> Result<Printed> {
     let (local_port, remote_port) = resolve_ports(args)?;
     let id = &args.sandbox.sandbox_id;
+    // The local port is bound before any request is sent, so a port in use fails first; a dry
+    // run binds nothing.
+    let listener = match prebound {
+        _ if ctx.dry_run() => None,
+        Some(l) => Some(l),
+        None => {
+            let bind_addr = SocketAddr::new(args.bind, local_port);
+            Some(TcpListener::bind(bind_addr).map_err(|err| {
+                Error::usage(
+                    format!(
+                        "cannot bind local forwarder on {}: {}",
+                        phrase::quote(bind_addr),
+                        phrase::io_reason(&err)
+                    ),
+                    "choose an unused `--local-port` (or `--local-port 0` to assign a free port)",
+                )
+            })?)
+        }
+    };
     let opts = AgentOptions {
         owner_key_file: args.owner_key_file.as_deref(),
         direct: args.direct,
@@ -84,26 +104,22 @@ pub(super) fn run_with_connect(
         AgentStep::DryRun(printed) => return Ok(printed),
         AgentStep::Connected(agent) => agent,
     };
-    let listener = if let Some(l) = prebound {
-        l
-    } else {
-        let bind_addr = SocketAddr::new(args.bind, local_port);
-        TcpListener::bind(bind_addr).map_err(|err| {
-            Error::usage(
-                format!(
-                    "cannot bind local forwarder on {}: {}",
-                    phrase::quote(bind_addr),
-                    phrase::io_reason(&err)
-                ),
-                "choose an unused `--local-port` (or `--local-port 0` to assign a free port)",
-            )
-        })?
-    };
+    let listener = listener.expect("only a dry run binds no listener, and it returned above");
     let bound_addr = listener.local_addr().map_err(map_forward_io_err)?;
-    ctx.note(&format!(
-        "forwarding `http://{bound_addr}` to `127.0.0.1:{remote_port}` in the sandbox `{id}` over \
-         verified RA-TLS mTLS"
-    ));
+    announce_listening(
+        ctx,
+        &json!({"listening": {
+            "sandbox_id": id.as_str(),
+            "bind": bound_addr.ip().to_string(),
+            "local_port": bound_addr.port(),
+            "remote_port": remote_port,
+        }}),
+        &format!(
+            "forwarding `http://{bound_addr}` to `127.0.0.1:{remote_port}` in the sandbox `{id}` \
+             over verified RA-TLS mTLS"
+        ),
+        output::write_line,
+    )?;
 
     let served = forward_loop(
         ctx,
@@ -119,6 +135,33 @@ pub(super) fn run_with_connect(
         "remote_port": remote_port,
         "connections_served": served,
     })))
+}
+
+/// Says where the forwarder listens, before its first accept, in every mode: JSON mode writes
+/// `ready`, a one-line `{"listening": ...}` document, on stdout ahead of the final document, and
+/// text mode writes `text` as a note that `--quiet` does not drop. Without it, a caller that runs
+/// the forwarder in the background cannot learn the port `--local-port 0` picked.
+fn announce_listening(
+    ctx: &Context<'_>,
+    ready: &Value,
+    text: &str,
+    write: impl FnOnce(&[u8]) -> io::Result<()>,
+) -> Result<()> {
+    match ctx.mode() {
+        output::Mode::Text => {
+            Context::device_notice(text);
+            Ok(())
+        }
+        output::Mode::Json => match write(format!("{ready}\n").as_bytes()) {
+            Ok(()) => Ok(()),
+            // A reader that closed stdout chose not to read it; the forwarder still serves.
+            Err(lost) if lost.kind() == io::ErrorKind::BrokenPipe => Ok(()),
+            Err(lost) => Err(Error::internal(format!(
+                "cannot write to stdout where the forwarder listens: {}",
+                phrase::io_reason(&lost)
+            ))),
+        },
+    }
 }
 
 #[expect(
@@ -444,6 +487,39 @@ mod tests {
 
     use super::*;
     use crate::cli::SandboxTarget;
+
+    #[test]
+    fn the_listening_document_is_one_flushed_line_and_a_lost_stdout_is_internal() {
+        use clap::Parser as _;
+
+        let cli = crate::cli::Cli::try_parse_from(["hipc", "version"]).unwrap();
+        let terminal = output::Terminal::detect();
+        let ctx = Context::new(
+            &cli.global,
+            &terminal,
+            output::Mode::Json,
+            &[],
+            crate::spec::Asks::Never,
+        );
+        let ready = json!({"listening": {"local_port": 43121}});
+        let mut written = Vec::new();
+        announce_listening(&ctx, &ready, "unused in JSON mode", |bytes| {
+            written.extend_from_slice(bytes);
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(written, b"{\"listening\":{\"local_port\":43121}}\n");
+
+        // A reader that closed stdout does not stop the forwarder; any other loss is `internal`.
+        announce_listening(&ctx, &ready, "", |_| {
+            Err(io::Error::from(io::ErrorKind::BrokenPipe))
+        })
+        .unwrap();
+        let lost = announce_listening(&ctx, &ready, "", |_| Err(io::Error::other("disk full")))
+            .unwrap_err();
+        assert_eq!(lost.code(), hippius::Code::Internal);
+        assert!(lost.message().contains("where the forwarder listens"));
+    }
 
     #[test]
     #[expect(

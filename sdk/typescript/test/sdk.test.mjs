@@ -122,6 +122,11 @@ if (sub === "create") {
   const pos = positionalsAfterDd(tailArgs);
   process.stdout.write(JSON.stringify({ path: pos[1], items: [{ name: "index.mjs", size: 120 }], next_page_token: null }));
 } else if (sub === "rm") {
+  // `hipc sandbox rm` deletes, so it refuses without `--yes`.
+  if (!args.includes("--yes")) {
+    process.stderr.write(JSON.stringify({ error: { code: "confirmation_required" } }));
+    process.exit(2);
+  }
   positionalsAfterDd(tailArgs);
   process.stdout.write(JSON.stringify({ ok: true }));
 } else if (sub === "extend") {

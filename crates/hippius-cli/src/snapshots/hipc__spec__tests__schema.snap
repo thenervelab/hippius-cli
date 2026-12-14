@@ -16677,9 +16677,9 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
         "sandbox",
         "rm"
       ],
-      "about": "Delete a file inside a ready confidential sandbox over end-to-end RA-TLS mTLS",
+      "about": "Delete a file inside a ready confidential sandbox over end-to-end RA-TLS mTLS; needs --yes",
       "effect": "idempotent",
-      "confirmation": false,
+      "confirmation": true,
       "reveal": false,
       "pagination": false,
       "confirmation_when": null,
@@ -16703,7 +16703,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "Absolute file path inside the sandbox, under /workspace, /home/sandbox, or /tmp"
+          "help": "Absolute file path inside /workspace, /home/sandbox, or /tmp (not one of those three directories itself)"
         }
       ],
       "flags": [

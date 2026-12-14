@@ -285,7 +285,8 @@ impl<'a> Context<'a> {
 
     /// Prints a `note:` line on stderr in every output mode, even under `--quiet`: for the
     /// verification URL and short user code of `hipc auth login --web`, without which a
-    /// caller in JSON/pipe/CI/headless mode cannot complete sign-in.
+    /// caller in JSON/pipe/CI/headless mode cannot complete sign-in, and for where a text-mode
+    /// `hipc sandbox forward` listens, without which a caller cannot learn the port it picked.
     pub(crate) fn device_notice(text: &str) {
         output::note(&format!("note: {text}\n"));
     }

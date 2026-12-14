@@ -161,6 +161,10 @@ FAKE_HIPC_SCRIPT = textwrap.dedent(
         pos = positionals_after_dd(tail_args)
         print(json.dumps({"path": pos[1], "items": [{"name": "app.py", "size": 99, "type": "file"}], "next_page_token": None}))
     elif sub == "rm":
+        # `hipc sandbox rm` deletes, so it refuses without `--yes`.
+        if "--yes" not in args:
+            print(json.dumps({"error": {"code": "confirmation_required"}}), file=sys.stderr)
+            sys.exit(2)
         _ = positionals_after_dd(tail_args)
         print(json.dumps({"ok": True}))
     elif sub == "extend":

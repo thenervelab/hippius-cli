@@ -44,6 +44,7 @@ pub(super) const SANDBOX_LIST_COMMAND: &str = "hipc sandbox list";
 
 const SANDBOX_ID_STAND_IN: &str = "sbx_000000000000000000000000";
 const SANDBOX_ID_PLACEHOLDER: &str = "<the sandbox_id the launch returns>";
+const OWNER_PK_PLACEHOLDER: &str = "<the public key of the owner key hipc generates>";
 
 /// Poll interval while waiting for a newly launched sandbox to reach `ready` (`1.5s`).
 const SANDBOX_POLL_INTERVAL: Duration = Duration::from_millis(1500);
@@ -204,15 +205,18 @@ fn verify_connected_agent_full<'a>(
     let response = map_result(ctx, ctx.send(&client, &request))?;
     let doc = response.document()?;
     let view: SandboxView = view_of(&doc);
+    let hinted = |error| with_not_ready_hint(error, &view, id);
     let agent = if direct {
         let endpoint =
-            verify_sandbox_attestation(&view, &owner_key.public_key_hex(), connect.roots)?;
+            verify_sandbox_attestation(&view, &owner_key.public_key_hex(), connect.roots)
+                .map_err(hinted)?;
         #[cfg(test)]
         let endpoint = connect.apply_override(endpoint);
         SandboxAgentClient::new(endpoint, &owner_key, timeout)
     } else {
         let endpoint =
-            verify_sandbox_tunnel_attestation(&view, &owner_key.public_key_hex(), connect.roots)?;
+            verify_sandbox_tunnel_attestation(&view, &owner_key.public_key_hex(), connect.roots)
+                .map_err(hinted)?;
         let id_str = id.as_str().to_owned();
         SandboxAgentClient::new_tunnel(
             endpoint,
@@ -246,11 +250,11 @@ fn connect_verified_agent_full<'a>(
     opts: AgentOptions<'_>,
     connect: &AgentConnect<'_>,
 ) -> Result<AgentFullStep<'a>> {
-    let owner_key = SandboxOwnerKey::load_existing(opts.owner_key_file, home_dir())?;
     let client = connect.load_client(ctx)?;
     let request = Request::to(&sandboxes::SANDBOX, [&id])
         .listed_by(SANDBOX_LIST_COMMAND)
         .about(format!("get the sandbox `{id}` for mTLS attestation"));
+    // A dry run names no value of the owner key, so it neither reads nor needs the key file.
     if ctx.dry_run() {
         return if opts.direct {
             ctx.dry_run_of(&client, &[&request])
@@ -261,6 +265,7 @@ fn connect_verified_agent_full<'a>(
                 .map(|doc| AgentFullStep::DryRun(doc.into()))
         };
     }
+    let owner_key = SandboxOwnerKey::load_existing(opts.owner_key_file, home_dir())?;
     let (_doc, agent, owner_key, view) = verify_connected_agent_full(
         ctx,
         id,
@@ -305,8 +310,12 @@ fn create_with_connect(
 ) -> Result<Printed> {
     let env = build_env_map(&args.env)?;
     let key_file = args.owner_key_file.as_deref();
-    let preview_key = SandboxOwnerKey::load_or_create_for_launch(key_file, home_dir(), false)?;
-    let preview_pk = preview_key.public_key_hex();
+    // With no key file yet, the real run generates the key, so a dry run cannot know its
+    // public half and names a placeholder rather than a key nobody will send.
+    let preview_pk = SandboxOwnerKey::load_if_present(key_file, home_dir())?.map_or_else(
+        || OWNER_PK_PLACEHOLDER.to_owned(),
+        |key| key.public_key_hex(),
+    );
     let client = connect.load_client(ctx)?;
     let action = create_action(args);
     let preview_req = build_create_request(args, &preview_pk, &action);
@@ -331,7 +340,7 @@ fn create_with_connect(
     )?;
     // Persist the auto-generated key ONLY after confirmation passes (never on dry-run or
     // confirmation_required).
-    let owner_key = SandboxOwnerKey::load_or_create_for_launch(key_file, home_dir(), true)?;
+    let owner_key = SandboxOwnerKey::load_or_create_for_launch(key_file, home_dir())?;
     let owner_pk_hex = owner_key.public_key_hex();
     let request = build_create_request(args, &owner_pk_hex, &action);
     let response = map_result(ctx, ctx.send_confirmed(&client, &request, &confirmed))?;
@@ -345,8 +354,14 @@ fn create_with_connect(
     if args.no_wait {
         return Ok(Printed::Document(launched));
     }
+    // The launch answer alone holds the one-time `netbird_setup` block; the polled documents
+    // do not, so it is carried into whatever document the command prints, success or failure.
+    let netbird_setup = launched.get("netbird_setup").cloned();
+    let carry = |doc: &mut Value| carry_netbird_setup(doc, netbird_setup.as_ref());
     let timeout = Duration::from_secs(args.wait_timeout.unwrap_or(DEFAULT_WAIT_TIMEOUT_SECS));
-    let ready_doc = wait_for_ready(ctx, &client, launched, timeout)?;
+    let mut ready_doc = wait_for_ready(ctx, &client, launched, timeout)
+        .map_err(|err| err.with_stdout_edited(carry))?;
+    carry(&mut ready_doc);
     if !env.is_empty() {
         deliver_create_env(
             ctx,
@@ -420,8 +435,20 @@ fn deliver_create_env(
     Ok(())
 }
 
+/// Puts the launch answer's `netbird_setup` block into `doc`, the document printed after the
+/// wait, unless it holds one of its own.
+fn carry_netbird_setup(doc: &mut Value, netbird_setup: Option<&Value>) {
+    if let (Value::Object(fields), Some(block)) = (doc, netbird_setup) {
+        fields
+            .entry("netbird_setup")
+            .or_insert_with(|| block.clone());
+    }
+}
+
 /// Prints private-network enrollment guidance to stderr notes when `--request-netbird-setup-key`
-/// or `--direct` was explicitly passed on `hipc sandbox create`. Never writes setup keys to files.
+/// or `--direct` was explicitly passed on `hipc sandbox create`. The one-time setup key itself is
+/// printed only in the result's `netbird_setup` block, never on stderr, and never written to a
+/// file.
 fn note_private_network_setup(ctx: &Context<'_>, nb: &NetbirdSetupView) {
     if nb.enrolled == Some(true) && nb.setup_key.is_none() && nb.command.is_none() {
         return;
@@ -429,23 +456,15 @@ fn note_private_network_setup(ctx: &Context<'_>, nb: &NetbirdSetupView) {
     let expiry = nb
         .expires_in
         .map_or_else(String::new, |s| format!(" (expires in {s}s)"));
-    if let Some(cmd) = nb.command.as_deref().filter(|s| !s.is_empty()) {
+    let has_key = [nb.command.as_deref(), nb.setup_key.as_deref()]
+        .into_iter()
+        .flatten()
+        .any(|s| !s.is_empty());
+    if has_key {
         ctx.note(&format!(
             "enroll this device in the account's isolated private network for `--direct` sandbox \
-             access{expiry}: {}",
-            phrase::quote(cmd)
-        ));
-    } else if let Some(key) = nb.setup_key.as_deref().filter(|s| !s.is_empty()) {
-        let mgmt = nb
-            .management_url
-            .as_deref()
-            .filter(|s| !s.is_empty())
-            .map_or_else(String::new, |u| format!(" --management-url {u}"));
-        let cmd = format!("netbird up --setup-key {key}{mgmt}");
-        ctx.note(&format!(
-            "enroll this device in the account's isolated private network for `--direct` sandbox \
-             access{expiry}: {}",
-            phrase::quote(&cmd)
+             access{expiry}: run `netbird up` with the one-time setup key the result holds in \
+             `netbird_setup`"
         ));
     } else if nb.enrolled == Some(false) {
         ctx.note(
@@ -679,31 +698,74 @@ fn exec_with_connect(
         let mut full_argv = Vec::with_capacity(1 + cmd_args.len());
         full_argv.push(cmd_exe);
         full_argv.extend(cmd_args);
-        receipt::write_exec_receipt(
+        let written = receipt::write_exec_receipt(
             receipt_path,
             (id, &view),
             (&full_argv, args.cwd.as_deref()),
             &result,
             &owner_key,
-        )?;
+        );
+        if let Err(lost) = written {
+            return Err(receipt_failure(ctx, id, &result, &lost));
+        }
     }
     finish_exec(ctx, id, &result)
 }
 
-fn finish_exec(ctx: &Context<'_>, id: &SandboxId, result: &AgentExecResult) -> Result<Printed> {
-    let stdout = String::from_utf8_lossy(&result.stdout).into_owned();
-    let stderr = String::from_utf8_lossy(&result.stderr).into_owned();
-    let doc = json!({
+/// The exec document of `result`, printed on success and kept in `error.details` or on stdout
+/// on a failure.
+fn exec_document(result: &AgentExecResult) -> Value {
+    json!({
         "exit_code": result.exit_code,
         "signal": result.signal,
         "timed_out": result.timed_out,
         "truncated": result.truncated,
         "duration_ms": result.duration_ms,
-        "stdout": stdout,
-        "stderr": stderr,
+        "stdout": String::from_utf8_lossy(&result.stdout),
+        "stderr": String::from_utf8_lossy(&result.stderr),
         "stdout_b64": to_b64(&result.stdout),
         "stderr_b64": to_b64(&result.stderr),
-    });
+    })
+}
+
+/// The failure of an exec whose command ran but whose `--receipt-out` receipt could not be
+/// signed or written: `partial_failure`, with the result printed first so a command that already
+/// ran is not run again for it (tenet 3). JSON mode prints the exec document on stdout; text mode
+/// prints the command's own stdout, as a successful exec does. `details` holds the receipt's
+/// error.
+fn receipt_failure(
+    ctx: &Context<'_>,
+    id: &SandboxId,
+    result: &AgentExecResult,
+    lost: &Error,
+) -> Error {
+    let failure = Error::new(
+        Failure::PartialFailure,
+        format!(
+            "the command in the sandbox `{id}` ran, but its execution receipt was not written: {}",
+            lost.message()
+        ),
+    )
+    .with_hint(
+        "use the result printed on stdout rather than run the command again; to get a receipt, \
+         pass `--receipt-out` a new file in a directory you can write, and make sure the output \
+         is not truncated",
+    )
+    .with_details(json!({"receipt_error": lost.to_json()["error"]}));
+    match ctx.mode() {
+        output::Mode::Json => failure.after_write(exec_document(result)),
+        output::Mode::Text => output::flush_text_stdout_before_failure(
+            ctx.mode(),
+            &String::from_utf8_lossy(&result.stdout),
+            failure.with_side_effects(SideEffects::Partial),
+        ),
+    }
+}
+
+fn finish_exec(ctx: &Context<'_>, id: &SandboxId, result: &AgentExecResult) -> Result<Printed> {
+    let stdout = String::from_utf8_lossy(&result.stdout).into_owned();
+    let stderr = String::from_utf8_lossy(&result.stderr).into_owned();
+    let doc = exec_document(result);
     note_guest_stderr(ctx, &stderr);
     if result.truncated {
         ctx.run_warning(&format!(
@@ -771,15 +833,34 @@ fn rm_with_connect(
     connect: &AgentConnect<'_>,
 ) -> Result<Printed> {
     let id = &args.sandbox.sandbox_id;
-    let opts = AgentOptions {
-        owner_key_file: args.owner_key_file.as_deref(),
-        direct: args.direct,
-        timeout: ctx.request_timeout(),
+    let client = connect.load_client(ctx)?;
+    let get_req = Request::to(&sandboxes::SANDBOX, [&id])
+        .listed_by(SANDBOX_LIST_COMMAND)
+        .about(format!("get the sandbox `{id}` for mTLS attestation"));
+    let action = format!("delete {} in the sandbox `{id}`", phrase::quote(&args.path));
+    let ticket_req = build_tunnel_ticket_request(&id);
+    let plan = if args.direct {
+        WritePlan::new(&[], &get_req)
+    } else {
+        WritePlan::new(&[&get_req], &ticket_req)
     };
-    let agent = match connect_verified_agent(ctx, id, opts, connect)? {
-        AgentStep::DryRun(printed) => return Ok(printed),
-        AgentStep::Connected(agent) => agent,
+    let checked = match ctx.check_write(&client, &plan)? {
+        Write::DryRun(doc) => return Ok(doc.into()),
+        Write::Checked(checked) => checked,
     };
+    let owner_key = SandboxOwnerKey::load_existing(args.owner_key_file.as_deref(), home_dir())?;
+    let _confirmed = ctx.confirm_write(
+        checked,
+        &action,
+        Some("the file is removed from the sandbox's disk and cannot be restored"),
+    )?;
+    let agent = verify_connected_agent_from_client(
+        ctx,
+        id,
+        (owner_key, client),
+        (args.direct, ctx.request_timeout()),
+        connect,
+    )?;
     ctx.mark_written();
     let answer = agent.file_delete(&args.path)?;
     Ok(Printed::Document(answer))
@@ -800,7 +881,16 @@ fn extend(ctx: &Context<'_>, args: &SandboxExtend) -> Result<Printed> {
     let gate = Gate::Confirm {
         consequence: Some("the sandbox can stay running and billed for the added time"),
     };
-    map_result(ctx, print_body(ctx, &client, &request, gate))
+    map_result(ctx, print_body(ctx, &client, &request, gate)).map_err(|err| {
+        if err.code() == Code::Conflict && err.hint().is_none() {
+            err.with_hint(format!(
+                "run `hipc sandbox get {id}` to see its status; a sandbox that has stopped \
+                 cannot be extended, so run `hipc sandbox create` to launch a new one"
+            ))
+        } else {
+            err
+        }
+    })
 }
 
 fn stop_sandbox(ctx: &Context<'_>, args: &SandboxStop) -> Result<Printed> {
@@ -888,9 +978,41 @@ pub(super) fn map_sandbox_error(ctx: &Context<'_>, error: Error) -> Error {
         error.with_hint(hint)
     } else if error.code() == Code::PaymentRequired && slug.is("compute_runway") {
         balance_hint(error)
+    } else if error.code() == Code::RateLimited && slug.is("trial_daily_account_limit") {
+        // A daily quota, not a burst limit: a retry within the day meets the same refusal.
+        error.not_retryable().with_hint(
+            "the promo-trial daily sandbox launch limit is reached; add funds to the balance in \
+             the console to launch more today, or launch again after midnight UTC",
+        )
     } else {
         error
     }
+}
+
+/// Adds a hint to a refusal of a sandbox that is not `ready`, which no retry fixes: one that
+/// names how to resume a paused sandbox, wait for a starting one, or find or launch another.
+fn with_not_ready_hint(error: Error, view: &SandboxView, id: &SandboxId) -> Error {
+    let hint = match view.status {
+        Some(SandboxStatus::Ready) => return error,
+        Some(SandboxStatus::Paused) => {
+            format!("run `hipc sandbox start {id} --yes` to resume the paused sandbox")
+        }
+        Some(SandboxStatus::Stopped | SandboxStatus::Stopping | SandboxStatus::Failed) => format!(
+            "run `{SANDBOX_LIST_COMMAND} --status ready` to find a ready sandbox, or `hipc \
+             sandbox create` to launch a new one; this one has ended"
+        ),
+        Some(
+            SandboxStatus::Starting
+            | SandboxStatus::Provisioning
+            | SandboxStatus::Suspended
+            | SandboxStatus::Other(_),
+        )
+        | None => format!(
+            "wait until `hipc sandbox get {id}` shows the status `ready`, then run the command \
+             again"
+        ),
+    };
+    error.with_hint(hint)
 }
 
 fn build_env_map(pairs: &[(String, String)]) -> Result<BTreeMap<String, String>> {
@@ -1155,6 +1277,66 @@ mod tests {
 
         let other = Error::new(Failure::NotFound, "missing");
         assert!(map_sandbox_error(&ctx, other).hint().is_none());
+
+        // The promo-trial daily launch cap is a quota: never retryable, and the hint says so.
+        let trial = Error::new(Failure::RateLimited, "daily cap").with_details(
+            json!({"code": "trial_daily_account_limit", "error": "Promo-trial daily launch limit (3) reached for this account.", "limit": 3}),
+        );
+        let mapped_trial = map_sandbox_error(&ctx, trial);
+        assert_eq!(mapped_trial.code(), Code::RateLimited);
+        assert!(!mapped_trial.is_retryable());
+        let trial_hint = mapped_trial.hint().unwrap();
+        assert!(trial_hint.contains("daily sandbox launch limit"));
+        assert!(!trial_hint.contains("wait a minute"));
+        let burst = Error::new(Failure::RateLimited, "slow down")
+            .with_details(json!({"code": "throttled"}));
+        assert!(map_sandbox_error(&ctx, burst).hint().is_none());
+    }
+
+    #[test]
+    fn a_sandbox_that_is_not_ready_gets_a_hint_by_its_status() {
+        let id = SandboxId::parse(SANDBOX_ID_STAND_IN).unwrap();
+        let hint_of = |status: &str| {
+            let view: SandboxView = view_of(&json!({"status": status}));
+            with_not_ready_hint(Error::new(Failure::Validation, "not ready"), &view, &id)
+                .hint()
+                .map(str::to_owned)
+        };
+        assert_eq!(hint_of("ready"), None);
+        assert!(hint_of("paused").unwrap().contains("hipc sandbox start"));
+        for ended in ["stopped", "stopping", "failed"] {
+            let hint = hint_of(ended).unwrap();
+            assert!(hint.contains("hipc sandbox list --status ready"), "{hint}");
+            assert!(hint.contains("hipc sandbox create"), "{hint}");
+        }
+        for waiting in ["starting", "provisioning", "suspended", "booting"] {
+            assert!(hint_of(waiting).unwrap().contains("hipc sandbox get"));
+        }
+        let no_status: SandboxView = view_of(&json!({}));
+        assert!(
+            with_not_ready_hint(Error::new(Failure::Validation, "x"), &no_status, &id)
+                .hint()
+                .unwrap()
+                .contains("shows the status `ready`")
+        );
+    }
+
+    #[test]
+    fn the_launch_netbird_setup_block_is_carried_into_the_printed_document() {
+        let block = json!({"setup_key": "NB-KEY", "expires_in": 600});
+        let mut ready = json!({"sandbox_id": "sbx_1", "status": "ready"});
+        carry_netbird_setup(&mut ready, Some(&block));
+        assert_eq!(ready["netbird_setup"], block);
+        // A document with its own block keeps it; nothing to carry changes nothing.
+        let mut own = json!({"netbird_setup": {"enrolled": true}});
+        carry_netbird_setup(&mut own, Some(&block));
+        assert_eq!(own["netbird_setup"], json!({"enrolled": true}));
+        let mut plain = json!({"status": "ready"});
+        carry_netbird_setup(&mut plain, None);
+        assert_eq!(plain, json!({"status": "ready"}));
+        let mut not_object = json!("ready");
+        carry_netbird_setup(&mut not_object, Some(&block));
+        assert_eq!(not_object, json!("ready"));
     }
 
     #[test]
@@ -1671,7 +1853,7 @@ mod tests {
             )
             .unwrap_err()
             .code(),
-            Code::Unavailable
+            Code::Internal
         );
 
         // 9. deliver_create_env attestation error & push_secrets error (agent req #9 -> 500)
@@ -1699,7 +1881,7 @@ mod tests {
             )
             .unwrap_err()
             .code(),
-            Code::Unavailable
+            Code::Internal
         );
 
         // 10. ls_with_connect non-object JSON array response (agent req #10 -> [])
@@ -2109,7 +2291,7 @@ mod tests {
             create_with_connect(&ctx_yes, &create_args, &connect)
                 .unwrap_err()
                 .code(),
-            Code::Unavailable
+            Code::Internal
         );
 
         ctrl_handle.join().unwrap();
@@ -2153,9 +2335,18 @@ mod tests {
         let (agent_addr, agent_spki, agent_handle) =
             hippius::sandbox::test_support::spawn_mock_agent(
                 &agent_key,
-                25,
+                27,
                 move |_first_line, body| {
                     let n = step_srv.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    if n == 26 {
+                        // The production agent sends a numeric `signal` when `--timeout` kills
+                        // the command.
+                        let killed = "{\"type\":\"done\",\"exit_code\":null,\"signal\":15,\"timed_out\":true,\"duration_ms\":2000}\n";
+                        return format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{killed}",
+                            killed.len()
+                        );
+                    }
                     if (18..=23).contains(&n) {
                         let err = r#"{"error":"agent 500"}"#;
                         return format!(
@@ -2163,7 +2354,7 @@ mod tests {
                             err.len()
                         );
                     }
-                    if n == 24 {
+                    if n == 24 || n == 25 {
                         let trunc = "{\"type\":\"done\",\"exit_code\":0,\"timed_out\":false,\"truncated\":true,\"duration_ms\":1}\n";
                         return format!(
                             "HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{trunc}",
@@ -2308,8 +2499,9 @@ mod tests {
 
         let ready_main = mk_ready_str(&agent_key, agent_spki);
         let ready_cp = mk_ready_str(&agent_key_cp, cp_spki);
-        // 24 control-plane GETs on main (17 + 7 error-branch calls) + 2 on cp
-        let mut ctrl_replies = vec![ready_main; 24];
+        // 25 control-plane GETs on main (16 + 9 error-branch calls; a forward whose port is in
+        // use fails before its GET) + 2 on cp
+        let mut ctrl_replies = vec![ready_main; 25];
         ctrl_replies.push(ready_cp.clone());
         ctrl_replies.push(ready_cp);
         let (ctrl_port, ctrl_handle) = spawn_mock_control_plane(ctrl_replies);
@@ -2618,12 +2810,40 @@ mod tests {
             receipt_out: Some(dir.join("trunc-rcpt.json")),
             ..detach_args
         };
-        assert_eq!(
-            exec_with_connect(&ctx_yes, &trunc_exec, &connect)
-                .unwrap_err()
-                .code(),
-            Code::Validation
+        // The command ran before its receipt was refused, so the result is kept on stdout and
+        // the failure is `partial_failure`, never a plain refusal that drops it.
+        let lost_receipt = exec_with_connect(&ctx_yes, &trunc_exec, &connect).unwrap_err();
+        assert_eq!(lost_receipt.code(), Code::PartialFailure);
+        assert!(matches!(lost_receipt.side_effects(), SideEffects::Partial));
+        assert!(
+            lost_receipt
+                .message()
+                .contains("ran, but its execution receipt was not written")
         );
+        assert_eq!(lost_receipt.stdout().unwrap()["truncated"], json!(true));
+        assert_eq!(
+            lost_receipt.details().unwrap()["receipt_error"]["message"],
+            json!(
+                "cannot sign the sandbox execution receipt: the command output was truncated, so \
+                 its digests would be incomplete"
+            )
+        );
+        assert!(!dir.join("trunc-rcpt.json").exists());
+        // Text mode prints the command's own stdout rather than the exec document (slot 25).
+        let lost_text = exec_with_connect(&ctx_text, &trunc_exec, &connect).unwrap_err();
+        assert_eq!(lost_text.code(), Code::PartialFailure);
+        assert!(matches!(lost_text.side_effects(), SideEffects::Partial));
+        assert!(lost_text.stdout().is_none());
+        // A command killed by `--timeout` ends with a numeric signal: a `timeout` with the
+        // signal as text, never `internal` (slot 26).
+        let killed_exec = SandboxExec {
+            receipt_out: None,
+            ..trunc_exec
+        };
+        let killed = exec_with_connect(&ctx_yes, &killed_exec, &connect).unwrap_err();
+        assert_eq!(killed.code(), Code::Timeout);
+        assert_eq!(killed.details().unwrap()["signal"], json!("15"));
+        assert_eq!(killed.details().unwrap()["timed_out"], json!(true));
         agent_handle.join().unwrap();
 
         // Test cp download seamless `too_large` fallback via `cp::run_with_connect`!

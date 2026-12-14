@@ -621,7 +621,7 @@ const SANDBOX_EXAMPLES: &[&str] = &[
     "hipc sandbox exec sbx_0123456789abcdef01234567 -- python3 -V",
     "hipc sandbox cp message.txt sbx_0123456789abcdef01234567:/workspace/message.txt",
     "hipc sandbox ls sbx_0123456789abcdef01234567",
-    "hipc sandbox rm sbx_0123456789abcdef01234567 /workspace/message.txt",
+    "hipc sandbox rm sbx_0123456789abcdef01234567 /workspace/message.txt --yes",
     "hipc sandbox delete sbx_0123456789abcdef01234567 --yes",
 ];
 const API_EXAMPLES: &[&str] = &[

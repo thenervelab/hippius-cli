@@ -115,7 +115,12 @@ fn create_confirms_and_dry_runs_tunnel_and_direct_modes() {
     assert_eq!(dry_body["ttl_seconds"], json!(900));
     assert_eq!(dry_body["request_netbird_setup_key"], json!(true));
     assert!(dry_body.get("env").is_none());
-    assert_eq!(dry_body["owner_ed25519_pk"].as_str().unwrap().len(), 64);
+    // With no owner key file yet, the dry run cannot know the key a real launch generates, so
+    // it names a placeholder rather than a random key.
+    assert_eq!(
+        dry_body["owner_ed25519_pk"],
+        json!("<the public key of the owner key hipc generates>")
+    );
     assert!(
         dry["requests"][1]["url"]
             .as_str()
@@ -143,7 +148,59 @@ fn create_confirms_and_dry_runs_tunnel_and_direct_modes() {
         ])
         .ok();
     assert_eq!(dry_direct["requests"].as_array().unwrap().len(), 1);
+    // Two dry runs print the same body.
+    let again = Hipc::against(&home, &empty_srv)
+        .run(&[
+            "--dry-run",
+            "sandbox",
+            "create",
+            "--env",
+            "SECRET_KEY=never_sent_to_api",
+            "--direct",
+        ])
+        .ok();
+    assert_eq!(again, dry_direct);
     assert!(empty_srv.requests().is_empty());
+
+    // With a key file on disk, the dry run names its public key, the one a real run sends.
+    let owner_dir = home.path().join(".config/hippius");
+    std::fs::create_dir_all(&owner_dir).unwrap();
+    std::fs::set_permissions(&owner_dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let (_, pk_hex) = write_owner_key(&home, ".config/hippius/sandbox_owner.key", [0x33_u8; 32]);
+    let dry_keyed = Hipc::against(&home, &empty_srv)
+        .run(&["--dry-run", "sandbox", "create"])
+        .ok();
+    assert_eq!(
+        dry_keyed["requests"][0]["body"]["owner_ed25519_pk"],
+        json!(pk_hex)
+    );
+}
+
+#[test]
+fn create_trial_daily_launch_cap_is_not_retryable() {
+    let home = Home::new();
+    let srv = Server::start(vec![route_of(
+        &sandboxes::SANDBOX_CREATE,
+        [],
+        Reply::json(
+            429,
+            &json!({
+                "error": "Promo-trial daily launch limit (3) reached for this account.",
+                "code": "trial_daily_account_limit",
+                "limit": 3,
+            })
+            .to_string(),
+        ),
+    )]);
+    let err = Hipc::against(&home, &srv)
+        .run(&["sandbox", "create", "--no-wait", "--yes"])
+        .fails(1, "rate_limited");
+    assert_eq!(err["retryable"], json!(false));
+    assert_eq!(err["retry_after_ms"], Value::Null);
+    assert_eq!(err["http_status"], json!(429));
+    let hint = err["hint"].as_str().unwrap();
+    assert!(hint.contains("daily sandbox launch limit"), "{hint}");
+    assert!(!hint.contains("wait a minute"), "{hint}");
 }
 
 #[test]
@@ -152,15 +209,7 @@ fn create_auto_generates_owner_key_polls_until_ready_and_gates_setup_notes() {
 
     // Default zero-install launch does NOT ask for a setup key and emits NO private-network
     // setup warning even if the server includes `netbird_setup`.
-    let mut pending_val: Value =
-        serde_json::from_str(&sandbox_json(SBX, "pending", &"aa".repeat(32), false, "")).unwrap();
-    pending_val["netbird_setup"] = json!({
-        "enrolled": false,
-        "setup_key": "NB-ONE-TIME-KEY",
-        "expires_in": 600,
-        "management_url": "https://netbird.hippius.com",
-        "command": "netbird up --setup-key NB-ONE-TIME-KEY --management-url https://netbird.hippius.com",
-    });
+    let pending_val = pending_with_netbird_setup();
     let default_srv = Server::start(vec![
         route_of(
             &sandboxes::SANDBOX_CREATE,
@@ -228,11 +277,9 @@ fn create_auto_generates_owner_key_polls_until_ready_and_gates_setup_notes() {
             .stderr()
             .contains("enroll this device in the account's isolated private network")
     );
-    assert!(
-        text_run
-            .stderr()
-            .contains("netbird up --setup-key NB-ONE-TIME-KEY")
-    );
+    // The one-time key is printed once, in the result, and never on stderr.
+    assert!(!text_run.stderr().contains("NB-ONE-TIME-KEY"));
+    assert!(text_run.stdout().contains("NB-ONE-TIME-KEY"));
     assert!(text_run.stderr().contains(&format!(
         "note: launched the sandbox `{SBX}`; waiting until it is ready"
     )));
@@ -248,6 +295,89 @@ fn create_auto_generates_owner_key_polls_until_ready_and_gates_setup_notes() {
     let create_body: Value = serde_json::from_slice(&reqs[0].body).unwrap();
     assert_eq!(create_body["owner_ed25519_pk"].as_str().unwrap().len(), 64);
     assert!(create_body.get("env").is_none());
+}
+
+/// A launch answer that holds a one-time `netbird_setup` block, as the API sends it once.
+fn pending_with_netbird_setup() -> Value {
+    let mut pending: Value =
+        serde_json::from_str(&sandbox_json(SBX, "pending", &"aa".repeat(32), false, ""))
+            .expect("sandbox_json is JSON");
+    pending["netbird_setup"] = json!({
+        "enrolled": false,
+        "setup_key": "NB-ONE-TIME-KEY",
+        "expires_in": 600,
+        "management_url": "https://netbird.hippius.com",
+        "command": "netbird up --setup-key NB-ONE-TIME-KEY --management-url https://netbird.hippius.com",
+    });
+    pending
+}
+
+#[test]
+fn create_that_waits_prints_the_one_time_netbird_setup_in_every_mode() {
+    let home = Home::new();
+    let pending_val = pending_with_netbird_setup();
+    // In JSON mode, and with `--quiet` in text mode, the launch answer's `netbird_setup` block is
+    // carried into the ready document the command prints after its wait.
+    let ready_srv = || {
+        Server::start(vec![
+            route_of(
+                &sandboxes::SANDBOX_CREATE,
+                [],
+                Reply::json(201, &pending_val.to_string()),
+            ),
+            route_of(
+                &sandboxes::SANDBOX,
+                [&SBX],
+                Reply::json(200, &sandbox_json(SBX, "ready", &"aa".repeat(32), true, "")),
+            ),
+        ])
+    };
+    let json_srv = ready_srv();
+    let doc = Hipc::against(&home, &json_srv)
+        .run(&["sandbox", "create", "--request-netbird-setup-key", "--yes"])
+        .ok();
+    assert_eq!(doc["status"], json!("ready"));
+    assert_eq!(doc["netbird_setup"], pending_val["netbird_setup"]);
+    let quiet_srv = ready_srv();
+    let quiet = Hipc::against(&home, &quiet_srv).run(&[
+        "--output",
+        "text",
+        "--quiet",
+        "sandbox",
+        "create",
+        "--request-netbird-setup-key",
+        "--yes",
+    ]);
+    assert_eq!(quiet.code(), Some(0), "{}", quiet.stderr());
+    assert!(quiet.stdout().contains("NB-ONE-TIME-KEY"));
+    assert!(quiet.stderr().is_empty(), "{}", quiet.stderr());
+
+    // A wait that ends before `ready` keeps the block in the document it prints.
+    let failed_srv = Server::start(vec![
+        route_of(
+            &sandboxes::SANDBOX_CREATE,
+            [],
+            Reply::json(201, &pending_val.to_string()),
+        ),
+        route_of(
+            &sandboxes::SANDBOX,
+            [&SBX],
+            Reply::json(
+                200,
+                &sandbox_json(SBX, "failed", &"aa".repeat(32), false, "oom"),
+            ),
+        ),
+    ]);
+    let failed = Hipc::against(&home, &failed_srv).run(&[
+        "sandbox",
+        "create",
+        "--request-netbird-setup-key",
+        "--yes",
+    ]);
+    assert_eq!(failed.code(), Some(1));
+    let printed: Value = serde_json::from_str(failed.stdout()).unwrap();
+    assert_eq!(printed["status"], json!("failed"));
+    assert_eq!(printed["netbird_setup"], pending_val["netbird_setup"]);
 }
 
 #[test]
@@ -322,6 +452,22 @@ fn list_get_extend_and_delete_cover_control_plane_routes() {
         .run(&["sandbox", "extend", SBX, "--ttl", "600", "--yes"])
         .ok();
     assert_eq!(ext_doc["sandbox_id"], json!(SBX));
+
+    // Extending a stopped sandbox is a conflict no retry fixes, so the hint says what to do.
+    let stopped_extend_srv = Server::start(vec![route_of(
+        &sandboxes::SANDBOX_EXTEND,
+        [&SBX],
+        Reply::json(
+            409,
+            r#"{"error":"Sandbox is 'stopped' and cannot be extended"}"#,
+        ),
+    )]);
+    let conflict = Hipc::against(&home, &stopped_extend_srv)
+        .run(&["sandbox", "extend", SBX, "--ttl", "600", "--yes"])
+        .fails(1, "conflict");
+    let hint = conflict["hint"].as_str().unwrap();
+    assert!(hint.contains(&format!("hipc sandbox get {SBX}")), "{hint}");
+    assert!(hint.contains("hipc sandbox create"), "{hint}");
 
     let del_srv = Server::start(vec![route_of(
         &sandboxes::SANDBOX_DELETE,
@@ -434,10 +580,86 @@ fn direct_mtls_commands_dry_run_only_control_plane_get_and_fail_closed_on_bad_at
         ])
         .fails(2, "reveal_required");
 
-    // Missing owner key fails with usage error before any network call.
-    Hipc::against(&home, &empty_srv)
+    // Missing owner key fails with usage error before any network call, and the hint never
+    // tells an agent to launch a billed sandbox to make one.
+    let missing = Hipc::against(&home, &empty_srv)
         .run(&["sandbox", "ls", SBX])
         .fails(2, "usage");
+    let hint = missing["hint"].as_str().unwrap();
+    assert!(hint.contains("--owner-key-file <path>"), "{hint}");
+    assert!(!hint.contains("--yes"), "{hint}");
+    assert!(empty_srv.requests().is_empty());
+}
+
+#[test]
+fn dry_runs_of_in_sandbox_commands_need_no_owner_key_file() {
+    let home = Home::new();
+    let local_file = home.file("upload.txt", b"hello sandbox");
+    let empty_srv = Server::start(vec![]);
+    let upload_dst = format!("{SBX}:/workspace/upload.txt");
+    let download_src = format!("{SBX}:/workspace/out.txt");
+    let download_dst = home.path().join("out.txt");
+    let job = "job_0123456789abcdef";
+    for (argv, confirmation) in [
+        (vec!["sandbox", "exec", SBX, "--", "uname", "-a"], false),
+        (
+            vec!["sandbox", "exec", SBX, "--detach", "--", "sleep", "60"],
+            false,
+        ),
+        (
+            vec!["sandbox", "cp", local_file.to_str().unwrap(), &upload_dst],
+            false,
+        ),
+        (
+            vec![
+                "sandbox",
+                "cp",
+                &download_src,
+                download_dst.to_str().unwrap(),
+            ],
+            false,
+        ),
+        (vec!["sandbox", "ls", SBX], false),
+        (vec!["sandbox", "rm", SBX, "/workspace/upload.txt"], true),
+        (vec!["sandbox", "forward", SBX, "8080:8000"], false),
+        (vec!["sandbox", "jobs", "list", SBX], false),
+        (vec!["sandbox", "jobs", "get", SBX, job], false),
+        (vec!["sandbox", "jobs", "logs", SBX, job], false),
+        (vec!["sandbox", "jobs", "kill", SBX, job], true),
+    ] {
+        let mut dry_argv = vec!["--dry-run"];
+        dry_argv.extend(&argv);
+        let dry = Hipc::against(&home, &empty_srv).run(&dry_argv).ok();
+        let reqs = dry["requests"].as_array().unwrap();
+        assert_eq!(reqs.len(), 2, "{argv:?}");
+        assert_eq!(reqs[0]["method"], json!("GET"), "{argv:?}");
+        assert!(
+            reqs[1]["url"]
+                .as_str()
+                .unwrap()
+                .ends_with("/tunnel-ticket/"),
+            "{argv:?}"
+        );
+        assert_eq!(dry["confirmation"], json!(confirmation), "{argv:?}");
+    }
+    // Nothing was sent, no key was generated, and no file was written.
+    assert!(empty_srv.requests().is_empty());
+    assert!(!home.path().join(".config/hippius").exists());
+    assert!(!download_dst.exists());
+
+    // `forward` binds its local port before any request, so a port in use fails first.
+    let taken = std::net::TcpListener::bind("127.0.0.1:0").expect("bind a loopback port");
+    let port = taken.local_addr().expect("bound address").port();
+    let busy = Hipc::against(&home, &empty_srv)
+        .run(&["sandbox", "forward", SBX, &format!("{port}:8000")])
+        .fails(2, "usage");
+    assert!(
+        busy["message"]
+            .as_str()
+            .unwrap()
+            .contains("cannot bind local forwarder")
+    );
+    assert!(empty_srv.requests().is_empty());
 }
 
 #[test]
@@ -508,6 +730,7 @@ fn direct_mtls_commands_fail_closed_on_bad_attestation_and_invalid_paths() {
             "/workspace/a.txt",
             "--owner-key-file",
             key_path.to_str().unwrap(),
+            "--yes",
         ])
         .fails(1, "validation");
     assert!(
@@ -517,7 +740,7 @@ fn direct_mtls_commands_fail_closed_on_bad_attestation_and_invalid_paths() {
             .contains("owner_ed25519_pk")
     );
 
-    // Confined path checks on rm and cp.
+    // Confined path checks on rm and cp; rm also refuses the confinement roots themselves.
     Hipc::against(&home, &empty_srv)
         .run(&["sandbox", "rm", SBX, "/etc/passwd"])
         .fails(2, "usage");
@@ -531,6 +754,67 @@ fn direct_mtls_commands_fail_closed_on_bad_attestation_and_invalid_paths() {
             "0644",
         ])
         .fails(2, "usage");
+}
+
+#[test]
+fn stopped_sandboxes_get_a_hint_and_rm_asks_and_refuses_the_roots() {
+    let home = Home::new();
+    let (key_path, pk_hex) = write_owner_key(&home, "owner.key", [0x22_u8; 32]);
+    let empty_srv = Server::start(vec![]);
+
+    // A stopped sandbox is refused before any agent call, with a hint that names what to do.
+    let stopped_srv = Server::start(vec![route_of(
+        &sandboxes::SANDBOX,
+        [&SBX],
+        Reply::json(200, &sandbox_json(SBX, "stopped", &pk_hex, true, "")),
+    )]);
+    let stopped = Hipc::against(&home, &stopped_srv)
+        .run(&[
+            "sandbox",
+            "exec",
+            SBX,
+            "--owner-key-file",
+            key_path.to_str().unwrap(),
+            "--",
+            "id",
+        ])
+        .fails(1, "validation");
+    assert!(
+        stopped["message"]
+            .as_str()
+            .unwrap()
+            .contains("status `stopped`, not `ready`")
+    );
+    let hint = stopped["hint"].as_str().unwrap();
+    assert!(hint.contains("hipc sandbox list --status ready"), "{hint}");
+    assert!(hint.contains("hipc sandbox create"), "{hint}");
+
+    // `rm` refuses the confinement roots themselves.
+    for root in ["/workspace", "/tmp/", "/home/sandbox"] {
+        let refused = Hipc::against(&home, &empty_srv)
+            .run(&["sandbox", "rm", SBX, root, "--yes", "--dry-run"])
+            .fails(2, "usage");
+        assert!(
+            refused["message"]
+                .as_str()
+                .unwrap()
+                .contains("is a directory the sandbox is confined to"),
+            "{refused}"
+        );
+    }
+    // `rm` deletes, so it asks; the refusal sends nothing.
+    let unconfirmed = Hipc::against(&home, &empty_srv)
+        .run(&[
+            "sandbox",
+            "rm",
+            SBX,
+            "/workspace/a.txt",
+            "--owner-key-file",
+            key_path.to_str().unwrap(),
+        ])
+        .fails(2, "confirmation_required");
+    assert!(unconfirmed["hint"].as_str().unwrap().contains("--yes"));
+    assert!(empty_srv.requests().is_empty());
 }
 
 #[test]
