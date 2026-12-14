@@ -665,6 +665,14 @@ pub fn take_unknown_keys_warning() -> Option<String> {
 }
 
 impl ConfigFile {
+    /// Whether `name` follows the profile name rules, so that [`ConfigFile::profile_name`]
+    /// takes it from the overrides whatever the file holds. A name that breaks them is taken
+    /// only when the file already has it, which only a read of the file can tell. Reads no
+    /// file.
+    pub fn is_profile_name(name: &str) -> bool {
+        is_new_profile_name(name)
+    }
+
     /// Reads the file at `path`. A missing file is an empty config.
     ///
     /// # Errors

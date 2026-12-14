@@ -12,6 +12,9 @@ name = "hipc"
 path = "src/main.rs"
 
 [dependencies]
+# `hipc compute ssh-keys create` decodes a public key's base64 to check that the key inside
+# is whole. Already in the tree, through the library.
+base64ct.workspace = true
 clap.workspace = true
 clap_complete.workspace = true
 hippius.workspace = true
@@ -34,9 +37,8 @@ hippius = { path = "../hippius", features = ["test-support"] }
 # listening, an origin that refuses every connection. rustix is already in the tree, through
 # the library.
 rustix = { workspace = true, features = ["pty", "event", "net"] }
-# The e2e tests verify the signatures `hipc` sends against the test key's public half. Both are
-# already in the tree, through the library.
-base64ct.workspace = true
+# The e2e tests verify the signatures `hipc` sends against the test key's public half. Already
+# in the tree, through the library; base64ct, which they decode with, is a dependency above.
 ed25519-dalek.workspace = true
 # The script tests read Cargo.toml and packaging/pypi/pyproject.toml as TOML. Already in the
 # tree, through the library.

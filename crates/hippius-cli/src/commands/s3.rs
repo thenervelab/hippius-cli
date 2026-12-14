@@ -13,6 +13,7 @@ use hippius::{
 };
 use serde_json::{Map, Value, json};
 
+use crate::cli::time::DateTime;
 use crate::cli::{
     AclUpdate, BucketAcl, BucketName, BucketObjects, Buckets, Configure, DOCS_URL, ObjectsList,
     Presign, S3, S3Subscription, TokenCreate, TokenKind, TokenList, TokenRotate, TokenStatus,
@@ -554,11 +555,12 @@ fn issued_token(
 }
 
 /// The create body: only the flags the caller set. A sub-token flag on a master token is a
-/// usage error, not a field the server would ignore.
+/// usage error, not a field the server would ignore, and so is a `--not-before` after
+/// `--expires-at`.
 fn token_body(args: &TokenCreate) -> Result<s3::TokenCreateBody<'_>> {
     let body = s3::TokenCreateBody {
         name: args.name.as_deref(),
-        expires_at: args.expires_at.as_deref(),
+        expires_at: DateTime::text_of(args.expires_at.as_ref()),
         ..s3::TokenCreateBody::default()
     };
     let sub_flags = args.scope_type.is_some()
@@ -574,15 +576,21 @@ fn token_body(args: &TokenCreate) -> Result<s3::TokenCreateBody<'_>> {
             "pass `--kind sub` to create a token with those limits",
         )),
         TokenKind::Master => Ok(body),
-        TokenKind::Sub => Ok(s3::TokenCreateBody {
-            scope_type: args.scope_type.map(crate::cli::ScopeType::code),
-            bucket_names: &args.buckets,
-            actions: &args.actions,
-            allowed_prefixes: &args.prefixes,
-            ip_allowlist: &args.ips,
-            not_before: args.not_before.as_deref(),
-            ..body
-        }),
+        TokenKind::Sub => {
+            DateTime::refuse_reversed(
+                ("--not-before", args.not_before.as_ref()),
+                ("--expires-at", args.expires_at.as_ref()),
+            )?;
+            Ok(s3::TokenCreateBody {
+                scope_type: args.scope_type.map(crate::cli::ScopeType::code),
+                bucket_names: &args.buckets,
+                actions: &args.actions,
+                allowed_prefixes: &args.prefixes,
+                ip_allowlist: &args.ips,
+                not_before: DateTime::text_of(args.not_before.as_ref()),
+                ..body
+            })
+        }
     }
 }
 

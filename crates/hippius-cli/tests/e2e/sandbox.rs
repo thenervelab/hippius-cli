@@ -1109,7 +1109,7 @@ fn convert_to_vm_validates_flags_dry_runs_generates_keys_polls_and_handles_parti
           done\n\
           printf '-----BEGIN OPENSSH PRIVATE KEY-----\\ntest\\n' > \"$out\"\n\
           chmod 600 \"$out\"\n\
-          printf 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGV4YW1wbGU auto@hipc\\n' > \"$out.pub\"\n",
+          printf 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8g auto@hipc\\n' > \"$out.pub\"\n",
     );
     std::fs::set_permissions(&mock_keygen, std::fs::Permissions::from_mode(0o700))
         .expect("chmod mock keygen");
@@ -1194,7 +1194,7 @@ fn convert_to_vm_validates_flags_dry_runs_generates_keys_polls_and_handles_parti
         .ok();
     assert_eq!(
         dry_existing["requests"][1]["body"]["ssh_public_key"],
-        "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGV4YW1wbGU auto@hipc"
+        "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8g auto@hipc"
     );
 
     // 4. `--no-wait --skip-files`, `409 already_converted` hint, delete `partial_failure`,

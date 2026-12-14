@@ -1403,6 +1403,32 @@ fn stats_sends_only_the_query_parameters_given() {
     assert_eq!(server.requests().len(), 4);
 }
 
+/// Issue 175: a stats window's ends are RFC 3339 times with a zone, the start not after the
+/// end, refused with `usage` before the token is read or anything is sent.
+#[test]
+fn issue_175_a_stats_window_is_checked_before_the_token() {
+    let server = Server::start(vec![]);
+    let error = hipc(&server, &["stats", ZONE, "--from", "2026-10-01"]).fails(2, "usage");
+    assert_eq!(
+        error["message"],
+        "invalid value `2026-10-01` for `--from <DATETIME>`: a time is RFC 3339 with `Z` or an \
+         offset, such as `2026-10-27T09:30:00Z`"
+    );
+    let reversed = [
+        "cdn",
+        "stats",
+        ZONE,
+        "--from",
+        "2026-12-10T00:00:00Z",
+        "--to",
+        "2026-12-01T00:00:00Z",
+    ];
+    // No token at all: the range is refused first.
+    let error = Hipc::new(&Home::new()).run(&reversed).fails(2, "usage");
+    assert_eq!(error["message"], "`--from` is after `--to`");
+    assert!(server.requests().is_empty());
+}
+
 #[test]
 fn a_membership_sends_the_account_header_on_every_route() {
     let server = Server::start(vec![

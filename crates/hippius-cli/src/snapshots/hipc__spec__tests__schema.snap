@@ -1916,7 +1916,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The last day, as YYYY-MM-DD in UTC"
+          "help": "The last day, on or after --from, as YYYY-MM-DD in UTC"
         },
         {
           "name": "--group-by",
@@ -4241,7 +4241,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "When the token stops working, as an ISO 8601 date-time"
+          "help": "When the token stops working, an RFC 3339 time with Z or an offset, such as 2027-01-01T00:00:00Z"
         },
         {
           "name": "--scope-type",
@@ -4299,7 +4299,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "Sub tokens: when the token starts working, as an ISO 8601 date-time"
+          "help": "Sub tokens: when the token starts working, on or before --expires-at, an RFC 3339 time with Z or an offset"
         }
       ],
       "required_groups": [],
@@ -11938,7 +11938,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The start of the window, as an ISO 8601 date-time"
+          "help": "The start of the window, an RFC 3339 time with Z or an offset, such as 2026-10-01T00:00:00Z"
         },
         {
           "name": "--to",
@@ -11947,7 +11947,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The end of the window, as an ISO 8601 date-time"
+          "help": "The end of the window, on or after --from, an RFC 3339 time with Z or an offset"
         },
         {
           "name": "--step",
@@ -12191,7 +12191,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The start of the window, as an ISO 8601 date-time"
+          "help": "The start of the window, an RFC 3339 time with Z or an offset, such as 2026-10-01T00:00:00Z"
         },
         {
           "name": "--to",
@@ -12200,7 +12200,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The end of the window, as an ISO 8601 date-time"
+          "help": "The end of the window, on or after --from, an RFC 3339 time with Z or an offset"
         },
         {
           "name": "--step",
@@ -12271,7 +12271,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The start of the window, as an ISO 8601 date-time"
+          "help": "The start of the window, an RFC 3339 time with Z or an offset, such as 2026-10-01T00:00:00Z"
         },
         {
           "name": "--to",
@@ -12280,7 +12280,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The end of the window, at most 7 days after the start"
+          "help": "The end of the window, on or after --from and at most 7 days after it, an RFC 3339 time with Z or an offset"
         },
         {
           "name": "--rule-id",
@@ -12311,7 +12311,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "Only the matches from this visitor IP address"
+          "help": "Only the matches from this visitor IP address, IPv4 or IPv6"
         }
       ],
       "required_groups": [],

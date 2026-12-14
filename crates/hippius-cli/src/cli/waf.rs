@@ -5,6 +5,8 @@ use std::path::PathBuf;
 
 use clap::{Args, Subcommand, ValueEnum};
 
+use crate::cli::addresses::ip_address;
+use crate::cli::time::{DateTime, date_time};
 use crate::cli::values::{Charset, Dash, word};
 use crate::cli::{StatsStep, ZoneTarget, examples, number};
 
@@ -174,12 +176,13 @@ impl BlockContentType {
 pub(crate) struct WafAnalytics {
     #[command(flatten)]
     pub(crate) zone: ZoneTarget,
-    /// The start of the window, as an ISO 8601 date-time
-    #[arg(long, value_name = "DATETIME")]
-    pub(crate) from: Option<String>,
-    /// The end of the window, as an ISO 8601 date-time
-    #[arg(long, value_name = "DATETIME")]
-    pub(crate) to: Option<String>,
+    /// The start of the window, an RFC 3339 time with Z or an offset, such as
+    /// 2026-10-01T00:00:00Z
+    #[arg(long, value_name = "DATETIME", value_parser = date_time)]
+    pub(crate) from: Option<DateTime>,
+    /// The end of the window, on or after --from, an RFC 3339 time with Z or an offset
+    #[arg(long, value_name = "DATETIME", value_parser = date_time)]
+    pub(crate) to: Option<DateTime>,
     /// The length of one point of the series
     #[arg(long, value_enum)]
     pub(crate) step: Option<StatsStep>,
@@ -210,20 +213,22 @@ impl GroupBy {
 pub(crate) struct WafEvents {
     #[command(flatten)]
     pub(crate) zone: ZoneTarget,
-    /// The start of the window, as an ISO 8601 date-time
-    #[arg(long, value_name = "DATETIME")]
-    pub(crate) from: Option<String>,
-    /// The end of the window, at most 7 days after the start
-    #[arg(long, value_name = "DATETIME")]
-    pub(crate) to: Option<String>,
+    /// The start of the window, an RFC 3339 time with Z or an offset, such as
+    /// 2026-10-01T00:00:00Z
+    #[arg(long, value_name = "DATETIME", value_parser = date_time)]
+    pub(crate) from: Option<DateTime>,
+    /// The end of the window, on or after --from and at most 7 days after it, an RFC 3339
+    /// time with Z or an offset
+    #[arg(long, value_name = "DATETIME", value_parser = date_time)]
+    pub(crate) to: Option<DateTime>,
     /// Only the matches of this rule id
     #[arg(long, value_name = "RULE_ID")]
     pub(crate) rule_id: Option<String>,
     /// Only the matches with this action
     #[arg(long, value_enum)]
     pub(crate) action: Option<RuleAction>,
-    /// Only the matches from this visitor IP address
-    #[arg(long)]
+    /// Only the matches from this visitor IP address, IPv4 or IPv6
+    #[arg(long, value_name = "IP", value_parser = ip_address)]
     pub(crate) ip: Option<String>,
 }
 

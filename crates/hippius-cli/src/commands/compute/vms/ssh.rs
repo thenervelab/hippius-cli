@@ -1140,7 +1140,7 @@ mod tests {
         let ok_derive_keygen = dir.join("derive_keygen.sh");
         std::fs::write(
             &ok_derive_keygen,
-            b"#!/bin/sh\nprintf 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGV4YW1wbGU derived@hipc\\n'\n",
+            b"#!/bin/sh\nprintf 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8g derived@hipc\\n'\n",
         )
         .unwrap();
         std::fs::set_permissions(&ok_derive_keygen, Permissions::from_mode(0o700)).unwrap();

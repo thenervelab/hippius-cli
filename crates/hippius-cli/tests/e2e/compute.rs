@@ -1387,7 +1387,7 @@ fn ssh_keys_create_uploads_the_public_key_file() {
         Reply::json(201, r#"{"id":3,"name":"laptop"}"#),
     )]);
     let home = Home::new();
-    let key = home.file("id.pub", b"ssh-ed25519 AAAAC3Nza me@laptop\n");
+    let key = home.file("id.pub", b"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8g me@laptop\n");
     let key = key.to_str().unwrap();
     let args = [
         "compute",
@@ -1407,10 +1407,10 @@ fn ssh_keys_create_uploads_the_public_key_file() {
     assert_eq!(Hipc::against(&home, &server).run(&yes).ok()["id"], 3);
     assert_eq!(
         server.only_request().json(),
-        json!({"name": "laptop", "public_key": "ssh-ed25519 AAAAC3Nza me@laptop"})
+        json!({"name": "laptop", "public_key": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8g me@laptop"})
     );
     Hipc::against(&home, &server)
-        .stdin(b"ssh-rsa AAAAB3 other\n")
+        .stdin(b"ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAAAAgDF other\n")
         .run(&[
             "compute",
             "ssh-keys",
@@ -1424,7 +1424,7 @@ fn ssh_keys_create_uploads_the_public_key_file() {
         .ok();
     assert_eq!(
         server.requests()[1].json()["public_key"],
-        "ssh-rsa AAAAB3 other"
+        "ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAAAAgDF other"
     );
 }
 
@@ -1482,6 +1482,58 @@ fn ssh_keys_create_refuses_a_private_key_or_a_bad_file_without_sending() {
     assert!(server.requests().is_empty());
 }
 
+/// Issue 176: a public key cut short, such as `ssh-rsa AAAA`, or whose base64 holds another
+/// key type than its first word names, is refused with `usage` before anything is sent, by
+/// both commands that read a public key file, a dry run included.
+#[test]
+fn issue_176_a_truncated_public_key_is_refused_before_anything_is_sent() {
+    let server = Server::start(vec![]);
+    let home = Home::new();
+    for (name, key) in [
+        ("short.pub", "ssh-rsa AAAA"),
+        ("type.pub", "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5 me@laptop"),
+        (
+            "cut.pub",
+            "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8= me",
+        ),
+        (
+            "other.pub",
+            "ssh-rsa AAAAC3NzaC1lZDI1NTE5AAAAIAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8g me",
+        ),
+    ] {
+        let path = home.file(name, key.as_bytes());
+        let path = path.to_str().unwrap();
+        let message = format!(
+            "`{path}` holds a public key that is cut short or damaged: its base64 does not \
+             decode to a whole key of the type its first word names"
+        );
+        for last in ["--yes", "--dry-run"] {
+            let error = Hipc::against(&home, &server)
+                .run(&[
+                    "compute",
+                    "ssh-keys",
+                    "create",
+                    "--name",
+                    "k",
+                    "--public-key-file",
+                    path,
+                    last,
+                ])
+                .fails(2, "usage");
+            assert_eq!(error["message"], message, "{key}");
+            assert_eq!(
+                error["hint"],
+                "pass the whole `.pub` file that `ssh-keygen` wrote to `--public-key-file`, or \
+                 run `ssh-keygen -y -f <private key file>` to write it again"
+            );
+            let args = ["--ssh-key-id", "7", "--ssh-public-key-file", path, last];
+            let error = create_in(&home, &server, &args).fails(2, "usage");
+            assert_eq!(error["message"], message, "{key}");
+        }
+    }
+    assert!(server.requests().is_empty());
+}
+
 /// `hipc compute vms create` with `home`, so the key files written there can be named.
 fn create_in(home: &Home, server: &Server, args: &[&str]) -> Run {
     let mut argv = vec!["compute", "vms", "create", "--flavor", "small"];
@@ -1495,9 +1547,9 @@ fn create_in(home: &Home, server: &Server, args: &[&str]) -> Run {
 fn create_sends_a_public_ip_and_a_public_key_only_when_given() {
     let none = Server::start(vec![]);
     let home = Home::new();
-    let key = home.file("id.pub", b"  ssh-ed25519 AAAAC3Nza me@laptop\n");
+    let key = home.file("id.pub", b"  ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8g me@laptop\n");
     let key = key.to_str().unwrap();
-    let pub_key = "ssh-ed25519 AAAAC3Nza me@laptop";
+    let pub_key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8g me@laptop";
     for (args, body) in [
         (
             &["--public-ip", "--ssh-key-id", "7"][..],
@@ -1933,7 +1985,7 @@ fn these_compute_commands_dry_run_without_a_request() {
         assert_requests_are_routes_of_the_command(&schema, &doc, args);
     }
     let home = Home::new();
-    let key = home.file("id.pub", b"ssh-ed25519 AAAA me@laptop\n");
+    let key = home.file("id.pub", b"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8g me@laptop\n");
     let doc = Hipc::against(&home, &server)
         .run(&[
             "compute",
@@ -1947,7 +1999,10 @@ fn these_compute_commands_dry_run_without_a_request() {
         ])
         .ok();
     let key = &draft(&doc)["body"]["public_key"];
-    assert!(key == "ssh-ed25519 AAAA me@laptop" && server.requests().is_empty());
+    assert!(
+        key == "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8g me@laptop"
+            && server.requests().is_empty()
+    );
 }
 
 #[test]
@@ -3343,7 +3398,10 @@ fn vms_create_takes_the_failover_and_the_power_policy_at_launch() {
 fn the_launch_question_quotes_the_flavor() {
     let server = Server::start(vec![]);
     let home = Home::new();
-    let key = home.file("k.pub", b"ssh-ed25519 AAAA me\n");
+    let key = home.file(
+        "k.pub",
+        b"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8g me\n",
+    );
     let error = Hipc::against(&home, &server)
         .run(&[
             "compute",
@@ -3549,7 +3607,7 @@ fn the_compute_grammar_takes_what_its_help_allows() {
     let home = Home::new();
     // A key file reached through a symlink, as dotfile managers make them, is read.
     let key = home.path().join("linked.pub");
-    std::os::unix::fs::symlink(home.file("k.pub", b"ssh-ed25519 AAAA me\n"), &key).unwrap();
+    std::os::unix::fs::symlink(home.file("k.pub", b"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8g me\n"), &key).unwrap();
     let name = "k".repeat(100);
     let doc = Hipc::against(&home, &server)
         .run(&[

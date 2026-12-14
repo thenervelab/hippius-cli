@@ -4,6 +4,8 @@ use std::path::PathBuf;
 
 use clap::{Args, Subcommand, ValueEnum};
 
+use crate::cli::addresses::ip_or_cidr;
+use crate::cli::time::{DateTime, date_time};
 use crate::cli::values::catalog;
 use crate::cli::{
     BucketName, ListArgs, OneTimeSecret, PayFrom, TokenId, examples, history_limit, intent_id,
@@ -555,9 +557,10 @@ pub(crate) struct TokenCreate {
     /// A label for the token
     #[arg(long)]
     pub(crate) name: Option<String>,
-    /// When the token stops working, as an ISO 8601 date-time
-    #[arg(long, value_name = "DATETIME")]
-    pub(crate) expires_at: Option<String>,
+    /// When the token stops working, an RFC 3339 time with Z or an offset, such as
+    /// 2027-01-01T00:00:00Z
+    #[arg(long, value_name = "DATETIME", value_parser = date_time)]
+    pub(crate) expires_at: Option<DateTime>,
     /// Sub tokens: which buckets the token reaches
     ///
     /// The server's default is one bucket.
@@ -578,11 +581,12 @@ pub(crate) struct TokenCreate {
     #[arg(long = "prefix", value_name = "PREFIX")]
     pub(crate) prefixes: Vec<String>,
     /// Sub tokens: an IP address or CIDR the token may be used from; repeat for more
-    #[arg(long = "ip", value_name = "CIDR")]
+    #[arg(long = "ip", value_name = "CIDR", value_parser = ip_or_cidr)]
     pub(crate) ips: Vec<String>,
-    /// Sub tokens: when the token starts working, as an ISO 8601 date-time
-    #[arg(long, value_name = "DATETIME")]
-    pub(crate) not_before: Option<String>,
+    /// Sub tokens: when the token starts working, on or before --expires-at, an RFC 3339 time
+    /// with Z or an offset
+    #[arg(long, value_name = "DATETIME", value_parser = date_time)]
+    pub(crate) not_before: Option<DateTime>,
 }
 
 #[derive(Debug, Args)]

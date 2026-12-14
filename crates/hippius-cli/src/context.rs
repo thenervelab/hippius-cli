@@ -437,27 +437,14 @@ impl<'a> Context<'a> {
     /// `usage` when `HIPPIUS_TOKEN` holds only whitespace, or a variable that is read is
     /// not UTF-8.
     pub(crate) fn overrides(&self) -> Result<Overrides> {
-        // Which of the two set a value is kept with it, so an error about the value names
-        // the one to fix.
-        let flag_or_env = |flag: &Option<String>, flag_name, name| -> Result<Option<Given>> {
-            Ok(match flag {
-                Some(value) => Some(Given {
-                    value: value.clone(),
-                    source: Source::Flag(flag_name),
-                }),
-                None => env(name)?.map(|value| Given {
-                    value,
-                    source: Source::Variable(name),
-                }),
-            })
-        };
         let token = Source::Variable("HIPPIUS_TOKEN");
+        let flags = &self.global;
         Ok(Overrides {
-            profile: flag_or_env(&self.global.profile, "--profile", "HIPPIUS_PROFILE")?,
-            api_url: flag_or_env(&self.global.api_url, "--api-url", "HIPPIUS_API_URL")?,
-            account: flag_or_env(&self.global.account, "--account", "HIPPIUS_ACCOUNT")?,
-            project: flag_or_env(&self.global.project, "--project", "HIPPIUS_PROJECT")?,
-            billing: flag_or_env(&self.global.billing, "--billing", "HIPPIUS_BILLING")?,
+            profile: flag_or_env(flags.profile.as_deref(), "--profile", "HIPPIUS_PROFILE")?,
+            api_url: flag_or_env(flags.api_url.as_deref(), "--api-url", "HIPPIUS_API_URL")?,
+            account: flag_or_env(flags.account.as_deref(), "--account", "HIPPIUS_ACCOUNT")?,
+            project: flag_or_env(flags.project.as_deref(), "--project", "HIPPIUS_PROJECT")?,
+            billing: flag_or_env(flags.billing.as_deref(), "--billing", "HIPPIUS_BILLING")?,
             token: env("HIPPIUS_TOKEN")?
                 .map(|text| Token::new(&text, &token))
                 .transpose()?,
@@ -466,6 +453,39 @@ impl<'a> Context<'a> {
                 source: Source::Variable("HIPPIUS_TOKEN_ORIGIN"),
             }),
         })
+    }
+
+    /// Refuses a profile name from `--profile` or `HIPPIUS_PROFILE` that breaks the name
+    /// rules and that the config file does not already have ([`ConfigFile::profile_name`]),
+    /// for every command that may read the config file, whether or not it reads the profile,
+    /// so the same value is not refused by one command and ignored by the next (tenet 4).
+    /// The file is read only for a name that breaks the rules, so a command that never reads
+    /// it, such as `hipc compute seal status`, still runs with a valid name beside a config
+    /// file it would refuse.
+    ///
+    /// # Errors
+    ///
+    /// The refusal of [`ConfigFile::profile_name`], or of reading `HIPPIUS_PROFILE` or the
+    /// config file.
+    pub(crate) fn check_profile(&self) -> Result<()> {
+        let profile = flag_or_env(
+            self.global.profile.as_deref(),
+            "--profile",
+            "HIPPIUS_PROFILE",
+        )?;
+        // A name within the rules is taken whatever the file holds, so the file is read only
+        // for one that breaks them, to see whether an earlier release stored it.
+        if profile
+            .as_ref()
+            .is_none_or(|given| ConfigFile::is_profile_name(&given.value))
+        {
+            return Ok(());
+        }
+        let overrides = Overrides {
+            profile,
+            ..Overrides::default()
+        };
+        config()?.profile_name(&overrides).map(drop)
     }
 
     /// The settings the config file and the overrides give, and a client for them.
@@ -919,6 +939,25 @@ fn command_line(words: &str, globals: &[(&str, Option<Given>)]) -> Option<String
         command.push_str(&format!(" {flag}{joiner}{word}"));
     }
     Some(format!("{command} {words}"))
+}
+
+/// The value of a global flag, else of its variable, with which of the two set it, so an
+/// error about the value names the one to fix.
+fn flag_or_env(
+    flag: Option<&str>,
+    flag_name: &'static str,
+    name: &'static str,
+) -> Result<Option<Given>> {
+    Ok(match flag {
+        Some(value) => Some(Given {
+            value: value.to_owned(),
+            source: Source::Flag(flag_name),
+        }),
+        None => env(name)?.map(|value| Given {
+            value,
+            source: Source::Variable(name),
+        }),
+    })
 }
 
 /// The config path: `HIPPIUS_CONFIG`, or `$HOME/.hippius/config.toml`.
