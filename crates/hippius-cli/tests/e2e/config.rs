@@ -347,6 +347,70 @@ fn a_profile_name_outside_the_name_rules_is_usage_and_writes_nothing() {
     }
 }
 
+/// Issue 174: a command that never reads the profile, such as `auth tokens list` or a local
+/// `compute seal` command, refuses a profile name outside the rules as every other command
+/// does, a dry run included, from `--profile` and from `HIPPIUS_PROFILE`, and still takes a
+/// name the file already has. Version, schema, and completions read no config, and take any.
+#[test]
+fn issue_174_every_command_refuses_a_profile_name_outside_the_rules() {
+    let home = Home::new();
+    let message = "the profile name from `--profile` breaks the name rules: a name is 1 to 64 \
+                   letters, digits, `.`, `_`, or `-`; it is not repeated here, in case it is a \
+                   secret";
+    let commands = [
+        &["auth", "tokens", "list"][..],
+        &["--dry-run", "auth", "tokens", "list"],
+        &["compute", "seal", "status"],
+        &["--dry-run", "compute", "seal", "status"],
+    ];
+    for command in commands {
+        for bad in ["", "a b", "../x"] {
+            let argv = [&["--profile", bad][..], command].concat();
+            let error = Hipc::new(&home).run(&argv).fails(2, "usage");
+            assert_eq!(error["message"], message, "{argv:?}");
+            assert_eq!(error["hint"], "pass a `--profile` such as `default`");
+        }
+        let error = Hipc::new(&home)
+            .env("HIPPIUS_PROFILE", "a b")
+            .run(command)
+            .fails(2, "usage");
+        assert_eq!(
+            error["hint"],
+            "unset `HIPPIUS_PROFILE`, or set it to a profile name such as `default`"
+        );
+    }
+    for exempt in [
+        &["version"][..],
+        &["schema", "auth"],
+        &["completions", "bash"],
+    ] {
+        let argv = [&["--profile", "a b"][..], exempt].concat();
+        assert_eq!(Hipc::new(&home).run(&argv).code(), Some(0), "{argv:?}");
+    }
+    // A name within the rules is checked without reading the file, so a command that never
+    // reads it still runs beside a config file it would refuse.
+    home.write_config("");
+    let mode = std::os::unix::fs::PermissionsExt::from_mode(0o644);
+    std::fs::set_permissions(home.config(), mode).unwrap();
+    Hipc::new(&home)
+        .run(&["--profile", "work", "compute", "seal", "status"])
+        .ok();
+    Hipc::new(&home)
+        .env("HIPPIUS_PROFILE", "work")
+        .run(&["compute", "seal", "status"])
+        .ok();
+    let mode = std::os::unix::fs::PermissionsExt::from_mode(0o600);
+    std::fs::set_permissions(home.config(), mode).unwrap();
+    // A name the file already has, from an earlier release, is taken as it is.
+    home.write_config(&format!(
+        "[profiles.\"my work\"]\ntoken = \"{TOKEN}\"\ntoken_origin = \"https://api.hippius.com\"\n"
+    ));
+    let doc = Hipc::new(&home)
+        .run(&["--profile", "my work", "auth", "tokens", "list"])
+        .ok();
+    assert_eq!(doc["items"][0]["profile"], "my work");
+}
+
 /// A profile an earlier release stored under a name outside today's rules stays usable: a name
 /// the file already has, as a profile or as `default_profile`, is taken as it is.
 #[test]
@@ -829,4 +893,39 @@ fn argv_and_reveal_come_before_the_config_file() {
             "{error}"
         );
     }
+}
+
+/// A config file its owner made read-only is refused with the `chmod` that lets `hipc` change
+/// it, and is left as it is: the rename of a write needs only the directory's write bit
+/// (hippius-cli#180).
+#[test]
+fn issue_180_a_read_only_config_is_refused_not_replaced() {
+    let home = Home::new();
+    home.write_config("[profiles.default]\n");
+    chmod(&home.config(), 0o400);
+    let error = Hipc::without_api_url(&home)
+        .run(&["account", "use", "acct_0123456789abcdef0123"])
+        .fails(2, "usage");
+    assert_eq!(
+        error["message"],
+        format!(
+            "the config file `{}` is read-only for its owner, so hipc does not change it",
+            home.config().display()
+        )
+    );
+    assert_eq!(
+        error["hint"],
+        format!(
+            "run `chmod 600 {}` to let hipc change it",
+            home.config().display()
+        )
+    );
+    assert_eq!(error["side_effects"], "none");
+    assert_eq!(home.config_text(), "[profiles.default]\n");
+    let mode = std::fs::metadata(home.config())
+        .unwrap()
+        .permissions()
+        .mode()
+        & 0o777;
+    assert_eq!(mode, 0o400);
 }

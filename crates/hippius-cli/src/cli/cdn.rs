@@ -5,6 +5,7 @@ use std::path::PathBuf;
 
 use clap::{Args, Subcommand, ValueEnum};
 
+use crate::cli::time::{DateTime, date_time};
 use crate::cli::values::{Spaces, label};
 use crate::cli::{
     CdnLists, CdnWaf, PURGE_ID, TierZones, ZoneTarget, country_code, examples, examples_with_guide,
@@ -535,12 +536,13 @@ pub(crate) enum CdnRules {
 pub(crate) struct CdnStats {
     #[command(flatten)]
     pub(crate) zone: ZoneTarget,
-    /// The start of the window, as an ISO 8601 date-time
-    #[arg(long, value_name = "DATETIME")]
-    pub(crate) from: Option<String>,
-    /// The end of the window, as an ISO 8601 date-time
-    #[arg(long, value_name = "DATETIME")]
-    pub(crate) to: Option<String>,
+    /// The start of the window, an RFC 3339 time with Z or an offset, such as
+    /// 2026-10-01T00:00:00Z
+    #[arg(long, value_name = "DATETIME", value_parser = date_time)]
+    pub(crate) from: Option<DateTime>,
+    /// The end of the window, on or after --from, an RFC 3339 time with Z or an offset
+    #[arg(long, value_name = "DATETIME", value_parser = date_time)]
+    pub(crate) to: Option<DateTime>,
     /// The length of one point of the series
     #[arg(long, value_enum)]
     pub(crate) step: Option<StatsStep>,

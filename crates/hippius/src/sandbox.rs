@@ -148,18 +148,36 @@ impl SandboxOwnerKey {
                     "the sandbox owner key file `{}` does not exist",
                     path.display()
                 ),
-                "run `hipc sandbox create --yes` to auto-generate one, or pass `--owner-key-file \
-                 <path>`",
+                "pass `--owner-key-file <path>` to name the key that launched the sandbox; the \
+                 first `hipc sandbox create` that runs on this machine writes this file",
             ));
         };
         Self::parse_bytes(&bytes, "--owner-key-file")
     }
 
+    /// Loads the owner key a `hipc sandbox create --dry-run` names: the `explicit`
+    /// (`--owner-key-file`) key, or `~/.config/hippius/sandbox_owner.key` when it exists. `None`
+    /// when no key file exists yet: a real launch would generate one, so a dry run cannot know
+    /// its public key. Generates, writes, and creates nothing.
+    ///
+    /// # Errors
+    ///
+    /// Returns a `usage` error if `HOME` is unset, or if the key file exists but fails its
+    /// permission or format checks.
+    pub fn load_if_present(explicit: Option<&Path>, home: Option<PathBuf>) -> Result<Option<Self>> {
+        if let Some(path) = explicit {
+            return Self::load(path, "--owner-key-file").map(Some);
+        }
+        let path = default_owner_key_path(home)?;
+        PrivateFile::load(&path, default_key_guarded())?
+            .map(|bytes| Self::parse_bytes(&bytes, "--owner-key-file"))
+            .transpose()
+    }
+
     /// Loads the owner key for `hipc sandbox create`:
     /// - If `explicit` (`--owner-key-file`) is given, loads that existing key file.
     /// - Otherwise loads `~/.config/hippius/sandbox_owner.key`, and if missing, generates a fresh
-    ///   key (persisting it with mode `0600` under an exclusive lock when `persist_if_missing` is
-    ///   `true`; keeping it in memory only during `--dry-run`).
+    ///   key and writes it with mode `0600` under an exclusive lock.
     ///
     /// # Errors
     ///
@@ -168,19 +186,12 @@ impl SandboxOwnerKey {
     pub fn load_or_create_for_launch(
         explicit: Option<&Path>,
         home: Option<PathBuf>,
-        persist_if_missing: bool,
     ) -> Result<Self> {
         if let Some(path) = explicit {
             return Self::load(path, "--owner-key-file");
         }
         let path = default_owner_key_path(home)?;
         let guarded = default_key_guarded();
-        if !persist_if_missing {
-            return match PrivateFile::load(&path, guarded)? {
-                Some(bytes) => Self::parse_bytes(&bytes, "--owner-key-file"),
-                None => Self::generate(),
-            };
-        }
         let file = PrivateFile::ensure(&path, guarded)?;
         let _lock = file.lock()?;
         if let Some(bytes) = file.read()? {
@@ -1096,7 +1107,9 @@ struct NdjsonEvent {
     data_b64: Option<String>,
     #[serde(default)]
     exit_code: Option<i64>,
-    #[serde(default)]
+    /// The agent sends a number (`15`) or a name (`"SIGTERM"`); both are kept as text, so the
+    /// exec document's `signal` stays a string.
+    #[serde(default, deserialize_with = "signal_text")]
     signal: Option<String>,
     #[serde(default)]
     timed_out: Option<bool>,
@@ -1104,6 +1117,25 @@ struct NdjsonEvent {
     truncated: Option<bool>,
     #[serde(default)]
     duration_ms: Option<u64>,
+}
+
+/// A `done` event's `signal`: a string, an integer written as its decimal text, or null.
+fn signal_text<'de, D>(deserializer: D) -> std::result::Result<Option<String>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Signal {
+        Name(String),
+        Number(i64),
+    }
+    Ok(
+        Option::<Signal>::deserialize(deserializer)?.map(|signal| match signal {
+            Signal::Name(name) => name,
+            Signal::Number(number) => number.to_string(),
+        }),
+    )
 }
 
 enum SandboxTransportStream {
@@ -1992,19 +2024,68 @@ fn agent_http_error(status: u16, body: &[u8]) -> Error {
             || format!("sandbox agent answered HTTP `{status}`"),
             |detail| format!("sandbox agent answered HTTP `{status}`: {detail}"),
         );
-    let failure = match status {
-        401 => Failure::Auth,
-        403 => Failure::Permission,
-        404 => Failure::NotFound,
-        408 | 504 => Failure::Timeout,
-        409 => Failure::Conflict,
-        400 | 413 | 422 => Failure::Validation,
-        _ => Failure::Unavailable,
+    let detail = parsed
+        .as_ref()
+        .and_then(|v| v.get("error").or_else(|| v.get("detail")))
+        .and_then(Value::as_str);
+    let (failure, hint) = match (status, detail.and_then(agent_client_mistake)) {
+        // The agent answers a mistake in the request, such as a path that does not exist, with
+        // `500 io_error` and the guest's strerror text; a retry never helps, so the text decides.
+        (500, Some(mistake)) => mistake,
+        (401, _) => (Failure::Auth, None),
+        (403, _) => (Failure::Permission, None),
+        (404, _) => (Failure::NotFound, None),
+        (408, _) => (Failure::Timeout, None),
+        (409 | 412, _) => (Failure::Conflict, None),
+        (429, _) => (Failure::RateLimited, None),
+        (425 | 502..=504, _) => (Failure::Unavailable, None),
+        // A redirect is not followed, so it is the agent's mistake, as any other 5xx is.
+        (..=399 | 500.., _) => (Failure::Internal, None),
+        _ => (Failure::Validation, None),
     };
     let err = Error::new(failure, msg);
+    let err = match hint {
+        Some(hint) => err.with_hint(hint),
+        None => err,
+    };
     match parsed {
         Some(doc) => err.with_details(doc),
         None => err,
+    }
+}
+
+/// The failure, and a hint, of an agent `500` whose text is a guest error the request caused:
+/// a path that does not exist, a directory where a file was expected, or a directory that is
+/// not empty. `None` for any other text, which stays `internal`.
+fn agent_client_mistake(detail: &str) -> Option<(Failure, Option<&'static str>)> {
+    if detail.contains("No such file or directory") {
+        Some((
+            Failure::NotFound,
+            Some("run `hipc sandbox ls <sandbox_id> <directory>` to see what exists"),
+        ))
+    } else if detail.contains("Directory not empty") {
+        Some((
+            Failure::Validation,
+            Some(
+                "delete the files inside the directory first, or run `hipc sandbox exec \
+                 <sandbox_id> -- rm -r <path>`",
+            ),
+        ))
+    } else if detail.contains("Is a directory") || detail.contains("path is a directory") {
+        Some((
+            Failure::Validation,
+            Some(
+                "name a regular file; to copy a directory, pack it with `hipc sandbox exec \
+                 <sandbox_id> -- tar -czf <archive> <directory>` and copy the archive",
+            ),
+        ))
+    } else if detail.contains("Not a directory") {
+        Some((
+            Failure::Validation,
+            Some("run `hipc sandbox ls <sandbox_id> <directory>` to see what exists"),
+        ))
+    } else {
+        None
     }
 }
 

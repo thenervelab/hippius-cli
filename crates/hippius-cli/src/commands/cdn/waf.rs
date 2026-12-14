@@ -19,8 +19,12 @@ use hippius::routes::cdn::{self, BlockResponse, WafUpdateBody};
 use hippius::{Error, Request, Result, phrase};
 use serde_json::{Value, json};
 
+use crate::cli::addresses::{IP_OR_CIDR, is_ip_or_cidr};
+use crate::cli::time::DateTime;
 use crate::cli::{BlockContentType, BlockStatus, WafTier, ZoneTarget};
-use crate::cli::{CdnLists, CdnWaf, GroupBy, ListItems, RuleAction, StatsStep, WafAnalytics};
+use crate::cli::{
+    CdnLists, CdnWaf, GroupBy, ListItems, ListKind, RuleAction, StatsStep, WafAnalytics,
+};
 use crate::cli::{WafEvents, WafMode, WafRateLimits, WafRules, WafTest, WafUpdate, WafVersions};
 use crate::commands::cdn::rule_list::{
     CUSTOM_RULES, ListUpdate, RATE_LIMITS, read_rules, update_rules,
@@ -177,8 +181,10 @@ fn update(ctx: &Context<'_>, args: &WafUpdate) -> Result<Printed> {
     print_body(ctx, &client, &request, Gate::Confirm { consequence })
 }
 
-/// `GET .../waf/analytics/` with the query parameters the docs name, each only when given.
+/// `GET .../waf/analytics/` with the query parameters the docs name, each only when given. A
+/// `--from` after `--to` is refused before anything is sent.
 fn analytics(ctx: &Context<'_>, args: &WafAnalytics) -> Result<Printed> {
+    DateTime::refuse_reversed(("--from", args.from.as_ref()), ("--to", args.to.as_ref()))?;
     let request = Request::to(&cdn::WAF_ANALYTICS, [&args.zone.zone_id])
         .about(format!(
             "get the WAF matches of the CDN zone `{}`",
@@ -186,8 +192,8 @@ fn analytics(ctx: &Context<'_>, args: &WafAnalytics) -> Result<Printed> {
         ))
         .listed_by(ZONES_LIST_COMMAND);
     let query = [
-        ("from", args.from.as_deref()),
-        ("to", args.to.as_deref()),
+        ("from", DateTime::text_of(args.from.as_ref())),
+        ("to", DateTime::text_of(args.to.as_ref())),
         ("step", args.step.map(StatsStep::code)),
         ("group_by", args.group_by.map(GroupBy::code)),
     ];
@@ -197,8 +203,10 @@ fn analytics(ctx: &Context<'_>, args: &WafAnalytics) -> Result<Printed> {
 
 /// `GET .../waf/events/` with the filters the docs name, each only when given. The answer
 /// is printed as sent: the docs page it by a cursor whose shape no zone was on the account
-/// to check, so a later page is left to `hipc api`.
+/// to check, so a later page is left to `hipc api`. A `--from` after `--to` is refused
+/// before anything is sent.
 fn events(ctx: &Context<'_>, args: &WafEvents) -> Result<Printed> {
+    DateTime::refuse_reversed(("--from", args.from.as_ref()), ("--to", args.to.as_ref()))?;
     let request = Request::to(&cdn::WAF_EVENTS, [&args.zone.zone_id])
         .about(format!(
             "get the sampled WAF matches of the CDN zone `{}`",
@@ -206,8 +214,8 @@ fn events(ctx: &Context<'_>, args: &WafEvents) -> Result<Printed> {
         ))
         .listed_by(ZONES_LIST_COMMAND);
     let query = [
-        ("from", args.from.as_deref()),
-        ("to", args.to.as_deref()),
+        ("from", DateTime::text_of(args.from.as_ref())),
+        ("to", DateTime::text_of(args.to.as_ref())),
         ("rule", args.rule_id.as_deref()),
         ("action", args.action.map(RuleAction::code)),
         ("ip", args.ip.as_deref()),
@@ -328,7 +336,10 @@ pub(super) fn lists(ctx: &Context<'_>, command: &CdnLists) -> Result<Printed> {
             description,
             items_file,
         } => {
-            let items = items_file.as_deref().map(read_items).transpose()?;
+            let items = items_file
+                .as_deref()
+                .map(|path| new_list_items(path, *kind))
+                .transpose()?;
             // A list costs nothing and filters nothing until a rule names it, so it is not
             // confirmed; a second create of the name is refused (`list_exists`).
             let request = Request::to(&cdn::LIST_CREATE, [])
@@ -464,17 +475,51 @@ fn stored_items(answer: &Value) -> Option<Vec<Entry>> {
 
 /// The items of an `--items-file`, as the server reads its text form (the docs): one per
 /// line, `#` starting a comment, and blank lines skipped. They are sent as JSON, because
-/// every request `hipc` sends is JSON.
+/// every request `hipc` sends is JSON. A byte order mark at the start, which a Windows editor
+/// writes, is dropped: it is not whitespace, so it would otherwise stay in the first item,
+/// which would then match nothing.
 fn read_items(path: &Path) -> Result<Vec<String>> {
-    let file = items_file(path);
-    let items = file
-        .read_text(MAX_ITEMS_BYTES)?
+    Ok(numbered_items(path)?
+        .into_iter()
+        .map(|(_, item)| item)
+        .collect())
+}
+
+/// [`read_items`] with the line number, from 1, that holds each item.
+fn numbered_items(path: &Path) -> Result<Vec<(usize, String)>> {
+    let text = items_file(path).read_text(MAX_ITEMS_BYTES)?;
+    let items = text
+        .strip_prefix('\u{feff}')
+        .unwrap_or(&text)
         .lines()
-        .map(|line| line.split_once('#').map_or(line, |(item, _)| item).trim())
-        .filter(|item| !item.is_empty())
-        .map(str::to_owned)
+        .enumerate()
+        .map(|(index, line)| {
+            let item = line.split_once('#').map_or(line, |(item, _)| item).trim();
+            (index + 1, item.to_owned())
+        })
+        .filter(|(_, item)| !item.is_empty())
         .collect();
     Ok(items)
+}
+
+/// The items of a new list's `--items-file`. Those of an `ip` list must each be an IP address
+/// or a CIDR network ([`is_ip_or_cidr`]): the first one that is not is refused with its line
+/// number, and not quoted, since the file may hold anything. The other kinds are left to the
+/// server; so are the items of `lists items`, whose list's kind is not known without a read.
+fn new_list_items(path: &Path, kind: ListKind) -> Result<Vec<String>> {
+    let items = numbered_items(path)?;
+    if matches!(kind, ListKind::Ip)
+        && let Some((line, _)) = items.iter().find(|(_, item)| !is_ip_or_cidr(item))
+    {
+        return Err(Error::usage(
+            format!(
+                "line {line} of the list of items from {} is not {IP_OR_CIDR}",
+                items_file(path).name()
+            ),
+            "write one IP address or CIDR network per line in the file passed to `--items-file`",
+        ));
+    }
+    Ok(items.into_iter().map(|(_, item)| item).collect())
 }
 
 /// [`read_items`], refusing a file that holds no item: adding or removing nothing is not a

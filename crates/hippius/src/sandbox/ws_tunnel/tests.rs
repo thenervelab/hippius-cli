@@ -1259,6 +1259,13 @@ fn periodic_server_opcode_pings_do_not_starve_client_text_heartbeats() {
             .unwrap();
         sock.write_all(&encode_server_frame(OPCODE_CLOSE, b""))
             .unwrap();
+        // Close with FIN only: dropping `sock` while a PONG or heartbeat sent after the loop
+        // sits unread makes the kernel send RST, and then the client's PONG write fails with
+        // EPIPE or ECONNRESET depending on timing. Drain until the client hangs up.
+        sock.shutdown(std::net::Shutdown::Write).unwrap();
+        sock.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let mut sink = Vec::new();
+        drop(sock.read_to_end(&mut sink));
     });
 
     let cfg = ureq::config::Config::default();
@@ -1277,7 +1284,33 @@ fn periodic_server_opcode_pings_do_not_starve_client_text_heartbeats() {
     let mut out = Vec::new();
     ws.read_to_end(&mut out).unwrap();
     assert_eq!(out, b"done");
+    drop(ws);
     handle.join().unwrap();
+}
+
+#[test]
+fn tolerate_disconnected_sockopt_drops_only_os_invalid_input() {
+    // The `EINVAL` macOS returns from `setsockopt` on a reset socket.
+    let einval = io::Error::from_raw_os_error(22);
+    assert_eq!(einval.kind(), io::ErrorKind::InvalidInput);
+    assert!(tolerate_disconnected_sockopt(Err(einval)).is_ok());
+    assert!(tolerate_disconnected_sockopt(Ok(())).is_ok());
+    // std refuses a zero timeout itself, with no OS code: a caller bug, kept visible.
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let sock = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    let std_zero = sock.set_read_timeout(Some(Duration::ZERO));
+    assert_eq!(std_zero.as_ref().unwrap_err().raw_os_error(), None);
+    assert_eq!(
+        tolerate_disconnected_sockopt(std_zero).unwrap_err().kind(),
+        io::ErrorKind::InvalidInput
+    );
+    let reset = io::Error::from(io::ErrorKind::ConnectionReset);
+    assert_eq!(
+        tolerate_disconnected_sockopt(Err(reset))
+            .unwrap_err()
+            .kind(),
+        io::ErrorKind::ConnectionReset
+    );
 }
 
 struct InterruptedOnceThenData {

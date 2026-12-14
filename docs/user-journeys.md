@@ -690,22 +690,22 @@ scenario sandbox: confidential sandboxes: the reads and every dry run; one is la
   [check] the owner key file is in this scenario's home
   [dry-run] hipc --output text sandbox create --flavor small --ttl 600 --owner-key-file ~/sandbox-owner.key --dry-run
   [read] hipc --json sandbox get <sandbox>
-  [dry-run] hipc --output text sandbox exec <sandbox> --owner-key-file ~/sandbox-owner.key --dry-run -- uname -a
-  [dry-run] hipc --output text sandbox exec <sandbox> --detach --owner-key-file ~/sandbox-owner.key --dry-run -- sleep 60
-  [dry-run] hipc --output text sandbox jobs list <sandbox> --owner-key-file ~/sandbox-owner.key --dry-run
-  [dry-run] hipc --output text sandbox jobs get <sandbox> job_hipcmanual --owner-key-file ~/sandbox-owner.key --dry-run
-  [dry-run] hipc --output text sandbox jobs logs <sandbox> job_hipcmanual --owner-key-file ~/sandbox-owner.key --dry-run
-  [dry-run] hipc --output text sandbox jobs kill <sandbox> job_hipcmanual --owner-key-file ~/sandbox-owner.key --yes --dry-run
-  [dry-run] hipc --output text sandbox cp ~/sandbox-file.txt <sandbox>:/workspace/hipc-manual.txt --owner-key-file ~/sandbox-owner.key --dry-run
-  [dry-run] hipc --output text sandbox cp <sandbox>:/workspace/hipc-manual.txt ~/sandbox-download.txt --owner-key-file ~/sandbox-owner.key --dry-run
+  [dry-run] hipc --output text sandbox exec <sandbox> --dry-run -- uname -a
+  [dry-run] hipc --output text sandbox exec <sandbox> --detach --dry-run -- sleep 60
+  [dry-run] hipc --output text sandbox jobs list <sandbox> --dry-run
+  [dry-run] hipc --output text sandbox jobs get <sandbox> job_hipcmanual --dry-run
+  [dry-run] hipc --output text sandbox jobs logs <sandbox> job_hipcmanual --dry-run
+  [dry-run] hipc --output text sandbox jobs kill <sandbox> job_hipcmanual --yes --dry-run
+  [dry-run] hipc --output text sandbox cp ~/sandbox-file.txt <sandbox>:/workspace/hipc-manual.txt --dry-run
+  [dry-run] hipc --output text sandbox cp <sandbox>:/workspace/hipc-manual.txt ~/sandbox-download.txt --dry-run
   [check] the dry run wrote no file
-  [dry-run] hipc --output text sandbox ls <sandbox> /workspace --owner-key-file ~/sandbox-owner.key --dry-run
-  [dry-run] hipc --output text sandbox rm <sandbox> /workspace/hipc-manual.txt --owner-key-file ~/sandbox-owner.key --dry-run
-  [dry-run] hipc --output text sandbox forward <sandbox> 8080:8000 --owner-key-file ~/sandbox-owner.key --dry-run
+  [dry-run] hipc --output text sandbox ls <sandbox> /workspace --dry-run
+  [dry-run] hipc --output text sandbox rm <sandbox> /workspace/hipc-manual.txt --yes --dry-run
+  [dry-run] hipc --output text sandbox forward <sandbox> 8080:8000 --dry-run
   [dry-run] hipc --output text sandbox extend <sandbox> --ttl 600 --yes --dry-run
   [dry-run] hipc --output text sandbox stop <sandbox> --yes --dry-run
   [dry-run] hipc --output text sandbox start <sandbox> --yes --dry-run
-  [dry-run] hipc --output text sandbox convert-to-vm <sandbox> --owner-key-file ~/sandbox-owner.key --yes --dry-run
+  [dry-run] hipc --output text sandbox convert-to-vm <sandbox> --yes --dry-run
   [dry-run] hipc --output text sandbox delete <sandbox> --yes --dry-run
   [dry-run] hipc --output text sandbox verify-receipt --receipt-file ~/receipt.json --dry-run
   [check] no step output holds the owner key
@@ -715,8 +715,8 @@ scenario sandbox: confidential sandboxes: the reads and every dry run; one is la
 
 - Reads: the sandboxes, and the first one (skipped when there is none; one that has ended may answer 410, which the script names `gone`). The `sandbox` token scope is opt-in, so a token from the default sign-in lacks it: the list then answers 403 with the code `insufficient_token_scope`, which the script records as the state `token_scope_missing`, with a note. The dry runs still run, the spend tier launches nothing, and nobody is signed in again.
 - Writes: none below the spend tier. Each is a dry run: a launch, a command and a detached one, the list, state, logs, and kill of a job, a copy in and a copy out, which must write no local file, a directory listing, a file removal, a port forward, a longer lifetime, a delete, and the verification of a receipt, which runs on this machine and sends nothing in any case. The dry run of a command that reaches into the guest shows the two requests `hipc` sends the API, the read of the sandbox and the tunnel ticket; what goes to the guest is not in it.
-- Today the dry runs of `exec`, `cp`, `ls`, `rm`, `jobs`, and `forward` read the owner key file before they decide to send nothing, and exit 2 `usage` on a machine that never launched a sandbox. So the scenario writes a throwaway owner key, 32 random bytes as hex, to `~/sandbox-owner.key` in the temporary home, with mode 0600, checks that it is under that home, and names it with `--owner-key-file`. The key is in the log mask from the moment it is made, and the scenario's last check searches every step's raw stdout and stderr for it. It is never a key that owns a sandbox outside the run.
-- In the spend tier, after the launch's dry run, the run asks, launches a sandbox with `--wait` and the throwaway key, and reads it in place of the first one. It copies `~/sandbox-file.txt` to `/workspace/hipc-manual.txt` with `sandbox cp`, lists `/workspace` with `sandbox ls`, reads the file back with `sandbox exec ... -- cat`, and removes it with `sandbox rm`. Then it destroys the sandbox with `sandbox delete --yes` and reads it once more; the read must show it stopped, or answer `not_found` or 410. The dry runs then name the new sandbox (see [The spend tier](#the-spend-tier)).
+- The dry runs of `exec`, `cp`, `ls`, `rm`, `jobs`, `forward`, and `convert-to-vm` read no owner key file, so they name none and run on a machine that never launched a sandbox. The launch's dry run and the spend tier name a throwaway owner key, 32 random bytes as hex, written to `~/sandbox-owner.key` in the temporary home with mode 0600; the scenario checks that it is under that home and names it with `--owner-key-file`, so the launch's dry run shows the public half a launch sends. The key is in the log mask from the moment it is made, and the scenario's last check searches every step's raw stdout and stderr for it. It is never a key that owns a sandbox outside the run.
+- In the spend tier, after the launch's dry run, the run asks, launches a sandbox with `--wait` and the throwaway key, and reads it in place of the first one. It copies `~/sandbox-file.txt` to `/workspace/hipc-manual.txt` with `sandbox cp`, lists `/workspace` with `sandbox ls`, reads the file back with `sandbox exec ... -- cat`, and removes it with `sandbox rm --yes`. Then it destroys the sandbox with `sandbox delete --yes` and reads it once more; the read must show it stopped, or answer `not_found` or 410. The dry runs then name the new sandbox (see [The spend tier](#the-spend-tier)).
 - The agent sees the sandboxes and their state, the launch request with the owner key's public half, the read and the tunnel ticket each in-guest command needs, and, in the spend tier, the file in the guest's workspace, the command's output as one JSON document, and the sandbox stopped.
 
 ### 14. Token hygiene

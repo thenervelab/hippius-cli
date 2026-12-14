@@ -20,6 +20,7 @@ use hippius::{Client, DnsCredentials, Error, Request, Result, phrase, view_of};
 use serde::Serialize;
 use serde_json::{Map, Value, json};
 
+use crate::cli::time::DateTime;
 use crate::cli::{
     Cdn, CdnCap, CdnEstimate, CdnHostnames, CdnPurge, CdnPurges, CdnRules, CdnStats, CdnZones,
     DnsSetup, StatsStep, ZoneCreate, ZoneId, ZoneSettings, ZoneTarget, ZoneUpdate,
@@ -59,7 +60,7 @@ pub(crate) fn run(ctx: &Context<'_>, command: &Cdn) -> Result<Printed> {
         Cdn::Hostnames(command) => hostnames(ctx, command),
         Cdn::Purges(command) => purges(ctx, &ctx.load_authed_client()?, command),
         Cdn::Rules(command) => rules(ctx, command),
-        Cdn::Stats(args) => stats(ctx, &ctx.load_authed_client()?, args),
+        Cdn::Stats(args) => stats(ctx, args),
         Cdn::Waf(command) => waf::waf(ctx, command),
         Cdn::Lists(command) => waf::lists(ctx, command),
     }
@@ -865,8 +866,9 @@ fn purge(ctx: &Context<'_>, client: &Client, args: &CdnPurge) -> Result<Printed>
 
 /// `GET /api/cdn/zones/<id>/stats/` with the query parameters the console sends (`from`,
 /// `to`, `step`, `region`), each only when given. Swagger names none, and no zone was on
-/// the account to check them.
-fn stats(ctx: &Context<'_>, client: &Client, args: &CdnStats) -> Result<Printed> {
+/// the account to check them. A `--from` after `--to` is refused before anything is sent.
+fn stats(ctx: &Context<'_>, args: &CdnStats) -> Result<Printed> {
+    DateTime::refuse_reversed(("--from", args.from.as_ref()), ("--to", args.to.as_ref()))?;
     let request = Request::to(&cdn::STATS, [&args.zone.zone_id])
         .about(format!(
             "get the traffic of the CDN zone `{}`",
@@ -874,12 +876,13 @@ fn stats(ctx: &Context<'_>, client: &Client, args: &CdnStats) -> Result<Printed>
         ))
         .listed_by(ZONES_LIST_COMMAND);
     let query = [
-        ("from", args.from.as_deref()),
-        ("to", args.to.as_deref()),
+        ("from", DateTime::text_of(args.from.as_ref())),
+        ("to", DateTime::text_of(args.to.as_ref())),
         ("step", args.step.map(StatsStep::code)),
         ("region", args.region.as_deref()),
     ];
-    print_body(ctx, client, &with_query(request, &query), Gate::Open)
+    let client = ctx.load_authed_client()?;
+    print_body(ctx, &client, &with_query(request, &query), Gate::Open)
 }
 
 /// What a CDN zone delete ends, for its question and `hipc api`'s.

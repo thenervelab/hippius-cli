@@ -161,35 +161,31 @@ pub struct SandboxReceiptVerdict {
 /// fields, `argv` is empty, or `executed_at` is not valid RFC 3339.
 pub fn sign_sandbox_exec_receipt(input: &SandboxReceiptInput<'_>) -> Result<SandboxExecReceipt> {
     if input.sandbox_id.is_empty() || input.argv.is_empty() || input.argv[0].is_empty() {
-        return Err(receipt_err(
-            "cannot sign receipt with an empty `sandbox_id` or `argv`",
-        ));
+        return Err(sign_err("the `sandbox_id` or `argv` is empty"));
     }
     if input.result.truncated {
-        return Err(receipt_err(
-            "cannot sign an execution receipt for truncated command output",
+        return Err(sign_err(
+            "the command output was truncated, so its digests would be incomplete",
         ));
     }
     if rfc3339_seconds(input.executed_at).is_none() {
-        return Err(receipt_err(
-            "`executed_at` is not a valid RFC 3339 timestamp",
-        ));
+        return Err(sign_err("`executed_at` is not a valid RFC 3339 timestamp"));
     }
     let vm_id = input
         .view
         .vm_id
         .as_deref()
         .filter(|s| !s.is_empty())
-        .ok_or_else(|| receipt_err("sandbox document carries no `vm_id`"))?;
+        .ok_or_else(|| sign_err("sandbox document carries no `vm_id`"))?;
     let att = input
         .view
         .attestation
         .as_ref()
-        .ok_or_else(|| receipt_err("sandbox document carries no `attestation` block"))?;
+        .ok_or_else(|| sign_err("sandbox document carries no `attestation` block"))?;
     let req_field = |opt: Option<&str>, name: &str| -> Result<String> {
         opt.filter(|s| !s.is_empty())
             .map(str::to_owned)
-            .ok_or_else(|| receipt_err(format!("sandbox attestation is missing `{name}`")))
+            .ok_or_else(|| sign_err(format!("sandbox attestation is missing `{name}`")))
     };
     let product = req_field(att.product.as_deref(), "product")?;
     let measurement = req_field(att.measurement.as_deref(), "measurement")?;
@@ -480,6 +476,14 @@ fn non_empty_opt(opt: Option<&str>) -> Option<String> {
         Some(s) if !s.is_empty() => Some(s.to_owned()),
         _ => None,
     }
+}
+
+/// A refusal to sign a receipt, named as signing: nothing was verified.
+fn sign_err(msg: impl Into<String>) -> Error {
+    Error::new(
+        Failure::Validation,
+        format!("cannot sign the sandbox execution receipt: {}", msg.into()),
+    )
 }
 
 fn receipt_err(msg: impl Into<String>) -> Error {

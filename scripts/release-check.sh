@@ -1481,8 +1481,8 @@ confirmation_required|DELETE|7|null|hub keys delete 7
 confirmation_required|DELETE|hipc-check/app|null|hub repositories delete hipc-check/app
 confirmation_required|DELETE|hipc-check/app v1|null|hub artifacts delete hipc-check/app v1
 confirmation_required|POST|-|{"flavor":"small","region":"FR","ssh_key_ids":[1,2]}|compute vms create --flavor small --ssh-key-id 1 --ssh-key-id 2 --region FR
-confirmation_required|POST|-|{"flavor":"small","ssh_public_key":"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIReleaseCheck hipc@check"}|compute vms create --flavor small --ssh-public-key-file @DIR@/id.pub
-confirmation_required|POST|-|{"flavor":"small","ssh_key_ids":[1],"ssh_public_key":"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIReleaseCheck hipc@check","public_ip":true}|compute vms create --flavor small --ssh-key-id 1 --ssh-public-key-file @DIR@/id.pub --public-ip
+confirmation_required|POST|-|{"flavor":"small","ssh_public_key":"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8g hipc@check"}|compute vms create --flavor small --ssh-public-key-file @DIR@/id.pub
+confirmation_required|POST|-|{"flavor":"small","ssh_key_ids":[1],"ssh_public_key":"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8g hipc@check","public_ip":true}|compute vms create --flavor small --ssh-key-id 1 --ssh-public-key-file @DIR@/id.pub --public-ip
 confirmation_required|POST|-|{"flavor":"small","ssh_key_ids":[1],"os_disk_tier":"hdd","backup_interval_s":3600}|compute vms create --flavor small --ssh-key-id 1 --os-disk-tier hdd --backup-interval 3600
 confirmation_required|POST|-|{"flavor":"small","ssh_key_ids":[1],"dedicated_disks":{"tier":"hdd","count":2,"min_size_gb":2000},"pinned_ack":true}|compute vms create --flavor small --ssh-key-id 1 --dedicated-disk 2000:hdd --dedicated-disk 2000:hdd
 -|POST|@UUID@|null|compute vms start @UUID@
@@ -1511,7 +1511,7 @@ confirmation_required|DELETE|3|null|compute runners installations delete 3
 -|POST|vm-1a2b|{"confirm":true,"release":"<the newest guest components release>","not_before":"@SOON@","expected_current_release":"<the release the app runs>"}|compute app-engine guest-components update vm-1a2b --not-before @SOON@
 -|POST|-|{"compose":"services:\n  web:\n    image: nginx\n"}|compute app-engine fix --compose-file @DIR@/compose.yaml --output-file @DIR@/fixed.yaml
 -|PUT|-|{"monthly_cap":"5"}|compute runners limit update --monthly-cap 5
-confirmation_required|POST|-|{"name":"hipc-dry","public_key":"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIReleaseCheck hipc@check"}|compute ssh-keys create --name hipc-dry --public-key-file @DIR@/id.pub
+confirmation_required|POST|-|{"name":"hipc-dry","public_key":"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8g hipc@check"}|compute ssh-keys create --name hipc-dry --public-key-file @DIR@/id.pub
 confirmation_required|DELETE|1|null|compute ssh-keys delete 1
 reveal_required|POST|-|{"tier":"starter","size":"s","engine_version":"17"}|compute databases create --tier starter --size s --engine-version 17
 confirmation_required|DELETE|56|null|compute databases delete 56
@@ -1739,7 +1739,7 @@ dry_run_checks() {
   printf '{"public": true}\n' >"$dir/public.json"
   printf '{"Statement": []}\n' >"$dir/policy.json"
   printf '{"allow_origins": ["https://app.example.com"]}\n' >"$dir/cors.json"
-  printf 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIReleaseCheck hipc@check\n' >"$dir/id.pub"
+  printf 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8g hipc@check\n' >"$dir/id.pub"
   printf '{"path": "/"}\n' >"$dir/waf-request.json"
   printf '192.0.2.1 # a documentation address\n' >"$dir/items.txt"
   printf 'release check message\n' >"$dir/message"
@@ -1814,54 +1814,54 @@ dry_run_checks() {
   expect_requests "sandbox get is one GET" \
     "GET $(route "sandbox get" GET sbx_0123456789abcdef01234567)"
   offline "sandbox exec --dry-run" 0 --dry-run sandbox exec sbx_0123456789abcdef01234567 \
-    --owner-key-file "$dir/sandbox-owner.key" -- uname -a
+    -- uname -a
   expect_requests "sandbox exec dry-run fetches sandbox and mints tunnel ticket" \
     "GET $(route "sandbox exec" GET sbx_0123456789abcdef01234567)" \
     "POST $(route_ending "sandbox exec" POST /tunnel-ticket/ sbx_0123456789abcdef01234567)"
   offline "sandbox exec --direct --dry-run" 0 --dry-run sandbox exec sbx_0123456789abcdef01234567 \
-    --direct --owner-key-file "$dir/sandbox-owner.key" -- uname -a
+    --direct -- uname -a
   expect_requests "sandbox exec --direct dry-run fetches sandbox for direct mTLS attestation" \
     "GET $(route "sandbox exec" GET sbx_0123456789abcdef01234567)"
-  offline "sandbox ls --dry-run" 0 --dry-run sandbox ls sbx_0123456789abcdef01234567 \
-    --owner-key-file "$dir/sandbox-owner.key"
+  offline "sandbox ls --dry-run" 0 --dry-run sandbox ls sbx_0123456789abcdef01234567
   expect_requests "sandbox ls dry-run fetches sandbox and mints tunnel ticket" \
     "GET $(route "sandbox ls" GET sbx_0123456789abcdef01234567)" \
     "POST $(route_ending "sandbox ls" POST /tunnel-ticket/ sbx_0123456789abcdef01234567)"
   offline "sandbox rm --dry-run" 0 --dry-run sandbox rm sbx_0123456789abcdef01234567 \
-    /workspace/tmp.txt --owner-key-file "$dir/sandbox-owner.key"
+    /workspace/tmp.txt --yes
   expect_requests "sandbox rm dry-run fetches sandbox and mints tunnel ticket" \
     "GET $(route "sandbox rm" GET sbx_0123456789abcdef01234567)" \
     "POST $(route_ending "sandbox rm" POST /tunnel-ticket/ sbx_0123456789abcdef01234567)"
   offline "sandbox cp upload --dry-run" 0 --dry-run sandbox cp "$dir/message" \
-    sbx_0123456789abcdef01234567:/workspace/message.txt --mode 0644 \
-    --owner-key-file "$dir/sandbox-owner.key"
+    sbx_0123456789abcdef01234567:/workspace/message.txt --mode 0644
   expect_requests "sandbox cp upload dry-run fetches sandbox and mints tunnel ticket" \
     "GET $(route "sandbox cp" GET sbx_0123456789abcdef01234567)" \
     "POST $(route_ending "sandbox cp" POST /tunnel-ticket/ sbx_0123456789abcdef01234567)"
   offline "sandbox cp download --dry-run" 0 --dry-run sandbox cp \
-    sbx_0123456789abcdef01234567:/workspace/out.txt "$dir/sandbox-dl.txt" \
-    --owner-key-file "$dir/sandbox-owner.key"
+    sbx_0123456789abcdef01234567:/workspace/out.txt "$dir/sandbox-dl.txt"
   check "sandbox cp dry-run writes no file" "$dir/sandbox-dl.txt" test ! -e "$dir/sandbox-dl.txt"
   offline "sandbox jobs list --dry-run" 0 --dry-run sandbox jobs list \
-    sbx_0123456789abcdef01234567 --owner-key-file "$dir/sandbox-owner.key"
+    sbx_0123456789abcdef01234567
   expect_requests "sandbox jobs list dry-run fetches sandbox and mints tunnel ticket" \
     "GET $(route "sandbox jobs list" GET sbx_0123456789abcdef01234567)" \
     "POST $(route_ending "sandbox jobs list" POST /tunnel-ticket/ sbx_0123456789abcdef01234567)"
   offline "sandbox jobs get --dry-run" 0 --dry-run sandbox jobs get \
-    sbx_0123456789abcdef01234567 job_0123456789abcdef01234567 \
-    --owner-key-file "$dir/sandbox-owner.key"
+    sbx_0123456789abcdef01234567 job_0123456789abcdef01234567
   offline "sandbox jobs logs --dry-run" 0 --dry-run sandbox jobs logs \
-    sbx_0123456789abcdef01234567 job_0123456789abcdef01234567 --tail 20 \
-    --owner-key-file "$dir/sandbox-owner.key"
+    sbx_0123456789abcdef01234567 job_0123456789abcdef01234567 --tail 20
   offline "sandbox jobs kill --dry-run" 0 --dry-run sandbox jobs kill \
-    sbx_0123456789abcdef01234567 job_0123456789abcdef01234567 \
-    --owner-key-file "$dir/sandbox-owner.key"
+    sbx_0123456789abcdef01234567 job_0123456789abcdef01234567
   offline "sandbox jobs kill without --yes" 2 sandbox jobs kill \
     sbx_0123456789abcdef01234567 job_0123456789abcdef01234567 \
     --owner-key-file "$dir/sandbox-owner.key"
   expect_code "sandbox jobs kill is confirmation_required" confirmation_required
+  offline "sandbox rm without --yes" 2 sandbox rm sbx_0123456789abcdef01234567 \
+    /workspace/tmp.txt --owner-key-file "$dir/sandbox-owner.key"
+  expect_code "sandbox rm is confirmation_required" confirmation_required
+  offline "sandbox rm of a confinement root" 2 --dry-run sandbox rm sbx_0123456789abcdef01234567 \
+    /workspace --yes
+  expect_code "sandbox rm refuses /workspace itself" usage
   offline "sandbox forward --dry-run" 0 --dry-run sandbox forward \
-    sbx_0123456789abcdef01234567 8080:8000 --owner-key-file "$dir/sandbox-owner.key"
+    sbx_0123456789abcdef01234567 8080:8000
   expect_requests "sandbox forward dry-run fetches sandbox and mints tunnel ticket" \
     "GET $(route "sandbox forward" GET sbx_0123456789abcdef01234567)" \
     "POST $(route_ending "sandbox forward" POST /tunnel-ticket/ sbx_0123456789abcdef01234567)"

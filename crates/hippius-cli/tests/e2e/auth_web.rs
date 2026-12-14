@@ -17,6 +17,9 @@ const DEV_CODE: &str = "hipc_dev_a1b2c3d4e5f6g7h8i9j0k1l2m3n4o5p6q7r8s9t0u1v";
 const PAT_TOKEN: &str = "hipc_pat_0123456789abcdefghijklmnopqrstuvwxyzABCDEF";
 /// What the self-revocation answers once the token is revoked.
 const REVOKED: &str = r#"{"revoked":true,"token_id":"tok_a1b2c3d4e5f60718293a"}"#;
+/// The `token_id` the browser sign-in stores beside its token, which marks a token the logout
+/// revokes by default.
+const TOKEN_ID: &str = "tok_a1b2c3d4e5f60718293a";
 
 fn start_json(verification_uri: &str, expires_in: u64, interval: u64) -> String {
     json!({
@@ -780,6 +783,147 @@ fn a_browser_flag_starts_the_sign_in_and_paste_needs_a_terminal() {
     assert!(!home.config().exists());
 }
 
+/// A browser sign-in into a config directory that cannot be written is refused before
+/// anything is sent, with the `chmod` that fixes it. One that becomes unwritable while the
+/// sign-in waits keeps that `chmod` in its hint once the minted token is revoked, and exits 1,
+/// since a token was minted (hippius-cli#152).
+#[test]
+fn issue_152_web_login_checks_the_config_before_the_sign_in() {
+    let home = Home::new();
+    let dir = home.config().parent().unwrap().to_owned();
+    let chmod = |dir: &std::path::Path, mode: u32| {
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(mode))
+            .expect("chmod the config directory");
+    };
+    std::fs::create_dir(&dir).unwrap();
+    chmod(&dir, 0o500);
+    let server = Server::start(vec![]);
+    let error = Hipc::tokenless(&home, &server)
+        .run(&["auth", "login", "--web", "--no-browser", "--yes"])
+        .fails(2, "usage");
+    chmod(&dir, 0o700);
+    assert_eq!(error["side_effects"], "none");
+    assert_eq!(error["hint"], format!("run `chmod 700 {}`", dir.display()));
+    assert!(server.requests().is_empty());
+
+    let locked = dir.clone();
+    let server = Server::start(vec![
+        route_of(
+            &auth::DEVICE_START,
+            [],
+            Reply::json(
+                200,
+                &start_json("https://console.hippius.com/auth/device", 600, 5),
+            ),
+        ),
+        route_of(
+            &auth::DEVICE_POLL,
+            [],
+            Reply::json(200, &approved_json("desktop", &["compute"]))
+                .before(move || chmod(&locked, 0o500)),
+        ),
+        route_of(&auth::TOKEN_REVOKE_SELF, [], Reply::json(200, REVOKED)),
+    ]);
+    let error = Hipc::tokenless(&home, &server)
+        .run(&["auth", "login", "--web", "--no-browser", "--yes"])
+        .fails_with_notes(1, "internal");
+    chmod(&dir, 0o700);
+    assert_eq!(error["side_effects"], "partial");
+    assert!(
+        error["message"].as_str().unwrap().ends_with(
+            "the newly issued token `tok_a1b2c3d4e5f60718293a` was revoked on the server"
+        ),
+        "{error}"
+    );
+    let hint = error["hint"].as_str().unwrap();
+    assert!(
+        hint.starts_with(&format!(
+            "run `chmod 700 {}`, then run `hipc ",
+            dir.display()
+        )) && hint.ends_with("auth login --web` to start a new browser sign-in"),
+        "{hint}"
+    );
+    assert_eq!(server.requests().len(), 3);
+    assert!(!home.config().exists());
+}
+
+/// An opener that stays in the foreground does not hold up the sign-in: it polls on schedule
+/// and stores the token while the opener still runs (hippius-cli#151).
+#[test]
+fn issue_151_a_browser_opener_that_blocks_does_not_stop_the_polls() {
+    let home = Home::new();
+    let bin = home.path().join("bin");
+    std::fs::create_dir(&bin).unwrap();
+    let release = home.path().join("release");
+    let ended = home.path().join("ended");
+    for tool in ["xdg-open", "open"] {
+        let path = bin.join(tool);
+        // Waits until the test releases it, at most 60 seconds: longer than the code lives.
+        let script = format!(
+            "#!/bin/sh\ni=0\nwhile [ ! -e '{}' ] && [ $i -lt 600 ]; do sleep 0.1; i=$((i+1)); \
+             done\necho ended >> '{}'\n",
+            release.display(),
+            ended.display()
+        );
+        std::fs::write(&path, script).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    let server = Server::start(vec![
+        route_of(
+            &auth::DEVICE_START,
+            [],
+            Reply::json(
+                200,
+                &start_json("https://console.hippius.com/auth/device", 20, 5),
+            ),
+        ),
+        route_of(
+            &auth::DEVICE_POLL,
+            [],
+            Reply::json(200, &approved_json("desktop", &["compute"])),
+        ),
+    ]);
+    let (master, terminal) = pty();
+    let side = || Stdio::from(terminal.try_clone().unwrap());
+    let mut cmd = common::command(&home);
+    cmd.env("HIPPIUS_API_URL", server.url())
+        .env(
+            "PATH",
+            format!(
+                "{}:{}",
+                bin.display(),
+                std::env::var("PATH").unwrap_or_default()
+            ),
+        )
+        .env("DISPLAY", ":99")
+        .args(["--output", "text", "auth", "login", "--web", "--yes"])
+        .stdin(side())
+        .stdout(side())
+        .stderr(side());
+    let child = cmd.spawn().unwrap();
+    drop(cmd);
+    let keyboard = std::fs::File::from(master);
+    let screen = Screen::read(&keyboard);
+    let status = common::finish(child, None, &["auth", "login", "--web"]).status;
+    let shown = screen.close();
+    drop(terminal);
+    std::fs::write(&release, "").unwrap();
+    // Waits for the opener to see it, so no `sh` is left polling once the home is removed.
+    for _ in 0..600 {
+        if std::fs::read_to_string(&ended).is_ok_and(|text| text.lines().count() == 1) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    assert_eq!(status.code(), Some(0), "{shown}");
+    assert!(
+        !shown.contains("could not open a browser automatically"),
+        "{shown}"
+    );
+    assert_eq!(server.requests().len(), 2);
+    assert!(home.config_text().contains(PAT_TOKEN));
+}
+
 #[test]
 fn web_login_revokes_orphaned_pat_on_cas_race_or_contract_mismatch() {
     // 1. Concurrent config edit while `poll` is returning `200`: `revoke-self` succeeds (`204`).
@@ -816,11 +960,14 @@ fn web_login_revokes_orphaned_pat_on_cas_race_or_contract_mismatch() {
         .run(&["auth", "login", "--web", "--no-browser", "--yes"])
         .fails_with_notes(1, "conflict");
     assert_eq!(cas_err["side_effects"], "partial");
+    // No question was asked with `--yes`: the sign-in is what waited (hippius-cli#152).
     assert!(
-        cas_err["message"]
-            .as_str()
-            .unwrap()
-            .contains("was revoked on the server")
+        cas_err["message"].as_str().unwrap().starts_with(
+            "the stored token of the profile `default` changed while the sign-in waited, so it \
+             was left in place; the newly issued token `tok_a1b2c3d4e5f60718293a` was revoked on \
+             the server"
+        ),
+        "{cas_err}"
     );
     assert!(cas_home.config_text().contains("concurrent-winner-token"));
     assert!(!cas_home.config_text().contains(PAT_TOKEN));
@@ -1011,7 +1158,7 @@ fn logout_revokes_stored_token_and_handles_204_401_and_409_legacy() {
         Reply::json(401, r#"{"detail":"Invalid token."}"#),
     )]);
     home.write_config(&format!(
-        "[profiles.default]\ntoken = \"{PAT_TOKEN}\"\ntoken_origin = \"{}\"\n",
+        "[profiles.default]\ntoken = \"{PAT_TOKEN}\"\ntoken_id = \"{TOKEN_ID}\"\ntoken_origin = \"{}\"\n",
         srv_401.url()
     ));
     let doc = Hipc::tokenless(&home, &srv_401)
@@ -1030,8 +1177,8 @@ fn logout_revokes_stored_token_and_handles_204_401_and_409_legacy() {
          token_origin = \"{}\"\n",
         srv_409.url()
     ));
-    let text_run =
-        Hipc::tokenless(&home, &srv_409).run(&["--output", "text", "auth", "logout", "--yes"]);
+    let text_run = Hipc::tokenless(&home, &srv_409)
+        .run(&["--output", "text", "auth", "logout", "--revoke", "--yes"]);
     assert_eq!(text_run.code(), Some(0), "{}", text_run.stderr());
     assert!(
         text_run
@@ -1039,6 +1186,36 @@ fn logout_revokes_stored_token_and_handles_204_401_and_409_legacy() {
             .contains("warning: the stored token was a legacy account-wide token")
     );
     assert!(!home.config_text().contains("0123456789abcdef"));
+}
+
+/// A config file the removal could not write is refused before the revoke, which cannot be
+/// taken back: the token stays valid and stored, and nothing is sent.
+#[test]
+fn logout_refuses_a_read_only_config_before_it_revokes() {
+    let server = Server::start(vec![route_of(
+        &auth::TOKEN_REVOKE_SELF,
+        [],
+        Reply::json(200, REVOKED),
+    )]);
+    let home = Home::new();
+    home.write_config(&format!(
+        "[profiles.default]\ntoken = \"{PAT_TOKEN}\"\ntoken_id = \"{TOKEN_ID}\"\ntoken_origin = \"{}\"\n",
+        server.url()
+    ));
+    std::fs::set_permissions(home.config(), std::fs::Permissions::from_mode(0o400)).unwrap();
+    let error = Hipc::tokenless(&home, &server)
+        .run(&["auth", "logout", "--yes"])
+        .fails(2, "usage");
+    assert_eq!(error["side_effects"], "none");
+    assert!(
+        error["hint"]
+            .as_str()
+            .unwrap()
+            .starts_with("run `chmod 600 "),
+        "{error}"
+    );
+    assert!(server.requests().is_empty());
+    assert!(home.config_text().contains(PAT_TOKEN));
 }
 
 /// A success of the self-revocation that does not say the token is revoked, such as a `204` or
@@ -1058,7 +1235,7 @@ fn logout_keeps_the_token_when_the_revocation_is_not_confirmed() {
         )]);
         let home = Home::new();
         home.write_config(&format!(
-            "[profiles.default]\ntoken = \"{PAT_TOKEN}\"\ntoken_origin = \"{}\"\n",
+            "[profiles.default]\ntoken = \"{PAT_TOKEN}\"\ntoken_id = \"{TOKEN_ID}\"\ntoken_origin = \"{}\"\n",
             server.url()
         ));
         let run = Hipc::against(&home, &server).run(&["auth", "logout", "--yes"]);
@@ -1086,7 +1263,7 @@ fn logout_fails_closed_on_5xx_other_409_and_network_errors() {
         ],
     )]);
     home.write_config(&format!(
-        "[profiles.default]\ntoken = \"{PAT_TOKEN}\"\ntoken_origin = \"{}\"\n",
+        "[profiles.default]\ntoken = \"{PAT_TOKEN}\"\ntoken_id = \"{TOKEN_ID}\"\ntoken_origin = \"{}\"\n",
         srv_500.url()
     ));
     let err_500 = Hipc::tokenless(&home, &srv_500)
@@ -1132,7 +1309,7 @@ fn logout_handles_concurrent_config_changes_and_local_only_fallback() {
         }),
     )]);
     home.write_config(&format!(
-        "[profiles.default]\ntoken = \"{PAT_TOKEN}\"\ntoken_origin = \"{}\"\n",
+        "[profiles.default]\ntoken = \"{PAT_TOKEN}\"\ntoken_id = \"{TOKEN_ID}\"\ntoken_origin = \"{}\"\n",
         srv_cleared.url()
     ));
     let cleared_doc = Hipc::tokenless(&home, &srv_cleared)
@@ -1155,7 +1332,7 @@ fn logout_handles_concurrent_config_changes_and_local_only_fallback() {
         }),
     )]);
     home.write_config(&format!(
-        "[profiles.default]\ntoken = \"{PAT_TOKEN}\"\ntoken_origin = \"{}\"\n",
+        "[profiles.default]\ntoken = \"{PAT_TOKEN}\"\ntoken_id = \"{TOKEN_ID}\"\ntoken_origin = \"{}\"\n",
         srv_swapped.url()
     ));
     let swapped_err = Hipc::tokenless(&home, &srv_swapped)
@@ -1165,7 +1342,7 @@ fn logout_handles_concurrent_config_changes_and_local_only_fallback() {
     assert!(home.config_text().contains("swapped-during-revoke"));
 
     home.write_config(&format!(
-        "[profiles.default]\ntoken = \"{PAT_TOKEN}\"\ntoken_origin = \"{}\"\n",
+        "[profiles.default]\ntoken = \"{PAT_TOKEN}\"\ntoken_id = \"{TOKEN_ID}\"\ntoken_origin = \"{}\"\n",
         no_server()
     ));
     let err_net = Hipc::new(&home)
@@ -1189,6 +1366,10 @@ fn logout_handles_concurrent_config_changes_and_local_only_fallback() {
             "token_stored": false,
             "server_revoked": false,
             "extensions": [],
+            "warnings": [
+                "the stored token was removed locally only; it stays valid on the server until \
+                 it is revoked or rotated at `https://console.hippius.com/dashboard/settings`",
+            ],
         })
     );
     assert!(!home.config_text().contains(PAT_TOKEN));
@@ -1208,7 +1389,7 @@ fn logout_distinguishes_revoked_vs_unrevoked_local_write_failures() {
         }),
     )]);
     chmod_home.write_config(&format!(
-        "[profiles.default]\ntoken = \"{PAT_TOKEN}\"\ntoken_origin = \"{}\"\n",
+        "[profiles.default]\ntoken = \"{PAT_TOKEN}\"\ntoken_id = \"{TOKEN_ID}\"\ntoken_origin = \"{}\"\n",
         srv_200.url()
     ));
     let chmod_err = Hipc::tokenless(&chmod_home, &srv_200)
@@ -1245,8 +1426,8 @@ fn logout_distinguishes_revoked_vs_unrevoked_local_write_failures() {
          token_origin = \"{}\"\n",
         srv_legacy.url()
     ));
-    let run =
-        Hipc::tokenless(&legacy_home, &srv_legacy).run(&["--json", "auth", "logout", "--yes"]);
+    let run = Hipc::tokenless(&legacy_home, &srv_legacy)
+        .run(&["--json", "auth", "logout", "--revoke", "--yes"]);
     let err = run.fails(2, "usage");
     assert_eq!(err["side_effects"], "none");
     assert!(!run.stderr().contains("was revoked on the server"));

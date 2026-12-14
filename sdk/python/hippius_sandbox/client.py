@@ -767,7 +767,7 @@ class Sandbox:
         return [DirectoryEntry.from_dict(item) for item in items if isinstance(item, Mapping)]
 
     def remove_file(self, path: str) -> dict[str, Any]:
-        args = ["sandbox", "rm", *self._workload_flags(), "--", self._sandbox_id, path]
+        args = ["sandbox", "rm", "--yes", *self._workload_flags(), "--", self._sandbox_id, path]
         return dict(_run_hipc(self._options, args))
 
     def extend(self, ttl_seconds: int) -> Sandbox:

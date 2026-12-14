@@ -75,16 +75,29 @@ fn temp_home(label: &str) -> PathBuf {
 #[test]
 fn owner_key_auto_generates_0600_reloads_and_builds_valid_x509_client_cert() {
     let home = temp_home("keygen");
-    // Dry-run does not write the file.
-    let dry_key =
-        SandboxOwnerKey::load_or_create_for_launch(None, Some(home.clone()), false).unwrap();
+    // A dry run neither generates nor writes a key: with no file, there is no key to name.
     let expected_path = default_owner_key_path(Some(home.clone())).unwrap();
+    assert!(
+        SandboxOwnerKey::load_if_present(None, Some(home.clone()))
+            .unwrap()
+            .is_none()
+    );
     assert!(!expected_path.exists());
-    assert_eq!(dry_key.public_key_hex().len(), 64);
+    assert!(!expected_path.parent().unwrap().exists());
+
+    // A missing default key file names `--owner-key-file` and never `--yes`.
+    let missing = SandboxOwnerKey::load_existing(None, Some(home.clone())).unwrap_err();
+    assert_eq!(missing.code(), crate::Code::Usage);
+    let hint = missing.hint().unwrap();
+    assert!(hint.contains("--owner-key-file <path>"));
+    assert!(!hint.contains("--yes"));
 
     // Real launch persists with 0600 and subsequent loads return the same key.
-    let created =
-        SandboxOwnerKey::load_or_create_for_launch(None, Some(home.clone()), true).unwrap();
+    let created = SandboxOwnerKey::load_or_create_for_launch(None, Some(home.clone())).unwrap();
+    let present = SandboxOwnerKey::load_if_present(None, Some(home.clone()))
+        .unwrap()
+        .unwrap();
+    assert_eq!(present.public_key_hex(), created.public_key_hex());
     assert!(expected_path.exists());
     let mode = std::fs::metadata(&expected_path)
         .unwrap()
@@ -998,12 +1011,21 @@ fn client_helpers_ndjson_and_http_error_mapping_cover_every_branch() {
         (403, crate::Code::Permission),
         (404, crate::Code::NotFound),
         (408, crate::Code::Timeout),
-        (504, crate::Code::Timeout),
+        (504, crate::Code::Unavailable),
         (409, crate::Code::Conflict),
+        (412, crate::Code::Conflict),
+        (302, crate::Code::Internal),
+        (101, crate::Code::Internal),
         (400, crate::Code::Validation),
         (413, crate::Code::Validation),
         (422, crate::Code::Validation),
-        (500, crate::Code::Unavailable),
+        (429, crate::Code::RateLimited),
+        (425, crate::Code::Unavailable),
+        (502, crate::Code::Unavailable),
+        (503, crate::Code::Unavailable),
+        (500, crate::Code::Internal),
+        (501, crate::Code::Internal),
+        (418, crate::Code::Validation),
     ] {
         let err = agent_http_error(status, br#"{"error":"boom"}"#);
         assert_eq!(err.code(), expected_code);
@@ -1012,8 +1034,48 @@ fn client_helpers_ndjson_and_http_error_mapping_cover_every_branch() {
     }
     let detail_err = agent_http_error(404, br#"{"detail":"missing"}"#);
     assert!(detail_err.message().contains("missing"));
+    // The guest's text is read from `detail` too.
+    let detail_mistake = agent_http_error(500, br#"{"detail":"stat: No such file or directory"}"#);
+    assert_eq!(detail_mistake.code(), crate::Code::NotFound);
     let plain_err = agent_http_error(502, b"bad gateway");
     assert!(plain_err.details().is_none());
+
+    // The agent's `500 io_error` for a mistake in the request is classified by its text, and a
+    // retry is never suggested.
+    for (detail, expected_code, hint_has) in [
+        (
+            "stat failed: No such file or directory",
+            crate::Code::NotFound,
+            "hipc sandbox ls",
+        ),
+        (
+            "unlink failed: Directory not empty",
+            crate::Code::Validation,
+            "rm -r",
+        ),
+        ("path is a directory", crate::Code::Validation, "tar -czf"),
+        (
+            "open failed: Is a directory",
+            crate::Code::Validation,
+            "tar -czf",
+        ),
+        (
+            "open failed: Not a directory",
+            crate::Code::Validation,
+            "hipc sandbox ls",
+        ),
+    ] {
+        let body = json!({"ok": false, "code": "io_error", "error": detail}).to_string();
+        let err = agent_http_error(500, body.as_bytes());
+        assert_eq!(err.code(), expected_code, "{detail}");
+        assert!(err.hint().unwrap().contains(hint_has), "{detail}");
+        assert!(!err.is_retryable());
+        assert!(err.message().contains(detail));
+    }
+    // The same text with another status keeps the status's code.
+    let not_found_400 = agent_http_error(400, br#"{"error":"No such file or directory"}"#);
+    assert_eq!(not_found_400.code(), crate::Code::Validation);
+    assert!(not_found_400.hint().is_none());
 
     // process_ndjson_line branches
     let mut out = Vec::new();
@@ -1091,6 +1153,33 @@ fn client_helpers_ndjson_and_http_error_mapping_cover_every_branch() {
             &mut sinks
         )
         .is_ok()
+    );
+
+    // The agent sends `signal` as a number (`--timeout` kills with 15) or as a name; both are
+    // kept as text, and null is no signal.
+    for (line, expected) in [
+        (
+            br#"{"type":"done","exit_code":null,"signal":15,"timed_out":true}"#.as_slice(),
+            Some("15"),
+        ),
+        (
+            br#"{"type":"done","signal":"SIGKILL"}"#.as_slice(),
+            Some("SIGKILL"),
+        ),
+        (br#"{"type":"done","signal":null}"#.as_slice(), None),
+    ] {
+        let mut done = None;
+        process_ndjson_line(line, (&mut out, &mut err_buf), &mut done, &mut sinks).unwrap();
+        assert_eq!(done.unwrap().signal.as_deref(), expected);
+    }
+    assert!(
+        process_ndjson_line(
+            br#"{"type":"done","signal":[15]}"#,
+            (&mut out, &mut err_buf),
+            &mut done,
+            &mut sinks
+        )
+        .is_err()
     );
 }
 
@@ -1378,7 +1467,7 @@ fn mtls_client_http_framing_and_error_paths_are_covered() {
             .exec(&exec_req, &mut |_| {}, &mut |_| {})
             .unwrap_err()
             .code(),
-        crate::Code::Unavailable
+        crate::Code::Internal
     );
     let tail_res = client.exec(&exec_req, &mut |_| {}, &mut |_| {}).unwrap();
     assert_eq!(tail_res.exit_code, Some(0));

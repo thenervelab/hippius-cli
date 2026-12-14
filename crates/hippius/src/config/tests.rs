@@ -319,6 +319,49 @@ fn a_new_account_clears_the_stored_project_and_billing_account() {
     assert!(settings.project.is_none() && settings.billing.is_none());
 }
 
+/// A logout clears the account, project, and billing account selections, and only them, so
+/// the next token stored acts in its own account (hippius-cli#179).
+#[test]
+fn issue_179_clear_selection_removes_the_account_project_and_billing_only() {
+    let mut file = ConfigFile {
+        path: PathBuf::from("unused"),
+        document: Document::default(),
+    };
+    assert!(!file.has_selection("default"));
+    file.clear_selection("default");
+    assert!(!file.document.profiles.contains_key("default"));
+    file.set_token(
+        "default",
+        &Token::new("t", &Source::Argument).unwrap(),
+        DEFAULT_API_URL,
+    )
+    .unwrap();
+    assert!(!file.has_selection("default"));
+    let member = Selection::parse("acct_0123456789abcdef0123", &Source::Argument).unwrap();
+    file.set_account("default", &member);
+    assert!(file.has_selection("default"));
+    file.clear_selection("default");
+    assert!(!file.has_selection("default"));
+    file.set_project(
+        "default",
+        ProjectId::parse(PROJECT, &Source::Argument)
+            .unwrap()
+            .as_ref(),
+    );
+    assert!(file.has_selection("default"));
+    file.clear_selection("default");
+    file.set_billing(
+        "default",
+        BillingId::parse(BILLING, &Source::Argument)
+            .unwrap()
+            .as_ref(),
+    );
+    assert!(file.has_selection("default"));
+    file.clear_selection("default");
+    assert!(!file.has_selection("default"));
+    assert!(file.has_token("default"));
+}
+
 /// A project is cleared only while the profile still stores it: another project, a
 /// profile without one, and a profile that does not exist are left as they are.
 #[test]
@@ -475,15 +518,14 @@ fn save_writes_mode_0600_in_a_0700_directory_and_round_trips() {
     fs::remove_dir_all(dir).unwrap();
 }
 
-/// A change keeps the owner's mode the file has now: a file the user made read-only
-/// stays read-only, and no change widens a mode.
+/// A change keeps the owner's mode the file has now, and no change widens a mode.
 #[test]
 fn a_change_keeps_the_owner_mode_the_file_has() {
     let dir = temp_dir("keep-mode");
     let path = dir.join("hipc").join("config.toml");
     let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
     save(&ConfigFile::load(path.clone()).unwrap()).unwrap();
-    for kept in [0o400, 0o700, 0o600] {
+    for kept in [0o700, 0o600] {
         fs::set_permissions(&path, fs::Permissions::from_mode(kept)).unwrap();
         ConfigFile::edit(path.clone(), |config| {
             config.set_account("default", &Selection::Own);
@@ -492,6 +534,82 @@ fn a_change_keeps_the_owner_mode_the_file_has() {
         .unwrap();
         assert_eq!(mode(&path), kept, "{kept:o}");
     }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+/// A file its owner made read-only is refused, not replaced by the rename, which needs only
+/// the directory's write bit; it is still read, and `check_writable` refuses it the same way
+/// (hippius-cli#180).
+#[test]
+fn issue_180_a_read_only_config_is_refused_and_left_as_it_is() {
+    let dir = temp_dir("read-only");
+    let path = dir.join("config.toml");
+    fs::write(&path, "[profiles.default]\n").unwrap();
+    for frozen in [0o400, 0o500] {
+        fs::set_permissions(&path, fs::Permissions::from_mode(frozen)).unwrap();
+        let error = ConfigFile::edit(path.clone(), |config| {
+            config.set_account(
+                "default",
+                &Selection::parse("acct_0123456789abcdef0123", &Source::Argument).unwrap(),
+            );
+            Ok(())
+        })
+        .unwrap_err();
+        assert_eq!(error.code(), crate::Code::Usage, "{frozen:o}");
+        assert!(
+            error.message().contains("is read-only for its owner"),
+            "{error}"
+        );
+        assert_eq!(
+            error.hint(),
+            Some(&*format!(
+                "run `chmod 600 {}` to let hipc change it",
+                path.display()
+            ))
+        );
+        let checked = ConfigFile::check_writable(&path).unwrap_err();
+        assert_eq!(checked.message(), error.message());
+        assert_eq!(fs::read_to_string(&path).unwrap(), "[profiles.default]\n");
+        assert!(ConfigFile::load(path.clone()).is_ok());
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+/// `check_writable` writes nothing: it creates the directory and the lock as an edit does,
+/// not the file, and leaves no temporary file. A directory its owner cannot write is refused
+/// with the `chmod` that fixes it, also once the lock file exists (hippius-cli#152).
+#[test]
+fn issue_152_check_writable_proves_a_write_without_writing() {
+    let dir = temp_dir("check-writable");
+    let path = dir.join("hipc").join("config.toml");
+    ConfigFile::check_writable(&path).unwrap();
+    assert!(!path.exists(), "the file is not created");
+    let names = |dir: &Path| -> Vec<String> {
+        let mut names: Vec<String> = fs::read_dir(dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
+    };
+    assert_eq!(names(path.parent().unwrap()), [".config.toml.lock"]);
+    save(&ConfigFile::load(path.clone()).unwrap()).unwrap();
+    ConfigFile::check_writable(&path).unwrap();
+    assert_eq!(
+        names(path.parent().unwrap()),
+        [".config.toml.lock", "config.toml"]
+    );
+    skip_if_root!();
+    let parent = path.parent().unwrap();
+    fs::set_permissions(parent, fs::Permissions::from_mode(0o500)).unwrap();
+    let error = ConfigFile::check_writable(&path).unwrap_err();
+    fs::set_permissions(parent, fs::Permissions::from_mode(0o700)).unwrap();
+    assert_eq!(error.code(), crate::Code::Usage, "{error}");
+    assert!(error.message().starts_with("cannot write "), "{error}");
+    assert_eq!(
+        error.hint(),
+        Some(&*format!("run `chmod 700 {}`", parent.display()))
+    );
     fs::remove_dir_all(dir).unwrap();
 }
 

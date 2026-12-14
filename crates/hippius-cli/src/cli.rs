@@ -16,6 +16,7 @@ pub(crate) use crate::cli::values::number;
 use crate::cli::values::{Charset, Dash, word};
 
 mod account;
+pub(crate) mod addresses;
 pub(crate) mod api;
 mod app_engine;
 mod auth;
@@ -40,6 +41,7 @@ mod s3;
 pub(crate) mod sandbox;
 mod seal;
 mod support;
+pub(crate) mod time;
 pub(crate) mod values;
 mod waf;
 
@@ -71,9 +73,9 @@ pub(crate) use crate::cli::projects::{
     QuotaLimit, QuotaUpdate,
 };
 pub(crate) use waf::{
-    BlockContentType, BlockStatus, CdnLists, CdnWaf, GroupBy, ListItems, RuleAction, TierZones,
-    WafAnalytics, WafEvents, WafMode, WafRateLimits, WafRules, WafTest, WafTier, WafUpdate,
-    WafVersions,
+    BlockContentType, BlockStatus, CdnLists, CdnWaf, GroupBy, ListItems, ListKind, RuleAction,
+    TierZones, WafAnalytics, WafEvents, WafMode, WafRateLimits, WafRules, WafTest, WafTier,
+    WafUpdate, WafVersions,
 };
 
 pub(crate) use crate::cli::account::{
@@ -81,9 +83,7 @@ pub(crate) use crate::cli::account::{
     MarketingConsent, MemberUpdate, Members, Notifications, Projects, Referrals,
 };
 pub(crate) use crate::cli::api::Api;
-#[cfg(test)]
-use crate::cli::auth::LogoutArgs;
-pub(crate) use crate::cli::auth::{Auth, AuthTokens, LoginArgs};
+pub(crate) use crate::cli::auth::{Auth, AuthTokens, LoginArgs, LogoutArgs};
 pub(crate) use crate::cli::backups::{
     BackupExport, BackupPolicy, BackupPolicyUpdate, BackupRestore, Backups, FailoverMode,
     backup_interval,
@@ -123,7 +123,7 @@ pub(crate) use crate::cli::hub::{
 };
 pub(crate) use crate::cli::runners::{
     MonthlyCap, RunnerInstallations, RunnerLimit, RunnerSettings, RunnerSettingsUpdate,
-    RunnerUsage, Runners, UsageDay,
+    RunnerUsage, Runners,
 };
 pub(crate) use crate::cli::s3::{
     AclUpdate, BucketAcl, BucketObjects, Buckets, Configure, Funding, MAX_CONTINUATION_TOKEN_BYTES,
@@ -622,7 +622,7 @@ const SANDBOX_EXAMPLES: &[&str] = &[
     "hipc sandbox exec sbx_0123456789abcdef01234567 -- python3 -V",
     "hipc sandbox cp message.txt sbx_0123456789abcdef01234567:/workspace/message.txt",
     "hipc sandbox ls sbx_0123456789abcdef01234567",
-    "hipc sandbox rm sbx_0123456789abcdef01234567 /workspace/message.txt",
+    "hipc sandbox rm sbx_0123456789abcdef01234567 /workspace/message.txt --yes",
     "hipc sandbox delete sbx_0123456789abcdef01234567 --yes",
 ];
 const API_EXAMPLES: &[&str] = &[
@@ -1970,9 +1970,14 @@ mod tests {
             logout.command,
             Command::Auth(Auth::Logout(LogoutArgs {
                 local_only: true,
+                revoke: false,
                 extension: None
             }))
         ));
+        // `--revoke` asks for the server's revocation, which `--local-only` rules out.
+        assert!(
+            Cli::try_parse_from(["hipc", "auth", "logout", "--local-only", "--revoke"]).is_err()
+        );
         // Nor a flag that takes a seed phrase: the access-key login is gone, so each of its
         // flags is an unknown argument.
         for flag in [

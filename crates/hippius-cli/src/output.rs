@@ -808,6 +808,12 @@ fn stdout(mode: Mode, bytes: &[u8], done: SideEffects) -> ExitCode {
     }
 }
 
+/// Writes `bytes` on stdout and flushes them at once, for a line a command prints before it
+/// ends, such as where `hipc sandbox forward` listens: a piped stdout would hold it otherwise.
+pub(crate) fn write_line(bytes: &[u8]) -> io::Result<()> {
+    write_stdout(bytes)
+}
+
 /// A stdout that was closed when `hipc` started is not an error here: the Rust runtime
 /// reopens a closed fd 0, 1 or 2 on `/dev/null` before `main`, so the document is
 /// discarded as `hipc > /dev/null` would discard it, and nothing can tell the two apart.

@@ -275,6 +275,13 @@ fn sets_next_step(command: &Command) -> bool {
 }
 
 fn execute(ctx: &Context<'_>, command: &Command) -> Result<Printed> {
+    // Version, schema, and completions never read the config file, so they take any profile.
+    if !matches!(
+        command,
+        Command::Version | Command::Schema { .. } | Command::Completions { .. }
+    ) {
+        ctx.check_profile()?;
+    }
     match command {
         Command::Version => Ok(Printed::Document(json!({
             "version": env!("CARGO_PKG_VERSION"),

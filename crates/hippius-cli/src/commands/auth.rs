@@ -7,8 +7,8 @@ use std::path::{Path, PathBuf};
 
 use hippius::routes;
 use hippius::{
-    Client, Code, ConfigFile, Error, Given, Overrides, Request, Result, Settings, SideEffects,
-    Source, Token, TokenMetadata, phrase, view_of,
+    Client, Code, ConfigFile, Error, Failure, Given, Overrides, Request, Result, Settings,
+    SideEffects, Source, Token, TokenMetadata, phrase, view_of,
 };
 use serde_json::{Map, Value, json};
 use zeroize::Zeroizing;
@@ -37,7 +37,9 @@ pub(crate) fn run(ctx: &Context<'_>, command: &Auth) -> Result<Printed> {
         Auth::Login(args) if signs_in_through_browser(ctx, args) => device::login_web(ctx, args),
         Auth::Login(args) => login(ctx, args.token_file.as_deref(), None),
         Auth::Status => status(ctx),
-        Auth::Logout(args) => logout::run(ctx, args.local_only, args.extension.as_deref()),
+        Auth::Logout(args) => {
+            logout::run(ctx, logout::Revoking::of(args), args.extension.as_deref())
+        }
         Auth::Tokens(AuthTokens::List) => tokens_list(ctx),
     }
 }
@@ -130,7 +132,8 @@ fn login(
     if replaces {
         login.confirm_replace(ctx, "a different one")?;
     }
-    let doc = login.store(ctx, &token)?;
+    let doc =
+        login.store_with_metadata(ctx, &token, &TokenMetadata::default(), Waited::Question)?;
     // The slot's token goes only to the extension, which `HIPPIUS_TOKEN` does not reach, and
     // no `hipc` command checks it.
     if let Some(extension) = login.extension {
@@ -288,34 +291,21 @@ impl Login {
         })
     }
 
-    /// Stores `token` without device metadata, clearing any earlier `--web` metadata.
-    fn store(&self, ctx: &Context<'_>, token: &Token) -> Result<Value> {
-        self.store_with_metadata(ctx, token, &TokenMetadata::default())
-    }
-
     /// Stores `token` and `metadata` for the origin read before the questions, and returns the
-    /// base document a login prints.
+    /// base document a login prints. Without device metadata, any earlier `--web` metadata is
+    /// cleared. `waited` is what ran between the read and the store.
     fn store_with_metadata(
         &self,
         ctx: &Context<'_>,
         token: &Token,
         metadata: &TokenMetadata,
+        waited: Waited,
     ) -> Result<Value> {
         let origin = ConfigFile::edit(self.path.clone(), |now| {
             // The question was about the token stored when it was asked. One stored meanwhile
             // by another `hipc` was not confirmed, so it stays, and the run refuses.
             if !self.unchanged(now) && self.stores_other(now, token) {
-                return Err(Error::usage(
-                    format!(
-                        "the stored token of {} changed while the question waited, so it was \
-                         left in place",
-                        self.place()
-                    ),
-                    format!(
-                        "run `{}` to replace the token stored since",
-                        phrase::command(ctx.args())
-                    ),
-                ));
+                return Err(waited.changed_meanwhile(&self.place(), ctx));
             }
             // The token is stored for the origin this invocation targets, and is sent only
             // there. The old token is not read beyond that comparison, so a profile holding a
@@ -331,6 +321,36 @@ impl Login {
             ("config_path", self.path.display().to_string().into()),
         ]));
         Ok(Value::Object(doc))
+    }
+}
+
+/// What a login waited for between reading the config file and storing the token.
+#[derive(Debug, Clone, Copy)]
+enum Waited {
+    /// The questions, if any: the token came from a file or the prompt, and nothing was sent.
+    Question,
+    /// The browser sign-in, which had the server mint the token.
+    SignIn,
+}
+
+impl Waited {
+    /// The refusal of a token another `hipc` stored in `place` while this login waited: `usage`
+    /// when nothing was sent, as a changed answer to the question is; `conflict` once the
+    /// sign-in minted a token, which the caller then revokes.
+    fn changed_meanwhile(self, place: &str, ctx: &Context<'_>) -> Error {
+        let hint = format!(
+            "run `{}` to replace the token stored since",
+            phrase::command(ctx.args())
+        );
+        let message = |what: &str| {
+            format!(
+                "the stored token of {place} changed while {what} waited, so it was left in place"
+            )
+        };
+        match self {
+            Self::Question => Error::usage(message("the question"), hint),
+            Self::SignIn => Error::new(Failure::Conflict, message("the sign-in")).with_hint(hint),
+        }
     }
 }
 
@@ -608,11 +628,23 @@ fn logout_command(profile_override: Option<&Given>, words: &str) -> String {
     phrase::hipc_command(profile_override.map(|given| given.value.as_str()), words)
 }
 
-/// The hint of a failed revoke: the logout to run again, or the local one, with
-/// `--extension` when the logout named one.
-fn revoke_failure_hint(profile_override: Option<&Given>, extension: Option<&str>) -> String {
+/// The hint of a failed revoke: the logout to run again, with `--revoke` when it was given, or
+/// the local one, with `--extension` when the logout named one.
+fn revoke_failure_hint(
+    profile_override: Option<&Given>,
+    extension: Option<&str>,
+    revoking: logout::Revoking,
+) -> String {
     let scope = extension.map_or_else(String::new, |name| format!(" --extension {name}"));
-    let retry_cmd = logout_command(profile_override, &format!("auth logout{scope} --yes"));
+    let revoke = if revoking == logout::Revoking::Every {
+        " --revoke"
+    } else {
+        ""
+    };
+    let retry_cmd = logout_command(
+        profile_override,
+        &format!("auth logout{scope}{revoke} --yes"),
+    );
     let local_cmd = logout_command(
         profile_override,
         &format!("auth logout{scope} --local-only --yes"),
@@ -693,7 +725,8 @@ mod tests {
         // Without an HTTP 409 status it returns false; construct via details checks too.
         assert!(!is_legacy_not_self_revocable(&no_details));
 
-        let hint_default = revoke_failure_hint(None, None);
+        let signed_in = logout::Revoking::SignedIn;
+        let hint_default = revoke_failure_hint(None, None, signed_in);
         assert!(hint_default.contains("`hipc auth logout --yes`"));
         assert!(hint_default.contains("`hipc auth logout --local-only --yes`"));
 
@@ -702,19 +735,22 @@ mod tests {
             source: Source::Flag("--profile"),
         };
         assert!(
-            revoke_failure_hint(Some(&work), None)
+            revoke_failure_hint(Some(&work), None, signed_in)
                 .contains("`hipc --profile work auth logout --yes`")
         );
         assert!(
-            revoke_failure_hint(Some(&work), Some("drive"))
-                .contains("`hipc --profile work auth logout --extension drive --local-only --yes`")
+            revoke_failure_hint(Some(&work), Some("drive"), logout::Revoking::Every).contains(
+                "`hipc --profile work auth logout --extension drive --revoke --yes` to try \
+                 revoking again, or `hipc --profile work auth logout --extension drive \
+                 --local-only --yes`"
+            )
         );
         let dash = Given {
             value: "-work".to_owned(),
             source: Source::Flag("--profile"),
         };
         assert!(
-            revoke_failure_hint(Some(&dash), None)
+            revoke_failure_hint(Some(&dash), None, signed_in)
                 .contains("`hipc --profile=-work auth logout --yes`")
         );
     }
