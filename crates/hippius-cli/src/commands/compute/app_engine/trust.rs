@@ -217,13 +217,8 @@ impl<'a> PreparedTrust<'a> {
             )?,
         };
         let mut ovmf_images = self.ovmf_images;
-        load_missing_ovmfs(
-            &manifests,
-            (hint.verity_root, hint.manifest_sha),
-            self.flags,
-            &mut ovmf_images,
-            timeout,
-        )?;
+        let wanted = (hint.verity_root, hint.manifest_sha);
+        load_missing_ovmfs(&manifests, wanted, self.flags, &mut ovmf_images, timeout)?;
         let fetched_vceks = match &hint.certs {
             Some(certs) => resolve_public_vceks(certs, roots, cache_dir.as_deref(), timeout),
             None => Vec::new(),

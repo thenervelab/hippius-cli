@@ -337,20 +337,19 @@ pub(super) fn load_missing_ovmfs(
             ovmf_images.push(cached);
             continue;
         }
-        if !is_http(&ovmf.url) {
-            continue;
-        }
-        let fetched = match fetch_public_url(&ovmf.url, MAX_OVMF_BYTES, timeout) {
-            Ok(fetched) => fetched,
-            Err(why) if why.status == Some(404) => continue,
-            Err(why) => return Err(fetch_err("an OVMF image", &why)),
-        };
-        if sha256_hex(&fetched) == ovmf.sha256 {
-            if let Some(cache) = cache_dir.as_deref() {
-                write_cached_blob(cache, "ovmf", &fname, &fetched);
+        // Only a 404 means the image is not there; any other failed read is reported.
+        let read = is_http(&ovmf.url).then(|| fetch_public_url(&ovmf.url, MAX_OVMF_BYTES, timeout));
+        let fetched = match read {
+            Some(Ok(fetched)) if sha256_hex(&fetched) == ovmf.sha256 => fetched,
+            Some(Err(why)) if why.status != Some(404) => {
+                return Err(fetch_err("an OVMF image", &why));
             }
-            ovmf_images.push(fetched);
+            _ => continue,
+        };
+        if let Some(cache) = cache_dir.as_deref() {
+            write_cached_blob(cache, "ovmf", &fname, &fetched);
         }
+        ovmf_images.push(fetched);
     }
     Ok(())
 }

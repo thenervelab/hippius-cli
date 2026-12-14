@@ -121,10 +121,8 @@ pub(super) fn relay_dry_run(
     requests.push(evidence);
     if matches!(plan.owner, OwnerCalls::PushSecrets { .. }) {
         // While the VM is not yet answering, each failed evidence poll reads the runtime.
-        requests.push(ctx.describe(
-            client,
-            &Request::to(&compute::APP_ENGINE_RUNTIME, [&plan.vm_id]),
-        )?);
+        let runtime = Request::to(&compute::APP_ENGINE_RUNTIME, [&plan.vm_id]);
+        requests.push(ctx.describe(client, &runtime)?);
     }
     if !plan.reads_floor {
         requests.push(manifest("<the evidence's manifest SHA-256>")?);
