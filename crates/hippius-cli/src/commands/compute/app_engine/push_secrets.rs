@@ -846,6 +846,9 @@ mod tests {
         with_ctx(&yes_cli.global, Mode::Json, Asks::Always, |ctx| {
             let client = cfg.load_client(ctx).unwrap();
             let warm = RelayWarm::fetch_index(ctx, &client, &cfg).unwrap();
+            // The app's answer gives the address, as in a real push.
+            let later = Instant::now() + Duration::from_secs(5);
+            let ip = wait_for_public_ip(ctx, &client, "vm-1a2b", later).unwrap();
             let mut run = RelayRun {
                 ctx,
                 client: &client,
@@ -855,16 +858,12 @@ mod tests {
                 min_guest_release: 0,
             };
             let error = run
-                .wait_for_awaiting_secrets("vm-1a2b", "127.0.0.1", Instant::now())
+                .wait_for_awaiting_secrets("vm-1a2b", &ip, Instant::now())
                 .unwrap_err();
-            assert_eq!(error.code(), Code::Timeout, "{}", error.message());
-            assert!(
-                error
-                    .message()
-                    .starts_with("timed out waiting for `vm-1a2b` at `127.0.0.1:9`"),
-                "{}",
-                error.message()
-            );
+            let message = error.message();
+            assert_eq!(error.code(), Code::Timeout, "{message}");
+            let expected = "timed out waiting for `vm-1a2b` at `127.0.0.1:9`";
+            assert!(message.starts_with(expected), "{message}");
         });
     }
 
