@@ -16567,7 +16567,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "Stop and exit 0 after forwarding this many local connections"
+          "help": "Stop and exit 0 after relaying this many requests (a connection that sends nothing or is refused does not count)"
         },
         {
           "name": "--direct",

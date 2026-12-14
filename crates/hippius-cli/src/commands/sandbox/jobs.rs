@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use hippius::app_verify::{TrustRoots, to_b64};
 use hippius::routes::sandboxes;
 use hippius::sandbox::{AgentExecRequest, SandboxAgentClient};
-use hippius::{Error, Failure, Request, Result, phrase};
+use hippius::{Error, Failure, Request, Result, SideEffects, phrase};
 use serde_json::{Value, json};
 
 use super::{
@@ -129,32 +129,60 @@ else
 fi
 "#;
 
-/// POSIX `sh` process-group terminator for one `<job_id>` (exits `44` if absent; verifies
-/// `exit_code` absence and `/proc/<pid>/stat` start time before signaling to avoid PID-reuse races).
+/// POSIX `sh` (dash, busybox, bash) process-group terminator for one `<job_id>` (exits `44` if
+/// absent). It prints `<pid>\t<outcome>\t<exit_code>\t<killed>`, where the outcome is `0` when it
+/// stopped the job, `1` when nothing of the job was running, and `2` when its process group still
+/// runs after SIGKILL. The launcher starts the job in its own session, so its runner's pid is the
+/// process group id: the group is signalled as `kill -TERM "-$pid"`, the one form dash accepts
+/// (it rejects `kill -TERM -- -<pid>`). SIGTERM gets about 3 seconds, then SIGKILL does, so a job
+/// that ignores SIGTERM still stops. A member is any process of the group, or the runner itself
+/// when `setsid` was missing and the job has no group of its own; zombies are not counted. Before
+/// signalling, it compares the runner's `/proc/<pid>/stat` start time with the one recorded at
+/// launch, so a reused pid is never signalled.
 const JOB_KILL_SH: &str = r#"
 set -eu
 dir="/tmp/.hippius-jobs/$1"
 [ -d "$dir" ] || exit 44
 pid=$(cat "$dir/pid" 2>/dev/null || printf '0')
-if [ -f "$dir/exit_code" ] || [ "$pid" -le 0 ] 2>/dev/null || ! kill -0 "$pid" 2>/dev/null; then
-  printf '%s\t1\n' "$pid"
-  exit 0
-fi
-if [ -s "$dir/starttime" ] && [ -r "/proc/$pid/stat" ]; then
-  cur_st=$(awk -F') ' 'NR==1 { split($2, a, " "); print a[20] }' "/proc/$pid/stat" 2>/dev/null || true)
-  want_st=$(cat "$dir/starttime" 2>/dev/null || true)
-  if [ -n "$cur_st" ] && [ "$cur_st" != "$want_st" ]; then
-    printf '%s\t1\n' "$pid"
-    exit 0
+case "$pid" in '' | *[!0-9]*) pid=0 ;; esac
+ec=$(cat "$dir/exit_code" 2>/dev/null || true)
+killed=0
+[ -f "$dir/killed" ] && killed=1
+alive() {
+  if [ -r /proc/self/stat ]; then
+    cat /proc/[0-9]*/stat 2>/dev/null | awk -F') ' -v g="$pid" '
+      { split($1, p, " "); split($NF, a, " ") }
+      (p[1] == g || a[3] == g) && a[1] != "Z" { f = 1 }
+      END { exit !f }'
+  else
+    kill -0 "-$pid" 2>/dev/null || kill -0 "$pid" 2>/dev/null
   fi
+}
+report() {
+  printf '%s\t%s\t%s\t%s\n' "$pid" "$1" "$ec" "$killed"
+  exit 0
+}
+[ "$pid" -gt 0 ] && alive || report 1
+if [ -s "$dir/starttime" ] && [ -r "/proc/$pid/stat" ]; then
+  cur_st=$(awk -F') ' 'NR==1 { split($NF, a, " "); print a[20] }' "/proc/$pid/stat" 2>/dev/null || true)
+  want_st=$(cat "$dir/starttime" 2>/dev/null || true)
+  [ -n "$cur_st" ] && [ "$cur_st" != "$want_st" ] && report 1
 fi
 : >"$dir/killed"
-kill -TERM -- "-$pid" 2>/dev/null || kill -TERM "$pid" 2>/dev/null || true
-sleep 0.2 2>/dev/null || sleep 1
-if kill -0 "$pid" 2>/dev/null; then
-  kill -KILL -- "-$pid" 2>/dev/null || kill -KILL "$pid" 2>/dev/null || true
-fi
-printf '%s\t0\n' "$pid"
+killed=1
+tick=0.1
+tries=30
+sleep "$tick" 2>/dev/null || { tick=1; tries=3; }
+for sig in TERM KILL; do
+  kill "-$sig" "-$pid" 2>/dev/null || kill "-$sig" "$pid" 2>/dev/null || true
+  i=0
+  while [ "$i" -lt "$tries" ] && alive; do
+    sleep "$tick"
+    i=$((i + 1))
+  done
+  alive || report 0
+done
+report 2
 "#;
 
 pub(super) fn run(ctx: &Context<'_>, sub: &SandboxJobs) -> Result<Printed> {
@@ -483,16 +511,55 @@ fn kill_job(
         ));
     }
     let line = std::str::from_utf8(&res.stdout).unwrap_or_default().trim();
-    let (pid_raw, exited_raw) = line.split_once('\t').unwrap_or((line, "0"));
-    let pid: u64 = pid_raw.parse().unwrap_or(0);
-    let already_exited = exited_raw == "1";
-    Ok(Printed::Document(json!({
-        "job_id": args.job_id.as_str(),
-        "sandbox_id": id.as_str(),
+    kill_document(line, id, &args.job_id).map(Printed::Document)
+}
+
+/// The `jobs kill` document of [`JOB_KILL_SH`]'s output line. A job that was no longer running
+/// keeps its own status (`succeeded`, `failed`, or `killed`); a job whose process group outlived
+/// SIGKILL is an error, since signals were sent and it still runs.
+fn kill_document(line: &str, sandbox_id: &SandboxId, job_id: &SandboxJobId) -> Result<Value> {
+    let mut cols = line.split('\t');
+    let pid: u64 = cols.next().unwrap_or_default().parse().unwrap_or(0);
+    let outcome = cols.next().unwrap_or("0");
+    let exit_code: Option<i64> = cols.next().and_then(|ec| ec.parse().ok());
+    let killed = cols.next() == Some("1");
+    let status = match outcome {
+        "1" => job_status(exit_code, killed, false),
+        "2" => return Err(still_running(sandbox_id, job_id)),
+        _ => "killed",
+    };
+    Ok(json!({
+        "job_id": job_id.as_str(),
+        "sandbox_id": sandbox_id.as_str(),
         "pid": pid,
-        "status": "killed",
-        "already_exited": already_exited,
-    })))
+        "status": status,
+        "already_exited": outcome == "1",
+    }))
+}
+
+fn still_running(sandbox_id: &SandboxId, job_id: &SandboxJobId) -> Error {
+    Error::new(
+        Failure::Unavailable,
+        format!(
+            "the background job `{job_id}` in the sandbox `{sandbox_id}` still runs after SIGTERM \
+             and SIGKILL"
+        ),
+    )
+    .with_side_effects(SideEffects::Partial)
+    .with_hint(format!(
+        "run `hipc sandbox jobs get {sandbox_id} {job_id}` to see whether it stopped, then `hipc \
+         sandbox jobs kill` again"
+    ))
+}
+
+/// A job's status from its recorded exit code, its `killed` marker, and whether its runner lives.
+fn job_status(exit_code: Option<i64>, killed: bool, alive: bool) -> &'static str {
+    match exit_code {
+        None if alive => "running",
+        Some(0) => "succeeded",
+        Some(_) if !killed => "failed",
+        Some(_) | None => "killed",
+    }
 }
 
 fn job_not_found(sandbox_id: &SandboxId, job_id: &SandboxJobId) -> Error {
@@ -534,16 +601,7 @@ fn parse_job_row(line: &str, sandbox_id: &str) -> Result<Value> {
     let stdout_bytes: u64 = cols[6].parse().unwrap_or(0);
     let stderr_bytes: u64 = cols[7].parse().unwrap_or(0);
     let meta: Value = serde_json::from_str(cols[8]).unwrap_or_else(|_| json!({}));
-    let status = if killed && exit_code != Some(0) {
-        "killed"
-    } else {
-        match exit_code {
-            Some(0) => "succeeded",
-            Some(_) => "failed",
-            None if alive => "running",
-            None => "killed",
-        }
-    };
+    let status = job_status(exit_code, killed, alive);
     Ok(json!({
         "job_id": job_id,
         "sandbox_id": sandbox_id,
@@ -605,5 +663,207 @@ mod tests {
 
         assert!(parse_job_row("too\tfew", "sbx_1").is_err());
         assert!(parse_job_row("job_6\t1\t0\tbad_ec\t0\t\t0\t0\t{}", "sbx_1").is_err());
+    }
+
+    #[test]
+    fn the_kill_document_reports_the_real_status_and_refuses_a_group_that_outlives_sigkill() {
+        let sbx = SandboxId::parse("sbx_1").unwrap();
+        let job = SandboxJobId::parse("job_12345").unwrap();
+        let stopped = kill_document("42\t0\t\t1", &sbx, &job).unwrap();
+        assert_eq!(stopped["status"], json!("killed"));
+        assert_eq!(stopped["already_exited"], json!(false));
+        assert_eq!(stopped["pid"], json!(42));
+        // An older guest script printed two columns.
+        assert_eq!(
+            kill_document("42\t0", &sbx, &job).unwrap()["status"],
+            json!("killed")
+        );
+        let succeeded = kill_document("42\t1\t0\t0", &sbx, &job).unwrap();
+        assert_eq!(succeeded["status"], json!("succeeded"));
+        assert_eq!(succeeded["already_exited"], json!(true));
+        let failed = kill_document("42\t1\t3\t0", &sbx, &job).unwrap();
+        assert_eq!(failed["status"], json!("failed"));
+        let killed_before = kill_document("42\t1\t\t1", &sbx, &job).unwrap();
+        assert_eq!(killed_before["status"], json!("killed"));
+        assert_eq!(killed_before["already_exited"], json!(true));
+
+        let outlived = kill_document("42\t2\t\t1", &sbx, &job).unwrap_err();
+        assert_eq!(outlived.code(), hippius::Code::Unavailable);
+        assert!(matches!(outlived.side_effects(), SideEffects::Partial));
+        assert!(
+            outlived
+                .message()
+                .contains("still runs after SIGTERM and SIGKILL")
+        );
+        assert!(
+            outlived
+                .hint()
+                .unwrap()
+                .contains("hipc sandbox jobs get sbx_1 job_12345")
+        );
+
+        // A job whose kill outlived SIGKILL still shows `running`, not `killed`.
+        assert_eq!(job_status(None, true, true), "running");
+    }
+
+    /// Kills, on drop, the process groups a test launched, so a failed assertion leaves no
+    /// `sleep` behind.
+    #[cfg(target_os = "linux")]
+    struct KillGroups(Vec<String>);
+
+    #[cfg(target_os = "linux")]
+    impl Drop for KillGroups {
+        fn drop(&mut self) {
+            for pgid in &self.0 {
+                let group = format!("-{pgid}");
+                drop(
+                    std::process::Command::new("kill")
+                        .args(["-KILL", "--", group.as_str()])
+                        .stderr(std::process::Stdio::null())
+                        .status(),
+                );
+            }
+        }
+    }
+
+    /// Runs `script` under `shell` with the job root moved to `root`, feeding `stdin` when given,
+    /// and returns its exit code and stdout.
+    #[cfg(target_os = "linux")]
+    fn run_script(
+        shell: &[&str],
+        (script, root): (&str, &std::path::Path),
+        args: &[&str],
+        stdin: Option<&[u8]>,
+    ) -> (Option<i32>, String) {
+        use std::io::Write as _;
+        use std::process::{Command, Stdio};
+
+        let script = script.replace("/tmp/.hippius-jobs", root.to_str().unwrap());
+        let mut child = Command::new(shell[0])
+            .args(&shell[1..])
+            .args(["-c", script.as_str(), "_"])
+            .args(args)
+            .stdin(stdin.map_or_else(Stdio::null, |_| Stdio::piped()))
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        if let Some(bytes) = stdin {
+            child.stdin.take().unwrap().write_all(bytes).unwrap();
+        }
+        let out = child.wait_with_output().unwrap();
+        (out.status.code(), String::from_utf8(out.stdout).unwrap())
+    }
+
+    /// Whether a process of the process group `pgid`, other than a zombie, is running.
+    #[cfg(target_os = "linux")]
+    fn group_alive(pgid: &str) -> bool {
+        std::fs::read_dir("/proc")
+            .unwrap()
+            .filter_map(|entry| std::fs::read_to_string(entry.ok()?.path().join("stat")).ok())
+            .any(|stat| {
+                let fields: Vec<&str> = stat
+                    .rsplit_once(") ")
+                    .map(|(_, rest)| rest.split(' ').collect())
+                    .unwrap_or_default();
+                fields.get(2) == Some(&pgid) && fields.first() != Some(&"Z")
+            })
+    }
+
+    /// Issue #164 and #163: the embedded scripts run under dash and busybox `sh`, and `jobs kill`
+    /// stops the whole process group, a child that ignores SIGTERM included. Linux only: macOS
+    /// has no `setsid`, so a job there gets no process group of its own.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_guest_job_scripts_launch_list_read_and_kill_under_a_posix_shell() {
+        let sbx = SandboxId::parse("sbx_1").unwrap();
+        for (n, shell) in crate::commands::sandbox::posix_shells()
+            .into_iter()
+            .enumerate()
+        {
+            let root = std::env::temp_dir().join(format!("hipc-jobs-{}-{n}", std::process::id()));
+            drop(std::fs::remove_dir_all(&root));
+            let launch = |job: &str, argv: &[&str]| {
+                let args: Vec<&str> = [job].into_iter().chain(argv.iter().copied()).collect();
+                let (code, pid) = run_script(
+                    shell,
+                    (DETACH_LAUNCH_SH, &root),
+                    &args,
+                    Some(b"{\"cmd\":[]}".as_slice()),
+                );
+                assert_eq!(code, Some(0), "{shell:?}");
+                pid.trim().to_owned()
+            };
+            let ignores_term = launch("job_a", &["sh", "-c", "trap '' TERM; exec sleep 300"]);
+            let sleeps = launch("job_b", &["sleep", "300"]);
+            let _guard = KillGroups(vec![ignores_term.clone(), sleeps.clone()]);
+            launch("job_c", &["sh", "-c", "echo out; echo err >&2; exit 3"]);
+            let done = root.join("job_c/exit_code");
+            assert!((0..400).any(|_| {
+                std::thread::sleep(std::time::Duration::from_millis(25));
+                done.exists()
+            }));
+
+            let (code, listed) = run_script(shell, (JOBS_LIST_SH, &root), &[], None);
+            assert_eq!(code, Some(0));
+            let statuses: Vec<(String, String)> = listed
+                .lines()
+                .map(|line| {
+                    let row = parse_job_row(line, "sbx_1").unwrap();
+                    (row["job_id"].to_string(), row["status"].to_string())
+                })
+                .collect();
+            let expected = [
+                ("job_a", "running"),
+                ("job_b", "running"),
+                ("job_c", "failed"),
+            ]
+            .map(|(job, status)| (format!("\"{job}\""), format!("\"{status}\"")));
+            assert_eq!(statuses, expected, "{shell:?}");
+
+            let (code, got) = run_script(shell, (JOB_GET_SH, &root), &["job_a"], None);
+            assert_eq!(code, Some(0));
+            assert_eq!(
+                parse_job_row(got.trim(), "sbx_1").unwrap()["pid"].to_string(),
+                ignores_term
+            );
+            for script in [JOB_GET_SH, JOB_KILL_SH] {
+                let (code, _) = run_script(shell, (script, &root), &["job_missing"], None);
+                assert_eq!(code, Some(JOB_NOT_FOUND_EXIT.try_into().unwrap()));
+            }
+            let logs = |args: &[&str]| run_script(shell, (JOB_LOGS_SH, &root), args, None);
+            assert_eq!(
+                logs(&["job_c", "stdout.log", ""]),
+                (Some(0), "out\n".to_owned())
+            );
+            assert_eq!(
+                logs(&["job_c", "stderr.log", "1"]),
+                (Some(0), "err\n".to_owned())
+            );
+            assert_eq!(logs(&["job_missing", "stdout.log", ""]).0, Some(44));
+
+            let kill = |job: &str| {
+                let job_id = SandboxJobId::parse(job).unwrap();
+                let (code, line) = run_script(shell, (JOB_KILL_SH, &root), &[job], None);
+                assert_eq!(code, Some(0), "{shell:?}");
+                kill_document(line.trim(), &sbx, &job_id).unwrap()
+            };
+            for (job, pgid) in [("job_a", &ignores_term), ("job_b", &sleeps)] {
+                let stopped = kill(job);
+                assert_eq!(stopped["status"], json!("killed"), "{shell:?} {job}");
+                assert_eq!(stopped["already_exited"], json!(false));
+                assert!(
+                    !group_alive(pgid),
+                    "{shell:?} {job}: the process group survived"
+                );
+            }
+            let again = kill("job_a");
+            assert_eq!(again["already_exited"], json!(true));
+            assert_eq!(again["status"], json!("killed"));
+            let finished = kill("job_c");
+            assert_eq!(finished["already_exited"], json!(true));
+            assert_eq!(finished["status"], json!("failed"));
+            drop(std::fs::remove_dir_all(&root));
+        }
     }
 }

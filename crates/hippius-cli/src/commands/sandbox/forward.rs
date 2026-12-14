@@ -1,19 +1,36 @@
 //! `hipc sandbox forward`: authenticated local loopback port forwarding (`127.0.0.1:<local_port>`
 //! -> `127.0.0.1:<remote_port>` inside the attested SEV-SNP guest VM over end-to-end TLS 1.3 mTLS,
 //! exposing zero public ports).
+//!
+//! Each local connection carries one request and one response: the request is read in full (at
+//! most 4 MiB), relayed through one `/v1/exec` call that runs [`FORWARD_GUEST_RELAY_SH`] in the
+//! guest, and the response the guest service writes before it closes (at most 16 MiB) is written
+//! back. A WebSocket or other `Upgrade`, a protocol whose server speaks first, and a second round
+//! trip on one connection cannot be carried.
+//!
+//! Threads: one acceptor thread takes connections off the listener and starts one reader thread
+//! per connection, so a client that connects and sends nothing holds only its own reader. Each
+//! reader hands its connection and request to the calling thread over a channel, and the calling
+//! thread relays them one at a time: the agent client borrows the command's [`Context`] and
+//! [`hippius::Client`], which are not `Sync`. At most [`MAX_PENDING_CONNECTIONS`] connections
+//! wait at once; a connection past that answers `503` at once.
 
 use std::collections::BTreeMap;
 use std::io::{self, Read as _, Write as _};
 use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
+use std::thread;
 use std::time::Duration;
 
 use hippius::app_verify::{TrustRoots, to_b64};
-use hippius::sandbox::{AgentExecRequest, SandboxAgentClient};
-use hippius::{Error, Result, phrase};
+use hippius::sandbox::{AgentExecRequest, AgentExecResult};
+use hippius::{Code, Error, Result, phrase};
 use serde_json::{Value, json};
 
 use super::{AgentConnect, AgentOptions, AgentStep, connect_verified_agent};
-use crate::cli::{SandboxForward, SandboxId};
+use crate::cli::SandboxForward;
 use crate::commands::Printed;
 use crate::context::Context;
 use crate::output;
@@ -24,21 +41,47 @@ pub(super) const MAX_FORWARD_REQUEST_BYTES: usize = 4 * 1024 * 1024;
 /// Maximum outbound response size captured per forwarded connection (`16 MiB`).
 const MAX_FORWARD_RESPONSE_BYTES: u64 = 16 * 1024 * 1024;
 
+/// Longest HTTP request head read before the request is refused (`64 KiB`, arbitrary: larger than
+/// any head a browser or HTTP client sends).
+const MAX_HTTP_HEAD_BYTES: usize = 64 * 1024;
+
+/// The guest relay's `timeout_s` on `/v1/exec`, in seconds: how long the guest service may take to
+/// answer one request (arbitrary).
+const FORWARD_RELAY_TIMEOUT_SECS: u64 = 60;
+
+/// How long a new connection may take to send its first bytes, and an HTTP request head its next
+/// ones (arbitrary). The wait holds only that connection's reader thread.
+const FIRST_BYTE_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// How long a connection that is not HTTP may pause before its request is taken as complete
+/// (arbitrary: a loopback client writes one request in one burst).
+const RAW_IDLE_TIMEOUT: Duration = Duration::from_millis(40);
+
+/// Connections read or waiting to be relayed at once (arbitrary: a browser opens at most six per
+/// host, so this leaves room for several tabs). One more answers `503`.
+const MAX_PENDING_CONNECTIONS: usize = 32;
+
 /// Multi-runtime loopback TCP relay executed inside the guest over `/v1/exec` with zero shell
 /// interpolation of request bytes (passed via `stdin_b64`): tries `python3`, then `node`, then
-/// `/bin/bash` `/dev/tcp`, half-closing the write side (`SHUT_WR`) when supported so both HTTP/1.1
-/// and raw TCP servers flush and complete immediately.
+/// `/bin/bash` `/dev/tcp`. Its arguments are the port and the framing, `http` or `raw`. An HTTP
+/// request already says `Connection: close`, so its write side stays open until the service
+/// closes (a service may take a half-close for a disconnect); a raw request half-closes the write
+/// side (`SHUT_WR`) so the service sees its end. Only the connect has a timeout; the agent's
+/// `timeout_s` bounds the rest.
 const FORWARD_GUEST_RELAY_SH: &str = r#"
 set -eu
 port="$1"
+framing="$2"
 if command -v python3 >/dev/null 2>&1; then
   exec python3 -c '
 import socket, sys
 s = socket.create_connection(("127.0.0.1", int(sys.argv[1])), timeout=30)
+s.settimeout(None)
 data = sys.stdin.buffer.read()
 if data:
     s.sendall(data)
-s.shutdown(socket.SHUT_WR)
+if sys.argv[2] == "raw":
+    s.shutdown(socket.SHUT_WR)
 while True:
     chunk = s.recv(65536)
     if not chunk:
@@ -46,18 +89,20 @@ while True:
     sys.stdout.buffer.write(chunk)
 sys.stdout.buffer.flush()
 s.close()
-' "$port"
+' "$port" "$framing"
 elif command -v node >/dev/null 2>&1; then
   exec node -e '
 const fs = require("node:fs");
 const net = require("node:net");
 const data = fs.readFileSync(0);
+const raw = process.argv[2] === "raw";
 const sock = net.createConnection({ host: "127.0.0.1", port: Number(process.argv[1]), allowHalfOpen: true }, () => {
-  sock.end(data);
+  if (raw) { sock.end(data); } else { sock.write(data); }
 });
 sock.on("data", (c) => process.stdout.write(c));
+sock.on("end", () => sock.end());
 sock.on("error", (e) => { process.stderr.write(String(e)); process.exit(111); });
-' "$port"
+' "$port" "$framing"
 else
   exec /bin/bash -c 'exec 3<>"/dev/tcp/127.0.0.1/$1" && cat >&3 && cat <&3' _ "$port"
 fi
@@ -95,10 +140,13 @@ pub(super) fn run_with_connect(
             })?)
         }
     };
+    // The socket deadline covers the ticket, both handshakes, and the relay's own `timeout_s`, so
+    // a slow service ends in the relay's `timed_out` answer rather than a lost connection.
     let opts = AgentOptions {
         owner_key_file: args.owner_key_file.as_deref(),
         direct: args.direct,
-        timeout: ctx.request_timeout(),
+        timeout: Duration::from_secs(FORWARD_RELAY_TIMEOUT_SECS + super::EXEC_HTTP_MARGIN_SECS)
+            .max(ctx.request_timeout()),
     };
     let agent = match connect_verified_agent(ctx, id, opts, connect)? {
         AgentStep::DryRun(printed) => return Ok(printed),
@@ -106,6 +154,27 @@ pub(super) fn run_with_connect(
     };
     let listener = listener.expect("only a dry run binds no listener, and it returned above");
     let bound_addr = listener.local_addr().map_err(map_forward_io_err)?;
+    let empty_env = BTreeMap::new();
+    let mut relay = |request: &[u8], is_http: bool| {
+        let stdin_b64 = to_b64(request);
+        let sh_args = relay_args(remote_port, is_http);
+        ctx.mark_written();
+        agent.exec(
+            &AgentExecRequest {
+                exec_id: None,
+                cmd: "/bin/sh",
+                args: &sh_args,
+                cwd: None,
+                env: &empty_env,
+                stdin_b64: Some(&stdin_b64),
+                timeout_s: Some(FORWARD_RELAY_TIMEOUT_SECS),
+                max_output_bytes: Some(MAX_FORWARD_RESPONSE_BYTES),
+            },
+            &mut super::noop_sink,
+            &mut super::noop_sink,
+        )
+    };
+    let target = format!("127.0.0.1:{remote_port} inside sandbox {id}");
     // One `?` for both steps: a lost stdout and a failed loop end the forward the same way.
     let served = announce_listening(
         ctx,
@@ -123,11 +192,10 @@ pub(super) fn run_with_connect(
     )
     .and_then(|()| {
         forward_loop(
-            ctx,
             &listener,
-            &agent,
-            (id, remote_port),
-            args.max_connections,
+            &mut relay,
+            &target,
+            (args.max_connections, MAX_PENDING_CONNECTIONS),
         )
     })?;
     Ok(Printed::Document(json!({
@@ -137,6 +205,17 @@ pub(super) fn run_with_connect(
         "remote_port": remote_port,
         "connections_served": served,
     })))
+}
+
+/// The `/bin/sh` argv that runs [`FORWARD_GUEST_RELAY_SH`] against `remote_port`.
+fn relay_args(remote_port: u16, is_http: bool) -> [String; 5] {
+    [
+        "-c".to_owned(),
+        FORWARD_GUEST_RELAY_SH.to_owned(),
+        "_".to_owned(),
+        remote_port.to_string(),
+        if is_http { "http" } else { "raw" }.to_owned(),
+    ]
 }
 
 /// Says where the forwarder listens, before its first accept, in every mode: JSON mode writes
@@ -188,77 +267,218 @@ pub(super) fn resolve_ports(args: &SandboxForward) -> Result<(u16, u16)> {
     }
 }
 
+/// Relays one request through the guest: the request bytes and whether they are HTTP, to the
+/// exec result of the relay script.
+type Relay<'r> = dyn FnMut(&[u8], bool) -> Result<AgentExecResult> + 'r;
+
+/// What the acceptor and reader threads hand to the relaying thread.
+enum Inbound {
+    /// A connection and the request read from it.
+    Request(TcpStream, io::Result<(Vec<u8>, bool)>),
+    /// `accept` failed, and the acceptor stopped.
+    AcceptFailed(io::Error),
+}
+
+/// What the acceptor, the readers, and the relaying thread share.
+struct Gate {
+    /// Set by the relaying thread when it stops; the acceptor reads it after each `accept`.
+    stop: AtomicBool,
+    /// Connections being read or waiting to be relayed, at most `max_pending`.
+    pending: AtomicUsize,
+    max_pending: usize,
+}
+
+impl Gate {
+    /// Admits one more connection, or `false` when `max_pending` are already pending.
+    fn admit(&self) -> bool {
+        // `Relaxed`: the count only bounds memory; the channel orders the requests themselves.
+        let admitted = self.pending.fetch_add(1, Ordering::Relaxed) < self.max_pending;
+        if !admitted {
+            self.pending.fetch_sub(1, Ordering::Relaxed);
+        }
+        admitted
+    }
+
+    fn release(&self) {
+        self.pending.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
+/// Serves connections until `max_connections` requests were relayed (forever without a cap), or
+/// until a relay fails in a way no retry fixes. `max_pending` bounds the connections being read or
+/// waiting to be relayed (see the module docs).
 fn forward_loop(
-    ctx: &Context<'_>,
     listener: &TcpListener,
-    agent: &SandboxAgentClient<'_>,
-    (sandbox_id, remote_port): (&SandboxId, u16),
+    relay: &mut Relay<'_>,
+    target: &str,
+    (max_connections, max_pending): (Option<u64>, usize),
+) -> Result<u64> {
+    let acceptor = listener.try_clone().map_err(map_forward_io_err)?;
+    let wake_addr = listener.local_addr().map_err(map_forward_io_err)?;
+    let gate = Arc::new(Gate {
+        stop: AtomicBool::new(false),
+        pending: AtomicUsize::new(0),
+        max_pending,
+    });
+    // Never full: the gate admits at most `max_pending` requests, and the acceptor sends at most
+    // one `AcceptFailed`.
+    let (tx, rx) = sync_channel(max_pending + 1);
+    let accept_thread = {
+        let gate = Arc::clone(&gate);
+        thread::spawn(move || accept_connections(&acceptor, &gate, &tx))
+    };
+    let served = relay_connections(&rx, &gate, relay, target, max_connections);
+    // The acceptor reads `stop` after its next `accept`, which this connection completes; the
+    // listener is bound to a loopback address, so it can always be dialled. `SeqCst` pairs with
+    // the acceptor's load.
+    gate.stop.store(true, Ordering::SeqCst);
+    drop(TcpStream::connect(wake_addr));
+    drop(accept_thread.join());
+    served
+}
+
+/// Accepts connections until `stop` is set, starting a reader thread for each one, and sends
+/// [`Inbound::AcceptFailed`] when `accept` fails.
+fn accept_connections(listener: &TcpListener, gate: &Gate, tx: &SyncSender<Inbound>) {
+    if let Err(err) = accept_until_stopped(listener, gate, tx) {
+        drop(tx.send(Inbound::AcceptFailed(err)));
+    }
+}
+
+fn accept_until_stopped(
+    listener: &TcpListener,
+    gate: &Gate,
+    tx: &SyncSender<Inbound>,
+) -> io::Result<()> {
+    loop {
+        let (mut sock, _) = listener.accept()?;
+        if gate.stop.load(Ordering::SeqCst) {
+            return Ok(());
+        }
+        if !gate.admit() {
+            write_http_error(
+                &mut sock,
+                503,
+                "Service Unavailable",
+                "too many open connections",
+            );
+            continue;
+        }
+        let tx = tx.clone();
+        thread::spawn(move || {
+            let request = read_inbound_request(&mut sock);
+            // A send fails only once the relaying thread has stopped, and the gate with it; the
+            // connection then closes.
+            drop(tx.send(Inbound::Request(sock, request)));
+        });
+    }
+}
+
+/// Relays the requests the readers send, one at a time, and answers each connection.
+fn relay_connections(
+    rx: &Receiver<Inbound>,
+    gate: &Gate,
+    relay: &mut Relay<'_>,
+    target: &str,
     max_connections: Option<u64>,
 ) -> Result<u64> {
     let mut served = 0_u64;
-    let empty_env = BTreeMap::new();
-    let sh_args = [
-        "-c".to_owned(),
-        FORWARD_GUEST_RELAY_SH.to_owned(),
-        "_".to_owned(),
-        remote_port.to_string(),
-    ];
     while max_connections.is_none_or(|cap| served < cap) {
-        let (mut local_sock, _) = listener.accept().map_err(map_forward_io_err)?;
-        served += 1;
-        let (req_bytes, is_http) = match read_inbound_request(&mut local_sock) {
-            Ok(pair) => pair,
-            Err(err) => {
-                if err.kind() == io::ErrorKind::InvalidData {
-                    write_http_error(
-                        &mut local_sock,
-                        400,
-                        "Bad Request",
-                        "invalid or oversized forwarded HTTP request (4 MiB limit)",
-                    );
-                }
-                drop(local_sock.shutdown(Shutdown::Both));
-                continue;
-            }
+        let inbound = rx
+            .recv()
+            .expect("the acceptor holds a sender until the relay loop ends");
+        let (mut sock, request) = match inbound {
+            Inbound::Request(sock, request) => (sock, request),
+            Inbound::AcceptFailed(err) => return Err(map_forward_io_err(err)),
         };
-        if req_bytes.is_empty() {
-            drop(local_sock.shutdown(Shutdown::Both));
-            continue;
+        gate.release();
+        match request {
+            Ok((bytes, true)) if requests_upgrade(&bytes) => write_http_error(
+                &mut sock,
+                501,
+                "Not Implemented",
+                "hipc sandbox forward carries one request and one response per connection, and \
+                 cannot switch protocols (Upgrade)",
+            ),
+            Ok((bytes, is_http)) if !bytes.is_empty() => {
+                served += 1;
+                let relayed = relay(&bytes, is_http);
+                answer(&mut sock, relayed.as_ref(), is_http, target);
+                if let Err(err) = relayed {
+                    keep_serving(err)?;
+                }
+            }
+            Err(err) if err.kind() == io::ErrorKind::InvalidData => write_http_error(
+                &mut sock,
+                400,
+                "Bad Request",
+                "invalid or oversized forwarded HTTP request (4 MiB limit, 64 KiB head)",
+            ),
+            Ok(_) | Err(_) => {}
         }
-        let stdin_b64 = to_b64(&req_bytes);
-        ctx.mark_written();
-        let exec_res = agent.exec(
-            &AgentExecRequest {
-                exec_id: None,
-                cmd: "/bin/sh",
-                args: &sh_args,
-                cwd: None,
-                env: &empty_env,
-                stdin_b64: Some(&stdin_b64),
-                timeout_s: Some(60),
-                max_output_bytes: Some(MAX_FORWARD_RESPONSE_BYTES),
-            },
-            &mut super::noop_sink,
-            &mut super::noop_sink,
-        )?;
-        if !exec_res.truncated && !exec_res.stdout.is_empty() {
-            drop(local_sock.write_all(&exec_res.stdout));
-        } else if (exec_res.truncated || exec_res.exit_code != Some(0)) && is_http {
-            write_http_error(
-                &mut local_sock,
-                502,
-                "Bad Gateway",
-                &format!(
-                    "service on 127.0.0.1:{remote_port} inside sandbox {} did not return a valid \
-                     response",
-                    sandbox_id.as_str()
-                ),
-            );
-        }
-        drop(local_sock.flush());
-        drop(local_sock.shutdown(Shutdown::Both));
+        drop(sock.flush());
+        drop(sock.shutdown(Shutdown::Both));
     }
     Ok(served)
+}
+
+/// Whether the forward goes on after a relay failed with `err`: it does after a failure a later
+/// request may not meet (a timeout, a lost connection, a rate limit, an agent `5xx`), and ends on
+/// one every later request meets (a refused token, a sandbox that is gone or not ready).
+fn keep_serving(err: Error) -> Result<()> {
+    match err.code() {
+        Code::Timeout | Code::Unavailable | Code::RateLimited | Code::Internal => Ok(()),
+        _ => Err(err),
+    }
+}
+
+/// Writes the guest's answer, or for an HTTP request that got none, a `502` or a `504`.
+fn answer(
+    sock: &mut TcpStream,
+    relayed: std::result::Result<&AgentExecResult, &Error>,
+    is_http: bool,
+    target: &str,
+) {
+    let failure = match relayed {
+        Ok(res) if res.timed_out => Some((504, "Gateway Timeout", "did not answer in time")),
+        Ok(res) if !res.truncated && !res.stdout.is_empty() => {
+            drop(sock.write_all(&res.stdout));
+            None
+        }
+        Ok(res) if res.truncated => Some((502, "Bad Gateway", "answered more than 16 MiB")),
+        Ok(res) if res.exit_code != Some(0) => {
+            Some((502, "Bad Gateway", "did not return a valid response"))
+        }
+        Ok(_) => None,
+        Err(err) if err.code() == Code::Timeout => {
+            Some((504, "Gateway Timeout", "could not be reached in time"))
+        }
+        Err(_) => Some((502, "Bad Gateway", "could not be reached")),
+    };
+    if let Some((code, reason, what)) = failure.filter(|_| is_http) {
+        write_http_error(
+            sock,
+            code,
+            reason,
+            &format!("the service on {target} {what}"),
+        );
+    }
+}
+
+/// Whether an HTTP/1.x request asks to switch protocols (an `Upgrade` header, as a WebSocket
+/// handshake sends), which one request and one response per connection cannot carry.
+fn requests_upgrade(request: &[u8]) -> bool {
+    let head_end = request
+        .windows(4)
+        .position(|w| w == b"\r\n\r\n")
+        .unwrap_or(request.len());
+    String::from_utf8_lossy(&request[..head_end])
+        .split("\r\n")
+        .skip(1)
+        .any(|line| {
+            line.split_once(':')
+                .is_some_and(|(key, _)| key.trim().eq_ignore_ascii_case("upgrade"))
+        })
 }
 
 fn write_http_error(sock: &mut TcpStream, code: u16, reason: &str, detail: &str) {
@@ -274,9 +494,12 @@ fn write_http_error(sock: &mut TcpStream, code: u16, reason: &str, detail: &str)
 /// Reads one inbound HTTP/1.x request (framing on `\r\n\r\n` + `Content-Length` / chunked
 /// terminator and normalizing `Connection: close`) or raw TCP payload up to `4 MiB`.
 fn read_inbound_request(sock: &mut TcpStream) -> io::Result<(Vec<u8>, bool)> {
-    read_inbound_request_with_limit(sock, MAX_FORWARD_REQUEST_BYTES, Duration::from_secs(10))
+    read_inbound_request_with_limit(sock, MAX_FORWARD_REQUEST_BYTES, FIRST_BYTE_TIMEOUT)
 }
 
+/// Reads one request. Bytes that may still become an HTTP request head keep `initial_timeout`
+/// between reads, so a head split across slow segments is read whole; other bytes switch to
+/// [`RAW_IDLE_TIMEOUT`], after which the request is taken as complete.
 fn read_inbound_request_with_limit(
     sock: &mut TcpStream,
     max_bytes: usize,
@@ -299,7 +522,10 @@ fn read_inbound_request_with_limit(
                 }
                 buf.extend_from_slice(&tmp[..n]);
                 if http_plan.is_none()
-                    && let Some(pos) = buf.windows(4).take(65_536).position(|w| w == b"\r\n\r\n")
+                    && let Some(pos) = buf
+                        .windows(4)
+                        .take(MAX_HTTP_HEAD_BYTES)
+                        .position(|w| w == b"\r\n\r\n")
                     && looks_like_http_request(&buf[..pos])
                 {
                     http_plan = Some((pos, parse_http_body_plan(&buf[..pos])?));
@@ -323,17 +549,41 @@ fn read_inbound_request_with_limit(
                         }
                         HttpBodyPlan::Fixed(_) => {}
                     }
+                } else if may_be_http_head(&buf) {
+                    if buf.len() > MAX_HTTP_HEAD_BYTES {
+                        return Err(io::Error::new(
+                            io::ErrorKind::InvalidData,
+                            "HTTP request head exceeds 64 KiB",
+                        ));
+                    }
                 } else {
                     // For raw non-HTTP TCP clients that keep the socket open after sending a
                     // frame, switch to a short read window once bytes have arrived.
-                    sock.set_read_timeout(Some(Duration::from_millis(40)))?;
+                    sock.set_read_timeout(Some(RAW_IDLE_TIMEOUT))?;
                 }
             }
-            Err(err) if is_raw_idle_eof(&err, !buf.is_empty(), http_plan.is_some()) => break,
+            Err(err) if is_raw_idle_eof(&err, !buf.is_empty(), may_be_http(&buf, http_plan)) => {
+                break;
+            }
             Err(err) => return Err(err),
         }
     }
     Ok((buf, http_plan.is_some()))
+}
+
+fn may_be_http(buf: &[u8], http_plan: Option<(usize, HttpBodyPlan)>) -> bool {
+    http_plan.is_some() || may_be_http_head(buf)
+}
+
+/// Whether `buf`, the first bytes of a connection with no complete head yet, may still become an
+/// HTTP/1.x request head: its first line looks like a request line, or, before the line ends, it
+/// starts with an uppercase method and a space.
+fn may_be_http_head(buf: &[u8]) -> bool {
+    if let Some(line_end) = buf.windows(2).position(|w| w == b"\r\n") {
+        return looks_like_http_request(&buf[..line_end]);
+    }
+    let method_len = buf.iter().take_while(|b| b.is_ascii_uppercase()).count();
+    method_len > 0 && buf.get(method_len) == Some(&b' ')
 }
 
 fn is_raw_idle_eof(err: &io::Error, has_bytes: bool, is_http: bool) -> bool {
@@ -487,8 +737,10 @@ fn normalize_http_connection_close(buf: &[u8], hdr_end: usize, body_len: usize) 
 mod tests {
     use std::net::{IpAddr, Ipv4Addr};
 
+    use hippius::Failure;
+
     use super::*;
-    use crate::cli::SandboxTarget;
+    use crate::cli::{SandboxId, SandboxTarget};
 
     #[test]
     fn the_listening_document_is_one_flushed_line_and_a_lost_stdout_is_internal() {
@@ -662,5 +914,304 @@ mod tests {
         let (mut s3, _) = listener.accept().unwrap();
         assert!(read_inbound_request_with_limit(&mut s3, 1024, Duration::from_millis(20)).is_err());
         writer.join().unwrap();
+    }
+
+    fn exec_result(stdout: &[u8], exit_code: Option<i64>) -> AgentExecResult {
+        AgentExecResult {
+            exit_code,
+            signal: None,
+            timed_out: false,
+            truncated: false,
+            duration_ms: Some(1),
+            stdout: stdout.to_vec(),
+            stderr: Vec::new(),
+        }
+    }
+
+    /// Sends `request` on a new connection to `addr` and reads the answer to its end.
+    fn exchange(addr: SocketAddr, request: &[u8]) -> String {
+        let mut sock = TcpStream::connect(addr).unwrap();
+        sock.write_all(request).unwrap();
+        let mut answer = String::new();
+        sock.read_to_string(&mut answer).unwrap();
+        answer
+    }
+
+    /// Issue #160: a failed relay answers its own connection with `502` or `504` and the forward
+    /// goes on, a client that sends nothing holds no other connection back, and only a failure
+    /// every later request would meet (here a refused token) ends the forward.
+    #[test]
+    fn a_failed_relay_answers_502_or_504_and_the_forward_keeps_serving() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let timed_out = AgentExecResult {
+            timed_out: true,
+            ..exec_result(b"HTTP/1.1 200 OK\r\n", None)
+        };
+        let truncated = AgentExecResult {
+            truncated: true,
+            ..exec_result(b"HTTP/1.1 200 OK\r\n", Some(0))
+        };
+        let mut answers = vec![
+            Ok(exec_result(
+                b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok",
+                Some(0),
+            )),
+            Err(Error::new(Failure::Unavailable, "the tunnel was reset")),
+            Err(Error::new(Failure::Timeout, "the ticket took too long")),
+            Ok(timed_out),
+            Ok(truncated),
+            Ok(exec_result(b"", Some(111))),
+            Ok(exec_result(b"", Some(0))),
+            Err(Error::new(Failure::Unavailable, "the tunnel was reset")),
+            Err(Error::new(Failure::Auth, "the token was refused")),
+        ];
+        answers.reverse();
+        let mut relayed = Vec::new();
+        let mut relay = |request: &[u8], is_http: bool| {
+            relayed.push((String::from_utf8_lossy(request).into_owned(), is_http));
+            answers
+                .pop()
+                .expect("one scripted answer per relayed request")
+        };
+        let client = thread::spawn(move || {
+            // Connected first and silent throughout: it holds only its own reader.
+            let idle = TcpStream::connect(addr).unwrap();
+            let get =
+                |path: &str| exchange(addr, format!("GET {path} HTTP/1.1\r\n\r\n").as_bytes());
+            assert!(get("/ok").ends_with("\r\n\r\nok"));
+            for (path, status, what) in [
+                ("/down", "502 Bad Gateway", "could not be reached\""),
+                (
+                    "/ticket",
+                    "504 Gateway Timeout",
+                    "could not be reached in time",
+                ),
+                ("/slow", "504 Gateway Timeout", "did not answer in time"),
+                ("/huge", "502 Bad Gateway", "answered more than 16 MiB"),
+                (
+                    "/broken",
+                    "502 Bad Gateway",
+                    "did not return a valid response",
+                ),
+            ] {
+                let answer = get(path);
+                assert!(
+                    answer.starts_with(&format!("HTTP/1.1 {status}\r\n")),
+                    "{answer}"
+                );
+                assert!(
+                    answer.contains(&format!(
+                        "the service on 127.0.0.1:8000 inside sandbox sbx_1 {what}"
+                    )),
+                    "{answer}"
+                );
+            }
+            assert_eq!(get("/empty"), "");
+            // A raw TCP request gets no HTTP error; its connection only closes.
+            assert_eq!(exchange(addr, b"PING"), "");
+            let upgrade = exchange(
+                addr,
+                b"GET /ws HTTP/1.1\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n",
+            );
+            assert!(
+                upgrade.starts_with("HTTP/1.1 501 Not Implemented\r\n"),
+                "{upgrade}"
+            );
+            assert!(get("/auth").starts_with("HTTP/1.1 502 Bad Gateway\r\n"));
+            drop(idle);
+        });
+        let ended = forward_loop(
+            &listener,
+            &mut relay,
+            "127.0.0.1:8000 inside sandbox sbx_1",
+            (None, MAX_PENDING_CONNECTIONS),
+        )
+        .unwrap_err();
+        client.join().unwrap();
+        assert_eq!(ended.code(), hippius::Code::Auth);
+        // The upgrade was answered here and never relayed.
+        assert_eq!(relayed.len(), 9);
+        assert!(relayed.iter().all(|(request, _)| !request.contains("/ws")));
+        assert_eq!(relayed[7], ("PING".to_owned(), false));
+        assert!(relayed[0].0.ends_with("Connection: close\r\n\r\n") && relayed[0].1);
+    }
+
+    /// Issue #160: a connection that sends nothing or a refused request does not count toward
+    /// `--max-connections`; only a relayed request does.
+    #[test]
+    fn only_relayed_requests_count_toward_max_connections() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let mut relay = |_: &[u8], _: bool| -> Result<AgentExecResult> {
+            Ok(exec_result(b"HTTP/1.1 204 No Content\r\n\r\n", Some(0)))
+        };
+        let client = thread::spawn(move || {
+            drop(TcpStream::connect(addr).unwrap());
+            let bad = exchange(addr, b"POST / HTTP/1.1\r\nContent-Length: nope\r\n\r\n");
+            assert!(bad.starts_with("HTTP/1.1 400 Bad Request\r\n"), "{bad}");
+            for _ in 0..2 {
+                let answer = exchange(addr, b"GET / HTTP/1.1\r\n\r\n");
+                assert_eq!(answer, "HTTP/1.1 204 No Content\r\n\r\n");
+            }
+        });
+        let served = forward_loop(&listener, &mut relay, "test", (Some(2), 4)).unwrap();
+        client.join().unwrap();
+        assert_eq!(served, 2);
+    }
+
+    /// A connection past the pending bound answers `503` at once, and a failed `accept` ends the
+    /// forward as `internal`.
+    #[test]
+    fn a_connection_past_the_pending_bound_gets_503_and_a_failed_accept_ends_the_forward() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let mut relay =
+            |_: &[u8], _: bool| -> Result<AgentExecResult> { Ok(exec_result(b"PONG", Some(0))) };
+        let client = thread::spawn(move || {
+            let mut first = TcpStream::connect(addr).unwrap();
+            // Sends nothing, so the forwarder closes it with nothing unread (no reset).
+            let mut refused = String::new();
+            TcpStream::connect(addr)
+                .unwrap()
+                .read_to_string(&mut refused)
+                .unwrap();
+            assert!(
+                refused.starts_with("HTTP/1.1 503 Service Unavailable\r\n"),
+                "{refused}"
+            );
+            first.write_all(b"PING").unwrap();
+            let mut answer = String::new();
+            first.read_to_string(&mut answer).unwrap();
+            assert_eq!(answer, "PONG");
+        });
+        assert_eq!(
+            forward_loop(&listener, &mut relay, "test", (Some(1), 1)).unwrap(),
+            1
+        );
+        client.join().unwrap();
+
+        // A non-blocking listener's `accept` fails with `WouldBlock` at once.
+        listener.set_nonblocking(true).unwrap();
+        let failed = forward_loop(&listener, &mut relay, "test", (None, 1)).unwrap_err();
+        assert_eq!(failed.code(), hippius::Code::Internal);
+        assert!(
+            failed
+                .message()
+                .contains("local port forward socket failure")
+        );
+    }
+
+    /// Issue #160: an HTTP head split across segments further apart than the raw idle window is
+    /// read whole, a head over 64 KiB is refused, and a head that stops arriving is not relayed
+    /// cut short.
+    #[test]
+    fn a_split_http_head_is_read_whole_and_an_endless_or_stalled_head_is_refused() {
+        assert!(may_be_http_head(b"GET "));
+        assert!(may_be_http_head(b"GET /x HTTP/1.1\r\nHost"));
+        assert!(!may_be_http_head(b"PING"));
+        assert!(!may_be_http_head(b"SSH-2.0-OpenSSH\r\n"));
+        assert!(!may_be_http_head(b""));
+        assert!(requests_upgrade(b"GET / HTTP/1.1\r\nupgrade : h2c\r\n\r\n"));
+        assert!(!requests_upgrade(
+            b"POST / HTTP/1.1\r\nContent-Length: 12\r\n\r\nUpgrade: no\r\n"
+        ));
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let pause = RAW_IDLE_TIMEOUT * 3;
+        let writer = thread::spawn(move || {
+            let mut split = TcpStream::connect(addr).unwrap();
+            split
+                .write_all(b"GET /split HTTP/1.1\r\nHost: x\r\n")
+                .unwrap();
+            thread::sleep(pause);
+            split.write_all(b"\r\n").unwrap();
+
+            let mut method_only = TcpStream::connect(addr).unwrap();
+            method_only.write_all(b"GET ").unwrap();
+            thread::sleep(pause);
+            method_only.write_all(b"/m HTTP/1.1\r\n\r\n").unwrap();
+
+            let mut endless = TcpStream::connect(addr).unwrap();
+            let mut head = b"GET / HTTP/1.1\r\nX-Big: ".to_vec();
+            head.resize(MAX_HTTP_HEAD_BYTES + 1024, b'a');
+            // The reader stops before the end, so the last writes may fail.
+            drop(endless.write_all(&head));
+
+            let mut stalled = TcpStream::connect(addr).unwrap();
+            stalled.write_all(b"GET / HTTP/1.1\r\nHost: x\r\n").unwrap();
+            thread::sleep(pause * 10);
+            drop((split, method_only, endless, stalled));
+        });
+        let next = || listener.accept().unwrap().0;
+        let (split, is_http) =
+            read_inbound_request_with_limit(&mut next(), 1024, Duration::from_secs(5)).unwrap();
+        assert!(is_http);
+        assert!(split.starts_with(b"GET /split HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n"));
+        let (method_only, is_http) =
+            read_inbound_request_with_limit(&mut next(), 1024, Duration::from_secs(5)).unwrap();
+        assert!(is_http);
+        assert!(method_only.starts_with(b"GET /m HTTP/1.1\r\n"));
+        let endless = read_inbound_request_with_limit(
+            &mut next(),
+            MAX_FORWARD_REQUEST_BYTES,
+            Duration::from_secs(5),
+        )
+        .unwrap_err();
+        assert_eq!(endless.kind(), io::ErrorKind::InvalidData);
+        assert!(read_inbound_request_with_limit(&mut next(), 1024, pause).is_err());
+        writer.join().unwrap();
+    }
+
+    /// Issue #163 and #162: the guest relay script runs under dash and busybox `sh` (or `sh`),
+    /// keeps an HTTP request's write side open until the service answers, and half-closes a raw
+    /// one so the service sees its end.
+    #[test]
+    fn the_guest_relay_script_carries_an_http_and_a_raw_request_under_a_posix_shell() {
+        use std::process::{Command, Stdio};
+
+        let cases: [(&str, &[u8], &[u8]); 2] = [
+            (
+                "http",
+                b"GET / HTTP/1.1\r\nConnection: close\r\n\r\n",
+                b"HTTP/1.1 200 OK\r\n\r\nok",
+            ),
+            ("raw", b"PING", b"PONG"),
+        ];
+        for shell in crate::commands::sandbox::posix_shells() {
+            for (framing, request, answer) in cases {
+                let service = TcpListener::bind("127.0.0.1:0").unwrap();
+                let port = service.local_addr().unwrap().port().to_string();
+                let server = thread::spawn(move || {
+                    let (mut sock, _) = service.accept().unwrap();
+                    let mut got = Vec::new();
+                    let mut buf = [0_u8; 1024];
+                    // An HTTP request is read to the end of its head, a raw one to the half-close.
+                    loop {
+                        let n = sock.read(&mut buf).unwrap();
+                        got.extend_from_slice(&buf[..n]);
+                        if n == 0 || got.ends_with(b"\r\n\r\n") {
+                            break;
+                        }
+                    }
+                    sock.write_all(answer).unwrap();
+                    got
+                });
+                let mut child = Command::new(shell[0])
+                    .args(&shell[1..])
+                    .args(["-c", FORWARD_GUEST_RELAY_SH, "_", port.as_str(), framing])
+                    .stdin(Stdio::piped())
+                    .stdout(Stdio::piped())
+                    .spawn()
+                    .unwrap();
+                child.stdin.take().unwrap().write_all(request).unwrap();
+                let out = child.wait_with_output().unwrap();
+                assert!(out.status.success(), "{shell:?} {framing}");
+                assert_eq!(out.stdout, answer, "{shell:?} {framing}");
+                assert_eq!(server.join().unwrap(), request, "{shell:?} {framing}");
+            }
+        }
+        assert_eq!(relay_args(8000, false)[4], "raw");
     }
 }

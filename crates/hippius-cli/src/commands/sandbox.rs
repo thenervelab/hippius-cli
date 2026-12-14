@@ -92,6 +92,25 @@ pub(super) fn home_dir() -> Option<PathBuf> {
 
 pub(super) fn noop_sink(_: &[u8]) {}
 
+/// The POSIX shells on this machine that the embedded guest scripts are tested under, as argv
+/// prefixes: dash (the `/bin/sh` of Debian and Ubuntu templates) and busybox `sh` (Alpine), else
+/// `sh`, at most two of them. Empty when there is none, and the tests that use it then run nothing.
+#[cfg(test)]
+fn posix_shells() -> Vec<&'static [&'static str]> {
+    let candidates: [&'static [&'static str]; 3] = [&["dash"], &["busybox", "sh"], &["sh"]];
+    candidates
+        .into_iter()
+        .filter(|argv| {
+            std::process::Command::new(argv[0])
+                .args(&argv[1..])
+                .args(["-c", "true"])
+                .output()
+                .is_ok_and(|out| out.status.success())
+        })
+        .take(2)
+        .collect()
+}
+
 pub(super) enum AgentStep<'a> {
     DryRun(Printed),
     Connected(SandboxAgentClient<'a>),
@@ -2718,7 +2737,9 @@ mod tests {
             Code::Unavailable
         );
 
-        // 15..=17: forward (dry-run, bind collision error, and 5 local connections: empty close, oversized/bad CL 413, HTTP GET 200, chunked HTTP POST -> 502, raw TCP -> PONG)
+        // 15..=17: forward (dry-run, bind collision error, and 5 local connections: empty close,
+        // oversized Content-Length 400, HTTP GET 200, chunked HTTP POST -> 502, raw TCP -> PONG);
+        // only the 3 relayed ones count toward `--max-connections`.
         let prebound = TcpListener::bind("127.0.0.1:0").unwrap();
         let fwd_addr = prebound.local_addr().unwrap();
         let fwd_args = SandboxForward {
@@ -2729,7 +2750,7 @@ mod tests {
             local_port: Some(fwd_addr.port()),
             remote_port: Some(8000),
             bind: IpAddr::V4(Ipv4Addr::LOCALHOST),
-            max_connections: Some(5),
+            max_connections: Some(3),
             direct: true,
             owner_key_file: Some(owner_key_path.clone()),
         };
@@ -2787,7 +2808,7 @@ mod tests {
         let fwd_doc = printed_doc(
             forward::run_with_connect(&ctx_text, &fwd_args, &connect, Some(prebound)).unwrap(),
         );
-        assert_eq!(fwd_doc["connections_served"], json!(5));
+        assert_eq!(fwd_doc["connections_served"], json!(3));
         client_driver.join().unwrap();
 
         // Exercise HTTP 500 transport errors on exec_detach, jobs list/get/logs/kill, and forward
@@ -2801,12 +2822,27 @@ mod tests {
         let fwd_500_addr = prebound_500.local_addr().unwrap();
         let drv_500 = std::thread::spawn(move || {
             let mut s = TcpStream::connect(fwd_500_addr).unwrap();
-            let _w = s.write_all(b"GET / HTTP/1.1\r\nHost: localhost\r\n\r\n");
+            s.write_all(b"GET / HTTP/1.1\r\nHost: localhost\r\n\r\n")
+                .unwrap();
+            let mut answer = String::new();
+            s.read_to_string(&mut answer).unwrap();
+            answer
         });
-        assert!(
-            forward::run_with_connect(&ctx_yes, &fwd_args, &connect, Some(prebound_500)).is_err()
+        // An agent `500` answers that connection `502`, and the forward keeps serving (#160).
+        let fwd_one = SandboxForward {
+            max_connections: Some(1),
+            ..fwd_args
+        };
+        let fwd_500_doc = printed_doc(
+            forward::run_with_connect(&ctx_yes, &fwd_one, &connect, Some(prebound_500)).unwrap(),
         );
-        drv_500.join().unwrap();
+        assert_eq!(fwd_500_doc["connections_served"], json!(1));
+        assert!(
+            drv_500
+                .join()
+                .unwrap()
+                .starts_with("HTTP/1.1 502 Bad Gateway\r\n")
+        );
         let trunc_exec = SandboxExec {
             detach: false,
             receipt_out: Some(dir.join("trunc-rcpt.json")),
