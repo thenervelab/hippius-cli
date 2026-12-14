@@ -9,8 +9,9 @@ use std::path::PathBuf;
 use clap::{Args, Subcommand, ValueEnum};
 use serde::Serialize;
 
-use crate::cli::values::{Charset, Dash, catalog, is_word};
-use crate::cli::{SandboxTarget, examples, new_file, region};
+use crate::cli::compute::flavor;
+use crate::cli::values::{Charset, Dash, Spaces, catalog, is_word, label, number};
+use crate::cli::{SSH_KEY_ID, SandboxTarget, examples, new_file, region};
 
 #[derive(Debug, Subcommand)]
 pub(crate) enum Sandbox {
@@ -215,6 +216,27 @@ pub(crate) enum Sandbox {
         "hipc sandbox start sbx_0123456789abcdef01234567 --no-wait --yes",
     ]))]
     Start(SandboxStart),
+    /// Promote a ready or paused confidential sandbox into a full persistent VM; spends money:
+    /// needs --yes
+    ///
+    /// Reads GET /api/compute/sandboxes/<sandbox_id>/ (automatically resuming a paused sandbox via
+    /// POST /api/compute/sandboxes/<sandbox_id>/start/ unless --skip-files is passed), exports
+    /// /workspace and /home/sandbox inside the guest over hardware-attested RA-TLS mTLS and
+    /// verifies the archive SHA-256 locally, launches the target VM via
+    /// POST /api/compute/sandboxes/<sandbox_id>/convert-to-vm/ (auto-generating a mode-0600 SSH
+    /// keypair under ~/.config/hippius/vm_ssh/id_ed25519 when neither --ssh-key-id nor
+    /// --ssh-identity-file is given, and binding customer-held disk-key custody when --sealed is
+    /// passed), waits for running (performing 6-gate local SEV-SNP unlock when --sealed is passed),
+    /// streams and SHA-256-verifies the archive into the new VM over encrypted OpenSSH without
+    /// overwriting ~/.ssh/authorized_keys, and deletes the source sandbox unless --keep-sandbox is
+    /// passed. --no-wait requires --skip-files and returns right after convert-to-vm without
+    /// waiting or deleting the source sandbox.
+    #[command(after_help = examples(&[
+        "hipc sandbox convert-to-vm sbx_0123456789abcdef01234567 --yes",
+        "hipc sandbox convert-to-vm sbx_0123456789abcdef01234567 --ssh-identity-file id_ed25519 --keep-sandbox --yes",
+        "hipc sandbox convert-to-vm sbx_0123456789abcdef01234567 --sealed --skip-files --no-wait --yes",
+    ]))]
+    ConvertToVm(Box<SandboxConvertToVm>),
     /// Destroy a confidential sandbox at once and erase its disk; needs --yes
     ///
     /// DELETE /api/compute/sandboxes/<sandbox_id>/: terminates the VM immediately, stops
@@ -705,6 +727,73 @@ pub(crate) struct SandboxDelete {
     pub(crate) idempotency_key: Option<String>,
 }
 
+/// Arguments and flags of `hipc sandbox convert-to-vm`.
+#[derive(Debug, Args)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each bool is one independent command-line switch parsed by clap"
+)]
+pub(crate) struct SandboxConvertToVm {
+    #[command(flatten)]
+    pub(crate) sandbox: SandboxTarget,
+    /// Optional label for the new VM, 1 to 64 characters
+    #[arg(long, value_name = "NAME", value_parser = converted_vm_name)]
+    pub(crate) name: Option<String>,
+    /// Optional VM flavor code from hipc compute flavors; without it the server matches the
+    /// sandbox's size
+    #[arg(long, value_name = "FLAVOR", value_parser = flavor)]
+    pub(crate) flavor: Option<String>,
+    /// Stored SSH key id from hipc compute ssh-keys list; repeat to install several, up to 20
+    #[arg(
+        long = "ssh-key-id",
+        value_name = "ID",
+        value_parser = number(SSH_KEY_ID)
+    )]
+    pub(crate) ssh_key_ids: Vec<u64>,
+    /// Private SSH identity file whose <PATH>.pub is installed on the new VM and used to transfer
+    /// sandbox files (defaults to ~/.config/hippius/vm_ssh/id_ed25519 when --ssh-key-id is omitted)
+    #[arg(long = "ssh-identity-file", value_name = "PATH")]
+    pub(crate) ssh_identity_file: Option<PathBuf>,
+    /// Launch the new VM in customer-held disk-key custody (key_mode customer) bound to the local
+    /// seal vault and automatically unlock its first boot
+    #[arg(long)]
+    pub(crate) sealed: bool,
+    /// Read the local seal vault passphrase from stdin when unlocking first boot of a --sealed VM
+    #[arg(long, requires = "sealed")]
+    pub(crate) passphrase_stdin: bool,
+    /// Keep the source sandbox after promotion instead of deleting it once migration succeeds
+    #[arg(long)]
+    pub(crate) keep_sandbox: bool,
+    /// Launch the VM without exporting or transferring /workspace and /home/sandbox from the
+    /// sandbox
+    #[arg(long)]
+    pub(crate) skip_files: bool,
+    /// Launch a new VM even if this sandbox was already converted to an active VM
+    #[arg(long)]
+    pub(crate) force_new: bool,
+    /// Return immediately after convert-to-vm without polling for running (requires --skip-files)
+    #[arg(long, conflicts_with = "wait_timeout")]
+    pub(crate) no_wait: bool,
+    /// Maximum seconds to wait for the new VM to reach running, 1 to 3600, default 300
+    #[arg(
+        long,
+        value_name = "SECONDS",
+        value_parser = clap::value_parser!(u64).range(1..=3600)
+    )]
+    pub(crate) wait_timeout: Option<u64>,
+    /// Mode-0600 Ed25519 sandbox owner key file (default ~/.config/hippius/sandbox_owner.key)
+    #[arg(long, value_name = "PATH")]
+    pub(crate) owner_key_file: Option<PathBuf>,
+    /// Connect directly over this device's enrolled isolated private network (https://<wt0_ip>:8443)
+    /// when exporting sandbox files instead of the default zero-install encrypted L4 byte tunnel
+    #[arg(long)]
+    pub(crate) direct: bool,
+}
+
+pub(crate) fn converted_vm_name(raw: &str) -> Result<String, String> {
+    label(raw, 1..=64, Spaces::Kept, "a VM name")
+}
+
 fn receipt_out_file(text: &str) -> Result<PathBuf, String> {
     new_file(text, "an execution receipt")
 }
@@ -963,6 +1052,8 @@ mod tests {
         assert!(hex32_lower("short").is_err());
         assert!(hex48_lower(&"cd".repeat(48)).is_ok());
         assert!(hex48_lower("short").is_err());
+        assert_eq!(converted_vm_name("my-vm-1").unwrap(), "my-vm-1");
+        assert!(converted_vm_name("").is_err());
 
         let tmp = std::env::temp_dir().join(format!("hipc-rcpt-parse-{}", std::process::id()));
         drop(std::fs::remove_file(&tmp));

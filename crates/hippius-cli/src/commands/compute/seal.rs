@@ -76,7 +76,7 @@ pub(in crate::commands::compute) fn load_ovmf_override(
     }
 }
 
-pub(in crate::commands::compute) fn load_vault_pubkey_for_launch() -> Result<String> {
+pub(in crate::commands) fn load_vault_pubkey_for_launch() -> Result<String> {
     let vpath = vault_path()?;
     let Some(stored) = SealVaultFile::read_optional(&vpath)? else {
         return Err(Error::usage(
@@ -88,7 +88,7 @@ pub(in crate::commands::compute) fn load_vault_pubkey_for_launch() -> Result<Str
     Ok(stored.header.guardian_pubkey)
 }
 
-pub(in crate::commands::compute) fn unlock_local_vault(
+pub(in crate::commands) fn unlock_local_vault(
     ctx: &Context<'_>,
     passphrase_stdin: bool,
 ) -> Result<UnlockedSealVault> {
@@ -130,6 +130,11 @@ fn read_passphrase(
             .unwrap_or(text);
         return Ok(Zeroizing::new(trimmed.to_owned()));
     }
+    if !confirm_twice
+        && let Some(pass) = parse_env_passphrase(context::env_os("HIPPIUS_SEAL_PASSPHRASE"))?
+    {
+        return Ok(pass);
+    }
     let retry = "run at an interactive terminal, or pass `--passphrase-stdin`";
     if !ctx.can_prompt() {
         return Err(Error::usage(
@@ -158,6 +163,23 @@ fn read_passphrase(
         }
     }
     Ok(first)
+}
+
+fn parse_env_passphrase(raw: Option<std::ffi::OsString>) -> Result<Option<Zeroizing<String>>> {
+    let Some(env_val) = raw else {
+        return Ok(None);
+    };
+    let Ok(text) = env_val.into_string() else {
+        return Err(Error::usage(
+            "`HIPPIUS_SEAL_PASSPHRASE` is not valid UTF-8",
+            "set `HIPPIUS_SEAL_PASSPHRASE` to a UTF-8 passphrase, or pass `--passphrase-stdin`",
+        ));
+    };
+    if text.is_empty() {
+        Ok(None)
+    } else {
+        Ok(Some(Zeroizing::new(text)))
+    }
 }
 
 fn read_recovery_phrase(
@@ -666,7 +688,7 @@ fn is_vm_awaiting_guardian(vm: &Vm) -> bool {
     }
 }
 
-pub(in crate::commands::compute) fn auto_unlock_sealed_first_boot(
+pub(in crate::commands) fn auto_unlock_sealed_first_boot(
     ctx: &Context<'_>,
     client: &Client,
     launched: Value,
@@ -861,6 +883,8 @@ mod tests {
 
     #[test]
     fn parse_typed_secret_covers_every_hidden_terminal_outcome() {
+        use std::os::unix::ffi::OsStringExt as _;
+
         let ok = parse_typed_secret(
             Ok(Typed::Line(Zeroizing::new(
                 b"correct horse battery".to_vec(),
@@ -902,6 +926,19 @@ mod tests {
         );
         assert!(should_stop_agent_loop(true, Duration::ZERO));
         assert!(!should_stop_agent_loop(false, Duration::ZERO));
+        assert!(parse_env_passphrase(None).unwrap().is_none());
+        assert!(
+            parse_env_passphrase(Some(std::ffi::OsString::new()))
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(
+            &*parse_env_passphrase(Some(std::ffi::OsString::from("p123")))
+                .unwrap()
+                .unwrap(),
+            "p123"
+        );
+        assert!(parse_env_passphrase(Some(std::ffi::OsString::from_vec(vec![0xff]))).is_err());
         let dummy_out = UnlockSessionOutcome {
             vm_id: "vm-1".to_owned(),
             unlocked: true,

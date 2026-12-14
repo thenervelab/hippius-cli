@@ -21,6 +21,27 @@ function validateJobId(jobId) {
   return jobId;
 }
 
+function validateNonFlagString(val, fieldName, allowSpaces = false) {
+  if (typeof val !== "string" || val.length === 0 || val.startsWith("-")) {
+    throw new TypeError(
+      `invalid \`${fieldName}\`: expected a non-empty string not starting with \`-\``,
+    );
+  }
+  if (/[\x00\r\n]/.test(val) || (!allowSpaces && /\s/.test(val))) {
+    throw new TypeError(
+      `invalid \`${fieldName}\`: contains control or disallowed whitespace characters`,
+    );
+  }
+  return val;
+}
+
+function validatePositiveInt(val, fieldName) {
+  if (typeof val !== "number" || !Number.isInteger(val) || val <= 0) {
+    throw new TypeError(`invalid \`${fieldName}\`: expected a positive integer`);
+  }
+  return val;
+}
+
 export class HipcError extends Error {
   constructor(shape, exitCode, partialResult = null) {
     super(`[${shape.code}] ${shape.message}`);
@@ -97,7 +118,7 @@ function parseHipcError(stderr, exitCode, stdout = "") {
   );
 }
 
-async function runHipc(options, args) {
+async function runHipc(options, args, extraEnv = undefined) {
   const bin = options.hipcBin ?? "hipc";
   const argv = ["--output", "json", "--no-input"];
   if (options.apiUrl) {
@@ -124,6 +145,9 @@ async function runHipc(options, args) {
     // redirect the programmatic token to another host.
     env.HIPPIUS_TOKEN = options.token;
     env.HIPPIUS_TOKEN_ORIGIN = options.apiUrl ?? "https://api.hippius.com";
+  }
+  if (extraEnv) {
+    Object.assign(env, extraEnv);
   }
 
   return await new Promise((resolve, reject) => {
@@ -222,6 +246,14 @@ export class Sandbox {
 
   get pausedAt() {
     return typeof this.#doc.paused_at === "string" ? this.#doc.paused_at : null;
+  }
+
+  get convertedVmId() {
+    return typeof this.#doc.converted_vm_id === "string" ? this.#doc.converted_vm_id : null;
+  }
+
+  get convertedAt() {
+    return typeof this.#doc.converted_at === "string" ? this.#doc.converted_at : null;
   }
 
   get attestation() {
@@ -555,6 +587,74 @@ export class Sandbox {
       this.#doc = { ...this.#doc, ...raw, sandbox_id: this.sandboxId };
     }
     return this;
+  }
+
+  async convertToVm(options = {}) {
+    if (!isRecord(options)) {
+      throw new TypeError("`options` must be an object");
+    }
+    const args = ["sandbox", "convert-to-vm", "--yes", ...this.#workloadFlags()];
+    if (options.name !== undefined) {
+      args.push("--name", validateNonFlagString(options.name, "name", true));
+    }
+    if (options.flavor !== undefined) {
+      args.push("--flavor", validateNonFlagString(options.flavor, "flavor", false));
+    }
+    if (options.sshKeyIds !== undefined) {
+      if (!Array.isArray(options.sshKeyIds)) {
+        throw new TypeError("invalid `sshKeyIds`: expected an array of positive integers");
+      }
+      for (const keyId of options.sshKeyIds) {
+        args.push("--ssh-key-id", String(validatePositiveInt(keyId, "sshKeyIds")));
+      }
+    }
+    if (options.sshIdentityFile !== undefined) {
+      args.push(
+        "--ssh-identity-file",
+        validateNonFlagString(options.sshIdentityFile, "sshIdentityFile", true),
+      );
+    }
+    if (options.sealed) {
+      args.push("--sealed");
+    }
+    if (options.keepSandbox) {
+      args.push("--keep-sandbox");
+    }
+    if (options.skipFiles) {
+      args.push("--skip-files");
+    }
+    if (options.forceNew) {
+      args.push("--force-new");
+    }
+    if (options.wait === false) {
+      args.push("--no-wait");
+    } else if (options.waitTimeout !== undefined) {
+      args.push("--wait-timeout", String(validatePositiveInt(options.waitTimeout, "waitTimeout")));
+    }
+    args.push("--", this.sandboxId);
+    const extraEnv =
+      options.sealPassphrase !== undefined
+        ? { HIPPIUS_SEAL_PASSPHRASE: String(options.sealPassphrase) }
+        : undefined;
+    const raw = await runHipc(this.#options, args, extraEnv);
+    const record = isRecord(raw) ? raw : {};
+    const result = {
+      sandbox_id: typeof record.sandbox_id === "string" ? record.sandbox_id : this.sandboxId,
+      vm_id: typeof record.vm_id === "string" ? record.vm_id : "",
+      status: typeof record.status === "string" ? record.status : "",
+      key_mode: typeof record.key_mode === "string" ? record.key_mode : "hippius",
+      files_migrated: Boolean(record.files_migrated),
+      archive_sha256: typeof record.archive_sha256 === "string" ? record.archive_sha256 : null,
+      sandbox_deleted: Boolean(record.sandbox_deleted),
+      ssh_command: typeof record.ssh_command === "string" ? record.ssh_command : "",
+      ...record,
+    };
+    this.#doc = {
+      ...this.#doc,
+      converted_vm_id: result.vm_id || null,
+      ...(result.sandbox_deleted ? { status: "stopped" } : {}),
+    };
+    return result;
   }
 
   async delete(idempotencyKey) {

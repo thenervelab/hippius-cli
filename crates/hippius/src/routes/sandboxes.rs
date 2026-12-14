@@ -48,6 +48,11 @@ routes! {
         .scoped()
         .project()
         .reveals();
+
+    /// Promotes a ready or paused confidential sandbox into a full persistent VM.
+    SANDBOX_CONVERT_TO_VM: 1 = Route::post("/api/compute/sandboxes/{sandbox_id}/convert-to-vm/")
+        .scoped()
+        .project();
 }
 
 /// The body of [`SANDBOX_CREATE`]: sends the client's Ed25519 public key and only the launch
@@ -226,6 +231,15 @@ pub struct SandboxView {
     /// ISO-8601 timestamp when a persistent sandbox was paused, when present.
     #[serde(default, deserialize_with = "field")]
     pub paused_at: Option<String>,
+    /// Base image template (`ubuntu-24.04`, `python-3.12`, `node-22`, ...), when reported.
+    #[serde(default, deserialize_with = "field")]
+    pub template: Option<String>,
+    /// Identifier of the persistent VM created from this sandbox, when promoted.
+    #[serde(default, deserialize_with = "field")]
+    pub converted_vm_id: Option<String>,
+    /// ISO-8601 timestamp when this sandbox was promoted to a VM, when present.
+    #[serde(default, deserialize_with = "field")]
+    pub converted_at: Option<String>,
 }
 
 impl SandboxView {
@@ -265,6 +279,69 @@ impl Drop for SandboxTunnelTicketView {
     fn drop(&mut self) {
         self.ticket.zeroize();
     }
+}
+
+/// The body of [`SANDBOX_CONVERT_TO_VM`]: launches a full persistent VM matching or overriding the
+/// sandbox's configuration and records provenance on the sandbox.
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct ConvertSandboxToVmRequest {
+    /// Optional VM label (`1..=64` characters).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// Optional VM flavor override (`small`, `medium`, ...).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub flavor: Option<String>,
+    /// Optional OS image override (defaults to `ubuntu` on the server).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub image: Option<String>,
+    /// Optional stored SSH key identifiers to install on the new VM.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub ssh_key_ids: Vec<u64>,
+    /// Optional single-line OpenSSH public key installed on the new VM.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ssh_public_key: Option<String>,
+    /// Optional minimum OS disk tier (`nvme`, `ssd`, `hdd`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub os_disk_tier: Option<String>,
+    /// Optional two-letter ISO country code override.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub region: Option<String>,
+    /// Optional disk-key custody mode (`hippius`, `customer`, or `split`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub key_mode: Option<String>,
+    /// 64 lowercase hex digits of the customer's Ed25519 guardian public key when `key_mode` is
+    /// `customer` or `split`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub guardian_pubkey: Option<String>,
+    /// Whether to attach a dedicated public IPv4 address.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub public_ip: Option<bool>,
+    /// Whether to open TCP port 22 on an attached public IPv4 firewall.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub open_ssh: Option<bool>,
+    /// Optional scheduled backup interval code/seconds.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub backup_interval: Option<String>,
+    /// Launch a new VM even if `converted_vm_id` already points to an active VM.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub force_new: bool,
+}
+
+/// Response returned by [`SANDBOX_CONVERT_TO_VM`] (`202 Accepted`).
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct ConvertSandboxToVmResponse {
+    /// Source sandbox identifier (`sbx_...`).
+    #[serde(default)]
+    pub sandbox_id: String,
+    /// Source sandbox base template (`python-3.12`, `node-22`, `ubuntu-24.04`, ...).
+    #[serde(default)]
+    pub sandbox_template: String,
+    /// ISO-8601 timestamp recorded for the conversion.
+    #[serde(default)]
+    pub converted_at: String,
+    /// Standard VM document for the newly created VM.
+    #[serde(default)]
+    pub vm: serde_json::Value,
 }
 
 #[cfg(test)]
@@ -385,5 +462,47 @@ mod tests {
         assert_eq!(ticket.expires_in, 60);
         let ticket_dbg = format!("{ticket:?}");
         assert!(!ticket_dbg.contains("tkt_secret_value_123"), "{ticket_dbg}");
+    }
+
+    #[test]
+    fn convert_sandbox_to_vm_models_round_trip() {
+        let converted_view: SandboxView = view_of(&json!({
+            "sandbox_id": "sbx_conv",
+            "template": "python-3.12",
+            "converted_vm_id": "vm-promoted-1",
+            "converted_at": "2026-12-14T18:00:00Z",
+        }));
+        assert_eq!(converted_view.template.as_deref(), Some("python-3.12"));
+        assert_eq!(
+            converted_view.converted_vm_id.as_deref(),
+            Some("vm-promoted-1")
+        );
+        assert_eq!(
+            converted_view.converted_at.as_deref(),
+            Some("2026-12-14T18:00:00Z")
+        );
+
+        let bare_conv = ConvertSandboxToVmRequest::default();
+        assert_eq!(serde_json::to_string(&bare_conv).unwrap(), "{}");
+        let full_conv = ConvertSandboxToVmRequest {
+            name: Some("promoted".to_owned()),
+            flavor: Some("medium".to_owned()),
+            ssh_key_ids: vec![1, 2],
+            key_mode: Some("customer".to_owned()),
+            guardian_pubkey: Some("bb".repeat(32)),
+            force_new: true,
+            ..ConvertSandboxToVmRequest::default()
+        };
+        let full_json = serde_json::to_value(&full_conv).unwrap();
+        assert_eq!(full_json["name"], "promoted");
+        assert_eq!(full_json["force_new"], true);
+        let conv_resp: ConvertSandboxToVmResponse = serde_json::from_value(json!({
+            "sandbox_id": "sbx_conv",
+            "sandbox_template": "python-3.12",
+            "converted_at": "2026-12-14T18:00:00Z",
+            "vm": {"vm_id": "vm-promoted-1", "status": "provisioning"},
+        }))
+        .unwrap();
+        assert_eq!(conv_resp.vm["vm_id"], "vm-promoted-1");
     }
 }

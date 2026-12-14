@@ -6,6 +6,16 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the versio
 
 ## [Unreleased]
 
+## [0.27.0] - 2026-12-14
+
+### Added
+
+- Zero-install encrypted SSH access to confidential VMs over the private overlay network without a public IPv4 or local network daemon:
+  - `hipc compute vms ssh-proxy <vm_id>` mints a 60-second single-use `POST /api/compute/vms/<vm_id>/ssh-ticket/` bearer ticket, enforces WebSocket scheme and API host parity, and pumps raw OpenSSH bytes bidirectionally over binary RFC 6455 WebSocket frames.
+  - `hipc compute vms ssh <vm_id> [--user <LOGIN>] [--identity-file <PATH>] [--port-forward <LOCAL:HOST:REMOTE>...] [-- <REMOTE_CMD>...]` invokes OpenSSH through `ProxyCommand` over `ssh-proxy`, pins or TOFU-verifies host keys under `~/.config/hippius/vm_ssh/known_hosts` (mode `0600`), and never passes API tokens on argv.
+- End-to-end zero-knowledge sandbox-to-VM promotion (`hipc sandbox convert-to-vm <sandbox_id>`, mirrored in `hippius-sandbox` Python `convert_to_vm` and `@hippius/sandbox` TypeScript `convertToVm`):
+  - Resumes paused persistent sandboxes when migrating files, exports `/workspace` and `/home/sandbox` inside the hardware-attested SEV-SNP guest over RA-TLS mTLS, verifies SHA-256 integrity locally, launches the target VM via `POST /api/compute/sandboxes/<sandbox_id>/convert-to-vm/` (supporting `--sealed` customer-held key custody with automatic 6-gate first-boot unlock), streams and SHA-256-verifies the archive into the new VM over end-to-end encrypted SSH without overwriting `$HOME/.ssh/authorized_keys`, and deletes the source sandbox unless `--keep-sandbox` is passed.
+
 ### Fixed
 
 - The hint for a broken stored token, the profile's own or an extension slot's, names the profile (`hipc --profile other auth logout --extension drive --local-only --yes`) unless it is the one `hipc` selects with none named, so following it no longer removes the `default` profile's token while the broken one stays. The hints of `hipc auth logout` for a slot that shares the profile's token and for a broken slot of an unlisted extension name it too (#171).

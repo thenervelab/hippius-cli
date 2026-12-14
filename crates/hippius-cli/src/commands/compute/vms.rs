@@ -1,6 +1,7 @@
 //! `hipc compute vms`: one VM, its power, its resize, and its delete.
 
 mod create;
+pub(in crate::commands) mod ssh;
 
 use hippius::routes::Route;
 use hippius::routes::compute::{self, Vm};
@@ -63,6 +64,8 @@ pub(super) fn vms(ctx: &Context<'_>, client: &Client, command: &Vms) -> Result<P
         }
         Vms::Create(args) => create::create(ctx, client, args),
         Vms::Unlock(args) => super::seal::unlock_vm_cmd(ctx, client, args),
+        Vms::Ssh(args) => ssh::ssh_cmd(ctx, client, args),
+        Vms::SshProxy(VmTarget { vm_id }) => ssh::ssh_proxy_cmd(ctx, client, vm_id),
         // Not confirmed: a start spends nothing new and deletes nothing (tenet 5), since the VM
         // is billed until it is deleted, stopped or not.
         Vms::Start(VmTarget { vm_id }) => print_body(

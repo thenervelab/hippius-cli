@@ -29,7 +29,7 @@ mod firewall;
 
 mod kubernetes;
 
-mod launch;
+pub(in crate::commands) mod launch;
 
 mod power_policy;
 
@@ -37,11 +37,11 @@ mod public_ip;
 
 pub(crate) mod runners;
 
-mod seal;
+pub(in crate::commands) mod seal;
 
-mod ssh_keys;
+pub(in crate::commands) mod ssh_keys;
 
-mod vms;
+pub(in crate::commands) mod vms;
 
 pub(crate) use backups::BACKUPS_KEPT;
 pub(crate) use exposures::EXPOSURE_DELETED;

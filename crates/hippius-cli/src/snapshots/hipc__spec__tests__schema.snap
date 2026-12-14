@@ -7579,6 +7579,113 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
       "path": [
         "compute",
         "vms",
+        "ssh"
+      ],
+      "about": "Open an encrypted OpenSSH session to a running VM over the private overlay network with zero public IPv4 or local network daemon",
+      "effect": "non_idempotent",
+      "confirmation": false,
+      "reveal": false,
+      "pagination": false,
+      "confirmation_when": null,
+      "reveal_when": null,
+      "refused_when": null,
+      "guards": [],
+      "args": [
+        {
+          "name": "vm_id",
+          "value_name": "VM_ID",
+          "required": true,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "The vm_id from hipc compute vms list"
+        },
+        {
+          "name": "remote_cmd",
+          "value_name": "REMOTE_CMD",
+          "required": false,
+          "repeats": true,
+          "possible_values": [],
+          "default": null,
+          "help": "Optional remote command and arguments to run over SSH; place after --"
+        }
+      ],
+      "flags": [
+        {
+          "name": "--user",
+          "value_name": "LOGIN",
+          "required": false,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "Login user on the VM (defaults to the ticket's default_user or ubuntu)"
+        },
+        {
+          "name": "--identity-file",
+          "value_name": "PATH",
+          "required": false,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "Private SSH key file passed to ssh -i (defaults to ~/.config/hippius/vm_ssh/id_ed25519 when present)"
+        },
+        {
+          "name": "--port-forward",
+          "value_name": "LOCAL:HOST:REMOTE",
+          "required": false,
+          "repeats": true,
+          "possible_values": [],
+          "default": null,
+          "help": "Local TCP port forward LOCAL:HOST:REMOTE (or BIND_IP:LOCAL:HOST:REMOTE) passed to ssh -L, repeatable"
+        }
+      ],
+      "required_groups": [],
+      "routes": [
+        {
+          "method": "POST",
+          "path": "/api/compute/vms/{vm_id}/ssh-ticket/"
+        }
+      ]
+    },
+    {
+      "path": [
+        "compute",
+        "vms",
+        "ssh-proxy"
+      ],
+      "about": "Bridge raw OpenSSH bytes over a single-use WebSocket SSH ticket for OpenSSH ProxyCommand",
+      "effect": "non_idempotent",
+      "confirmation": false,
+      "reveal": false,
+      "pagination": false,
+      "confirmation_when": null,
+      "reveal_when": null,
+      "refused_when": null,
+      "guards": [],
+      "args": [
+        {
+          "name": "vm_id",
+          "value_name": "VM_ID",
+          "required": true,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "The vm_id from hipc compute vms list"
+        }
+      ],
+      "flags": [],
+      "required_groups": [],
+      "routes": [
+        {
+          "method": "POST",
+          "path": "/api/compute/vms/{vm_id}/ssh-ticket/"
+        }
+      ]
+    },
+    {
+      "path": [
+        "compute",
+        "vms",
         "start"
       ],
       "about": "Power a VM on",
@@ -16907,6 +17014,186 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
         {
           "method": "GET",
           "path": "/api/compute/sandboxes/{sandbox_id}/"
+        }
+      ]
+    },
+    {
+      "path": [
+        "sandbox",
+        "convert-to-vm"
+      ],
+      "about": "Promote a ready or paused confidential sandbox into a full persistent VM; spends money: needs --yes",
+      "effect": "non_idempotent",
+      "confirmation": true,
+      "reveal": false,
+      "pagination": false,
+      "confirmation_when": null,
+      "reveal_when": null,
+      "refused_when": null,
+      "guards": [],
+      "args": [
+        {
+          "name": "sandbox_id",
+          "value_name": "SANDBOX_ID",
+          "required": true,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "The sandbox_id from hipc sandbox list"
+        }
+      ],
+      "flags": [
+        {
+          "name": "--name",
+          "value_name": "NAME",
+          "required": false,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "Optional label for the new VM, 1 to 64 characters"
+        },
+        {
+          "name": "--flavor",
+          "value_name": "FLAVOR",
+          "required": false,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "Optional VM flavor code from hipc compute flavors; without it the server matches the sandbox's size"
+        },
+        {
+          "name": "--ssh-key-id",
+          "value_name": "ID",
+          "required": false,
+          "repeats": true,
+          "possible_values": [],
+          "default": null,
+          "help": "Stored SSH key id from hipc compute ssh-keys list; repeat to install several, up to 20"
+        },
+        {
+          "name": "--ssh-identity-file",
+          "value_name": "PATH",
+          "required": false,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "Private SSH identity file whose <PATH>.pub is installed on the new VM and used to transfer sandbox files (defaults to ~/.config/hippius/vm_ssh/id_ed25519 when --ssh-key-id is omitted)"
+        },
+        {
+          "name": "--sealed",
+          "value_name": null,
+          "required": false,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "Launch the new VM in customer-held disk-key custody (key_mode customer) bound to the local seal vault and automatically unlock its first boot"
+        },
+        {
+          "name": "--passphrase-stdin",
+          "value_name": null,
+          "required": false,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "Read the local seal vault passphrase from stdin when unlocking first boot of a --sealed VM"
+        },
+        {
+          "name": "--keep-sandbox",
+          "value_name": null,
+          "required": false,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "Keep the source sandbox after promotion instead of deleting it once migration succeeds"
+        },
+        {
+          "name": "--skip-files",
+          "value_name": null,
+          "required": false,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "Launch the VM without exporting or transferring /workspace and /home/sandbox from the sandbox"
+        },
+        {
+          "name": "--force-new",
+          "value_name": null,
+          "required": false,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "Launch a new VM even if this sandbox was already converted to an active VM"
+        },
+        {
+          "name": "--no-wait",
+          "value_name": null,
+          "required": false,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "Return immediately after convert-to-vm without polling for running (requires --skip-files)"
+        },
+        {
+          "name": "--wait-timeout",
+          "value_name": "SECONDS",
+          "required": false,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "Maximum seconds to wait for the new VM to reach running, 1 to 3600, default 300"
+        },
+        {
+          "name": "--owner-key-file",
+          "value_name": "PATH",
+          "required": false,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "Mode-0600 Ed25519 sandbox owner key file (default ~/.config/hippius/sandbox_owner.key)"
+        },
+        {
+          "name": "--direct",
+          "value_name": null,
+          "required": false,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "Connect directly over this device's enrolled isolated private network (https://<wt0_ip>:8443) when exporting sandbox files instead of the default zero-install encrypted L4 byte tunnel"
+        }
+      ],
+      "required_groups": [],
+      "routes": [
+        {
+          "method": "GET",
+          "path": "/api/compute/sandboxes/{sandbox_id}/"
+        },
+        {
+          "method": "POST",
+          "path": "/api/compute/sandboxes/{sandbox_id}/start/"
+        },
+        {
+          "method": "POST",
+          "path": "/api/compute/sandboxes/{sandbox_id}/tunnel-ticket/"
+        },
+        {
+          "method": "POST",
+          "path": "/api/compute/sandboxes/{sandbox_id}/convert-to-vm/"
+        },
+        {
+          "method": "DELETE",
+          "path": "/api/compute/sandboxes/{sandbox_id}/"
+        },
+        {
+          "method": "GET",
+          "path": "/api/compute/vms/{vm_id}/"
+        },
+        {
+          "method": "POST",
+          "path": "/api/compute/vms/{vm_id}/unlock-ticket/"
+        },
+        {
+          "method": "POST",
+          "path": "/api/compute/vms/{vm_id}/ssh-ticket/"
         }
       ]
     },
