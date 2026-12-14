@@ -69,7 +69,7 @@ Point the agent at [docs/agents.md](docs/agents.md), about 2,000 tokens. From th
 
 - [docs/getting-started.md](docs/getting-started.md): install options, login, text and JSON, accounts and projects, profiles, completions.
 - [docs/agents.md](docs/agents.md): how an agent finds and runs a command for its user.
-- [docs/user-journeys.md](docs/user-journeys.md): twelve scenarios with their commands in order.
+- [docs/user-journeys.md](docs/user-journeys.md): fourteen scenarios with their commands in order.
 - [TENETS.md](TENETS.md): the contract, tenet by tenet.
 
 `hipc completions bash` (or `zsh`, `fish`, `elvish`, `powershell`) prints a completion script.

@@ -139,5 +139,5 @@ hipc completions fish > ~/.config/fish/completions/hipc.fish
 ## Next
 
 - [agents.md](agents.md): how an agent finds and runs a command, and the output and error contract.
-- [user-journeys.md](user-journeys.md): twelve scenarios with their commands in order.
+- [user-journeys.md](user-journeys.md): fourteen scenarios with their commands in order.
 - [TENETS.md](../TENETS.md): the rules `hipc` keeps.
