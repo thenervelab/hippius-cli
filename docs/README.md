@@ -7,7 +7,7 @@ Each layer is short and points to the next. A person starts at the README; an ag
 | [README](../README.md) | What `hipc` is, how to install it, how to log in, the first commands | 2 |
 | [getting-started.md](getting-started.md) | Install options, verifying a download, login, text and JSON, accounts and projects, profiles, completions | 5 |
 | [agents.md](agents.md) | For agents: how to find a command, the output and error contract, the safety rules, and examples; topic pages under [agents/](agents/) are read only when a task needs them | 2 |
-| [user-journeys.md](user-journeys.md) | Twelve scenarios with their commands in order, which `scripts/manual_test.sh` runs against the live API | reference |
+| [user-journeys.md](user-journeys.md) | Fourteen scenarios with their commands in order, which `scripts/manual_test.sh` runs against the live API | reference |
 | [TENETS.md](../TENETS.md) | The contract: output, errors, exit codes, confirmation, secrets, naming, documentation | reference |
 | [CONTRIBUTING.md](../CONTRIBUTING.md) | How to build, test, and change `hipc`, and what a pull request carries | contributors |
 | [SECURITY.md](../SECURITY.md) | How to report a security problem, and what `hipc` promises about the token | reference |

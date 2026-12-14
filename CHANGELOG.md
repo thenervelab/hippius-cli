@@ -6,6 +6,14 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the versio
 
 ## [Unreleased]
 
+### Added
+
+- `scripts/manual_test.sh` and `docs/user-journeys.md` gain two journeys, `dns` and `sandbox`, so every `hipc dns` and `hipc sandbox` command is run by a tier and none is left under `--excluded`. `dns` reads the prices with no token, the record targets, the zones, and the first zone's state, DNSSEC state, analytics, and records; every DNS write is a dry run in every tier, since a zone claims a real domain and a record changes what a live domain answers. `sandbox` lists the sandboxes, reads the first one, and shows the dry run of a launch and of every command on a sandbox, with a throwaway owner key in the temporary home; `--tier spend` asks, launches one sandbox with a 10-minute lifetime, copies a file in, lists it, reads it back with a command, removes it, and destroys the sandbox, which is in the cleanup ledger by its id. The account snapshot also reads `dns zones list` and the ready sandboxes, and a token without the opt-in `sandbox` scope is a state (`token_scope_missing`), not a failure.
+
+### Fixed
+
+- `scripts/manual_test.sh --offline --list` prints the whole listing in the write and spend tiers; it stopped in the `s3` scenario with `/secrets: Permission denied` and exit 1.
+
 ## [0.25.1] - 2026-12-13
 
 ### Fixed

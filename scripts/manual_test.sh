@@ -49,18 +49,19 @@
 #   a CLI release test and asks the team to close it, and the run closes it itself when hipc
 #   has `support tickets update`), the smallest VM, launched with --wait, with a public IP, a
 #   power policy, an exposure and a backup policy (each undone, then the VM deleted), the
-#   smallest database, and a CDN zone with a 1-credit cap on a new bucket. What it costs is
-#   the Drive period plus the minutes the VM, the IP, the database and the zone run. Each
-#   purchase prints its cost and waits for a y at the terminal; any other answer skips it and
-#   every step that needs it. With stdin not a terminal the tier is refused unless
-#   --yes-spend answers y for every purchase.
+#   smallest database, a CDN zone with a 1-credit cap on a new bucket, and a confidential
+#   sandbox of the smallest flavor with a 10-minute lifetime, destroyed at once. What it
+#   costs is the Drive period plus the minutes the VM, the IP, the database, the zone and
+#   the sandbox run. Each purchase prints its cost and waits for a y at the terminal; any
+#   other answer skips it and every step that needs it. With stdin not a terminal the tier
+#   is refused unless --yes-spend answers y for every purchase.
 # - Every resource a write or spend step makes is entered in a cleanup ledger before its
 #   create is sent, and the exit trap deletes (or cancels, or closes) whatever is left in it,
 #   after a failure or Ctrl-C too. Before the first scenario and after the last, the script
 #   takes a JSON snapshot of the account through read-only commands and diffs the two; any
 #   difference, or a snapshot read that fails, fails the run. The spend tier allows exactly
 #   the differences it made, and no other: the balance, the Drive subscription it cancelled,
-#   and the tickets it opened.
+#   the tickets it opened, and the sandbox it launched.
 #
 # After a SIGKILL no trap runs. The ledger is then the recovery list: the run prints its path
 # at the start (`$TMPDIR/hipc-manual.XXXXXX/ledger`, one `kind name id state` line per
@@ -101,8 +102,14 @@ MISSING_NUMBER="999999999"
 MISSING_PROJECT="proj_00000000000000000000"
 MISSING_ACCOUNT="acct_00000000000000000000"
 MISSING_BILLING="bill_00000000000000000000"
-SCENARIOS="first-run account-billing drive s3 hub compute cdn network-kubernetes"
-SCENARIOS="$SCENARIOS team support agent token-hygiene"
+MISSING_ZONE="dz_0000000000000000"
+MISSING_RECORD="dr_0000000000000000"
+MISSING_SANDBOX="sbx_000000000000000000000000"
+# The lifetime of the spend tier's sandbox, in seconds: after it the sandbox ends by itself,
+# so one a SIGKILL left behind is billed for ten minutes at most.
+SANDBOX_TTL=600
+SCENARIOS="first-run account-billing drive s3 hub compute cdn dns network-kubernetes"
+SCENARIOS="$SCENARIOS team support agent sandbox token-hygiene"
 
 TIER="read"
 HIPC=""
@@ -488,6 +495,17 @@ pause() {
 # path alone: "Only an owner may call /api/registry/provision/." is a real refusal. The
 # network's sentence is matched whole the same way.
 # Creating a namespace claims a name for good, so no tier does it either.
+#
+# A token without the scope a route needs is answered 403 with the code
+# `insufficient_token_scope` in the body, which hipc reports as `permission` and keeps in
+# `details`. That is the state `token_scope_missing`, matched on that code in `details` (the
+# body's `error` or `code`), never on the message or the hint. Only the sandbox list and the
+# snapshot's sandbox and DNS reads accept it: the `sandbox` scope is opt-in, so a token from
+# the default sign-in lacks it, and signing in again is the owner's to do.
+#
+# A read of a sandbox that has ended may be answered 410, which hipc reports as
+# `validation`; that is the state `gone`, matched on the status alone, and only the read
+# after the spend tier's sandbox delete accepts it.
 error_code() {
   local code
   code="$(jq -er '.error.code' "$1" 2>/dev/null || true)"
@@ -506,6 +524,14 @@ error_code() {
       ([.message, (.details | tostring)] | map(strings) | join(" ")
         | test("You must call /api/registry/provision/ first\\."))' "$1" >/dev/null 2>&1; then
     code=hub_unprovisioned
+  elif [[ "$code" == permission ]] &&
+    jq -e '.error | (.http_status // 403) == 403 and
+      any(.details | objects | (.error, .code); . == "insufficient_token_scope")' \
+      "$1" >/dev/null 2>&1; then
+    code=token_scope_missing
+  elif [[ "$code" == validation ]] &&
+    jq -e '.error.http_status == 410' "$1" >/dev/null 2>&1; then
+    code=gone
   fi
   [[ -z "$code" ]] || printf '%s\n' "$code"
 }
@@ -635,6 +661,10 @@ step() {
     if [[ $status != 0 && "$(error_code "$LAST_ERR")" == hub_unprovisioned ]]; then
       say "note: this account has no Hub namespace; creating one claims a name for good, so" \
         "no tier does it"
+    fi
+    if [[ $status != 0 && "$(error_code "$LAST_ERR")" == token_scope_missing ]]; then
+      say "note: this token lacks the scope the route needs; the sandbox scope is opt-in, and" \
+        "signing in again with it is the owner's to do, so no tier does it"
     fi
   else
     say "--- exit $status; expected $WANT: FAIL"
@@ -2238,6 +2268,85 @@ cdn_spend() {
   [[ $SPEND_OK == 0 ]] || ledger_settle bucket "$cdn_bucket" "$bucket_deleted"
 }
 
+# Authoritative DNS. The prices are public, so they are read before the login, with no
+# token. Every DNS write is a dry run in every tier, since none is free and undone within
+# the run: a zone claims a real domain on hippiusdns.com and one of the account's zone
+# slots, the Pro tier is billed by the hour, and a record write changes what a live domain
+# answers, at once and without a question (today `dns records create` and `update` take no
+# --yes). The reads of one zone run on the first zone the account has.
+scenario_dns() {
+  local zone record
+  begin_scenario dns "DNS prices, targets, zones and records; every write is a dry run"
+  step read net "Read the DNS prices" \
+    "see the tiers and their limits before signing in; the prices are public, so no token is sent" \
+    -- hipc --output text dns prices
+  login
+  step read net "List the record targets" \
+    "see the buckets, VMs and apps a record can point at" -- hipc --output text dns targets
+  step read net "List the zones" "see the domains the account serves, and its zone quota" \
+    -- hipc --json dns zones list
+  zone="$(pick "<dns-zone>" "$MISSING_ZONE" 'first(rows // [] | .[] | .zone_id // .id)')"
+  step dry-run ok "Preview claiming a domain" \
+    "see the request; a zone claims a real domain and a zone slot, so no tier sends it" \
+    -- hipc --output text dns zones create hipc-manual.example.com --dry-run
+  block_needs "$zone" "the account has no DNS zone"
+  step read net "Read the zone" "see its state, its nameservers and the delegation check" \
+    -- hipc --output text dns zones get "$zone"
+  step read net "Read the zone's DNSSEC state" \
+    "see whether the zone is signed, and the DS record the registrar needs" \
+    -- hipc --output text dns zones dnssec get "$zone"
+  step read net "Read the zone's analytics" "see the queries of the last 24 hours" \
+    -- hipc --output text dns zones analytics "$zone"
+  step read net "List the zone's records" "see what the domain answers" \
+    -- hipc --json dns records list "$zone"
+  record="$(pick "<record>" "$MISSING_RECORD" 'first(rows // [] | .[] | .record_id // .id)')"
+  [[ -n "$record" || -n "$BLOCK_SKIP" ]] || SKIP_REASON="the zone has no record"
+  step read net "Read a record" "see the first record whole" \
+    -- hipc --output text dns records get "$zone" "${record:-$MISSING_RECORD}"
+  block_end
+  # A dry run sends nothing, so ids that name nothing serve when the account has no zone.
+  dns_dry_runs "${zone:-$MISSING_ZONE}" "${record:-$MISSING_RECORD}"
+  logout
+  end_scenario
+}
+
+# Every DNS write but the zone create, as a dry run in every tier (see scenario_dns). The
+# import reads a one-record zonefile from the temporary home; the export would write one
+# there, and its dry run must not.
+dns_dry_runs() {
+  local zone="$1" record="$2"
+  [[ $LIST == 1 ]] || printf '_hipc-manual 300 IN TXT "hipc manual test"\n' >"$H/zone.txt"
+  step dry-run ok "Preview checking the delegation" \
+    "see the request; a check that finds the nameservers makes a pending zone active" \
+    -- hipc --output text dns zones verify "$zone" --dry-run
+  step dry-run ok "Preview a scan" \
+    "see the request; a scan looks up the domain's public records, and --apply would write them" \
+    -- hipc --output text dns zones scan "$zone" --dry-run
+  step dry-run ok "Preview an import" \
+    "see the request, with the zonefile in its body; --apply would write its records" \
+    -- hipc --output text dns zones import "$zone" --file "$H/zone.txt" --dry-run
+  step dry-run ok "Preview an export" \
+    "see the one read an export sends; the zonefile would go to --output-file" \
+    -- hipc --output text dns zones export "$zone" --output-file "$H/export.zone" --dry-run
+  check always "the dry run wrote no zonefile" -- test ! -e "$H/export.zone"
+  step dry-run ok "Preview a tier change" "see the request; the Pro tier is billed by the hour" \
+    -- hipc --output text dns zones update "$zone" --tier pro --yes --dry-run
+  step dry-run ok "Preview signing the zone" \
+    "see the request; a signed zone resolves only once the registrar has its DS record" \
+    -- hipc --output text dns zones dnssec update "$zone" --enable --yes --dry-run
+  step dry-run ok "Preview a record" \
+    "see the request; a real one is sent without a question, and the domain answers it at once" \
+    -- hipc --output text dns records create "$zone" --record-type TXT --name _hipc-manual \
+    --content hipc-manual-test --dry-run
+  step dry-run ok "Preview a record change" \
+    "see the request; a real one is sent without a question too" \
+    -- hipc --output text dns records update "$zone" "$record" --ttl 300 --dry-run
+  step dry-run ok "Preview removing a record" "see the request; nothing is removed" \
+    -- hipc --output text dns records delete "$zone" "$record" --yes --dry-run
+  step dry-run ok "Preview deleting the zone" "see the request; nothing is deleted" \
+    -- hipc --output text dns zones delete "$zone" --yes --dry-run
+}
+
 # The private network and managed Kubernetes, reads only. `network get` is a dry run in
 # every tier: the first one for an account creates its network. The kubeconfig dry run
 # needs a key file, which hipc reads before it decides to send nothing, so the scenario
@@ -2685,6 +2794,207 @@ scenario_agent() {
   end_scenario
 }
 
+# Confidential sandboxes, for a coding agent: the reads, and every write as a dry run. A
+# sandbox is a billed VM, so only the spend tier launches one (sandbox_spend).
+#
+# The commands that reach into the guest (exec, cp, ls, rm, jobs, forward) read the owner key
+# file before they decide to send nothing: today their dry runs exit 2 `usage` on a machine
+# that never launched a sandbox. So the scenario writes a throwaway key, 32 random bytes as
+# hex, into the temporary home under the script's umask 077, and names it with
+# --owner-key-file. It is in the mask from the moment it is made, and no step's raw output
+# may hold it. The spend tier's sandbox is bound to the same key, which is removed with the
+# home.
+#
+# The `sandbox` token scope is opt-in. A token without it is answered `token_scope_missing`
+# (see error_code) by the list, which is then a state, not a failure: the dry runs still
+# run, and the spend tier launches nothing.
+scenario_sandbox() {
+  local tag="$1" key sandbox first unscoped=""
+  begin_scenario sandbox \
+    "confidential sandboxes: the reads and every dry run; one is launched only in the spend tier"
+  # After begin_scenario, which sets H to this scenario's home.
+  key="$H/sandbox-owner.key"
+  login
+  step read net/token_scope_missing "List the sandboxes" \
+    "see the account's sandboxes and their state; a token without the sandbox scope is refused" \
+    -- hipc --json sandbox list
+  if [[ $LIST == 0 && $LAST_EXIT != 0 && "$(error_code "$LAST_ERR")" == token_scope_missing ]]; then
+    unscoped=1
+  fi
+  sandbox="$(pick "<sandbox>" "$MISSING_SANDBOX" 'first(rows // [] | .[] | .sandbox_id // .id)')"
+  first="$sandbox"
+  if [[ $LIST == 0 ]]; then
+    write_sandbox_owner_key "$key" || say "sandbox: the owner key file could not be written"
+    printf 'hipc manual test\n' >"$H/sandbox-file.txt"
+    # A stand-in, never a receipt: the dry run reads the file and verifies nothing.
+    printf '{}\n' >"$H/receipt.json"
+  fi
+  check always "the owner key file is in this scenario's home" -- key_in_home "$key"
+  step dry-run ok "Preview a launch" \
+    "see the request, which carries the owner key's public half; a sandbox is billed by the second" \
+    -- hipc --output text sandbox create --flavor small --ttl "$SANDBOX_TTL" \
+    --owner-key-file "$key" --dry-run
+  [[ $SPENDS == 0 ]] || sandbox_spend "$tag" "$key" "$unscoped"
+  # Without a launch, the read runs on the first sandbox the account has, as in the read
+  # tier. One that has ended may be answered 410 (`gone`).
+  if [[ $SPENDS == 0 || $SPEND_OK == 0 ]]; then
+    sandbox="$first"
+    block_needs "$sandbox" "the account has no sandbox to read"
+    step read net/gone "Read a sandbox" "see the first sandbox's state, attestation and billed seconds" \
+      -- hipc --json sandbox get "$sandbox"
+    block_end
+  fi
+  sandbox_dry_runs "${sandbox:-$MISSING_SANDBOX}" "$key"
+  check always "no step output holds the owner key" -- owner_key_not_printed "$key"
+  logout
+  end_scenario
+}
+
+# A throwaway owner key in the file $1: 32 random bytes as 64 lowercase hex digits, a form
+# hipc reads. Never a key that owns a sandbox outside this run.
+write_sandbox_owner_key() {
+  local seed
+  seed="$(od -An -tx1 -N32 /dev/urandom | tr -dc '0-9a-f')"
+  [[ ${#seed} == 64 ]] || return 1
+  add_secret "$seed" "<sandbox-owner-key>"
+  printf '%s\n' "$seed" >"$1"
+  chmod 600 "$1"
+}
+
+# hipc must print the owner key nowhere, so the raw stdout and stderr of every step so far
+# are searched for it, before the mask. grep reads the key from its file, so it is in no
+# argv.
+owner_key_not_printed() {
+  [[ -s "$1" ]] && ! grep -rqF -f "$1" -- "$WORK/steps"
+}
+
+# Every sandbox write as a dry run, in every tier: a launch is billed, and the rest act on
+# a running sandbox. The in-guest ones show the two requests hipc sends the API, the read
+# of the sandbox and the tunnel ticket; what goes to the guest itself is not in a dry run.
+sandbox_dry_runs() {
+  local sandbox="$1" key="$2" job="job_hipcmanual"
+  # Everything after `--` is the guest's command, so --dry-run comes before it.
+  step dry-run ok "Preview running a command" \
+    "see the read and the tunnel ticket a command needs; the command itself goes only to the guest" \
+    -- hipc --output text sandbox exec "$sandbox" --owner-key-file "$key" --dry-run -- uname -a
+  step dry-run ok "Preview a background job" "see the requests; a detached command answers a job id" \
+    -- hipc --output text sandbox exec "$sandbox" --detach --owner-key-file "$key" --dry-run \
+    -- sleep 60
+  step dry-run ok "Preview listing the jobs" "see the requests" \
+    -- hipc --output text sandbox jobs list "$sandbox" --owner-key-file "$key" --dry-run
+  step dry-run ok "Preview reading a job" "see the requests" \
+    -- hipc --output text sandbox jobs get "$sandbox" "$job" --owner-key-file "$key" --dry-run
+  step dry-run ok "Preview reading a job's logs" "see the requests" \
+    -- hipc --output text sandbox jobs logs "$sandbox" "$job" --owner-key-file "$key" --dry-run
+  step dry-run ok "Preview killing a job" "see the requests; nothing is killed" \
+    -- hipc --output text sandbox jobs kill "$sandbox" "$job" --owner-key-file "$key" --yes \
+    --dry-run
+  step dry-run ok "Preview copying a file in" "see the requests; the file's bytes go only to the guest" \
+    -- hipc --output text sandbox cp "$H/sandbox-file.txt" "$sandbox:/workspace/hipc-manual.txt" \
+    --owner-key-file "$key" --dry-run
+  step dry-run ok "Preview copying a file out" "see the requests; a real one writes a new local file" \
+    -- hipc --output text sandbox cp "$sandbox:/workspace/hipc-manual.txt" \
+    "$H/sandbox-download.txt" --owner-key-file "$key" --dry-run
+  check always "the dry run wrote no file" -- test ! -e "$H/sandbox-download.txt"
+  step dry-run ok "Preview listing a directory" "see the requests" \
+    -- hipc --output text sandbox ls "$sandbox" /workspace --owner-key-file "$key" --dry-run
+  step dry-run ok "Preview removing a file" \
+    "see the requests; a real one removes the file without a question" \
+    -- hipc --output text sandbox rm "$sandbox" /workspace/hipc-manual.txt \
+    --owner-key-file "$key" --dry-run
+  step dry-run ok "Preview forwarding a port" \
+    "see the requests; a real one listens on this machine's loopback until it is stopped" \
+    -- hipc --output text sandbox forward "$sandbox" 8080:8000 --owner-key-file "$key" --dry-run
+  step dry-run ok "Preview a longer lifetime" "see the request; the added time is billed" \
+    -- hipc --output text sandbox extend "$sandbox" --ttl "$SANDBOX_TTL" --yes --dry-run
+  step dry-run ok "Preview destroying the sandbox" "see the request; nothing is destroyed" \
+    -- hipc --output text sandbox delete "$sandbox" --yes --dry-run
+  step dry-run ok "Preview verifying a receipt" \
+    "see what a verification reads; it runs on this machine and sends nothing in any case" \
+    -- hipc --output text sandbox verify-receipt --receipt-file "$H/receipt.json" --dry-run
+}
+
+# The spend tier's sandbox: the smallest flavor, with a lifetime of SANDBOX_TTL seconds, so
+# even one a SIGKILL leaves behind ends by itself. The launch waits until it is attested and
+# ready. The run then does what an agent does with one: it copies a file in, lists it, reads
+# it back with a command, and removes it, each over the attested tunnel with the throwaway
+# owner key; then it destroys the sandbox and reads it once more. The sandbox is in the
+# ledger before the launch, by its tag: it has no name, so the exit trap destroys it by the
+# id the launch answered, and sends nothing without one (see cleanup_state).
+sandbox_spend() {
+  local tag="$1" key="$2" unscoped="$3" created launched
+  SPEND_OK=0
+  if [[ -n "$unscoped" ]]; then
+    BLOCK_SKIP="the token lacks the sandbox scope, so nothing is launched"
+    record SKIP "spend: a confidential sandbox"
+  elif [[ $LIST == 0 && ! -s "$key" ]]; then
+    BLOCK_SKIP="the owner key file was not written, so nothing is launched"
+    record SKIP "spend: a confidential sandbox"
+  fi
+  [[ -n "$BLOCK_SKIP" ]] ||
+    spend_gate "a confidential sandbox of the smallest flavor (small), destroyed at the end" \
+      "its compute rate by the second while it is ready: at least 60 seconds, at most $((SANDBOX_TTL / 60)) minutes"
+  ledger_add sandbox "$tag"
+  step spend net "Launch a sandbox" \
+    "the smallest flavor, bound to the throwaway owner key, waiting until it is attested and ready" \
+    -- hipc --json sandbox create --flavor small --ttl "$SANDBOX_TTL" --owner-key-file "$key" \
+    --wait --yes
+  created=$LAST_EXIT
+  sandbox="$(pick "<new-sandbox>" "$MISSING_SANDBOX" '.sandbox_id // .id')"
+  ledger_created sandbox "$tag" "$created" "$sandbox"
+  # A wait that ends early still prints the sandbox, so its id goes in the ledger either way.
+  if [[ -z "$BLOCK_SKIP" ]]; then
+    launched="$(answered '.sandbox_id // .id')"
+    ledger_answered sandbox "$tag" "$launched"
+    bought "$created" "$launched"
+    # Only a sandbox this run launched, and whose id it knows, is left out of the snapshot
+    # diff (compare_snapshots).
+    [[ $LIST == 1 || -z "$launched" ]] || printf 'sandbox %s\n' "$launched" >>"$WORK/spent"
+  fi
+  if [[ $LIST == 0 && $OFFLINE == 0 && -z "$BLOCK_SKIP" && ($created != 0 || -z "$sandbox") ]]; then
+    BLOCK_SKIP="the launch did not exit 0; the exit trap destroys the sandbox by its id, if it answered one"
+  fi
+  step read net "Read the sandbox" "see its state, its attestation and the seconds billed" \
+    -- hipc --output text sandbox get "$sandbox"
+  step write net "Copy a file in" \
+    "upload a file over the attested tunnel; its bytes never pass through the API" \
+    -- hipc --output text sandbox cp "$H/sandbox-file.txt" "$sandbox:/workspace/hipc-manual.txt" \
+    --owner-key-file "$key"
+  step read net "List the workspace" "see the file in the guest" \
+    -- hipc --json sandbox ls "$sandbox" /workspace --owner-key-file "$key"
+  check online "the workspace holds the file" -- last_is 'tostring | contains("hipc-manual.txt")'
+  step write net "Run a command" "read the file back inside the guest, as one JSON document" \
+    -- hipc --json sandbox exec "$sandbox" --owner-key-file "$key" \
+    -- cat /workspace/hipc-manual.txt
+  check online "the command printed the file" \
+    -- last_is '.exit_code == 0 and ((.stdout // "") | contains("hipc manual test"))'
+  step undo net "Remove the file" "undo the copy" \
+    -- hipc --output text sandbox rm "$sandbox" /workspace/hipc-manual.txt --owner-key-file "$key"
+  step undo net "Destroy the sandbox" "undo the launch: billing stops, and its disk key is erased" \
+    -- hipc --output text sandbox delete "$sandbox" --yes
+  local deleted=$LAST_EXIT
+  step read net/not_found,gone "Read the sandbox" "confirm it is destroyed" \
+    -- hipc --json sandbox get "$sandbox"
+  check online "the sandbox is destroyed" -- sandbox_destroyed
+  if [[ $LIST == 0 && $OFFLINE == 0 && -z "$BLOCK_SKIP" && $deleted == 0 ]] && sandbox_destroyed; then
+    ledger_remove sandbox "$tag"
+  fi
+  block_end
+}
+
+# Whether the last step, a read of the sandbox, shows it destroyed: an answer that says so
+# (see SANDBOX_DESTROYED), or no sandbox at all.
+sandbox_destroyed() {
+  if [[ "$LAST_EXIT" == 0 ]]; then
+    undone sandbox "$LAST_OUT"
+    return
+  fi
+  case "$(error_code "$LAST_ERR")" in
+  not_found | gone) return 0 ;;
+  *) return 1 ;;
+  esac
+}
+
 scenario_token_hygiene() {
   begin_scenario token-hygiene "where the token goes, and where it never goes"
   login
@@ -2782,7 +3092,9 @@ install_release() {
 
 # The read-only commands whose answers make up the account snapshot: name, then argv. Every
 # list that pages is read with --all. Public IPs have no account-wide list: they are read
-# per VM, after `vms` (see take_snapshot).
+# per VM, after `vms` (see take_snapshot). The sandbox list takes no page flags and may keep
+# the sandboxes that have ended, so the snapshot reads the ones that are ready, the ones
+# that are billed: at most 50, the most the list returns.
 SNAPSHOT_READS='buckets s3 buckets list
 s3-tokens s3 tokens list
 ssh-keys compute ssh-keys list --all
@@ -2790,8 +3102,10 @@ hub-keys hub keys list
 hub-repositories hub repositories list
 cdn-zones cdn zones list
 cdn-lists cdn lists list
+dns-zones dns zones list
 vms compute vms list
 databases compute databases list
+sandboxes sandbox list --status ready --limit 50
 kubernetes-clusters compute kubernetes clusters list
 network-peers network peers list
 invites account invites list
@@ -2806,7 +3120,8 @@ usage billing usage'
 
 # What the snapshot keeps of an answer, so a second snapshot compares equal unless something
 # was created, deleted, or changed plan:
-# - a list: each live row's id, name, subscription_id, plan_id, active and cancelled_at,
+# - a list: each live row's id (a DNS zone's zone_id and domain, a sandbox's sandbox_id),
+#   name, subscription_id, plan_id, active and cancelled_at,
 #   sorted, so the API's order does not matter; sizes, timestamps and VM states are dropped.
 #   A list that is not complete (see `complete`) is kept as {"incomplete": true}, a failure.
 # - the balance: the `balance` field alone, compared on its own line.
@@ -2841,7 +3156,8 @@ elif rows != null then
        with_entries(select(.key | IN("id", "status", "closed_at")))
      elif type == "object" then
        with_entries(select(.key | IN("id", "vm_id", "name", "bucket_id", "bucket_name",
-         "subscription_id", "plan_id", "active", "cancelled_at")))
+         "zone_id", "domain", "sandbox_id", "subscription_id", "plan_id", "active",
+         "cancelled_at")))
      else . end] | sort
   end
 else pick_doc end'
@@ -2895,6 +3211,13 @@ snapshot_read() {
     [[ "$code" == hub_unprovisioned ]]; then
     # An account with no Hub namespace: a state, as for the network. Creating one would be a
     # write.
+    return 0
+  fi
+  if [[ "$name" == sandboxes || "$name" == dns-zones ]] &&
+    [[ "$code" == token_scope_missing ]]; then
+    # A token without the opt-in sandbox scope, or one made before the dns scope existed: a
+    # state of the token, and the two snapshots still compare equal. The scenario's own
+    # steps say whether it is a failure there.
     return 0
   fi
   printf '%s\n' "$name" >>"$WORK/snap.unread"
@@ -3010,6 +3333,8 @@ setup() {
   # The script's own names for a network that was never set up and for an account with no Hub
   # namespace: each a 403, exit 1.
   printf 'network_unprovisioned 1\nhub_unprovisioned 1\n' >>"$WORK/exits"
+  # And for a token without a route's scope (a 403) and a sandbox that has ended (a 410).
+  printf 'token_scope_missing 1\ngone 1\n' >>"$WORK/exits"
   mkdir -p "$WORK/snapshot/home"
   H="$WORK/snapshot/home"
   enter_home "$H"
@@ -3046,9 +3371,10 @@ cleanup_list() {
   "$HIPC" --json "${args[@]}" >"$WORK/clean.out" 2>"$WORK/clean.err" </dev/null
 }
 
-# The undo of a purchase that is not a delete: the Drive plan is cancelled, the ticket is
-# closed, the public IP is released. Each is proved by a read afterwards, as a delete is by a
-# list. $WORK/clean.out holds the read.
+# The undo of a purchase that is not a delete by a name: the Drive plan is cancelled, the
+# ticket is closed, the public IP is released, and the sandbox, which has an id and no name,
+# is destroyed. Each is proved by a read afterwards, as a delete is by a list.
+# $WORK/clean.out holds the read.
 cleanup_state() {
   local kind="$1" name="$2" id="$3" state="$4" code
   local -a undo=() read=()
@@ -3089,6 +3415,19 @@ cleanup_state() {
     undo=(compute public-ip delete "$id")
     read=(compute public-ip get "$id")
     ;;
+  sandbox)
+    # A sandbox has no name to look it up by, and deleting one by a guess could destroy a
+    # sandbox this run did not launch. Without an id nothing is sent: the snapshot diff
+    # shows a ready sandbox that was not there before, and it ends by itself at its TTL.
+    if [[ "$id" == - ]]; then
+      say "cleanup: sandbox $name ($state): the launch answered no id, so nothing is deleted;" \
+        "the snapshot diff shows a ready sandbox that was not there before, and one this run" \
+        "launched ends by itself $SANDBOX_TTL seconds after its launch"
+      return 0
+    fi
+    undo=(sandbox delete "$id")
+    read=(sandbox get "$id")
+    ;;
   esac
   if [[ ${#undo[@]} -gt 0 ]]; then
     cleanup_undo "$kind" "${undo[@]}"
@@ -3109,6 +3448,9 @@ cleanup_state() {
     ledger_remove "$kind" "$name"
   elif [[ "$kind" == drive-sub && "$code" == not_found ]]; then
     say "cleanup: $kind $name: undone (not_found: no Drive subscription is left)"
+    ledger_remove "$kind" "$name"
+  elif [[ "$kind" == sandbox && ("$code" == not_found || "$code" == gone) ]]; then
+    say "cleanup: $kind $name: destroyed ($code: the sandbox is no longer there)"
     ledger_remove "$kind" "$name"
   else
     say "cleanup: $kind $name: FAIL, not provably undone; undo it by hand"
@@ -3197,12 +3539,20 @@ RUNNER_CAP_BACK='{monthly_cap} == ($v | fromjson)'
 # shellcheck disable=SC2016 # jq source.
 BILLING_NAME_IS='any(rows // [] | .[] | objects; (.id | tostring) == $id and .name == $v)'
 
+# What a read of a sandbox shows once it is destroyed: a status that says so, or the time
+# its teardown was asked for or done.
+# shellcheck disable=SC2016 # jq source.
+SANDBOX_DESTROYED='((.status // "") | tostring | ascii_downcase
+    | test("^(stopping|stopped|deleting|deleted|destroy|terminat)")) or
+  (.teardown_requested_at // null) != null or (.stopped_at // null) != null'
+
 # Whether the read in $2 shows the purchase of kind $1 undone.
 undone() {
   case "$1" in
   drive-sub) jq -e "$DRIVE_CANCELLED"' drive_cancelled' "$2" >/dev/null ;;
   ticket) jq -e '(.status // "") | tostring | test("closed"; "i")' "$2" >/dev/null ;;
   public-ip) jq -e '(.public_ip.address? // .address? // null) == null' "$2" >/dev/null ;;
+  sandbox) jq -e "$SANDBOX_DESTROYED" "$2" >/dev/null ;;
   esac
 }
 
@@ -3215,7 +3565,7 @@ cleanup_one() {
   local kind="$1" name="$2" id="$3" state="$4" code
   local -a delete_args
   case "$kind" in
-  drive-sub | ticket | public-ip)
+  drive-sub | ticket | public-ip | sandbox)
     cleanup_state "$@"
     return 0
     ;;
@@ -3364,8 +3714,9 @@ compare_snapshots() {
   say "==== snapshot of the account after the last scenario"
   take_snapshot "$WORK/after.json"
   # The spend tier's own differences, and only those, are allowed: the Drive subscription
-  # when this run bought one, but only in a cancelled shape (checked below), and the rows of
-  # the tickets this run opened. Anything else in those two keys still shows in the diff.
+  # when this run bought one, but only in a cancelled shape (checked below), the rows of
+  # the tickets this run opened, and the sandbox it launched. Anything else in those keys
+  # still shows in the diff.
   local drive=false
   ! grep -qx 'drive-sub' "$WORK/spent" || drive=true
   awk '$1 == "ticket" && $2 != "-" { print $2 }' "$WORK/spent" | jq -R . | jq -s . \
@@ -3375,6 +3726,9 @@ compare_snapshots() {
   # sets up the account's private network, so the peers read may go from
   # network_unprovisioned to an empty list.
   awk '$1 == "database" { print $2 }' "$WORK/spent" | jq -R . | jq -s . >"$WORK/dbs.json"
+  # The sandbox this run launched is left out of the ready sandboxes on both sides: whether
+  # it is destroyed is the scenario's check and the ledger's, as a ticket's close is.
+  awk '$1 == "sandbox" { print $2 }' "$WORK/spent" | jq -R . | jq -s . >"$WORK/launched.json"
   local vm=false
   ! grep -qx 'vm' "$WORK/spent" || vm=true
   # shellcheck disable=SC2016 # jq source.
@@ -3402,9 +3756,14 @@ compare_snapshots() {
       else . end
     | if (.tickets | type) == "array" then
         .tickets |= map(select(((.id // "") | tostring) as $i | $opened[0] | index($i) | not))
+      else . end
+    | if (.sandboxes | type) == "array" then
+        .sandboxes |= map(select(((.sandbox_id // .id // "") | tostring) as $i
+          | $launched[0] | index($i) | not))
       else . end'
   local -a args=(--argjson drive "$drive" --argjson vm "$vm" --slurpfile opened
-    "$WORK/opened.json" --slurpfile dbs "$WORK/dbs.json" --slurpfile before "$WORK/before.json"
+    "$WORK/opened.json" --slurpfile dbs "$WORK/dbs.json" --slurpfile launched
+    "$WORK/launched.json" --slurpfile before "$WORK/before.json"
     --slurpfile after "$WORK/after.json")
   jq "${args[@]}" "$allow" "$WORK/before.json" >"$WORK/before.rest"
   jq "${args[@]}" "$allow" "$WORK/after.json" >"$WORK/after.rest"
@@ -3594,11 +3953,13 @@ scan_key_outputs() {
 
 # Copies the ledger to $1 for the owner to work off by hand: first what may be left on the
 # server, then, under a heading and commented out, the lines that name nothing to delete (a
-# Drive subscribe that never exited 0, a ticket with no id), then, under their own heading,
+# Drive subscribe that never exited 0, a ticket or a sandbox with no id), then, under their
+# own heading,
 # what the server made for a purchase and kept after its delete (server_left).
 keep_ledger() {
   # shellcheck disable=SC2016 # awk source: $1, $3 and $4 are awk fields.
-  awk '($1 == "drive-sub" && $4 == "pending") || ($1 == "ticket" && $3 == "-") {
+  awk '($1 == "drive-sub" && $4 == "pending") || ($1 == "ticket" && $3 == "-") ||
+    ($1 == "sandbox" && $3 == "-") {
       info[++n] = $0
       next
     }
@@ -3685,6 +4046,8 @@ VM_NAME="hipc-manual-$SUFFIX"
 DB_NAME="hipc-manual-$SUFFIX"
 CDN_BUCKET="hipc-manual-cdn-$SUFFIX"
 TICKET_TAG="hipc-manual-$SUFFIX"
+# A sandbox has no name: this names its ledger line alone.
+SANDBOX_TAG="hipc-manual-$SUFFIX"
 
 run_scenarios() {
   local name
@@ -3697,10 +4060,12 @@ run_scenarios() {
     hub) scenario_hub "$HUB_KEY" ;;
     compute) scenario_compute "$SSH_KEY" "$VM_NAME" "$DB_NAME" ;;
     cdn) scenario_cdn "$BUCKET" "$ZONE_NAME" "$WAF_LIST" "$CDN_BUCKET" ;;
+    dns) scenario_dns ;;
     network-kubernetes) scenario_network_kubernetes ;;
     team) scenario_team "$PROJECT_NAME" ;;
     support) scenario_support "$TICKET_TAG" ;;
     agent) scenario_agent "$BUCKET" ;;
+    sandbox) scenario_sandbox "$SANDBOX_TAG" ;;
     token-hygiene) scenario_token_hygiene ;;
     esac
   done
@@ -3751,41 +4116,7 @@ compute app-engine verify-quote: verifies a recorded workload quote from /run/hi
 compute app-engine apps verify: challenges a running SEV-SNP app VM over RA-TLS or HTTP; the script launches no App Engine VM
 compute app-engine apps logs: reads container logs over verified RA-TLS with the owner private key; the script launches no App Engine VM
 compute app-engine apps push-secrets: provisions owner-held secrets over verified RA-TLS to an awaiting app VM; the script has no App Engine write tier
-compute app-engine apps update: replaces the compose or the secrets of a running app and restarts its VM; the script has no App Engine write tier
-sandbox create: launches a billed single-use confidential sandbox VM and requires an opt-in sandbox PAT scope; covered by the sandbox end-to-end suite and release check dry runs
-sandbox list: requires an opt-in sandbox or sandbox:read PAT scope; covered by the sandbox end-to-end suite and release check dry runs
-sandbox get: requires an opt-in sandbox or sandbox:read PAT scope; covered by the sandbox end-to-end suite and release check dry runs
-sandbox exec: executes a command inside a running confidential sandbox VM; the script launches no sandbox VM
-sandbox jobs list: lists detached background jobs inside a running confidential sandbox VM; the script launches no sandbox VM
-sandbox jobs get: inspects a detached background job inside a running confidential sandbox VM; the script launches no sandbox VM
-sandbox jobs logs: reads logs of a detached background job inside a running confidential sandbox VM; the script launches no sandbox VM
-sandbox jobs kill: terminates a detached background job inside a running confidential sandbox VM; the script launches no sandbox VM
-sandbox forward: forwards local loopback traffic to a guest port inside a running confidential sandbox VM; the script launches no sandbox VM
-sandbox verify-receipt: verifies a recorded hardware-attested sandbox execution receipt offline; covered by the sandbox end-to-end suite and release check dry runs
-sandbox cp: copies files into or out of a running confidential sandbox VM; the script launches no sandbox VM
-sandbox ls: lists files inside a running confidential sandbox VM; the script launches no sandbox VM
-sandbox rm: removes a file inside a running confidential sandbox VM; the script launches no sandbox VM
-sandbox extend: extends the billed TTL of an active confidential sandbox VM; the script launches no sandbox VM
-sandbox delete: destroys a running confidential sandbox VM and erases its disk key; the script launches no sandbox VM
-dns prices: covered by the dns end-to-end suite and release check dry runs
-dns targets: covered by the dns end-to-end suite and release check dry runs
-dns zones list: covered by the dns end-to-end suite and release check dry runs
-dns zones get: covered by the dns end-to-end suite and release check dry runs
-dns zones create: claims a domain on hippiusdns.com; covered by the dns end-to-end suite and release check dry runs
-dns zones update: changes a DNS zone tier; covered by the dns end-to-end suite and release check dry runs
-dns zones delete: deletes an authoritative DNS zone; covered by the dns end-to-end suite and release check dry runs
-dns zones verify: checks live registrar NS delegation; covered by the dns end-to-end suite and release check dry runs
-dns zones scan: scans public DNS records for a claimed domain; covered by the dns end-to-end suite and release check dry runs
-dns zones import: imports an RFC 1035 BIND zonefile; covered by the dns end-to-end suite and release check dry runs
-dns zones export: exports an RFC 1035 BIND zonefile; covered by the dns end-to-end suite and release check dry runs
-dns zones dnssec get: reads DNSSEC state and DS record; covered by the dns end-to-end suite and release check dry runs
-dns zones dnssec update: toggles control-plane DNSSEC signing; covered by the dns end-to-end suite and release check dry runs
-dns zones analytics: reads DNS query analytics; covered by the dns end-to-end suite and release check dry runs
-dns records list: lists DNS records of a zone; covered by the dns end-to-end suite and release check dry runs
-dns records get: reads one DNS record of a zone; covered by the dns end-to-end suite and release check dry runs
-dns records create: creates a DNS record in a zone; covered by the dns end-to-end suite and release check dry runs
-dns records update: updates a DNS record in a zone; covered by the dns end-to-end suite and release check dry runs
-dns records delete: deletes a DNS record from a zone; covered by the dns end-to-end suite and release check dry runs'
+compute app-engine apps update: replaces the compose or the secrets of a running app and restarts its VM; the script has no App Engine write tier'
 
 if [[ $EXCLUDED_ONLY == 1 ]]; then
   printf '%s\n' "$EXCLUDED"
@@ -3869,7 +4200,8 @@ mkdir -p "$WORK/steps" "$WORK/scenarios" "$WORK/restore"
 : >"$WORK/secrets"
 : >"$WORK/secrets.src"
 : >"$WORK/failures"
-# What the spend tier bought and expects the snapshot to show: `drive-sub`, `ticket <id>`.
+# What the spend tier bought and expects the snapshot to show: `drive-sub`, `ticket <id>`,
+# `vm`, `database <id>`, `sandbox <id>`.
 : >"$WORK/spent"
 : >"$WORK/left"
 trap finish EXIT

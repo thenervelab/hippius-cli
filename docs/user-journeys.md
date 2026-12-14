@@ -36,21 +36,21 @@ The script needs `jq`. Without `--hipc` it also needs `gh`, signed in, and `cosi
 - The write tier also creates six free resources: an S3 bucket, an S3 sub token for it, an SSH key, a Hub CI key, a project, and a CDN WAF list. It changes each one the way a user would (a bucket policy, a rotated token and key, a renamed project with a budget and a quota, a list's items) and deletes each in the same scenario, as a tested step. The delete must exit 0, and a list read after it must not show the resource (a revoked S3 token or an archived project may stay listed as such). It also changes three things the account already has, and puts each back, reading the field after each write, so a live run shows whether the field `hipc` sends is the one the server keeps: the runner concurrency (one lower, skipped at 1, and when it is above `quota_runners` or the settings show no quota, since the server refuses a value above the quota and so could not take it back), an existing runner spend cap of a whole number of credits (one credit higher; put back by sending the server's own `monthly_cap` with `hipc api PUT`, so the put-back does not depend on the field names under test), and the name of the first billing account with an id (skipped with only the Default, or when `hipc` would not send the name back as it is). Each change is in the cleanup ledger, with the value to put back, before it is sent, so the exit trap puts it back after a failure too.
 - Each resource goes into a cleanup ledger before its create is sent, so a create that times out after the server acted is covered too. When the create exits 0, the ledger records the id it answered. A scenario's delete runs only after that run's own create exited 0 and answered an id. A line leaves the ledger only when that delete exited 0 and a complete list no longer shows the name. A list counts as complete when it names no next page and its `count`, if it has one, equals its rows.
 - The exit trap runs after the last scenario, after a failure, and after Ctrl-C. For each line left in the ledger, it deletes by the recorded id, or looks the resource up by its name, which is unique to the run. It then lists again. Unless a complete list no longer shows the name, it fails the run and names the resource to delete by hand.
-- After a SIGKILL no trap runs. The run prints the ledger's path at the start (`$TMPDIR/hipc-manual.XXXXXX/ledger`, one `kind name id state` line per resource). That file is then the list of what to delete by hand. A `runner-max`, `runner-cap`, or `billing-name` line is a change, not a resource: put it back from the value in `restore/<kind>.<id>` beside the ledger (for `runner-cap`, the body to send with `hipc api PUT --body-file` to the route `hipc schema compute runners limit update` lists, `/api/runners/limit/` today), and never delete what it names. Remove the directory afterwards, since it also holds the stored token.
+- After a SIGKILL no trap runs. The run prints the ledger's path at the start (`$TMPDIR/hipc-manual.XXXXXX/ledger`, one `kind name id state` line per resource). That file is then the list of what to delete by hand. A `sandbox` line names its sandbox by the id in its third column, not by a name: destroy it with `hipc sandbox delete <id> --yes`; a line with no id may still stand for a sandbox, which `hipc sandbox list --status ready` shows and which ends by itself ten minutes after its launch. A `runner-max`, `runner-cap`, or `billing-name` line is a change, not a resource: put it back from the value in `restore/<kind>.<id>` beside the ledger (for `runner-cap`, the body to send with `hipc api PUT --body-file` to the route `hipc schema compute runners limit update` lists, `/api/runners/limit/` today), and never delete what it names. Remove the directory afterwards, since it also holds the stored token.
 - Before the first scenario, the script takes a snapshot of the account with read-only commands (the setup block below). After the last scenario it takes it again and diffs the two.
-  - Lists are reduced to the `id`, `vm_id`, `name`, `subscription_id`, `plan_id`, `active`, and `cancelled_at` of each live row, sorted. A row that is revoked, archived, or being deleted is not live.
+  - Lists are reduced to the `id`, `vm_id`, `zone_id`, `domain`, `sandbox_id`, `name`, `subscription_id`, `plan_id`, `active`, and `cancelled_at` of each live row, sorted. A row that is revoked, archived, or being deleted is not live. The sandbox list takes no page flags and may keep the sandboxes that have ended, so the snapshot reads the ready ones, the ones that are billed, at most 50.
   - Other documents are reduced to `active`, `status`, `plan`, `plan_id`, `plan_code`, `mode`, `period`, `subscription_id`, `cancelled_at`, and `cancel_at_period_end`. The Drive subscription is kept whole, so the teardown's check that the plan is cancelled reads the full answer, and the diff compares those fields plus `plan_name`.
   - A VM's public IP is reduced to its address.
-  - Any difference fails the run and is printed in the log. A snapshot read that fails, or a list that is not complete, also fails the run, except `network peers list` and `compute kubernetes clusters list` answering `not_found` (an account with no network yet, or no Kubernetes access), `network peers list` answering 403 "You must call /api/network/provision/ first." (a network never set up, recorded as `network_unprovisioned`), `hub keys list` and `hub repositories list` answering 403 "You must call /api/registry/provision/ first." (an account with no Hub namespace, recorded as `hub_unprovisioned`), and `drive subscription get` answering `not_found`, which the snapshot records as that state; setting the network up would be a write that cannot be undone, so no tier does it.
+  - Any difference fails the run and is printed in the log. A snapshot read that fails, or a list that is not complete, also fails the run, except `network peers list` and `compute kubernetes clusters list` answering `not_found` (an account with no network yet, or no Kubernetes access), `network peers list` answering 403 "You must call /api/network/provision/ first." (a network never set up, recorded as `network_unprovisioned`), `hub keys list` and `hub repositories list` answering 403 "You must call /api/registry/provision/ first." (an account with no Hub namespace, recorded as `hub_unprovisioned`), `sandbox list` and `dns zones list` answering 403 with the code `insufficient_token_scope` (a token without the opt-in `sandbox` scope, or one made before the `dns` scope existed, recorded as `token_scope_missing`; signing in again is the owner's to do), and `drive subscription get` answering `not_found`, which the snapshot records as that state; setting the network up would be a write that cannot be undone, so no tier does it.
   - When a snapshot read gave no value (offline, every read), the account comparison is skipped and names those reads: two failed reads compare equal and prove nothing.
   - The balance is compared on its own line. A VM or a metered service that runs during the test can move it, so a FAIL there says to check it by hand. A balance that is not a number or a decimal string on both sides is no pass: offline the check is skipped, and online it fails.
-- In the read and write tiers, anything that spends credits or touches a subscription never runs for real: subscribing, changing or cancelling a plan, a top-up, a VM launch, an App Engine app launch (its secrets file holds a stand-in value, which the dry run must show only as a placeholder), a public IP, a database, a CDN zone, an invite, and a support ticket. Each one is shown as a `--dry-run`, as are the network summary, whose first read creates the account's network, and `network create`, and a kubeconfig fetch, which needs a cluster's key file. So is every write no tier can undo within the run, or that reaches another person or a live site: a member change, an invite answer, a project transfer, a billing account create (there is no delete for one), a namespace claim, a firewall, rule, or WAF change on an existing VM or zone, a restore, a node or node pool change, the runner settings other than the concurrency, and the auto-reload and billing profile settings.
+- In the read and write tiers, anything that spends credits or touches a subscription never runs for real: subscribing, changing or cancelling a plan, a top-up, a VM launch, an App Engine app launch (its secrets file holds a stand-in value, which the dry run must show only as a placeholder), a public IP, a database, a CDN zone, a sandbox launch, an invite, and a support ticket. Each one is shown as a `--dry-run`, as are the network summary, whose first read creates the account's network, and `network create`, and a kubeconfig fetch, which needs a cluster's key file. So is every write no tier can undo within the run, or that reaches another person or a live site: a member change, an invite answer, a project transfer, a billing account create (there is no delete for one), a namespace claim, a firewall, rule, or WAF change on an existing VM or zone, every DNS write (a zone claims a real domain, and a record changes what a live domain answers), every command on a running sandbox, a restore, a node or node pool change, the runner settings other than the concurrency, and the auto-reload and billing profile settings.
 
 **Offline.** `--offline` runs every command against `http://127.0.0.1:9`, where nothing listens, with a fake token. A read then fails with `unavailable`, and the expectations say so. Local commands, dry runs, and refusals behave as they do online. Checks that need a live answer are skipped. That is how the test suite runs the script without a network.
 
 ## The spend tier
 
-`--tier spend` is for the live run before a release, by the owner of the account. It is never the default and `--tier write` never implies it. It runs every step of the write tier, and in four scenarios it also buys something and undoes it in the same run:
+`--tier spend` is for the live run before a release, by the owner of the account. It is never the default and `--tier write` never implies it. It runs every step of the write tier, and in five scenarios it also buys something and undoes it in the same run:
 
 | Scenario | What it buys | What it costs | How the run undoes it |
 | --- | --- | --- | --- |
@@ -58,11 +58,12 @@ The script needs `jq`. Without `--hipc` it also needs `gh`, signed in, and `cosi
 | Compute | A VM of the smallest available flavor, launched with `--wait`; on it a power policy, an exposure of port 8080 (nothing listens there; never SSH), a daily backup policy, and a reboot; then a firewall with no rule, which closes every inbound port, and a public IP, attached only once the exposure's delete and the firewall change exited 0 | The flavor's and the IP's hourly prices for the minutes they run | The exposure and the policy are removed as steps, the IP is released, then the VM is deleted, and its firewall with it. A launch that fails but prints the VM is deleted by that id |
 | Compute | The smallest database (`starter`, size `s`, PostgreSQL 17); the run waits up to ten minutes for it to run | Its usage price for the minutes it runs | `compute databases delete`. The server also makes a backup bucket (`hippius-db-<id>-backups`) and a writer token (`db-<id>-backup-writer`) for the database and keeps both after the delete; the run reports them as a failed check of their own and lists them in `<log>.ledger` under "left by the server". It deletes neither: the owner decides |
 | CDN | A new, empty bucket and a zone that serves it, capped at 1 credit a month; its settings and WAF mode are changed and its cache purged | At most 1 credit; nothing is uploaded, so nothing is served | The zone is deleted, then the bucket |
+| Sandbox | A confidential sandbox of the smallest flavor (`small`), with a lifetime of 600 seconds, launched with `--wait` and bound to the scenario's throwaway owner key; a file is copied in, listed, read back with a command, and removed, each over the attested tunnel. It is asked about only when the token has the `sandbox` scope | The flavor's compute rate by the second while the sandbox is ready: at least 60 seconds, at most 10 minutes | `sandbox delete`, then a read that shows it stopped, or answers `not_found` or 410. A sandbox has no name, so the exit trap destroys it only by the id the launch answered. Without an id it sends nothing: the snapshot diff then shows a ready sandbox that was not there before, and the sandbox ends by itself at its lifetime |
 | Support | A real ticket, whose subject says it is a CLI release test and asks the team to close it, and one reply | No credits; a person on the support team reads it | `support tickets update <id> --status closed`, then a read that shows it closed; with a binary that has no close, the subject asks the team to close it |
 
-Before each purchase the script prints what it buys and what it costs, and waits for `y` at the terminal; any other answer skips the purchase and every step that needs it. With stdin not a terminal, `--tier spend` is refused unless `--yes-spend` answers `y` for every purchase in advance. Each purchase is in the cleanup ledger before its create is sent, and the exit trap undoes whatever is left: it cancels the Drive plan, closes the ticket, releases the IP, and deletes the VM, database, zone, and bucket. The snapshot diff allows exactly the spend tier's own differences and nothing else: the balance may move, but only after a purchase's create exited 0; the Drive subscription may change, but only to a cancelled shape (a cancelled status, a cancel at the period's end, back on Free, or none at all); the tickets list may gain the tickets this run opened; and, when the run launched a VM, the network peers read may go from a network never set up to no peers, since the launch sets the network up. The database's backup bucket and writer token are reported apart, not as a difference. A ticket's status and close date are in the snapshot, so a ticket this run did not open that changes still fails the run. When a cleanup fails, or the server kept something it made for a purchase, the ledger is kept beside the log as `<log>.ledger`, the list of what may be left.
+Before each purchase the script prints what it buys and what it costs, and waits for `y` at the terminal; any other answer skips the purchase and every step that needs it. With stdin not a terminal, `--tier spend` is refused unless `--yes-spend` answers `y` for every purchase in advance. Each purchase is in the cleanup ledger before its create is sent, and the exit trap undoes whatever is left: it cancels the Drive plan, closes the ticket, releases the IP, destroys the sandbox, and deletes the VM, database, zone, and bucket. The snapshot diff allows exactly the spend tier's own differences and nothing else: the balance may move, but only after a purchase's create exited 0; the Drive subscription may change, but only to a cancelled shape (a cancelled status, a cancel at the period's end, back on Free, or none at all); the tickets list may gain the tickets this run opened; the ready sandboxes may hold the one this run launched, by its id, since the scenario's own check and the ledger say whether it is destroyed; and, when the run launched a VM, the network peers read may go from a network never set up to no peers, since the launch sets the network up. The database's backup bucket and writer token are reported apart, not as a difference. A ticket's status and close date are in the snapshot, so a ticket this run did not open that changes still fails the run. When a cleanup fails, or the server kept something it made for a purchase, the ledger is kept beside the log as `<log>.ledger`, the list of what may be left.
 
-A purchase declined at the terminal still leaves the reads of what the account already has: the first VM, database, and zone are read as in the read tier.
+A purchase declined at the terminal still leaves the reads of what the account already has: the first VM, database, zone, and sandbox are read as in the read tier.
 
 ## How to read a block
 
@@ -82,15 +83,15 @@ Each line is a step, tagged with what it does to the account:
 | `ext` | Another program: `ssh-keygen`, `aws`, `docker`. |
 | `check` | An assertion the script makes on what the last step left behind. |
 
-`<bucket>`, `<token-name>`, `<hub-key>`, `<ssh-key>`, `<zone-name>`, `<project-name>`, `<vm-name>`, `<database-name>`, and `<ticket-tag>` are one name per run, `hipc-manual-<date>-<pid>`; `<cdn-bucket>` is `hipc-manual-cdn-<date>-<pid>`, `<namespace>` is `hipc-manual-<pid>`, and `<waf-list>` is `hipc_manual_<date>_<pid>`, cut to 32 characters. An id in angle brackets comes from the answer of an earlier step. A read of one resource (the first VM, zone, database, cluster, repository, or VPC) is skipped when the account has none; the dry runs that name it then use an id that names nothing, since a dry run sends nothing. The human scenarios pass `--output text`, which is the default at a terminal, because the script captures stdout into a file and `hipc` would otherwise print JSON. A step that reads a value for a later step passes `--json`.
+`<bucket>`, `<token-name>`, `<hub-key>`, `<ssh-key>`, `<zone-name>`, `<project-name>`, `<vm-name>`, `<database-name>`, and `<ticket-tag>` are one name per run, `hipc-manual-<date>-<pid>`; `<cdn-bucket>` is `hipc-manual-cdn-<date>-<pid>`, `<namespace>` is `hipc-manual-<pid>`, and `<waf-list>` is `hipc_manual_<date>_<pid>`, cut to 32 characters. An id in angle brackets comes from the answer of an earlier step. `<dns-zone>` is a DNS zone's id, apart from `<zone>`, a CDN zone's. A read of one resource (the first VM, zone, DNS zone, database, cluster, repository, VPC, or sandbox) is skipped when the account has none; the dry runs that name it then use an id that names nothing, since a dry run sends nothing. The human scenarios pass `--output text`, which is the default at a terminal, because the script captures stdout into a file and `hipc` would otherwise print JSON. A step that reads a value for a later step passes `--json`.
 
 ## Personas
 
 - **A new user** installs `hipc`, logs in with a token copied from the console, and looks around.
 - **An account owner** watches the balance, the plans, and the bills, and manages the team.
-- **A developer** keeps files in S3 and images in Hub, runs VMs, and serves a site through the CDN.
+- **A developer** keeps files in S3 and images in Hub, runs VMs, serves a site through the CDN, and claims a domain for it in DNS.
 - **A pipeline** pushes images with a CI key and reads S3 with a scoped token.
-- **A coding agent** drives `hipc` through JSON, learns it from `hipc schema`, and branches on error codes.
+- **A coding agent** drives `hipc` through JSON, learns it from `hipc schema`, branches on error codes, and runs code in a confidential sandbox.
 
 ## Setup
 
@@ -113,8 +114,10 @@ scenario setup: install hipc, log in for the snapshot, snapshot the account
   [read] hipc --json hub repositories list
   [read] hipc --json cdn zones list
   [read] hipc --json cdn lists list
+  [read] hipc --json dns zones list
   [read] hipc --json compute vms list
   [read] hipc --json compute databases list
+  [read] hipc --json sandbox list --status ready --limit 50
   [read] hipc --json compute kubernetes clusters list
   [read] hipc --json network peers list
   [read] hipc --json account invites list
@@ -490,7 +493,43 @@ scenario cdn: prices, an estimate, zones, hostnames and WAF; a zone is created o
 - Reads: the prices, regions, an estimate (a POST that stores nothing), the zones, the WAF lists and the first one, and for the first zone (skipped when the account has none) its settings, cap, hostnames, rules, traffic, WAF settings, status, analytics, events, rules, rate limits, versions and the first version, purges and the first purge, a WAF test (which needs CDN operator access, so `permission` is accepted), and a Domain Connect link for an example hostname (`not_found` is accepted). Writes: every zone write is a dry run below the spend tier, a zone create included, since it is billed for traffic; so are the hostname writes, which need a domain the owner holds (`dns-setup` reads a stand-in credential file, which is masked). The write tier makes a WAF list, describes it, adds, replaces, and removes items, and deletes it; the read tier shows those as dry runs.
 - The user sees the price list, the cost of 100 GB served in France and a million requests, the zones, the zone request with its S3 origin, and a zone's settings, traffic, and firewall.
 
-### 8. Private network and Kubernetes
+### 8. DNS
+
+A developer claiming a domain reads what a zone costs before signing in, sees what a record can point at, and reads the zones the account serves. Claiming the domain, and every change to a zone or its records, is shown, not sent.
+
+```text
+scenario dns: DNS prices, targets, zones and records; every write is a dry run
+  [read] hipc --output text dns prices
+  [local] hipc --output text auth login --token-file - < (the token, on stdin)
+  [read] hipc --output text dns targets
+  [read] hipc --json dns zones list
+  [dry-run] hipc --output text dns zones create hipc-manual.example.com --dry-run
+  [read] hipc --output text dns zones get <dns-zone>
+  [read] hipc --output text dns zones dnssec get <dns-zone>
+  [read] hipc --output text dns zones analytics <dns-zone>
+  [read] hipc --json dns records list <dns-zone>
+  [read] hipc --output text dns records get <dns-zone> <record>
+  [dry-run] hipc --output text dns zones verify <dns-zone> --dry-run
+  [dry-run] hipc --output text dns zones scan <dns-zone> --dry-run
+  [dry-run] hipc --output text dns zones import <dns-zone> --file ~/zone.txt --dry-run
+  [dry-run] hipc --output text dns zones export <dns-zone> --output-file ~/export.zone --dry-run
+  [check] the dry run wrote no zonefile
+  [dry-run] hipc --output text dns zones update <dns-zone> --tier pro --yes --dry-run
+  [dry-run] hipc --output text dns zones dnssec update <dns-zone> --enable --yes --dry-run
+  [dry-run] hipc --output text dns records create <dns-zone> --record-type TXT --name _hipc-manual --content hipc-manual-test --dry-run
+  [dry-run] hipc --output text dns records update <dns-zone> <record> --ttl 300 --dry-run
+  [dry-run] hipc --output text dns records delete <dns-zone> <record> --yes --dry-run
+  [dry-run] hipc --output text dns zones delete <dns-zone> --yes --dry-run
+  [local] hipc --output text auth logout --local-only --yes
+  [check] the config file no longer holds the token
+```
+
+- Reads: the prices, with no token, since they are public and the read runs before the login; the record targets; the zones; and for the first zone (skipped when the account has none) its state, its DNSSEC state, the last 24 hours of its analytics, its records, and the first record (skipped when there is none).
+- Writes: none, in every tier. No DNS write is free and undone within the run. A zone create claims a real domain on `hippiusdns.com` and takes one of the account's zone slots, so it is a dry run, of `hipc-manual.example.com`. The Pro tier is billed by the hour. A record, a scan or an import with `--apply`, a DNSSEC switch, and a delete change what a live domain answers. Each is shown as a dry run: a delegation check, a scan, an import of a one-record zonefile, an export to a file in the temporary home, which the dry run must not write, a tier change, a DNSSEC switch, a record create, update, and delete, and a zone delete. `<dns-zone>` and `<record>` are the first zone's id and its first record's, or ids that name nothing when the account has no zone, since a dry run sends nothing.
+- Today `hipc dns records create` and `hipc dns records update` take no `--yes`: a real one is sent without a question, and the domain answers it at once. The journey therefore shows both only as dry runs.
+- The user sees the tiers and their limits, the buckets, VMs, and apps a record can point at, the zones and the zone quota, a zone's nameservers and delegation, its DS record, its query counts, its records, and the request each write would send.
+
+### 9. Private network and Kubernetes
 
 A developer reads the private network, its isolation mode and topology included, and the managed Kubernetes clusters. The network summary, an isolation switch, and a kubeconfig fetch are shown, not sent: no tier changes who reaches what on the network.
 
@@ -537,7 +576,7 @@ scenario network-kubernetes: the private network and Kubernetes; the network sum
 - Reads: the peers and the first one, the peer groups, the network policies, the VPC networks and the first one's resources and routers, the clusters, the first cluster's state, events, backups (with `--reveal`; the download links are masked), node pools, and operations, and the launches refused in the last 7 days. The list reads accept `not_found`, for an account with no network yet or no Kubernetes access, and the network lists accept the 403 of a network never set up (`network_unprovisioned`), with a note in the log, and a read of the first peer, VPC, or cluster is skipped when there is none. Writes: none, in every tier; a peer rename (a peer's name is its DNS name in the network, which a person or a service may be using) or removal, a node pool create or scale, an operation cancel or resume, a node replace or delete, and a cluster delete are dry runs, and the node writes read the test key file. `network get` is a dry run because the first one for an account creates its network, and it would show in the snapshot diff. The kubeconfig fetch is a dry run because it needs the cluster's key file, which no test holds. `hipc` reads the key file before it decides to send nothing, so the script writes one with the console's public test vector (never a real key) into the temporary home, with mode 0600, and checks that it is under that home. The key's seeds are in the log mask from the start, and the teardown scans every step's raw stdout and stderr for them. `<cluster>` is the first cluster's id, or an id that names none when the account has no cluster, since a dry run sends nothing.
 - The user sees the one GET the summary would send, the peers and networks, the clusters and refusals, the two reads a kubeconfig needs, and no kubeconfig file written.
 
-### 9. Team, projects, and billing accounts
+### 10. Team, projects, and billing accounts
 
 An account owner reviews the team and picks a project and a billing account, then resets both.
 
@@ -591,7 +630,7 @@ scenario team: members, invites, projects and billing accounts; pick one, then r
 - Reads: the members, invites, projects, the first named project's budget and quota, the project transfers, the billing accounts, and the first named billing account's costs. The budget, quota, and costs reads are skipped when the account has nothing but the Default, which has no id they take. Writes (write tier): a project, renamed, given a budget (then removed) and a quota, then archived by `account projects delete`; the ledger follows the rename. Dry runs in every tier: an invite, which emails a real address, a member change or removal, an invite revoke, preview, or accept (by a stand-in invite token, masked), a project transfer and the answers to one, and a billing account create, since a billing account has no delete. The write tier renames the first billing account with an id and renames it back, reading the list after each, unless `hipc` would not send its name back as it is; the read tier shows the rename as a dry run. The `use` steps change only the profile in the temporary home, and the last three reset it. With no project or billing account but the Default, the `use` steps pick `default`.
 - The user sees who is in the team, pending invites, the invite and project requests, a project's budget and limits, the transfers offered to or by the account, and the profile after each `use`.
 
-### 10. Support
+### 11. Support
 
 A user reads their tickets and their messages. Opening, answering, or closing one is shown, not sent, below the spend tier, because a person on the support team would read it.
 
@@ -611,7 +650,7 @@ scenario support: read the tickets and their messages; opening or closing one is
 - Reads: the last five tickets, and the first one and its messages (skipped when there is none). Writes: a new ticket, a reply, and a close are dry runs below the spend tier, which opens a real ticket, replies, and closes it (see [The spend tier](#the-spend-tier)).
 - The user sees the tickets, one ticket's thread, and the request a new ticket and a reply would send.
 
-### 11. Agent and automation
+### 12. Agent and automation
 
 A coding agent learns `hipc` from its schema, reads JSON, and branches on error codes.
 
@@ -639,7 +678,44 @@ scenario agent: JSON output, the schema, --all paging and the error codes
 - Reads: the VM list in JSON through `AI_AGENT=1`, every page of the SSH keys through `--all`, and `GET /api/services/status/` through `hipc api`. Writes: none. The deletes (one through `hipc api DELETE`) and the create are refused before anything is sent, and the bucket create is a dry run.
 - The agent sees the schema with every command and error code, JSON on stdout without a flag, one array for `--all`, and one JSON error object on stderr for each failure: `auth` (exit 1) for a bad token, `confirmation_required` (exit 2) without `--yes`, `reveal_required` (exit 2) without `--reveal`, and `usage` (exit 2) for a flag that does not exist.
 
-### 12. Token hygiene
+### 13. Sandbox
+
+A coding agent lists the confidential sandboxes and sees the requests a launch, and every command on a sandbox, would send. A sandbox is a billed VM, so only the spend tier launches one.
+
+```text
+scenario sandbox: confidential sandboxes: the reads and every dry run; one is launched only in the spend tier
+  [local] hipc --output text auth login --token-file - < (the token, on stdin)
+  [read] hipc --json sandbox list
+  [check] the owner key file is in this scenario's home
+  [dry-run] hipc --output text sandbox create --flavor small --ttl 600 --owner-key-file ~/sandbox-owner.key --dry-run
+  [read] hipc --json sandbox get <sandbox>
+  [dry-run] hipc --output text sandbox exec <sandbox> --owner-key-file ~/sandbox-owner.key --dry-run -- uname -a
+  [dry-run] hipc --output text sandbox exec <sandbox> --detach --owner-key-file ~/sandbox-owner.key --dry-run -- sleep 60
+  [dry-run] hipc --output text sandbox jobs list <sandbox> --owner-key-file ~/sandbox-owner.key --dry-run
+  [dry-run] hipc --output text sandbox jobs get <sandbox> job_hipcmanual --owner-key-file ~/sandbox-owner.key --dry-run
+  [dry-run] hipc --output text sandbox jobs logs <sandbox> job_hipcmanual --owner-key-file ~/sandbox-owner.key --dry-run
+  [dry-run] hipc --output text sandbox jobs kill <sandbox> job_hipcmanual --owner-key-file ~/sandbox-owner.key --yes --dry-run
+  [dry-run] hipc --output text sandbox cp ~/sandbox-file.txt <sandbox>:/workspace/hipc-manual.txt --owner-key-file ~/sandbox-owner.key --dry-run
+  [dry-run] hipc --output text sandbox cp <sandbox>:/workspace/hipc-manual.txt ~/sandbox-download.txt --owner-key-file ~/sandbox-owner.key --dry-run
+  [check] the dry run wrote no file
+  [dry-run] hipc --output text sandbox ls <sandbox> /workspace --owner-key-file ~/sandbox-owner.key --dry-run
+  [dry-run] hipc --output text sandbox rm <sandbox> /workspace/hipc-manual.txt --owner-key-file ~/sandbox-owner.key --dry-run
+  [dry-run] hipc --output text sandbox forward <sandbox> 8080:8000 --owner-key-file ~/sandbox-owner.key --dry-run
+  [dry-run] hipc --output text sandbox extend <sandbox> --ttl 600 --yes --dry-run
+  [dry-run] hipc --output text sandbox delete <sandbox> --yes --dry-run
+  [dry-run] hipc --output text sandbox verify-receipt --receipt-file ~/receipt.json --dry-run
+  [check] no step output holds the owner key
+  [local] hipc --output text auth logout --local-only --yes
+  [check] the config file no longer holds the token
+```
+
+- Reads: the sandboxes, and the first one (skipped when there is none; one that has ended may answer 410, which the script names `gone`). The `sandbox` token scope is opt-in, so a token from the default sign-in lacks it: the list then answers 403 with the code `insufficient_token_scope`, which the script records as the state `token_scope_missing`, with a note. The dry runs still run, the spend tier launches nothing, and nobody is signed in again.
+- Writes: none below the spend tier. Each is a dry run: a launch, a command and a detached one, the list, state, logs, and kill of a job, a copy in and a copy out, which must write no local file, a directory listing, a file removal, a port forward, a longer lifetime, a delete, and the verification of a receipt, which runs on this machine and sends nothing in any case. The dry run of a command that reaches into the guest shows the two requests `hipc` sends the API, the read of the sandbox and the tunnel ticket; what goes to the guest is not in it.
+- Today the dry runs of `exec`, `cp`, `ls`, `rm`, `jobs`, and `forward` read the owner key file before they decide to send nothing, and exit 2 `usage` on a machine that never launched a sandbox. So the scenario writes a throwaway owner key, 32 random bytes as hex, to `~/sandbox-owner.key` in the temporary home, with mode 0600, checks that it is under that home, and names it with `--owner-key-file`. The key is in the log mask from the moment it is made, and the scenario's last check searches every step's raw stdout and stderr for it. It is never a key that owns a sandbox outside the run.
+- In the spend tier, after the launch's dry run, the run asks, launches a sandbox with `--wait` and the throwaway key, and reads it in place of the first one. It copies `~/sandbox-file.txt` to `/workspace/hipc-manual.txt` with `sandbox cp`, lists `/workspace` with `sandbox ls`, reads the file back with `sandbox exec ... -- cat`, and removes it with `sandbox rm`. Then it destroys the sandbox with `sandbox delete --yes` and reads it once more; the read must show it stopped, or answer `not_found` or 410. The dry runs then name the new sandbox (see [The spend tier](#the-spend-tier)).
+- The agent sees the sandboxes and their state, the launch request with the owner key's public half, the read and the tunnel ticket each in-guest command needs, and, in the spend tier, the file in the guest's workspace, the command's output as one JSON document, and the sandbox stopped.
+
+### 14. Token hygiene
 
 Where the token goes, and where it never goes.
 
@@ -674,8 +750,10 @@ scenario teardown: work off the ledger, snapshot again, diff, log out, scan the 
   [read] hipc --json hub repositories list
   [read] hipc --json cdn zones list
   [read] hipc --json cdn lists list
+  [read] hipc --json dns zones list
   [read] hipc --json compute vms list
   [read] hipc --json compute databases list
+  [read] hipc --json sandbox list --status ready --limit 50
   [read] hipc --json compute kubernetes clusters list
   [read] hipc --json network peers list
   [read] hipc --json account invites list

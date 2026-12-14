@@ -376,7 +376,7 @@ fn only_the_spend_tier_lists_a_purchase() {
     assert!(output.status.success());
     let listing = stdout(&output);
     let asks = listing.matches("  [ask] ").count();
-    assert_eq!(asks, 5, "{listing}");
+    assert_eq!(asks, 6, "{listing}");
     for line in listing
         .lines()
         .filter(|line| line.starts_with("  [spend] "))
@@ -845,15 +845,16 @@ fn an_offline_spend_run_passes_and_announces_each_cost() {
                 .ends_with(" (spend)")
         })
         .collect();
-    // The Drive plan, the VM, its public IP, the database, the zone, and the ticket.
-    assert_eq!(spends.len(), 6, "{log}");
+    // The Drive plan, the VM, its public IP, the database, the zone, the ticket, and the
+    // sandbox.
+    assert_eq!(spends.len(), 7, "{log}");
     let sent: Vec<&&str> = spends
         .iter()
         .filter(|step| step.contains("expected error code unavailable: PASS"))
         .collect();
     // Offline the Drive subscription cannot be read, so nothing is bought, and the
-    // exposure is never removed, so no public IP is attached; the other four are sent.
-    assert_eq!(sent.len(), 4, "{log}");
+    // exposure is never removed, so no public IP is attached; the other five are sent.
+    assert_eq!(sent.len(), 5, "{log}");
     let step = |title: &str| {
         steps(&log)
             .find(|step| step.contains(title))
@@ -871,19 +872,167 @@ fn an_offline_spend_run_passes_and_announces_each_cost() {
         "{log}"
     );
     // One question per purchase, answered by --yes-spend; the VM and its IP share one, and
-    // the Drive plan is never asked about, so four.
-    assert_eq!(log.matches("answer: y (--yes-spend)").count(), 4, "{log}");
-    assert_eq!(log.matches("\ncost: ").count(), 4, "{log}");
+    // the Drive plan is never asked about, so five.
+    assert_eq!(log.matches("answer: y (--yes-spend)").count(), 5, "{log}");
+    assert_eq!(log.matches("\ncost: ").count(), 5, "{log}");
     for undo in [
         "Delete the VM (undo)",
         "Delete the database (undo)",
         "Delete the zone (undo)",
         "Delete the zone's bucket (undo)",
+        "Destroy the sandbox (undo)",
     ] {
         assert!(log.contains(undo), "{undo}: {log}");
     }
     assert!(!log.contains("cleanup: drive-sub"), "{log}");
     assert!(log.contains("cleanup: ticket hipc-manual-"), "{log}");
+    // The launch answered no id, and a sandbox has no name, so the trap sends no delete.
+    assert!(
+        log.contains("(pending): the launch answered no id, so nothing is deleted"),
+        "{log}"
+    );
+}
+
+/// The `sandbox` token scope is opt-in. A token without it is answered 403 with the code
+/// `insufficient_token_scope`; the sandbox list and the snapshot take that as a state, with
+/// a note, the dry runs still run, and the spend tier launches nothing and asks nothing.
+#[test]
+fn a_token_without_the_sandbox_scope_is_a_state_not_a_failure() {
+    let home = Home::new();
+    let refused = concat!(
+        r#"printf '%s\n' '{"error":{"code":"permission","message":"cannot list the "#,
+        r#"confidential sandboxes: the API says `Token lacks scope`","http_status":403,"#,
+        r#""details":{"code":"insufficient_token_scope","required_scope":"sandbox:read"}}}' "#,
+        r#">&2; exit 1"#
+    );
+    let (wrapper, calls) = scripted_hipc(&home, "", &[("*\" sandbox list \"*", refused)]);
+    let (output, log) = offline(
+        &home,
+        wrapper.to_str().expect("UTF-8"),
+        &["--tier", "spend", "--yes-spend", "sandbox"],
+    );
+    assert_clean_offline_run(&output, &log, &home);
+    assert_eq!(
+        log.matches("note: this token lacks the scope the route needs")
+            .count(),
+        1,
+        "{log}"
+    );
+    assert!(
+        log.contains("SKIP: the token lacks the sandbox scope, so nothing is launched"),
+        "{log}"
+    );
+    assert!(!log.contains(": spend: "), "nothing is asked: {log}");
+    assert!(
+        !real_calls(&calls)
+            .iter()
+            .any(|call| call.contains("sandbox create") || call.contains("auth login --web")),
+        "nothing is launched, and nobody is signed in again"
+    );
+    assert!(log.contains("Preview running a command (dry-run)"), "{log}");
+    // The snapshot takes the state as the value of its sandbox read.
+    let unread = log
+        .split("check: the account is as it was found: SKIP (not read: ")
+        .nth(1)
+        .and_then(|rest| rest.split(')').next())
+        .expect("the skip names the reads");
+    assert!(!unread.contains("sandboxes"), "{unread}");
+    // A 403 without that code is still a failure.
+    let home = Home::new();
+    let forbidden = concat!(
+        r#"printf '%s\n' '{"error":{"code":"permission","message":"cannot list the "#,
+        r#"confidential sandboxes: the API says `You do not have permission.`","#,
+        r#""http_status":403,"details":{"detail":"You do not have permission."}}}' >&2; exit 1"#
+    );
+    let (wrapper, _) = scripted_hipc(&home, "", &[("*\" sandbox list \"*", forbidden)]);
+    let (_, log) = offline(&home, wrapper.to_str().expect("UTF-8"), &["sandbox"]);
+    assert!(
+        failed_titles(&log).contains(&"List the sandboxes".to_owned()),
+        "{log}"
+    );
+}
+
+/// The spend tier's sandbox has an id and no name. It is in the ledger by the id the launch
+/// answered, so the exit trap destroys it by that id and reads it again: a read that shows
+/// it stopped takes the line out, and one that shows it still ready fails the run and keeps
+/// the ledger. Either way the snapshot diff leaves this run's own sandbox out, as it does a
+/// ticket this run opened: whether it is destroyed is the ledger's to say.
+#[test]
+fn a_launched_sandbox_is_destroyed_by_its_id_and_left_out_of_the_diff() {
+    for (status, undone) in [("stopped", true), ("ready", false)] {
+        let home = Home::new();
+        let id = "sbx_0f8fad5bd9cb469fa1654242";
+        let launched = home.path().join("launched");
+        let launch = format!(
+            "touch '{}'; printf '%s\\n' '{{\"sandbox_id\":\"{id}\",\"status\":\"ready\"}}'; exit 0",
+            launched.display()
+        );
+        let read =
+            format!("printf '%s\\n' '{{\"sandbox_id\":\"{id}\",\"status\":\"{status}\"}}'; exit 0");
+        // The snapshot's list of ready sandboxes: none before the launch, this one after it.
+        // The scenario's own list still meets the dead origin.
+        let ready = format!(
+            concat!(
+                "case \"$HOME\" in */snapshot/home) if [ -e '{0}' ]; then printf '%s\\n' ",
+                "'{{\"items\":[{{\"sandbox_id\":\"{1}\",\"status\":\"ready\"}}],",
+                "\"next_page_token\":null}}'; else printf '%s\\n' ",
+                "'{{\"items\":[],\"next_page_token\":null}}'; fi; exit 0 ;; esac"
+            ),
+            launched.display(),
+            id
+        );
+        // Every other snapshot read answers an empty list, so the two snapshots are compared.
+        let snapshot = concat!(
+            "case \"$HOME\" in */snapshot/home) case \" $* \" in ",
+            "*\" sandbox \"*) ;; ",
+            "*\" --json \"*\" list \"* | *\" --json \"*\" get \"* | *\" billing balance \"* ",
+            "| *\" billing usage \"*) ",
+            "printf '%s\\n' '{\"items\":[],\"next_page_token\":null}'; exit 0 ;; esac ;; esac"
+        );
+        let (wrapper, calls) = scripted_hipc(
+            &home,
+            snapshot,
+            &[
+                ("*\" sandbox list \"*", &ready),
+                ("*\" sandbox create \"*", &launch),
+                ("*\" sandbox delete \"*", "exit 0"),
+                ("*\" sandbox get \"*", &read),
+            ],
+        );
+        let (output, log) = offline(
+            &home,
+            wrapper.to_str().expect("UTF-8"),
+            &["--tier", "spend", "--yes-spend", "sandbox"],
+        );
+        // The stand-in answers where `--offline` expects `unavailable`, so those steps fail.
+        assert_eq!(output.status.code(), Some(1), "{status}: {log}");
+        let deletes = real_calls(&calls)
+            .iter()
+            .filter(|call| call.contains(&format!("sandbox delete {id} --yes")))
+            .count();
+        assert_eq!(deletes, 2, "the scenario's delete, then the trap's: {log}");
+        assert!(
+            log.contains("check: the account is as it was found: PASS"),
+            "{status}: {log}"
+        );
+        let kept = home.path().join("manual_test.log.ledger");
+        if undone {
+            assert!(log.contains(": undone\n"), "{log}");
+            assert!(!kept.exists(), "{log}");
+        } else {
+            assert!(
+                log.contains(": FAIL, not provably undone; undo it by hand"),
+                "{log}"
+            );
+            let kept = std::fs::read_to_string(kept).expect("the ledger is kept beside the log");
+            assert!(
+                kept.lines()
+                    .any(|line| line.starts_with("sandbox hipc-manual-")
+                        && line.ends_with(&format!(" {id} created"))),
+                "{kept}"
+            );
+        }
+    }
 }
 
 /// When the Drive subscription cannot be read, there is no telling whether a
