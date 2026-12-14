@@ -461,6 +461,57 @@ fn logout_with_extension_refuses_a_slot_holding_the_profiles_token() {
     assert!(server.requests().is_empty());
 }
 
+/// A broken token of a profile other than `default`, the profile's own or a slot's, is
+/// refused with a logout that names that profile, from `--profile` or `HIPPIUS_PROFILE`, so
+/// following the hint leaves the `default` profile's token in place (hippius-cli#171).
+#[test]
+fn a_broken_token_hint_names_the_selected_profile() {
+    let home = Home::new();
+    let healthy = format!("[profiles.default]\ntoken = \"{PROFILE_PAT}\"\n");
+    for (other, hint) in [
+        (
+            "[profiles.other.extensions.drive]\ntoken = \"two words\"\n",
+            "run `hipc --profile other auth logout --extension drive --local-only --yes` to \
+             remove the broken token locally",
+        ),
+        (
+            "[profiles.other]\ntoken = \"two words\"\n",
+            "run `hipc --profile other auth logout --local-only --yes` to remove the broken \
+             token locally",
+        ),
+    ] {
+        home.write_config(&format!("{healthy}{other}"));
+        let by_flag = Hipc::new(&home)
+            .run(&["--profile", "other", "auth", "logout", "--yes"])
+            .fails(2, "usage");
+        assert_eq!(by_flag["hint"], hint);
+        let by_variable = Hipc::new(&home)
+            .env("HIPPIUS_PROFILE", "other")
+            .run(&["auth", "logout", "--yes"])
+            .fails(2, "usage");
+        assert_eq!(by_variable["hint"], hint);
+    }
+    // Following the hint as written, without the variable, removes the broken slot only.
+    home.write_config(&format!(
+        "{healthy}[profiles.other.extensions.drive]\ntoken = \"two words\"\n"
+    ));
+    Hipc::new(&home)
+        .run(&[
+            "--profile",
+            "other",
+            "auth",
+            "logout",
+            "--extension",
+            "drive",
+            "--local-only",
+            "--yes",
+        ])
+        .ok();
+    let text = home.config_text();
+    assert!(text.contains(PROFILE_PAT), "{text}");
+    assert!(!text.contains("two words"), "{text}");
+}
+
 /// A broken slot of an extension `hipc` does not list is refused with a hint `hipc` accepts,
 /// not `--extension` with its name.
 #[test]

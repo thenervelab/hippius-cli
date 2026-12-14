@@ -1731,7 +1731,7 @@ dry_run_checks() {
   # Owner-only whatever the umask: hipc refuses a secrets file in a directory others can
   # write, and a umask of 002 would make this one group-writable.
   mkdir -m 700 "$dir"
-  printf 'invite-token-for-the-release-check\n' >"$dir/invite"
+  (umask 077 && printf 'invite-token-for-the-release-check\n' >"$dir/invite")
   printf '{"rules": []}\n' >"$dir/rules.json"
   printf '{"origin": {"bucket": "b"}}\n' >"$dir/origin.json"
   printf '{"grants": []}\n' >"$dir/grants.json"

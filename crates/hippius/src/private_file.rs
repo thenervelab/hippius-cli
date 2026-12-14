@@ -56,6 +56,32 @@ pub fn take_split_link_warnings() -> Vec<String> {
     SPLIT_LINKS.with(|links| std::mem::take(&mut *links.borrow_mut()))
 }
 
+/// The bytes of the private file at `path`, which the flag `flag` names, held to the config
+/// file's checks (tenet 8): a regular file of the current user, not a symlink, with no bits
+/// for the group or others, at most 1 MiB, in a directory no one else can write. `what`
+/// names the file in a refusal and `holds` says what it holds ("the invite token file ... has
+/// permission bits for the group or others, and it holds an invite token"). The bytes are
+/// cleared when dropped. Returns `Ok(None)` when nothing is at the path, which the caller
+/// refuses in its own words, without quoting the path.
+///
+/// # Errors
+///
+/// `usage` when a check refuses the file, with the `chmod` that fixes it where one does.
+pub fn read_private_file(
+    path: &Path,
+    flag: &'static str,
+    what: &'static str,
+    holds: &'static str,
+) -> Result<Option<Zeroizing<Vec<u8>>>> {
+    let guarded = Guarded {
+        what,
+        holds,
+        included: None,
+        named_by: NamedBy::Flag(flag),
+    };
+    PrivateFile::load(path, guarded)
+}
+
 /// Creates `dir` and each missing directory above it, each with mode `0700`, and sets that
 /// mode again on each one it created, since `mkdir` masks it with the umask: under `0277`
 /// the directory would be `0500`, and no file could be created in it. A directory that

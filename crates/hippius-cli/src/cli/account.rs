@@ -563,8 +563,9 @@ pub(crate) enum Invites {
     Preview {
         /// The file holding the invite token, or - for stdin
         ///
-        /// It is read only as a regular file, never through a symlink; /dev/stdin and <(...) are
-        /// refused, so pass - for stdin.
+        /// It is read only as a regular file of the current user that the group and others
+        /// cannot read (chmod 600), in a directory no one else can write, never through a
+        /// symlink; /dev/stdin and <(...) are refused, so pass - for stdin.
         #[arg(long, value_name = "PATH")]
         token_file: PathBuf,
     },
@@ -582,8 +583,9 @@ pub(crate) enum Invites {
     Accept {
         /// The file holding the invite token, or - for stdin
         ///
-        /// It is read only as a regular file, never through a symlink; /dev/stdin and <(...) are
-        /// refused, so pass - for stdin.
+        /// It is read only as a regular file of the current user that the group and others
+        /// cannot read (chmod 600), in a directory no one else can write, never through a
+        /// symlink; /dev/stdin and <(...) are refused, so pass - for stdin.
         #[arg(long, value_name = "PATH")]
         token_file: PathBuf,
     },

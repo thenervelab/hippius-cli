@@ -19,6 +19,11 @@ routes! {
     TOKEN_REVOKE_SELF: 0 = Route::post("/api/auth/tokens/revoke-self/").personal();
 }
 
+/// The scopes `hipc auth login --web` asks for when `--scopes` is not given: every product
+/// scope but the opt-in `account` and `sandbox`. A hint that names a login builds its
+/// `--scopes` from this list, so adding a default scope here changes every such hint.
+pub const DEFAULT_SCOPES: [&str; 6] = ["billing", "compute", "dns", "read", "registry", "storage"];
+
 /// The body of [`DEVICE_START`].
 #[derive(Debug, Serialize)]
 pub struct DeviceStartBody<'a> {

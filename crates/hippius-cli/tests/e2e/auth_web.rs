@@ -938,6 +938,35 @@ fn web_login_revokes_pat_on_scope_escalation_and_blocks_encoded_argv_secrets() {
     }
 }
 
+/// A name that holds `hipc_pat_` or `hipc_dev_` with a short body is a name, not a token: the
+/// command line check asks for a body as long as an issued token's (hippius-cli#150).
+#[test]
+fn a_name_holding_a_token_prefix_is_not_refused_as_a_token() {
+    let home = Home::new();
+    let doc = Hipc::new(&home)
+        .run(&["--json", "--profile", "hipc_dev_team", "version"])
+        .ok();
+    assert!(doc["version"].is_string());
+    let doc = Hipc::tokenless(&home, &Server::start(vec![]))
+        .run(&[
+            "--json",
+            "auth",
+            "login",
+            "--web",
+            "--dry-run",
+            "--label",
+            "my-hipc_dev_box",
+        ])
+        .ok();
+    assert_eq!(doc["dry_run"], true);
+    // A flag that only starts with a prefix is an unknown flag, which clap names.
+    let run = Hipc::new(&home).run(&["--json", "version", "--hipc_pat_zzz"]);
+    let err = run.fails(2, "usage");
+    let message = err["message"].as_str().unwrap();
+    assert!(!message.contains("holds an API token"), "{message}");
+    assert!(message.contains("--hipc_pat_zzz"), "{message}");
+}
+
 #[test]
 fn logout_revokes_stored_token_and_handles_204_401_and_409_legacy() {
     let bound_srv = Server::start(vec![route_of(
