@@ -288,10 +288,7 @@ fn issue_175_waf_windows_and_the_visitor_ip_are_checked_before_anything_is_sent(
                 argv.push("--dry-run");
             }
             let error = hipc(&server, &argv).fails(2, "usage");
-            assert_eq!(
-                error["message"],
-                "`--from` `2026-12-10T00:00:00Z` is after `--to` `2026-12-01T00:00:00Z`"
-            );
+            assert_eq!(error["message"], "`--from` is after `--to`");
             assert_eq!(error["hint"], "pass a `--from` on or before `--to`");
         }
     }

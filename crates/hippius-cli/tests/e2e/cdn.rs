@@ -1425,10 +1425,7 @@ fn issue_175_a_stats_window_is_checked_before_the_token() {
     ];
     // No token at all: the range is refused first.
     let error = Hipc::new(&Home::new()).run(&reversed).fails(2, "usage");
-    assert_eq!(
-        error["message"],
-        "`--from` `2026-12-10T00:00:00Z` is after `--to` `2026-12-01T00:00:00Z`"
-    );
+    assert_eq!(error["message"], "`--from` is after `--to`");
     assert!(server.requests().is_empty());
 }
 

@@ -60,9 +60,15 @@ pub(crate) fn date_time(value: &str) -> std::result::Result<DateTime, String> {
         .ok_or_else(|| DATE_TIME_SHAPE.to_owned())
 }
 
+/// The shortest value a refusal does not repeat (tenet 9): a value that long may be a secret
+/// passed in the wrong place, so a day is named and an RFC 3339 time, at least 20 characters,
+/// is not.
+const UNREPEATED_CHARS: usize = 20;
+
 /// Refuses a window whose start, given to the flag `from`, is after its end, given to `to`;
 /// both ends must be given for there to be anything to compare. An equal start and end pass:
-/// whether an empty window is useful is the server's to judge.
+/// whether an empty window is useful is the server's to judge. The message names each value
+/// shorter than [`UNREPEATED_CHARS`] beside its flag, and only the flag otherwise.
 pub(crate) fn refuse_reversed<T>(
     (from, start): (&str, Option<&T>),
     (to, end): (&str, Option<&T>),
@@ -73,8 +79,19 @@ pub(crate) fn refuse_reversed<T>(
     };
     let ((start, start_text), (end, end_text)) = (key(start), key(end));
     if start > end {
+        let named = |flag: &str, text: &str| {
+            if text.chars().count() < UNREPEATED_CHARS {
+                format!("`{flag}` `{text}`")
+            } else {
+                format!("`{flag}`")
+            }
+        };
         return Err(Error::usage(
-            format!("`{from}` `{start_text}` is after `{to}` `{end_text}`"),
+            format!(
+                "{} is after {}",
+                named(from, start_text),
+                named(to, end_text)
+            ),
             format!("pass a `{from}` on or before `{to}`"),
         ));
     }
@@ -167,10 +184,7 @@ mod tests {
         let error =
             DateTime::refuse_reversed(("--from", Some(&late)), ("--to", Some(&early))).unwrap_err();
         assert_eq!(error.code(), hippius::Code::Usage);
-        assert_eq!(
-            error.message(),
-            "`--from` `2026-12-10T00:00:00Z` is after `--to` `2026-12-01T00:00:00Z`"
-        );
+        assert_eq!(error.message(), "`--from` is after `--to`");
         assert_eq!(error.hint(), Some("pass a `--from` on or before `--to`"));
         for (from, to) in [
             (Some(&early), Some(&late)),

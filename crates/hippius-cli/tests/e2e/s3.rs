@@ -1076,9 +1076,7 @@ fn issue_175_token_times_and_addresses_are_checked_before_anything_is_sent() {
                 "--expires-at",
                 "2027-01-01T00:00:00Z",
             ],
-            "`--not-before` `2027-01-02T00:00:00Z` is after `--expires-at` \
-             `2027-01-01T00:00:00Z`"
-                .to_owned(),
+            "`--not-before` is after `--expires-at`".to_owned(),
         ),
     ] {
         for last in [None, Some("--dry-run")] {
