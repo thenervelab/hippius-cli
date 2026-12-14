@@ -3070,3 +3070,36 @@ fn the_curated_reads_need_no_reveal_through_api() {
         .fails(1, "internal");
     assert_eq!(error["side_effects"], "none");
 }
+
+/// `hipc api --all` reads the Hub repository list as its row pages it, `{repositories,
+/// next_cursor}`: the last page is the whole list, a page that names a cursor is `internal`
+/// (`--all` follows `next` links only), and an answer that is no cursor page is `internal`
+/// as the curated list reads it (#170).
+#[test]
+fn api_all_reads_the_hub_repositories_as_a_cursor_list() {
+    let path = "/api/registry/repositories/";
+    for (body, ok) in [
+        (
+            r#"{"repositories":[{"name":"a/b"}],"next_cursor":null}"#,
+            true,
+        ),
+        (
+            r#"{"repositories":[{"name":"a/b"}],"next_cursor":"c2"}"#,
+            false,
+        ),
+        (r#"[{"name":"a/b"}]"#, false),
+    ] {
+        let server = Server::start(vec![route("GET", path, Reply::json(200, body))]);
+        let run = Hipc::against(&Home::new(), &server).run(&[
+            "api",
+            "GET",
+            "/registry/repositories/",
+            "--all",
+        ]);
+        if ok {
+            assert_eq!(run.ok(), json!([{"name": "a/b"}]), "{body}");
+        } else {
+            run.fails(1, "internal");
+        }
+    }
+}

@@ -123,6 +123,33 @@ fn prices_and_targets_send_expected_headers() {
     );
 }
 
+/// The prices need no token, so none goes with them: not one configured for this origin, and
+/// `HIPPIUS_TOKEN` for another origin is no `auth` refusal (#172).
+#[test]
+fn prices_send_no_token_and_ignore_one_for_another_origin() {
+    let prices_body = r#"{"ns_domain":"hippiusdns.com","tiers":{}}"#;
+    let server = Server::start(vec![route_of(
+        &dns::PRICES,
+        [],
+        Reply::json(200, prices_body),
+    )]);
+    Hipc::against(&Home::new(), &server)
+        .run(&["dns", "prices"])
+        .ok();
+    let doc = Hipc::tokenless(&Home::new(), &server)
+        .with_env_token("https://api.hippius.com", "fake-token-0000000000000000")
+        .run(&["dns", "prices"])
+        .ok();
+    assert_eq!(doc["ns_domain"], "hippiusdns.com");
+    let requests = server.requests();
+    assert_eq!(requests.len(), 2);
+    assert!(
+        requests
+            .iter()
+            .all(|request| request.header("authorization").is_none())
+    );
+}
+
 #[test]
 fn zone_create_list_get_notes_and_warnings() {
     let list_body = format!(

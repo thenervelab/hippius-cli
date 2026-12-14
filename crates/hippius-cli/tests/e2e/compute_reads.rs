@@ -76,10 +76,27 @@ fn public_prices_need_no_token() {
         .run(&["compute", "prices"])
         .fails(1, "auth");
     assert_eq!(server.requests().len(), 1);
-    // A token that is configured still goes with it, as with `cdn prices`.
+    // A token that is configured does not go with it.
     Hipc::against(&home, &server)
         .run(&["compute", "public-prices"])
         .ok();
+    assert_eq!(server.requests()[1].header("authorization"), None);
+}
+
+/// `HIPPIUS_TOKEN` for another origin is no `auth` refusal on the public list: the read goes
+/// out without it (#172).
+#[test]
+fn public_prices_ignore_a_token_for_another_origin() {
+    let server = Server::start(vec![route_of(
+        &compute::PUBLIC_PRICES,
+        [],
+        Reply::json(200, PUBLIC_PRICES),
+    )]);
+    let run = Hipc::tokenless(&Home::new(), &server)
+        .with_env_token("https://api.hippius.com", "fake-token-0000000000000000")
+        .run(&["compute", "public-prices"]);
+    assert_eq!(run.ok(), parsed(PUBLIC_PRICES));
+    assert_eq!(server.only_request().header("authorization"), None);
 }
 
 /// Text mode says on stderr that an empty list or object holds nothing, so a person

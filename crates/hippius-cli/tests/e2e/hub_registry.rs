@@ -26,72 +26,176 @@ fn repositories(body: &str) -> Server {
     )])
 }
 
-/// The console reads the list as a bare array or a DRF page, so `hipc` reads both; a page's
-/// `count` stays beside `items`.
+/// A page of the repository list as the API answers it (seen live 2026-12-15): the rows under
+/// `repositories`, and `next_cursor`, null on the last page.
+fn cursor_page(rows: &[&str], next: Option<&str>) -> String {
+    json!({
+        "repositories": rows
+            .iter()
+            .map(|row| serde_json::from_str::<Value>(row).expect("a row is JSON"))
+            .collect::<Vec<_>>(),
+        "next_cursor": next,
+    })
+    .to_string()
+}
+
+/// One page prints the envelope, the cursor as `next_page_token`, and no account header goes
+/// out (#170).
 #[test]
-fn repositories_list_is_an_envelope_of_either_shape() {
+fn repositories_list_prints_a_page_and_its_cursor() {
     let row: Value = serde_json::from_str(REPOSITORY).unwrap();
-    for (body, envelope) in [
-        (
-            format!("[{REPOSITORY}]"),
-            json!({"items": [row], "next_page_token": null}),
-        ),
-        (
-            format!(r#"{{"count":1,"next":null,"previous":null,"results":[{REPOSITORY}]}}"#),
-            json!({"count": 1, "items": [row], "next_page_token": null}),
-        ),
-    ] {
-        let server = repositories(&body);
+    for (next, token) in [(Some("c2"), json!("c2")), (None, json!(null))] {
+        let server = repositories(&cursor_page(&[REPOSITORY], next));
         let doc = Hipc::against(&Home::new(), &server)
             .run(&["hub", "repositories", "list"])
             .ok();
-        assert_eq!(doc, envelope);
-        assert_eq!(server.only_request().header("x-hippius-account"), None);
+        assert_eq!(doc, json!({"items": [row], "next_page_token": token}));
+        let request = server.only_request();
+        assert_eq!(request.target, "/api/registry/repositories/");
+        assert_eq!(request.header("x-hippius-account"), None);
     }
 }
 
-/// Swagger lists no page parameter for either list, so `hipc` reads each whole and does not
-/// print a short list as if it were complete.
+/// `--page-token` asks for the page by `cursor`, and `--all` follows `next_cursor` to the end
+/// and prints one array.
 #[test]
-fn the_lists_refuse_a_second_page() {
-    let page = |path: &str| {
-        format!(r#"{{"count":2,"next":"https://x{path}?page=2","previous":null,"results":[]}}"#)
-    };
-    for (args, path) in [
-        (
-            &["hub", "repositories", "list"][..],
+fn repositories_list_follows_the_cursor() {
+    let other = r#"{"id":5,"name":"acme/two"}"#;
+    let server = Server::start(vec![
+        route(
+            "GET",
+            "/api/registry/repositories/?cursor=c2",
+            Reply::json(200, &cursor_page(&[other], None)),
+        ),
+        route(
+            "GET",
             "/api/registry/repositories/",
+            Reply::json(200, &cursor_page(&[REPOSITORY], Some("c2"))),
+        ),
+    ]);
+    let doc = Hipc::against(&Home::new(), &server)
+        .run(&["hub", "repositories", "list", "--page-token", "c2"])
+        .ok();
+    assert_eq!(doc["items"][0]["name"], "acme/two");
+    assert_eq!(doc["next_page_token"], Value::Null);
+    let all = Hipc::against(&Home::new(), &server)
+        .run(&["hub", "repositories", "list", "--all"])
+        .ok();
+    let names: Vec<&str> = all
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["acme/app", "acme/two"]);
+    let targets: Vec<String> = server.requests().into_iter().map(|r| r.target).collect();
+    assert_eq!(
+        targets,
+        [
+            "/api/registry/repositories/?cursor=c2",
+            "/api/registry/repositories/",
+            "/api/registry/repositories/?cursor=c2",
+        ]
+    );
+}
+
+/// The server fixes the page size, so `--limit` is refused, and a token that can be no
+/// cursor is `usage`; both before anything is sent.
+#[test]
+fn repositories_list_refuses_a_limit_and_a_token_that_is_no_cursor() {
+    let server = Server::start(vec![]);
+    for args in [
+        &["hub", "repositories", "list", "--limit", "5"][..],
+        &["hub", "repositories", "list", "--page-token", ""],
+        &["hub", "repositories", "list", "--page-token", "a b"],
+        &["hub", "repositories", "list", "--page-token", "c2", "--all"],
+    ] {
+        Hipc::against(&Home::new(), &server)
+            .run(args)
+            .fails(2, "usage");
+    }
+    assert!(server.requests().is_empty());
+}
+
+/// An answer that is not a cursor page is never printed as the whole list: a bare array or
+/// a DRF page (the old shapes), a page without `next_cursor`, and a `next_cursor` that is not
+/// text or that `--page-token` would refuse.
+#[test]
+fn repositories_list_refuses_an_answer_that_is_not_a_cursor_page() {
+    let long = "c".repeat(4097);
+    for (body, says) in [
+        (format!("[{REPOSITORY}]"), "a `repositories` list"),
+        (
+            format!(r#"{{"count":1,"next":null,"results":[{REPOSITORY}]}}"#),
+            "a `repositories` list",
         ),
         (
-            &["hub", "repositories", "get", "acme/app"],
-            "/api/registry/repositories/",
+            format!(r#"{{"repositories":{REPOSITORY},"next_cursor":null}}"#),
+            "a `repositories` list",
         ),
         (
-            &["hub", "artifacts", "list", "acme/app"],
-            "/api/registry/repositories/acme/app/artifacts/",
+            format!(r#"{{"repositories":[{REPOSITORY}]}}"#),
+            "without `next_cursor`",
+        ),
+        (
+            r#"{"repositories":[],"next_cursor":7}"#.to_owned(),
+            "neither text nor null",
+        ),
+        (
+            r#"{"repositories":[],"next_cursor":""}"#.to_owned(),
+            "not one `--page-token` takes",
+        ),
+        (
+            format!(r#"{{"repositories":[],"next_cursor":"{long}"}}"#),
+            "not one `--page-token` takes",
         ),
     ] {
-        let server = Server::start(vec![route("GET", path, Reply::json(200, &page(path)))]);
+        let server = repositories(&body);
         let error = Hipc::against(&Home::new(), &server)
-            .run(args)
+            .run(&["hub", "repositories", "list"])
             .fails(1, "internal");
-        // The hint names the route, as `hipc api` takes it, so it runs as written.
-        let route = path.strip_prefix("/api").unwrap();
-        assert_eq!(
-            error["hint"],
-            format!("run `hipc api GET {route}` to see the answer and its `next` link"),
-            "{args:?}"
+        assert!(
+            error["message"].as_str().unwrap().contains(says),
+            "{body}: {error}"
         );
-        assert_eq!(server.requests().len(), 1, "{args:?}");
     }
+    // A cursor that leads back to a page already read is a loop, not a longer list.
+    let server = repositories(&cursor_page(&[REPOSITORY], Some("c1")));
+    let error = Hipc::against(&Home::new(), &server)
+        .run(&["hub", "repositories", "list", "--all"])
+        .fails(1, "internal");
+    assert!(
+        error["message"].as_str().unwrap().contains("already read"),
+        "{error}"
+    );
+}
+
+/// The artifacts list has no page parameter in swagger, so `hipc` reads it whole and does
+/// not print a short list as if it were complete.
+#[test]
+fn the_artifacts_list_refuses_a_second_page() {
+    let path = "/api/registry/repositories/acme/app/artifacts/";
+    let page =
+        format!(r#"{{"count":2,"next":"https://x{path}?page=2","previous":null,"results":[]}}"#);
+    let server = Server::start(vec![route("GET", path, Reply::json(200, &page))]);
+    let error = Hipc::against(&Home::new(), &server)
+        .run(&["hub", "artifacts", "list", "acme/app"])
+        .fails(1, "internal");
+    // The hint names the route, as `hipc api` takes it, so it runs as written.
+    assert_eq!(
+        error["hint"],
+        "run `hipc api GET /registry/repositories/acme/app/artifacts/` to see the answer and its \
+         `next` link"
+    );
+    assert_eq!(server.requests().len(), 1);
 }
 
 /// Swagger has no GET of one repository, so `get` reads the list and prints the row whose
-/// `name` is the one given, namespace included.
+/// `name` is the one given, namespace included; it stops at the page that holds it.
 #[test]
 fn repositories_get_prints_the_row_with_that_name() {
     let other = r#"{"id":5,"name":"acme/app-two","artifact_count":0}"#;
-    let server = repositories(&format!("[{other},{REPOSITORY}]"));
+    let server = repositories(&cursor_page(&[other, REPOSITORY], Some("c2")));
     let doc = Hipc::against(&Home::new(), &server)
         .run(&["hub", "repositories", "get", "acme/app"])
         .ok();
@@ -99,9 +203,32 @@ fn repositories_get_prints_the_row_with_that_name() {
     assert_eq!(server.only_request().path(), "/api/registry/repositories/");
 }
 
+/// A repository on a later page is found by following `next_cursor` (#170).
+#[test]
+fn repositories_get_reads_later_pages() {
+    let other = r#"{"id":5,"name":"acme/two"}"#;
+    let server = Server::start(vec![
+        route(
+            "GET",
+            "/api/registry/repositories/?cursor=c2",
+            Reply::json(200, &cursor_page(&[REPOSITORY], None)),
+        ),
+        route(
+            "GET",
+            "/api/registry/repositories/",
+            Reply::json(200, &cursor_page(&[other], Some("c2"))),
+        ),
+    ]);
+    let doc = Hipc::against(&Home::new(), &server)
+        .run(&["hub", "repositories", "get", "acme/app"])
+        .ok();
+    assert_eq!(doc["id"], 4);
+    assert_eq!(server.requests().len(), 2);
+}
+
 #[test]
 fn repositories_get_of_a_name_the_list_lacks_is_not_found() {
-    let server = repositories(&format!("[{REPOSITORY}]"));
+    let server = repositories(&cursor_page(&[REPOSITORY], None));
     let error = Hipc::against(&Home::new(), &server)
         .run(&["hub", "repositories", "get", "acme/other"])
         .fails(1, "not_found");
@@ -111,14 +238,14 @@ fn repositories_get_of_a_name_the_list_lacks_is_not_found() {
     );
     assert_eq!(
         error["hint"],
-        "run `hipc hub repositories list` to see each repository's name"
+        "run `hipc hub repositories list --all` to see each repository's name"
     );
 }
 
 /// A row without a string `name` cannot be the one asked for, so it is passed over.
 #[test]
 fn repositories_get_passes_over_a_row_without_a_name() {
-    let server = repositories(&format!(r#"[{{"id":1}},{REPOSITORY}]"#));
+    let server = repositories(&cursor_page(&[r#"{"id":1}"#, REPOSITORY], None));
     let doc = Hipc::against(&Home::new(), &server)
         .run(&["hub", "repositories", "get", "acme/app"])
         .ok();

@@ -33,7 +33,9 @@ anything else:
   `hipc auth login --token-file <path>`;
 - an S3 token: `hipc s3 tokens rotate --kind <kind> <token_id> --reveal --yes`;
 - a Hub CI key: `hipc hub keys rotate <key_id> --reveal --yes`;
-- the Hub docker robot secret: `hipc hub namespace robot rotate --reveal --yes`.
+- a Hub docker robot secret: the API retired the robot logins, so it no longer logs in;
+  create a Hub key in its place with `hipc hub keys create --name <name> --role push
+  --secret-file <path> --yes`.
 
 Deleting the text afterwards does not undo the leak.
 
@@ -61,6 +63,7 @@ prints any `docker login` command the answer carries, `docker_login_cmd` include
 a command may hold the new secret on its command line, where a shell history can keep it.
 `hipc hub namespace robot rotate --reveal --yes` drops those fields, prints a
 `docker login --password-stdin` command of its own, and refuses an answer with any other
-`docker login` command; rotate the robot secret with it.
+`docker login` command. The API has since retired the robot logins (`410`
+`harbor_robots_retired`); a Hub key, `hipc hub keys create`, logs in in their place.
 
 [TENETS.md](TENETS.md) states the full contract.

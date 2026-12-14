@@ -23,6 +23,12 @@ impl AccountId {
     pub fn refusal(&self, what: &str) -> Error {
         self.0.refusal(what)
     }
+
+    /// Whether the id is the one stored in the profile (`hipc account use`), not one given
+    /// for this run.
+    pub fn is_stored(&self) -> bool {
+        matches!(self.0.source, Source::Profile { .. })
+    }
 }
 
 /// The id alone, as it goes into a path: `acct_...`.

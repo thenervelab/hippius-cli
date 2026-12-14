@@ -3328,9 +3328,8 @@ fn an_account_without_a_hub_namespace_is_a_state_not_a_failure() {
         &home,
         "",
         &[(
-            "*\" hub namespace get \"* | *\" hub namespace robot get \"* | \
-             *\" hub events list \"* | *\" hub usage \"* | *\" hub repositories list \"* | \
-             *\" hub keys list \"*",
+            "*\" hub namespace get \"* | *\" hub events list \"* | \
+             *\" hub usage \"* | *\" hub repositories list \"* | *\" hub keys list \"*",
             refused,
         )],
     );
@@ -3339,7 +3338,7 @@ fn an_account_without_a_hub_namespace_is_a_state_not_a_failure() {
     assert_eq!(
         log.matches("note: this account has no Hub namespace")
             .count(),
-        7,
+        6,
         "{log}"
     );
     // The snapshot takes the state as the value of its two Hub reads.

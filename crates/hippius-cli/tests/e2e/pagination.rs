@@ -64,11 +64,6 @@ const READ_WHOLE: &[(&[&str], &str, &str)] = &[
         "results",
     ),
     (
-        &["hub", "repositories", "list"],
-        "/api/registry/repositories/",
-        "results",
-    ),
-    (
         &["hub", "artifacts", "list", "my-team/app"],
         "/api/registry/repositories/my-team/app/artifacts/",
         "results",
@@ -232,7 +227,9 @@ const NOT_READ_WHOLE: &[(&str, &str)] = &[
 /// `/drive/subscription/history/`, `/s3/subscription/history/`, `/ssh-keys/`, `/support/tickets/`,
 /// `/support/tickets/{id}/messages/`), by `continuation_token`
 /// (`/objectstore/buckets/{name}/objects/`), by the `before` cursor at a fixed size
-/// (`/runners/jobs/`, and `/accounts/audit/` as the console pages it, no `--limit`), and by
+/// (`/runners/jobs/`, and `/accounts/audit/` as the console pages it, no `--limit`), by the
+/// opaque `cursor` its `next_cursor` names at a fixed size (`/registry/repositories/`,
+/// `hub_registry.rs`), and by
 /// `page` and `page_size` with the next page worked out from `total` (`/models/` and a model's
 /// versions, `hub_models.rs`).
 const PAGED: &[(&str, &[&str])] = &[
@@ -261,6 +258,7 @@ const PAGED: &[(&str, &[&str])] = &[
         "s3 buckets objects list",
         &["--limit", "--page-token", "--all"],
     ),
+    ("hub repositories list", &["--page-token", "--all"]),
     ("hub models list", &["--limit", "--page-token", "--all"]),
     ("hub models get", &["--limit", "--page-token", "--all"]),
     ("compute runners jobs", &["--page-token", "--all"]),
