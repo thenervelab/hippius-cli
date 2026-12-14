@@ -77,6 +77,10 @@ fn upgrade_ws(sock: &mut TcpStream) -> String {
 }
 
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "covers ssh-proxy dry-run, bidirectional WS pumping, vm_id binding, and unavailable WS dial"
+)]
 fn ssh_proxy_dry_runs_pumps_bidirectional_bytes_and_strictly_binds_vm_id() {
     let home = Home::new();
     let empty_srv = Server::start(vec![]);
@@ -163,6 +167,16 @@ fn ssh_proxy_dry_runs_pumps_bidirectional_bytes_and_strictly_binds_vm_id() {
                 })
                 .to_string(),
             ),
+            Reply::json(
+                200,
+                &json!({
+                    "ticket": "tkt_dead_ws",
+                    "ws_url": "ws://127.0.0.1:9/ws/compute/vms/vm-1a2b/terminal/",
+                    "vm_id": "vm-1a2b",
+                    "expires_in": 60,
+                })
+                .to_string(),
+            ),
         ],
     )]);
     Hipc::against(&home, &srv_bad)
@@ -174,6 +188,9 @@ fn ssh_proxy_dry_runs_pumps_bidirectional_bytes_and_strictly_binds_vm_id() {
     Hipc::against(&home, &srv_bad)
         .run(&["compute", "vms", "ssh-proxy", "vm-1a2b"])
         .fails(1, "validation");
+    Hipc::against(&home, &srv_bad)
+        .run(&["compute", "vms", "ssh-proxy", "vm-1a2b"])
+        .fails(1, "unavailable");
 }
 
 #[test]
@@ -273,6 +290,19 @@ fn vms_ssh_enforces_pre_auth_sha256_kex_probe_hash_known_hosts_no_and_secret_sto
                 })
                 .to_string(),
             ),
+            // 4. Unsupported `host_key_fingerprint` format fails closed in `vms ssh`.
+            Reply::json(
+                200,
+                &json!({
+                    "ticket": "tkt_ssh_bad_fp",
+                    "ws_url": "ws://127.0.0.1:19999/ws/compute/vms/vm-1a2b/terminal/",
+                    "vm_id": "vm-1a2b",
+                    "default_user": "ubuntu",
+                    "host_key_fingerprint": "MD5:11:22:33",
+                    "expires_in": 60,
+                })
+                .to_string(),
+            ),
         ],
     )]);
 
@@ -324,12 +354,16 @@ fn vms_ssh_enforces_pre_auth_sha256_kex_probe_hash_known_hosts_no_and_secret_sto
         "{real_part}"
     );
 
-    // 3. Non-zero ssh exit maps to exit 1 unavailable.
+    // 3. Non-zero ssh exit maps to exit 1 unavailable, and bad fingerprint format fails closed.
     Hipc::against(&home, &srv)
         .env("HIPPIUS_SSH_BIN", mock_ssh.to_str().expect("utf8"))
         .env("MOCK_SSH_EXIT", "255")
         .run(&["compute", "vms", "ssh", "vm-1a2b"])
         .fails(1, "unavailable");
+    Hipc::against(&home, &srv)
+        .env("HIPPIUS_SSH_BIN", mock_ssh.to_str().expect("utf8"))
+        .run(&["compute", "vms", "ssh", "vm-1a2b"])
+        .fails(1, "validation");
 
     // 4. `~/.config/hippius/vm_ssh/id_ed25519` is protected in `secret_store_paths()`:
     // `sandbox cp` refuses uploading it, while `vms ssh --dry-run` accepts it as `--identity-file`.

@@ -140,7 +140,7 @@ impl<'a> AgentConnect<'a> {
     }
 
     #[cfg(test)]
-    fn apply_override(
+    pub(super) fn apply_override(
         &self,
         endpoint: hippius::sandbox::VerifiedSandboxEndpoint,
     ) -> hippius::sandbox::VerifiedSandboxEndpoint {

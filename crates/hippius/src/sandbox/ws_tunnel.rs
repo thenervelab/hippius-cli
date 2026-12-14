@@ -669,25 +669,7 @@ impl WsByteStream {
     ) -> Result<()> {
         let (tx, rx) = std::sync::mpsc::sync_channel::<StdinMsg>(32);
         drop(std::thread::spawn(move || {
-            let mut buf = vec![0_u8; MAX_WS_WRITE_CHUNK_BYTES];
-            loop {
-                match stdin.read(&mut buf) {
-                    Ok(0) => {
-                        drop(tx.send(StdinMsg::Eof));
-                        break;
-                    }
-                    Ok(n) => {
-                        if tx.send(StdinMsg::Chunk(buf[..n].to_vec())).is_err() {
-                            break;
-                        }
-                    }
-                    Err(err) if err.kind() == io::ErrorKind::Interrupted => {}
-                    Err(err) => {
-                        drop(tx.send(StdinMsg::Err(err.to_string())));
-                        break;
-                    }
-                }
-            }
+            forward_stdin_loop(&mut *stdin, &tx);
         }));
 
         let mut stdin_eof_at: Option<Instant> = None;
@@ -755,15 +737,7 @@ impl WsByteStream {
             match self.transport.read(&mut tmp) {
                 Ok(0) => return Ok(PollFrame::Eof),
                 Ok(n) => self.raw_read_buf.extend_from_slice(&tmp[..n]),
-                Err(err)
-                    if matches!(
-                        err.kind(),
-                        io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock
-                    ) =>
-                {
-                    return Ok(PollFrame::Idle);
-                }
-                Err(err) => return Err(err),
+                Err(err) => return classify_poll_read_err(err),
             }
         }
         self.deadline = Instant::now() + io_timeout;
@@ -831,6 +805,39 @@ impl WsByteStream {
     fn send_close_best_effort(&mut self, io_timeout: Duration) {
         self.deadline = Instant::now() + io_timeout;
         drop(self.write_masked_frame(OPCODE_CLOSE, &[0x03, 0xe8]));
+    }
+}
+
+fn forward_stdin_loop(stdin: &mut dyn Read, tx: &std::sync::mpsc::SyncSender<StdinMsg>) {
+    let mut buf = vec![0_u8; MAX_WS_WRITE_CHUNK_BYTES];
+    loop {
+        match stdin.read(&mut buf) {
+            Ok(0) => {
+                drop(tx.send(StdinMsg::Eof));
+                break;
+            }
+            Ok(n) => {
+                if tx.send(StdinMsg::Chunk(buf[..n].to_vec())).is_err() {
+                    break;
+                }
+            }
+            Err(err) if err.kind() == io::ErrorKind::Interrupted => {}
+            Err(err) => {
+                drop(tx.send(StdinMsg::Err(err.to_string())));
+                break;
+            }
+        }
+    }
+}
+
+fn classify_poll_read_err(err: io::Error) -> io::Result<PollFrame> {
+    if matches!(
+        err.kind(),
+        io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock
+    ) {
+        Ok(PollFrame::Idle)
+    } else {
+        Err(err)
     }
 }
 

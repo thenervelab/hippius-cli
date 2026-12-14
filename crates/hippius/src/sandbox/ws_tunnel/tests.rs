@@ -1550,11 +1550,22 @@ fn pump_stdio_covers_heartbeat_eof_drain_broken_pipe_and_all_close_and_error_fra
         h.join().unwrap();
     }
 
-    // C. Server frames: raw TCP EOF, `{"type":"closed"}`, malformed JSON text, `{"type":"error","message":...}`,
-    // `{"type":"error","code":"revoked"}`, unsupported opcode, and 4xxx close codes (4001, 4003, 4004, 4408, 4409, 4502).
+    // C. Server frames: raw TCP EOF, `{"type":"closed"}`, empty CLOSE, malformed JSON text,
+    // `{"type":"error","message":...}`, `{"type":"error","code":"revoked"}`, unsupported opcode,
+    // and 4xxx close codes (4001, 4003, 4004, 4408, 4409, 4502).
+    let (dropped_tx, dropped_rx) = std::sync::mpsc::sync_channel::<StdinMsg>(1);
+    drop(dropped_rx);
+    forward_stdin_loop(&mut std::io::Cursor::new(b"chunk"), &dropped_tx);
+    assert!(matches!(
+        classify_poll_read_err(io::Error::new(io::ErrorKind::TimedOut, "t")),
+        Ok(PollFrame::Idle)
+    ));
+    assert!(classify_poll_read_err(io::Error::new(io::ErrorKind::ConnectionReset, "r")).is_err());
+
     let server_frames: Vec<Option<(u8, Vec<u8>)>> = vec![
         None,
         Some((OPCODE_TEXT, br#"{"type":"closed"}"#.to_vec())),
+        Some((OPCODE_CLOSE, Vec::new())),
         Some((OPCODE_TEXT, b"not-json".to_vec())),
         Some((
             OPCODE_TEXT,
@@ -1591,7 +1602,7 @@ fn pump_stdio_covers_heartbeat_eof_drain_broken_pipe_and_all_close_and_error_fra
         .unwrap();
         let (_hold_tx, hold_rx) = std::sync::mpsc::channel::<Vec<u8>>();
         let res = ws.pump_stdio(Box::new(BlockingStdin(hold_rx)), &mut Vec::new());
-        if idx <= 1 {
+        if idx <= 2 {
             assert!(res.is_ok(), "idx {idx}");
         } else {
             assert!(res.is_err(), "idx {idx}");

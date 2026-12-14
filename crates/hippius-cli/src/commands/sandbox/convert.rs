@@ -212,10 +212,8 @@ fn run_with_connect_and_ssh(
     let owner_key = if args.skip_files {
         None
     } else {
-        Some(SandboxOwnerKey::load_existing(
-            args.owner_key_file.as_deref(),
-            home_dir(),
-        )?)
+        let loaded = SandboxOwnerKey::load_existing(args.owner_key_file.as_deref(), home_dir());
+        Some(loaded?)
     };
     let guardian_pk = if args.sealed {
         Some(load_vault_pubkey_for_launch()?)
@@ -244,11 +242,12 @@ fn run_with_connect_and_ssh(
         }
         Write::Checked(c) => c,
     };
-    let confirmed = ctx.confirm_write(
+    let confirm_res = ctx.confirm_write(
         checked,
         &action,
         Some("the new VM is billed per second until it is deleted"),
-    )?;
+    );
+    let confirmed = confirm_res?;
 
     execute_confirmed_conversion(
         ctx,
@@ -308,11 +307,11 @@ fn preview_ssh_public_key(
     if !args.ssh_key_ids.is_empty() {
         return None;
     }
-    if let Some(home) = home_dir() {
-        let default_pub = home.join(".config/hippius/vm_ssh/id_ed25519.pub");
-        if let Ok(line) = read_public_key(&default_pub, "--ssh-identity-file") {
-            return Some(line);
-        }
+    let default_pub = home_dir().map(|h| h.join(".config/hippius/vm_ssh/id_ed25519.pub"));
+    if let Some(pub_path) = default_pub.as_deref()
+        && let Ok(line) = read_public_key(pub_path, "--ssh-identity-file")
+    {
+        return Some(line);
     }
     Some(DRY_RUN_AUTO_PUBKEY_PLACEHOLDER.to_owned())
 }
@@ -505,7 +504,7 @@ fn finish_post_launch_migration(
     } = post;
     let id = &args.sandbox.sandbox_id;
     let vm_timeout = Duration::from_secs(args.wait_timeout.unwrap_or(DEFAULT_VM_WAIT_SECS));
-    let running_vm = wait_for_converted_vm(
+    let wait_res = wait_for_converted_vm(
         ctx,
         client,
         conv_resp.vm.clone(),
@@ -519,7 +518,8 @@ fn finish_post_launch_migration(
             archive_sha256: None,
             sandbox_deleted: false,
         },
-    )?;
+    );
+    let running_vm = wait_res?;
     let running_view: Vm = view_of(&running_vm);
     let final_status = running_view
         .status
@@ -631,10 +631,7 @@ fn export_and_verify_sandbox_archive(
         let endpoint =
             verify_sandbox_attestation(&view, &owner_key.public_key_hex(), connect.roots)?;
         #[cfg(test)]
-        let endpoint = match connect.dial_override {
-            Some(addr) => endpoint.with_test_override(addr),
-            None => endpoint,
-        };
+        let endpoint = connect.apply_override(endpoint);
         SandboxAgentClient::new(endpoint, owner_key, socket_timeout)
     } else {
         let endpoint =
@@ -650,7 +647,7 @@ fn export_and_verify_sandbox_archive(
 
     let sh_args = ["-c".to_owned(), GUEST_EXPORT_ARCHIVE_SH.to_owned()];
     let empty_env = BTreeMap::new();
-    let exec_res = agent.exec(
+    let exec_out = agent.exec(
         &AgentExecRequest {
             exec_id: None,
             cmd: "/bin/sh",
@@ -663,7 +660,8 @@ fn export_and_verify_sandbox_archive(
         },
         &mut noop_sink,
         &mut noop_sink,
-    )?;
+    );
+    let exec_res = exec_out?;
     if let Some(err) = exec_failure(id, &exec_res, &json!({})) {
         return Err(err);
     }
@@ -751,16 +749,10 @@ fn conv_fs_ok<T>(res: std::io::Result<T>, action: &str, path: &Path) -> Result<T
 fn create_private_temp_archive_dir(base: &Path) -> Result<TempArchiveGuard> {
     let token = new_idempotency_key()?;
     let dir = base.join(format!("hipc-promote-{token}"));
-    conv_fs_ok(
-        std::fs::create_dir(&dir),
-        "create temporary directory",
-        &dir,
-    )?;
-    conv_fs_ok(
-        std::fs::set_permissions(&dir, Permissions::from_mode(0o700)),
-        "set mode `0700` on",
-        &dir,
-    )?;
+    let mk_res = std::fs::create_dir(&dir);
+    conv_fs_ok(mk_res, "create temporary directory", &dir)?;
+    let perm_res = std::fs::set_permissions(&dir, Permissions::from_mode(0o700));
+    conv_fs_ok(perm_res, "set mode `0700` on", &dir)?;
     let archive_path = dir.join("promote.tgz");
     Ok(TempArchiveGuard { dir, archive_path })
 }
@@ -783,12 +775,13 @@ fn download_guest_archive(
     match agent.file_read(guest_archive_path, None) {
         Ok(bytes) => map_archive_write_err(files::write_new(local_dst, &bytes)),
         Err(err) if cp::is_file_too_large_error(&err) => {
-            let _doc = cp::download_chunked(
+            let chunk_res = cp::download_chunked(
                 agent,
                 (id, guest_archive_path),
                 local_dst,
                 cp::UPLOAD_CHUNK_BYTES,
-            )?;
+            );
+            let _doc = chunk_res?;
             Ok(())
         }
         Err(err) => Err(err),
@@ -1013,8 +1006,16 @@ mod tests {
             })
     }
 
+    fn extract_convert_args(cmd: &TopCommand) -> Option<&SandboxConvertToVm> {
+        match cmd {
+            TopCommand::Sandbox(Sandbox::ConvertToVm(args)) => Some(args),
+            _ => None,
+        }
+    }
+
     #[test]
     fn sha256sum_parser_restore_script_and_low_level_helpers_cover_all_branches() {
+        assert!(extract_convert_args(&TopCommand::Version).is_none());
         let valid_sha = "ab".repeat(32);
         let (sha, gdir, gpath) = parse_sha256sum_export_line(
             format!("{}  {SAMPLE_GUEST_ARCHIVE}\n", valid_sha.to_uppercase()).as_bytes(),
@@ -1362,9 +1363,7 @@ with tarfile.open(out, 'w:gz') as tf:
             "--yes",
         ])
         .unwrap();
-        let TopCommand::Sandbox(Sandbox::ConvertToVm(conv_args)) = &cli.command else {
-            panic!("expected ConvertToVm");
-        };
+        let conv_args = extract_convert_args(&cli.command).unwrap();
         let term = crate::output::Terminal::detect();
         let ctx = Context::new(
             &cli.global,
@@ -1595,9 +1594,7 @@ with tarfile.open(out, 'w:gz') as tf:
             "--yes",
         ])
         .unwrap();
-        let TopCommand::Sandbox(Sandbox::ConvertToVm(conv_args)) = &cli.command else {
-            panic!("expected ConvertToVm");
-        };
+        let conv_args = extract_convert_args(&cli.command).unwrap();
         let term = crate::output::Terminal::detect();
         let ctx = Context::new(
             &cli.global,

@@ -1385,6 +1385,22 @@ fn verify_convert_sealed_and_error_branches(home: &Home, pk_hex: &str, conv_202:
                     })
                     .to_string(),
                 ),
+                Reply::json(500, r#"{"detail":"upstream error"}"#),
+                Reply::json(
+                    202,
+                    &json!({
+                        "sandbox_id": SBX,
+                        "sandbox_template": "ubuntu-24.04",
+                        "converted_at": "2026-12-14T18:00:00Z",
+                        "vm": {
+                            "vm_id": "vm-sealed-ok",
+                            "status": "running",
+                            "key_mode": "customer",
+                            "guardian_pubkey": gpk,
+                        },
+                    })
+                    .to_string(),
+                ),
             ],
         ),
         route_of(
@@ -1424,4 +1440,35 @@ fn verify_convert_sealed_and_error_branches(home: &Home, pk_hex: &str, conv_202:
     ]);
     assert_eq!(wait_fail.code(), Some(1));
     assert!(wait_fail.stdout().contains("vm-sealed-2"));
+
+    // Non-409 convert-to-vm HTTP error (500) returns cleanly, and `--sealed --keep-sandbox`
+    // reaching `running` succeeds with `sandbox_deleted: false`!
+    Hipc::against(home, &srv_sealed)
+        .run(&[
+            "sandbox",
+            "convert-to-vm",
+            SBX,
+            "--ssh-key-id",
+            "1",
+            "--skip-files",
+            "--yes",
+        ])
+        .fails(1, "internal");
+    let sealed_ok = Hipc::against(home, &srv_sealed)
+        .env("HIPPIUS_SEAL_PASSPHRASE", "seal-conv-passphrase-1234")
+        .run(&[
+            "sandbox",
+            "convert-to-vm",
+            SBX,
+            "--ssh-key-id",
+            "1",
+            "--sealed",
+            "--keep-sandbox",
+            "--skip-files",
+            "--yes",
+        ])
+        .json();
+    assert_eq!(sealed_ok["vm_id"], "vm-sealed-ok");
+    assert_eq!(sealed_ok["key_mode"], "customer");
+    assert_eq!(sealed_ok["sandbox_deleted"], false);
 }

@@ -59,12 +59,13 @@ pub(super) fn ssh_proxy_cmd(ctx: &Context<'_>, client: &Client, vm_id: &VmId) ->
     }
     let tkt = fetch_verified_ssh_ticket(ctx, client, vm_id, &tkt_req)?;
     let deadline = Instant::now() + ctx.request_timeout();
-    let mut ws = WsByteStream::connect_terminal_for_api(
+    let ws_res = WsByteStream::connect_terminal_for_api(
         &tkt.ws_url,
         &tkt.ticket,
         client.origin_str(),
         deadline,
-    )?;
+    );
+    let mut ws = ws_res?;
     ws.pump_stdio(Box::new(std::io::stdin()), &mut std::io::stdout())?;
     Ok(Printed::Raw(Vec::new()))
 }
@@ -101,11 +102,12 @@ pub(in crate::commands) fn run_vm_ssh_session(
     let user = resolve_ssh_user(spec.user, tkt.default_user.as_deref())?;
     let (vm_ssh_dir, known_hosts) = ensure_vm_ssh_dir_and_known_hosts(home_dir())?;
     let identity = resolve_session_identity(spec.identity_file, &vm_ssh_dir)?;
-    let host_plan = prepare_host_key_checking(
+    let plan_res = prepare_host_key_checking(
         &known_hosts,
         spec.vm_id.as_str(),
         tkt.host_key_fingerprint.as_deref(),
-    )?;
+    );
+    let host_plan = plan_res?;
     let exe_buf = std::env::current_exe().ok();
     let exe = resolve_exe_fallback(exe_buf.as_deref());
     let proxy_cmd = build_proxy_command(exe, ctx, spec.vm_id)?;
@@ -115,12 +117,13 @@ pub(in crate::commands) fn run_vm_ssh_session(
     };
 
     if let HostKeyPlan::ProbeSha256BeforeAuth(expected_sha) = &host_plan {
-        probe_and_pin_sha256_host_key(
+        let probe_res = probe_and_pin_sha256_host_key(
             &ssh_bin,
             (&proxy_cmd, &user, spec.vm_id.as_str()),
             (&vm_ssh_dir, &known_hosts),
             expected_sha,
-        )?;
+        );
+        probe_res?;
     }
 
     let known_hosts_opt = format_known_hosts_option(&known_hosts)?;
@@ -429,11 +432,8 @@ fn ensure_dir_step(dir: &Path, tighten_to_0700: bool) -> Result<()> {
             check_not_found_or_internal(&err, dir)?;
             fs_ok(std::fs::create_dir(dir), "create directory", dir)?;
             if tighten_to_0700 {
-                fs_ok(
-                    std::fs::set_permissions(dir, Permissions::from_mode(0o700)),
-                    "set mode `0700` on",
-                    dir,
-                )?;
+                let perm_res = std::fs::set_permissions(dir, Permissions::from_mode(0o700));
+                fs_ok(perm_res, "set mode `0700` on", dir)?;
             }
         }
     }
@@ -468,15 +468,12 @@ fn check_not_found_or_internal(err: &std::io::Error, path: &Path) -> Result<()> 
 }
 
 fn ensure_private_known_hosts_file(vm_ssh_dir: &Path, known_hosts: &Path) -> Result<()> {
-    let dir_fd = rustix_ok(
-        rustix::fs::open(
-            vm_ssh_dir,
-            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
-            Mode::empty(),
-        ),
-        "open",
+    let raw_dir = rustix::fs::open(
         vm_ssh_dir,
-    )?;
+        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
+        Mode::empty(),
+    );
+    let dir_fd = rustix_ok(raw_dir, "open", vm_ssh_dir)?;
     let flags =
         OFlags::WRONLY | OFlags::CREATE | OFlags::APPEND | OFlags::NOFOLLOW | OFlags::CLOEXEC;
     let file = openat_known_hosts(&dir_fd, "known_hosts", flags, known_hosts)?;
@@ -564,11 +561,8 @@ fn ensure_or_generate_vm_ssh_keypair_with_bin(
             phrase::quote(priv_path.display())
         )));
     }
-    fs_ok(
-        std::fs::set_permissions(&priv_path, Permissions::from_mode(0o600)),
-        "set mode `0600` on",
-        &priv_path,
-    )?;
+    let perm_res = std::fs::set_permissions(&priv_path, Permissions::from_mode(0o600));
+    fs_ok(perm_res, "set mode `0600` on", &priv_path)?;
     let checked_priv = validate_private_identity_file(&priv_path, "--ssh-identity-file")?;
     let pub_line = read_public_key(&pub_path, "--ssh-identity-file")?;
     Ok((checked_priv, pub_line))
@@ -589,11 +583,9 @@ fn derive_and_save_missing_pubkey(
     if let Some(out) = out_opt.filter(|o| o.status.success()) {
         let text = String::from_utf8_lossy(&out.stdout);
         let trimmed = text.trim();
-        if trimmed.lines().count() == 1 && is_public_key(trimmed) {
-            let formatted = format!("{trimmed}\n");
-            if files::write_new(pub_path, formatted.as_bytes()).is_ok() {
-                return Ok(trimmed.to_owned());
-            }
+        let valid_pub = trimmed.lines().count() == 1 && is_public_key(trimmed);
+        if valid_pub && files::write_new(pub_path, format!("{trimmed}\n").as_bytes()).is_ok() {
+            return Ok(trimmed.to_owned());
         }
     }
     Err(Error::new(
@@ -744,27 +736,18 @@ fn write_filtered_known_hosts(
 fn open_regular_write_trunc(known_hosts: &Path) -> Result<File> {
     let parent = parent_or_dot(known_hosts);
     let name = known_hosts.file_name().unwrap_or_default();
-    let dir_fd = rustix_ok(
-        rustix::fs::open(
-            parent,
-            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
-            Mode::empty(),
-        ),
-        "open",
+    let raw_dir = rustix::fs::open(
         parent,
-    )?;
+        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
+        Mode::empty(),
+    );
+    let dir_fd = rustix_ok(raw_dir, "open", parent)?;
     let flags =
         OFlags::WRONLY | OFlags::CREATE | OFlags::TRUNC | OFlags::NOFOLLOW | OFlags::CLOEXEC;
-    let file = File::from(rustix_ok(
-        rustix::fs::openat(&dir_fd, name, flags, Mode::RUSR | Mode::WUSR),
-        "open for writing",
-        known_hosts,
-    )?);
-    fs_ok(
-        file.set_permissions(Permissions::from_mode(0o600)),
-        "set mode `0600` on",
-        known_hosts,
-    )?;
+    let raw_file = rustix::fs::openat(&dir_fd, name, flags, Mode::RUSR | Mode::WUSR);
+    let file = File::from(rustix_ok(raw_file, "open for writing", known_hosts)?);
+    let perm_res = file.set_permissions(Permissions::from_mode(0o600));
+    fs_ok(perm_res, "set mode `0600` on", known_hosts)?;
     Ok(file)
 }
 
@@ -1144,6 +1127,10 @@ mod tests {
         std::fs::write(&fail_keygen, b"#!/bin/sh\nexit 1\n").unwrap();
         std::fs::set_permissions(&fail_keygen, Permissions::from_mode(0o700)).unwrap();
         assert!(ensure_or_generate_vm_ssh_keypair_with_bin(&vm_ssh_dir, &fail_keygen).is_err());
+        let bad_out_keygen = dir.join("bad_out_keygen.sh");
+        std::fs::write(&bad_out_keygen, b"#!/bin/sh\nprintf 'not-a-pubkey\\n'\n").unwrap();
+        std::fs::set_permissions(&bad_out_keygen, Permissions::from_mode(0o700)).unwrap();
+        assert!(ensure_or_generate_vm_ssh_keypair_with_bin(&vm_ssh_dir, &bad_out_keygen).is_err());
         assert_eq!(
             std::fs::read(&default_priv).unwrap(),
             b"precious-existing-private-key"
