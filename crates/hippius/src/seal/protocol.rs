@@ -1772,7 +1772,7 @@ impl<'a> LocalGuardianEngine<'a> {
             .map_err(|e| {
                 (
                     GuardianDenyReason::ReleaseNotPinned,
-                    format!("cannot fetch pinned OVMF `{}`: {e}", pinned.label),
+                    format!("cannot fetch pinned OVMF `{}`: {}", pinned.label, e.message),
                 )
             })?;
         let got256 = hex(&Sha256::digest(&fetched));

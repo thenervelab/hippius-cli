@@ -6,8 +6,8 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use hippius::app_verify::{
-    DEFAULT_KDS_BASE_URL, HeadFloorError, HeadPolicy, MAX_OVMF_BYTES, MAX_VCEK_BYTES, ReleaseKey,
-    TrustRoots, TrustedManifest, TrustedManifests, VerifiedHead, VerifiedIndex,
+    DEFAULT_KDS_BASE_URL, FetchError, HeadFloorError, HeadPolicy, MAX_OVMF_BYTES, MAX_VCEK_BYTES,
+    ReleaseKey, TrustRoots, TrustedManifest, TrustedManifests, VerifiedHead, VerifiedIndex,
     check_and_advance_head_floor, fetch_public_url, hex32, is_unset_hint, kds_vcek_candidates,
     load_cached_head_state, manifest, parse_report, read_cached_blob, unix_now_secs,
     vcek_validates, verify_index_with_head, write_cached_blob,
@@ -124,12 +124,7 @@ fn read_loc(
     timeout: Duration,
 ) -> Result<Vec<u8>> {
     if is_http(loc) {
-        fetch_public_url(loc, limit, timeout).map_err(|why| {
-            Error::new(
-                Failure::Unavailable,
-                format!("cannot fetch {what}: {}", phrase::quote(&why)),
-            )
-        })
+        fetch_public_url(loc, limit, timeout).map_err(|why| fetch_err(what, &why))
     } else {
         Input {
             path: Path::new(loc),
@@ -138,6 +133,13 @@ fn read_loc(
         }
         .read_file(limit as u64)
     }
+}
+
+/// The error of a public trust-material fetch that failed: the code of the status it was
+/// answered with, or `unavailable` (retryable) when it got no answer.
+fn fetch_err(what: &str, why: &FetchError) -> Error {
+    let message = format!("cannot fetch {what}: {}", phrase::quote(&why.message));
+    Error::read_failed(why.status, message)
 }
 
 pub(super) fn fetch_manifest_by_sha(
@@ -157,10 +159,13 @@ pub(super) fn fetch_manifest_by_sha(
     }
     let bytes = if is_http(base) {
         let url = format!("{}/{fname}", base.trim_end_matches('/'));
-        let Ok(b) = fetch_public_url(&url, manifest::MAX_MANIFEST_BYTES, timeout) else {
-            return Ok(None);
-        };
-        b
+        // Only a 404 means the manifest is not there; any other failure leaves the search
+        // undone, so it is reported rather than read as a missing manifest.
+        match fetch_public_url(&url, manifest::MAX_MANIFEST_BYTES, timeout) {
+            Ok(b) => b,
+            Err(why) if why.status == Some(404) => return Ok(None),
+            Err(why) => return Err(fetch_err(&format!("the manifest `{fname}`"), &why)),
+        }
     } else {
         let path = Path::new(base).join(&fname);
         if !path.exists() {
@@ -311,7 +316,7 @@ pub(super) fn load_missing_ovmfs(
     flags: &TrustFlags,
     ovmf_images: &mut Vec<Vec<u8>>,
     timeout: Duration,
-) {
+) -> Result<()> {
     let needed = match (verity_root, hint_sha) {
         (Some(vr), Some(h)) => manifests.ovmf_for(vr, h),
         _ => manifests
@@ -332,16 +337,22 @@ pub(super) fn load_missing_ovmfs(
             ovmf_images.push(cached);
             continue;
         }
-        if is_http(&ovmf.url)
-            && let Ok(fetched) = fetch_public_url(&ovmf.url, MAX_OVMF_BYTES, timeout)
-            && sha256_hex(&fetched) == ovmf.sha256
-        {
+        if !is_http(&ovmf.url) {
+            continue;
+        }
+        let fetched = match fetch_public_url(&ovmf.url, MAX_OVMF_BYTES, timeout) {
+            Ok(fetched) => fetched,
+            Err(why) if why.status == Some(404) => continue,
+            Err(why) => return Err(fetch_err("an OVMF image", &why)),
+        };
+        if sha256_hex(&fetched) == ovmf.sha256 {
             if let Some(cache) = cache_dir.as_deref() {
                 write_cached_blob(cache, "ovmf", &fname, &fetched);
             }
             ovmf_images.push(fetched);
         }
     }
+    Ok(())
 }
 
 pub(super) fn resolve_public_vceks(
@@ -353,6 +364,9 @@ pub(super) fn resolve_public_vceks(
     resolve_vceks_from(DEFAULT_KDS_BASE_URL, certs, roots, cache_dir, timeout)
 }
 
+/// The VCEK certificates the AMD KDS at `kds_base_url` gives for the report. Best effort: a
+/// failed lookup leaves the list empty and verification stops at `chain`, since the KDS
+/// answers 404 or 429 for a chip it does not know as well as for an outage.
 pub(super) fn resolve_vceks_from(
     kds_base_url: &str,
     certs: &ReportCerts<'_>,
@@ -398,6 +412,8 @@ pub(super) fn resolve_vceks_from(
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
+
+    use hippius::Code;
 
     use super::super::test_support::{ApiMock, AttestedEnv, sign_index_docs, tlv};
     use super::*;
@@ -475,13 +491,25 @@ mod tests {
 
         let m_bytes = fx.manifest_bytes.clone();
         let m_sha = fx.manifest_sha.clone();
+        let broken_sha = "cd".repeat(32);
+        let broken = broken_sha.clone();
         let api = ApiMock::start(Arc::new(move |_, target| {
             if target.ends_with(&format!("{m_sha}.json")) {
                 (200, "application/json", m_bytes.clone())
+            } else if target.ends_with(&format!("{broken}.json")) {
+                (503, "text/plain", b"busy".to_vec())
             } else {
                 (404, "text/plain", b"missing".to_vec())
             }
         }));
+        // issue 147: only a 404 is a missing manifest; a failed fetch keeps its code.
+        let busy = fetch_manifest_by_sha(&api.url(), &broken_sha, None, timeout).unwrap_err();
+        assert_eq!(
+            (busy.code(), busy.http_status()),
+            (Code::Unavailable, Some(503))
+        );
+        let dead = fetch_manifest_by_sha("http://127.0.0.1:9", &broken_sha, None, timeout);
+        assert_eq!(dead.unwrap_err().code(), Code::Unavailable);
         let cache = fx.dir.path().join("cache");
         assert!(
             fetch_manifest_by_sha(&api.url(), &"dd".repeat(32), Some(&cache), timeout)
@@ -768,18 +796,39 @@ mod tests {
             cache_dir: None,
             allow_unknown_kernel: false,
         };
-        load_missing_ovmfs(
+        // issue 147: an OVMF host that cannot be reached is `unavailable`, not a missing image.
+        let dead = load_missing_ovmfs(
             &tm_dead,
             (None, None),
             &no_cache_flags,
             &mut Vec::new(),
             timeout,
         );
+        assert_eq!(dead.unwrap_err().code(), hippius::Code::Unavailable);
+        let gone = ApiMock::start(Arc::new(|_, _| (404, "text/plain", Vec::new())));
+        let mut gone_val: serde_json::Value = serde_json::from_slice(&fx.manifest_bytes).unwrap();
+        gone_val["ovmf"]["url"] = format!("{}/ovmf.fd", gone.url()).into();
+        let gone_bytes = serde_json::to_vec(&gone_val).unwrap();
+        let tm_gone = TrustedManifests::pinned(
+            &[sha256_hex(&gone_bytes)],
+            std::slice::from_ref(&gone_bytes),
+        )
+        .unwrap();
+        let mut none_found = Vec::new();
+        load_missing_ovmfs(
+            &tm_gone,
+            (None, None),
+            &no_cache_flags,
+            &mut none_found,
+            timeout,
+        )
+        .unwrap();
+        assert!(none_found.is_empty());
 
         let mut ovmfs = Vec::new();
-        load_missing_ovmfs(tm, (None, None), flags, &mut ovmfs, timeout);
+        load_missing_ovmfs(tm, (None, None), flags, &mut ovmfs, timeout).unwrap();
         assert_eq!(ovmfs.len(), 1);
-        load_missing_ovmfs(tm, (None, None), flags, &mut ovmfs, timeout);
+        load_missing_ovmfs(tm, (None, None), flags, &mut ovmfs, timeout).unwrap();
         let mut from_cache = Vec::new();
         load_missing_ovmfs(
             tm,
@@ -787,7 +836,8 @@ mod tests {
             flags,
             &mut from_cache,
             timeout,
-        );
+        )
+        .unwrap();
         assert_eq!(from_cache.len(), 1);
         check_vcek_resolution(fx, flags.cache_dir.as_deref().unwrap(), timeout);
     }

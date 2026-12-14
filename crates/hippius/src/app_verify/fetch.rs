@@ -9,6 +9,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use sha2::{Digest as _, Sha256};
 
+use super::ratls::FetchError;
 use crate::encode::hex;
 
 /// Pinned Hippius App Engine release public key `v1` (32-byte Ed25519 verifying key in hex).
@@ -94,11 +95,11 @@ pub fn parse_pin_file(text: &str) -> Result<Vec<String>, String> {
 ///
 /// # Errors
 ///
-/// Returns an error if `url` is not `http(s)://`, connection fails, status is not `200`, or the
-/// body exceeds `limit` bytes.
-pub fn fetch_public_url(url: &str, limit: usize, timeout: Duration) -> Result<Vec<u8>, String> {
+/// Returns an error if `url` is not `http(s)://`, connection fails, status is not `200` (with
+/// [`FetchError::status`] set), or the body exceeds `limit` bytes.
+pub fn fetch_public_url(url: &str, limit: usize, timeout: Duration) -> Result<Vec<u8>, FetchError> {
     if !url.starts_with("https://") && !url.starts_with("http://") {
-        return Err(format!("expected an http:// or https:// URL, got {url}"));
+        return Err(format!("expected an http:// or https:// URL, got {url}").into());
     }
     let config = ureq::Agent::config_builder()
         .timeout_global(Some(timeout))
@@ -113,7 +114,7 @@ pub fn fetch_public_url(url: &str, limit: usize, timeout: Duration) -> Result<Ve
         .map_err(|e| format!("GET {url}: {e}"))?;
     let status = response.status().as_u16();
     if status != 200 {
-        return Err(format!("GET {url}: HTTP {status}"));
+        return Err(FetchError::refused(&format!("GET {url}"), status));
     }
     let cap = u64::try_from(limit).unwrap_or(u64::MAX).saturating_add(1);
     let mut bytes = Vec::new();
@@ -124,7 +125,7 @@ pub fn fetch_public_url(url: &str, limit: usize, timeout: Duration) -> Result<Ve
         .read_to_end(&mut bytes)
         .map_err(|e| format!("GET {url}: {e}"))?;
     if bytes.len() > limit {
-        return Err(format!("GET {url}: response exceeds {limit} bytes"));
+        return Err(format!("GET {url}: response exceeds {limit} bytes").into());
     }
     Ok(bytes)
 }
@@ -377,7 +378,8 @@ mod tests {
             fetch_public_url(&url, 16, Duration::from_secs(2)).unwrap(),
             b"hello"
         );
-        assert!(fetch_public_url(&url, 16, Duration::from_secs(2)).is_err());
+        let not_found = fetch_public_url(&url, 16, Duration::from_secs(2)).unwrap_err();
+        assert_eq!(not_found.status, Some(404));
         assert!(fetch_public_url(&url, 5, Duration::from_secs(2)).is_err());
         assert!(fetch_public_url(&url, 16, Duration::from_secs(2)).is_err());
         handle.join().unwrap();

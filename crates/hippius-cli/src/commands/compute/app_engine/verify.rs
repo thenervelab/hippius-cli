@@ -3,8 +3,8 @@
 use std::time::Instant;
 
 use hippius::app_verify::{
-    CertExtension, Channel, Evidence, ExpectedCompose, IO_TIMED_OUT, Level, NonceSource,
-    RaTlsChannel, SpkiSource, TrustRoots, Verdict, VerifyInput, WorkloadQuote,
+    CertExtension, Channel, Evidence, ExpectedCompose, FetchError, IO_TIMED_OUT, Level,
+    NonceSource, RaTlsChannel, SpkiSource, TrustRoots, Verdict, VerifyInput, WorkloadQuote,
     WorkloadQuoteVerifyInput, builtin_kernel_table, draw_nonce, fetch_http_evidence,
     fetch_ratls_evidence, grammar, parse_http_url, parse_tls_url, quote, verify,
     verify_workload_quote, verity_root_from_cmdline,
@@ -45,23 +45,30 @@ fn parse_verify_url(url: &str) -> Result<TargetEndpoint> {
     }
 }
 
-pub(super) fn transport_err(action: &str, why: &str) -> Error {
-    // A timeout goes first: every request over a kept session is labelled `over RA-TLS:`,
-    // which the validation test below would otherwise match.
-    let kind = if why.ends_with(IO_TIMED_OUT) {
-        Failure::Timeout
-    } else if why.contains("RA-TLS:")
-        || why.contains("server certificate")
+/// The error of a failed exchange with an app VM, before anything was written to it. A status
+/// the VM answered with takes the code tenet 4's table gives it; a certificate or handshake
+/// the verifier refuses is `validation`; a deadline is `timeout`; any other failure means the
+/// VM could not be reached or read, `unavailable` and retryable.
+pub(super) fn transport_err(action: &str, err: &FetchError) -> Error {
+    let why = err.message.as_str();
+    let message = format!("cannot {action}: {}", phrase::quote(why));
+    if err.status.is_some() {
+        return Error::read_failed(err.status, message);
+    }
+    if why.ends_with(IO_TIMED_OUT)
+        || why.contains("deadline")
+        || why.contains("TimedOut")
+        || why.contains("timed out")
+    {
+        Error::new(Failure::Timeout, message)
+    } else if why.contains("server certificate")
         || why.contains("not TLS 1.3")
         || why.contains("not a full TLS 1.3 handshake")
     {
-        Failure::Validation
-    } else if why.contains("deadline") || why.contains("TimedOut") || why.contains("timed out") {
-        Failure::Timeout
+        Error::new(Failure::Validation, message)
     } else {
-        Failure::Unavailable
-    };
-    Error::new(kind, format!("cannot {action}: {}", phrase::quote(why)))
+        Error::read_failed(None, message)
+    }
 }
 
 pub(super) fn verify_cmd(ctx: &Context<'_>, args: &AppVerify) -> Result<Printed> {
@@ -539,11 +546,31 @@ mod tests {
 
     #[test]
     fn verify_cmd_and_verify_quote_cover_transport_offline_live_tls_and_dry_run() {
-        assert_eq!(transport_err("x", "RA-TLS: bad").code(), Code::Validation);
+        let failed = |status, why: &str| {
+            let err = transport_err(
+                "x",
+                &FetchError {
+                    status,
+                    message: why.to_owned(),
+                },
+            );
+            (err.code(), err.http_status(), err.is_retryable())
+        };
+        // issue 147: a plain I/O failure on a kept session is not a failed attestation, and
+        // the VM's own status keeps its code and is reported.
+        let reset = (Code::Unavailable, None, true);
+        assert_eq!(failed(None, "GET /e over RA-TLS: connection reset"), reset);
         let stalled = format!("GET /e over RA-TLS: {IO_TIMED_OUT}");
-        assert_eq!(transport_err("x", &stalled).code(), Code::Timeout);
-        assert_eq!(transport_err("x", "deadline hit").code(), Code::Timeout);
-        assert_eq!(transport_err("x", "reset").code(), Code::Unavailable);
+        assert_eq!(failed(None, &stalled).0, Code::Timeout);
+        assert_eq!(failed(None, "deadline hit").0, Code::Timeout);
+        assert_eq!(
+            failed(None, "server certificate is a CA").0,
+            Code::Validation
+        );
+        let busy = (Code::RateLimited, Some(429), true);
+        assert_eq!(failed(Some(429), "GET /e over RA-TLS: HTTP 429"), busy);
+        let broken = (Code::Internal, Some(500), false);
+        assert_eq!(failed(Some(500), "GET /e: HTTP 500"), broken);
         assert!(parse_verify_url("tls://bad").is_err());
         assert!(parse_verify_url("http://:0").is_err());
 

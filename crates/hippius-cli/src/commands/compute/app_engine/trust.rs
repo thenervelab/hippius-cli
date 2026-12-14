@@ -7,7 +7,7 @@ use hippius::app_verify::{
     MAX_OVMF_BYTES, ReleaseKey, TrustRoots, TrustedManifest, TrustedManifests, manifest,
     parse_pin_file,
 };
-use hippius::{Error, Result, sha256_hex};
+use hippius::{Error, Result, phrase, sha256_hex};
 
 use super::trust_io::{
     ReportCerts, derive_index_and_head, effective_cache_dir, fetch_manifest_by_sha,
@@ -69,6 +69,16 @@ impl<'a> PreparedTrust<'a> {
                 )
             })?;
             local_manifests.push(bytes);
+        }
+        if let Some(base) = &flags.manifests
+            && !base.starts_with("https://")
+            && !base.starts_with("http://")
+            && !std::path::Path::new(base).is_dir()
+        {
+            return Err(Error::usage(
+                format!("`--manifests` {} is not a directory", phrase::quote(base)),
+                "pass `--manifests` a directory of `<sha256>.json` manifests, or an http(s) URL",
+            ));
         }
         let mut ovmf_images = Vec::new();
         for path in &flags.ovmf_files {
@@ -172,7 +182,7 @@ impl<'a> PreparedTrust<'a> {
             self.flags,
             &mut ovmf_images,
             timeout,
-        );
+        )?;
         let fetched_vceks = match &hint.certs {
             Some(certs) => resolve_public_vceks(certs, roots, cache_dir.as_deref(), timeout),
             None => Vec::new(),
@@ -254,6 +264,17 @@ mod tests {
                 .load(timeout, &hint, &fx.roots)
                 .is_err()
         );
+
+        // issue 147: a `--manifests` directory that does not exist is `usage`.
+        let mut f_no_dir = empty_flags();
+        f_no_dir.manifest_files = vec![fx.manifest_path.clone()];
+        f_no_dir.manifests = Some(fx.dir.path().join("nowhere").to_string_lossy().into_owned());
+        let no_dir = PreparedTrust::prepare(&f_no_dir, false).unwrap_err();
+        assert_eq!(no_dir.code(), hippius::Code::Usage);
+        f_no_dir.manifests = Some("https://example.invalid/manifests".to_owned());
+        assert!(PreparedTrust::prepare(&f_no_dir, false).is_ok());
+        f_no_dir.manifests = Some("http://example.invalid/manifests".to_owned());
+        assert!(PreparedTrust::prepare(&f_no_dir, false).is_ok());
 
         let mut f_missing_pin = empty_flags();
         f_missing_pin.pin_file = Some(pins_file);

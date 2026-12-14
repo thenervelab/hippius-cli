@@ -271,13 +271,13 @@ impl RelayRun<'_> {
                     }
                 }
                 Err(why) => {
-                    if Instant::now() >= deadline || why.contains("overall deadline") {
+                    if Instant::now() >= deadline || why.message.contains("overall deadline") {
                         return Err(Error::new(
                             Failure::Timeout,
                             format!(
                                 "timed out waiting for `{vm_id}` at `{ip}:{}` to reach `awaiting-secrets`: {}",
                                 self.cfg.evidence_port,
-                                phrase::quote(&why)
+                                phrase::quote(&why.message)
                             ),
                         ));
                     }
@@ -466,7 +466,9 @@ impl RelayRun<'_> {
                         return Ok(Printed::Document(pushed_doc));
                     }
                 }
-                Err(why) if Instant::now() >= deadline || why.contains("overall deadline") => {
+                Err(why)
+                    if Instant::now() >= deadline || why.message.contains("overall deadline") =>
+                {
                     if let Value::Object(map) = &mut pushed_doc {
                         map.insert("status".to_owned(), "secrets-pushed".into());
                     }
@@ -474,7 +476,7 @@ impl RelayRun<'_> {
                         Failure::Timeout,
                         format!(
                             "secrets were pushed to `{vm_id}`, and it did not reach `running` before the timeout: {}",
-                            phrase::quote(&why)
+                            phrase::quote(&why.message)
                         ),
                     )
                     .after_write(pushed_doc));

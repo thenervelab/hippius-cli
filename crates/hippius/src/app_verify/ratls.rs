@@ -554,8 +554,9 @@ fn read_http_response(
         (true, Ok(c)) if code_str.len() == 3 && (100..600).contains(&c) => c,
         _ => return Err(format!("malformed HTTP status line {status:?}")),
     };
+    // A refusal's body is not read: the caller reports the status, which it types.
     if !keep_alive && code != 200 {
-        return Err(format!("HTTP {code}"));
+        return Ok((code, Vec::new()));
     }
     let mut content_length = None;
     let mut chunked = false;
@@ -676,13 +677,48 @@ fn io_str(e: io::Error) -> String {
     }
 }
 
+/// A failed HTTP read from an app VM or a public URL: the HTTP status the server answered with
+/// in place of `200`, when it answered, and what failed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FetchError {
+    /// The HTTP status the server answered with, or `None` when the read failed before one.
+    pub status: Option<u16>,
+    /// What failed, with the request it failed on.
+    pub message: String,
+}
+
+impl FetchError {
+    pub(crate) fn refused(request: &str, status: u16) -> Self {
+        Self {
+            status: Some(status),
+            message: format!("{request}: HTTP {status}"),
+        }
+    }
+
+    fn within(self, request: &str) -> Self {
+        Self {
+            message: format!("{request}: {}", self.message),
+            ..self
+        }
+    }
+}
+
+impl From<String> for FetchError {
+    fn from(message: String) -> Self {
+        Self {
+            status: None,
+            message,
+        }
+    }
+}
+
 fn http_get_inner(
     sock: &mut TcpStream,
     host: &str,
     path: &str,
     limit: usize,
     deadline: Instant,
-) -> Result<Vec<u8>, String> {
+) -> Result<(u16, Vec<u8>), String> {
     let req = format_http_request(
         host,
         &HttpReq {
@@ -699,8 +735,7 @@ fn http_get_inner(
         arm(sock, deadline)?;
         retry_eintr(&mut || sock.read(buf))
     };
-    let (_, body) = read_http_response(&mut read_some, false, limit)?;
-    Ok(body)
+    read_http_response(&mut read_some, false, limit)
 }
 
 /// Performs an armed plain-HTTP/1.1 `GET <path>` (`Connection: close`) against `host:port` (e.g.
@@ -708,18 +743,22 @@ fn http_get_inner(
 ///
 /// # Errors
 ///
-/// Returns an error if resolution, TCP connect, request write, status (`!= 200`), framing, size
-/// cap, or `deadline` fails.
+/// Returns an error if resolution, TCP connect, request write, status (`!= 200`, with
+/// [`FetchError::status`] set), framing, size cap, or `deadline` fails.
 pub fn http_get(
     host: &str,
     port: u16,
     path: &str,
     limit: usize,
     deadline: Instant,
-) -> Result<Vec<u8>, String> {
+) -> Result<Vec<u8>, FetchError> {
+    let request = format!("GET http://{host}:{port}{path}");
     let mut sock = connect_tcp(host, port, "HTTP", deadline)?;
-    http_get_inner(&mut sock, host, path, limit, deadline)
-        .map_err(|why| format!("GET http://{host}:{port}{path}: {why}"))
+    match http_get_inner(&mut sock, host, path, limit, deadline) {
+        Ok((200, body)) => Ok(body),
+        Ok((status, _)) => Err(FetchError::refused(&request, status)),
+        Err(why) => Err(FetchError::from(why).within(&request)),
+    }
 }
 
 /// Fetches attestation evidence over plain HTTP (`:9080` `GET /.well-known/hippius/app-evidence?nonce=<hex>`).
@@ -733,7 +772,7 @@ pub fn fetch_http_evidence(
     nonce: &[u8; 32],
     limit: usize,
     deadline: Instant,
-) -> Result<Vec<u8>, String> {
+) -> Result<Vec<u8>, FetchError> {
     let target = evidence_request_target(nonce);
     http_get(host, port, &target, limit, deadline)
 }
@@ -1016,9 +1055,10 @@ impl KeptSession {
     ///
     /// # Errors
     ///
-    /// Returns an error on transport failure, non-200 status, malformed framing, or oversize body.
-    pub fn get_close(&mut self, path: &str, limit: usize) -> Result<Vec<u8>, String> {
-        let (_, body) = self.request(
+    /// Returns an error on transport failure, non-200 status (with [`FetchError::status`]
+    /// set), malformed framing, or oversize body.
+    pub fn get_close(&mut self, path: &str, limit: usize) -> Result<Vec<u8>, FetchError> {
+        let answer = self.request(
             &HttpReq {
                 method: "GET",
                 path,
@@ -1028,7 +1068,13 @@ impl KeptSession {
             },
             limit,
         )?;
-        Ok(body)
+        match answer {
+            (200, body) => Ok(body),
+            (status, _) => Err(FetchError::refused(
+                &format!("GET {path} over RA-TLS"),
+                status,
+            )),
+        }
     }
 
     /// Sends `GET <path>` (`Connection: keep-alive`) and returns `(status, body)`.
@@ -1186,7 +1232,8 @@ pub struct RaTlsEvidenceFetch {
 ///
 /// # Errors
 ///
-/// Returns an error on TLS handshake failure, non-200 status, framing error, or deadline expiry.
+/// Returns an error on TLS handshake failure, non-200 status (with [`FetchError::status`]
+/// set), framing error, or deadline expiry.
 #[expect(
     clippy::too_many_arguments,
     reason = "public RA-TLS transport entrypoint takes endpoint ports, challenge, cap, keep flag, and deadline"
@@ -1199,7 +1246,7 @@ pub fn fetch_ratls_evidence(
     limit: usize,
     keep: bool,
     deadline: Instant,
-) -> Result<(RaTlsEvidenceFetch, Option<KeptSession>), String> {
+) -> Result<(RaTlsEvidenceFetch, Option<KeptSession>), FetchError> {
     let evidence_cfg = evidence_client_config()?;
     let (mut session, app_port_spki_sha256) = if port == evidence_port {
         (connect_ra_tls(host, port, evidence_cfg, deadline)?, None)
@@ -1215,7 +1262,12 @@ pub fn fetch_ratls_evidence(
     let evidence = if keep {
         match session.get_keep_alive(&target, &[], limit)? {
             (200, body) => body,
-            (code, _) => return Err(format!("GET {target} over RA-TLS: HTTP {code}")),
+            (code, _) => {
+                return Err(FetchError::refused(
+                    &format!("GET {target} over RA-TLS"),
+                    code,
+                ));
+            }
         }
     } else {
         session.get_close(&target, limit)?
@@ -1256,7 +1308,7 @@ pub fn fetch_ratls_evidence_gated(
     limit: usize,
     keep: bool,
     deadline: Instant,
-) -> Result<(RaTlsEvidenceFetch, Option<KeptSession>), String> {
+) -> Result<(RaTlsEvidenceFetch, Option<KeptSession>), FetchError> {
     if keep {
         gate.wait_pre_keep(deadline)?;
     } else {
@@ -1562,6 +1614,22 @@ mod tests {
         let got_http = fetch_http_evidence("127.0.0.1", http_port, &nonce, 1024, deadline).unwrap();
         assert_eq!(got_http, br#"{"ok":true}"#);
         http_thr.join().unwrap();
+
+        // issue 147: a VM that answers with another status hands it back, typed.
+        let teapot_ln = TcpListener::bind("127.0.0.1:0").unwrap();
+        let teapot_port = teapot_ln.local_addr().unwrap().port();
+        let teapot_thr = std::thread::spawn(move || {
+            let (mut s, _) = teapot_ln.accept().unwrap();
+            let mut b = [0_u8; 1024];
+            assert!(s.read(&mut b).unwrap() > 0);
+            s.write_all(b"HTTP/1.1 418 I'm a teapot\r\nContent-Length: 0\r\n\r\n")
+                .unwrap();
+        });
+        let teapot = fetch_http_evidence("127.0.0.1", teapot_port, &nonce, 1024, deadline);
+        let teapot = teapot.unwrap_err();
+        assert_eq!(teapot.status, Some(418));
+        assert!(teapot.message.ends_with(": HTTP 418"), "{teapot:?}");
+        teapot_thr.join().unwrap();
 
         // 2. Mismatched cert vs TLS signing key (relay / MITM) fails CertificateVerify.
         let ext = encode_cmw_extension(br#"{"boot":1}"#).unwrap();
@@ -2073,7 +2141,8 @@ mod tests {
         assert!(run_resp(vec![Ok(b"HTTP/1.1 200 OK\r\n")], false, 64).is_err());
         assert!(run_resp(vec![Ok(b"\xff\r\n\r\n")], false, 64).is_err());
         assert!(run_resp(vec![Ok(b"BAD\r\n\r\n")], false, 64).is_err());
-        assert!(run_resp(vec![Ok(b"HTTP/1.1 404 Not Found\r\n\r\n")], false, 64).is_err());
+        let refused = run_resp(vec![Ok(b"HTTP/1.1 404 Not Found\r\n\r\n")], false, 64);
+        assert_eq!(refused.unwrap(), (404, Vec::new()));
         assert!(run_resp(vec![Ok(b"HTTP/1.1 200 OK\r\nno-colon\r\n\r\n")], false, 64).is_err());
         assert!(
             run_resp(
@@ -2311,6 +2380,13 @@ mod tests {
                 c2.write_tls(&mut s2).unwrap();
             }
 
+            // Conn 2b: keep=false answered 429 (issue 147: the status is typed).
+            let (mut s2b, _) = ln.accept().unwrap();
+            let mut c2b = ServerConnection::new(Arc::clone(&alpn_cfg)).unwrap();
+            complete_srv_handshake(&mut c2b, &mut s2b);
+            let _ = read_srv_req(&mut c2b, &mut s2b);
+            write_srv_resp(&mut c2b, &mut s2b, 429, br#"{"error":"slow"}"#);
+
             // Conn 3: gated keep=true returning 503 on evidence.
             let (mut s3, _) = ln.accept().unwrap();
             let mut c3 = ServerConnection::new(Arc::clone(&alpn_cfg)).unwrap();
@@ -2391,7 +2467,7 @@ mod tests {
         .unwrap();
         assert_eq!(f2.evidence, br#"{"ev":2}"#);
         assert!(k2.is_none());
-        assert!(
+        let mut gated = |keep| {
             fetch_ratls_evidence_gated(
                 &mut gate,
                 "127.0.0.1",
@@ -2399,11 +2475,14 @@ mod tests {
                 port,
                 &[1; 32],
                 1024,
-                true,
-                deadline
+                keep,
+                deadline,
             )
-            .is_err()
-        );
+            .err()
+            .and_then(|e| e.status)
+        };
+        assert_eq!(gated(false), Some(429));
+        assert_eq!(gated(true), Some(503));
 
         let mut sess4 = connect_ra_tls(
             "127.0.0.1",
@@ -2447,7 +2526,7 @@ mod tests {
         let port = listener.local_addr().unwrap().port();
         let deadline = || Instant::now() + Duration::from_millis(300);
         let plain = http_get("127.0.0.1", port, "/x", 16, deadline()).unwrap_err();
-        assert!(plain.ends_with(IO_TIMED_OUT), "{plain}");
+        assert!(plain.message.ends_with(IO_TIMED_OUT), "{plain:?}");
         let cfg = evidence_client_config().unwrap();
         let tls = connect_ra_tls("127.0.0.1", port, cfg, deadline()).unwrap_err();
         assert!(tls.ends_with(IO_TIMED_OUT), "{tls}");

@@ -1807,22 +1807,10 @@ fn status_error(answer: &StatusAnswer<'_>) -> Error {
         .and_then(|d| d.get("code"))
         .and_then(Value::as_str);
     let refused = match answer.status {
-        401 => Refused::Failed(Failure::Auth),
-        402 => Refused::Failed(Failure::PaymentRequired),
         403 => server_code
             .and_then(account_refusal)
             .unwrap_or(Refused::Failed(Failure::Permission)),
-        404 => Refused::Failed(Failure::NotFound),
-        // A 412 answers an `If-Match` that no longer holds: another client changed the
-        // resource first, which is what a 409 says too.
-        409 | 412 => Refused::Failed(Failure::Conflict),
-        429 => Refused::Failed(Failure::RateLimited),
-        // A redirect is not followed, so it is a failure of the request as built.
-        // 501 and the 5xx the contract does not name are not a passing outage.
-        300..=399 | 500 | 501 | 505..=599 => Refused::Failed(Failure::Internal),
-        425 | 502..=504 => Refused::Failed(Failure::Unavailable),
-        // 400, 422, and every other status the contract does not name.
-        _ => Refused::Failed(Failure::Validation),
+        status => Refused::Failed(Failure::of_status(status)),
     };
     // The message is hipc's own sentence about what it was doing; the server's words follow,
     // quoted, so a person and an agent can tell the two apart (tenet 15). The server's body
