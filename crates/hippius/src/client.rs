@@ -788,6 +788,20 @@ impl Client {
         self
     }
 
+    /// This client for a public route, which needs no token: it sends none, whether one is
+    /// configured or not, so a token stored or set for another origin is not refused either
+    /// ([`Client::check_token`]). The account, project, and billing selections are kept, and
+    /// the route's row still decides which of them go out.
+    #[must_use = "the client without a token is the returned one"]
+    pub fn sending_no_token(mut self) -> Self {
+        self.credential = Credential::None {
+            profile: String::new(),
+            path: std::path::PathBuf::new(),
+        };
+        self.needs_token = false;
+        self
+    }
+
     /// `Ok` for a client that does not require a token. Otherwise refuses, before anything
     /// is sent, a client from [`Client::requiring_token`] that has no token to send. A
     /// `HIPPIUS_TOKEN` bound to another origin is refused by every client: the caller asked

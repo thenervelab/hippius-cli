@@ -671,6 +671,16 @@ pub(crate) fn names_billing_only(method: Method, path: &str) -> bool {
     )
 }
 
+/// Whether `method` to `path` (its query ignored) is a route whose row skips a membership
+/// stored in the profile ([`Endpoint::skips_stored_account`]). A path with a format suffix
+/// is one only when its plain form is one, as in [`names_billing_only`]; no table lists one.
+fn skips_stored_account(method: Method, path: &str) -> bool {
+    let path = without_query(path);
+    let plain = without_format_suffix(path);
+    let form = plain.as_deref().unwrap_or(path);
+    routes::row(method, form).is_some_and(Endpoint::skips_stored_account)
+}
+
 /// The `X-Hippius-Account` value for a `method` request to `path`, or `None` when no
 /// header goes on it. `billing_header` is the `X-Hippius-Billing` value the request carries:
 /// the recurring card routes act in the selected account only beside one, as the console
@@ -679,7 +689,8 @@ pub(crate) fn names_billing_only(method: Method, path: &str) -> bool {
 /// # Errors
 ///
 /// `account_scope_unsupported` when a membership is selected and the route cannot act in
-/// another account. No request may be sent then.
+/// another account, unless the route skips a stored membership and this one is stored. No
+/// request may be sent then.
 pub(crate) fn header<'a>(
     selection: &'a Selection,
     method: Method,
@@ -695,6 +706,7 @@ pub(crate) fn header<'a>(
             Ok(Some(id.as_str()))
         }
         RouteClass::Personal => Ok(None),
+        RouteClass::OwnAccount if id.is_stored() && skips_stored_account(method, path) => Ok(None),
         // A `hipc api` path can carry a secret in its query (tenet 9).
         RouteClass::OwnAccount => Err(id.0.refusal(&format!(
             "{} cannot act in another account",

@@ -600,3 +600,46 @@ fn update_and_rotate_refuse_a_membership_before_sending() {
     }
     assert!(server.requests().is_empty());
 }
+
+/// The API's `410` to the robot routes, as it answered on 2026-12-15 (#169).
+const ROBOTS_RETIRED: &str = concat!(
+    r#"{"detail":"Harbor robot accounts have been retired. Create a Hippius Hub access key "#,
+    r#"instead via POST /api/registry/keys/ or in the Hub console (Settings -> Access Keys).","#,
+    r#""code":"harbor_robots_retired","keys_endpoint":"/api/registry/keys/"}"#
+);
+
+/// The API retired the robot logins: the read and the rotate fail `validation` as a `410`
+/// does, and the hint names the command that issues a Hub access key in their place, not an
+/// upgrade of `hipc`. Another `410` to them keeps the generic hint.
+#[test]
+fn the_retired_robot_commands_point_to_a_hub_access_key() {
+    let server = Server::start(vec![
+        route_of(&hub::ROBOT, [], Reply::json(410, ROBOTS_RETIRED)),
+        route_of(&hub::ROBOT_ROTATE, [], Reply::json(410, ROBOTS_RETIRED)),
+    ]);
+    let hint = format!(
+        "run `hipc --api-url {} hub keys create --name <name> --role push --reveal --yes` to \
+         issue a Hub access key: the API retired the robot login, and a key logs in to the \
+         registry in its place",
+        server.url()
+    );
+    for args in [
+        &["hub", "namespace", "robot", "get"][..],
+        &["hub", "namespace", "robot", "rotate", "--reveal", "--yes"],
+    ] {
+        let error = Hipc::against(&Home::new(), &server)
+            .run(args)
+            .fails(1, "validation");
+        assert_eq!(error["http_status"], 410, "{args:?}");
+        assert_eq!(error["details"]["code"], "harbor_robots_retired");
+        assert_eq!(error["hint"], hint, "{args:?}");
+    }
+    let gone = rotate(Reply::json(410, r#"{"detail":"Gone."}"#));
+    let error = Hipc::against(&Home::new(), &gone)
+        .run(&["hub", "namespace", "robot", "rotate", "--reveal", "--yes"])
+        .fails(1, "validation");
+    assert!(
+        error["hint"].as_str().unwrap().contains("upgrade `hipc`"),
+        "{error}"
+    );
+}

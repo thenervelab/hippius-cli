@@ -349,6 +349,14 @@ fn each_paging_style_names_its_queries() {
         ),
         (Paging::Cursor, false, "before", None),
         (
+            Paging::NextCursor {
+                items: "repositories",
+            },
+            false,
+            "cursor",
+            None,
+        ),
+        (
             Paging::Continuation,
             false,
             "continuation_token",

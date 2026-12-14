@@ -231,7 +231,7 @@ Each route is in one class. For a route a command sends, the route table in `hip
 
 - **Account-scoped** (compute, Agent Core, S3, the object store, CDN, DNS, the balance, and the rest of the console's account routes): with a membership selected, `hipc` sends `X-Hippius-Account`.
 - **Personal** (`hipc account list`, SSH keys, support tickets, project transfers, referral links, the signed-in user's settings): acts as the caller in every account; the header is never sent.
-- **Everything else** (Drive, Hub, billing transactions): with a membership selected, `hipc` refuses locally with `account_scope_unsupported` and sends nothing, rather than quietly act on the caller's own account. The same holds for an extension's commands, which `hipc` does not run with a membership, a project, or a billing account selected (`project_scope_unsupported`, `billing_scope_unsupported`).
+- **Everything else** (Drive, Hub, billing transactions): with a membership selected, `hipc` refuses locally with `account_scope_unsupported` and sends nothing, rather than quietly act on the caller's own account. One read of the signed-in user's own state, `hipc status`, refuses a membership given by `--account` or `HIPPIUS_ACCOUNT` the same way, but skips one stored by `hipc account use`, as the console reads it in every account: it goes out without the header and reports the signed-in user's own products. The same holds for an extension's commands, which `hipc` does not run with a membership, a project, or a billing account selected (`project_scope_unsupported`, `billing_scope_unsupported`).
 
 The header is left out when the selected account is the caller's own.
 
@@ -302,7 +302,7 @@ The JSON `message` is the exact text after `error: ` in text mode.
 ### Machine output is a contract
 
 - A JSON document only gains fields. Renaming or removing a field, or changing its type or meaning, needs a new major version and a new `schema_version`. Before 1.0.0 a minor version may remove or rename a field, always with a new `schema_version`. Ignore fields you do not know.
-- When an answer says its route is deprecated (a `Deprecation` or `Sunset` header), text mode prints a `warning:` that names the route and the dates the headers give, and JSON mode adds the text to the `warnings` array; the command does what it did before. A route the API has retired answers `410`, which fails `validation` with a hint to upgrade `hipc`.
+- When an answer says its route is deprecated (a `Deprecation` or `Sunset` header), text mode prints a `warning:` that names the route and the dates the headers give, and JSON mode adds the text to the `warnings` array; the command does what it did before. A route the API has retired answers `410`, which fails `validation` with a hint to upgrade `hipc`, unless the answer names what replaces the route and `hipc` has a command for it: then the hint names that command (the Hub robot login's `410` `harbor_robots_retired` names `hipc hub keys create`).
 - Nothing in a JSON document depends on the terminal's width, the locale, or color. Whether a person may read stdout (text mode, or a terminal) changes what is shown there: a `hipc api` body's control and invisible characters are escaped (tenet 7), and a dry run's `url` shows its query names and no values (tenet 9); only JSON mode on a pipe gets the exact bytes. Whether stdout is a terminal also decides whether `hipc compute vms create` waits for `running` (below), and so which VM document it prints.
 - Output is never cut short without saying so.
 

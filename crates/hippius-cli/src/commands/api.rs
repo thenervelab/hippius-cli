@@ -365,6 +365,7 @@ fn every_page(ctx: &Context<'_>, client: &Client, first: Request) -> Result<Prin
             Paging::Totalled { .. }
             | Paging::UntilShort { .. }
             | Paging::Cursor
+            | Paging::NextCursor { .. }
             | Paging::Continuation => error,
         })?;
         items.extend(page.items);

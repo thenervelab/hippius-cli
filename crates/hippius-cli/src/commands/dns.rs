@@ -20,7 +20,7 @@ use crate::commands::{
     Input, Printed, keyed_list, print_body, print_body_or, print_keyed_list, print_list_with,
     print_with, sent_fields, with_query,
 };
-use crate::context::{self, Context, Gate};
+use crate::context::{Context, Gate};
 
 /// Largest RFC 1035 BIND zonefile read by `hipc dns zones import --file` (2 MiB).
 const MAX_ZONEFILE_BYTES: u64 = 2 * 1024 * 1024;
@@ -29,9 +29,10 @@ const ZONES_LIST_COMMAND: &str = "hipc dns zones list";
 
 pub(crate) fn run(ctx: &Context<'_>, command: &Dns) -> Result<Printed> {
     match command {
+        // A public catalog: no token goes with it, so one for another origin does not stop it.
         Dns::Prices => print_body(
             ctx,
-            &ctx.client(&context::config()?)?,
+            &ctx.load_public_client()?,
             &Request::to(&dns::PRICES, []).about("get the Authoritative DNS prices"),
             Gate::Open,
         ),

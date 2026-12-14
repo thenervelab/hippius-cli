@@ -72,19 +72,16 @@ pub(crate) fn run(ctx: &Context<'_>, command: &Hub) -> Result<Printed> {
     }
 }
 
-/// `hipc hub repositories`. Swagger lists no page parameter for the list, so it is read
-/// whole: a `next` link is `internal`. It has no GET of one repository either, so `get`
-/// reads the list and picks the row by `name`.
+/// `hipc hub repositories`. The list is paged by an opaque cursor, answered
+/// `{repositories, next_cursor}` (seen live 2026-12-15; [`Paging::NextCursor`]), so `list`
+/// takes `--page-token` and `--all`. The API has no GET of one repository, so `get` reads
+/// the list page by page and picks the row by `name`.
 fn repositories(ctx: &Context<'_>, command: &HubRepositories) -> Result<Printed> {
     let list = Request::to(&hub::REPOSITORIES, []).about("list the Hub repositories");
     match command {
-        HubRepositories::List => print_envelope(ctx, &ctx.load_authed_client()?, &list),
+        HubRepositories::List(args) => list::run(ctx, &ctx.load_authed_client()?, &list, args),
         HubRepositories::Get { repository } => {
-            let client = ctx.load_authed_client()?;
-            print_with(ctx, &client, &list, Gate::Open, |response| {
-                let rows = hippius::page(response.json()?)?.into_complete(list.target())?;
-                repository_named(rows, repository)
-            })
+            repository_named(ctx, &ctx.load_authed_client()?, &list, repository)
         }
         HubRepositories::Delete { repository } => {
             let client = ctx.load_authed_client()?;
@@ -107,21 +104,47 @@ pub(crate) const PERMANENT: Gate<'static> = Gate::Confirm {
     consequence: Some("this cannot be undone"),
 };
 
-/// The row of `rows` whose `name` is `wanted`.
+/// The row of the repository list whose `name` is `wanted`, read page by page from `list`
+/// until it is found or the list ends.
 ///
 /// # Errors
 ///
-/// `not_found` when no row has that name.
-fn repository_named(rows: Vec<Value>, wanted: &str) -> Result<Value> {
-    rows.into_iter()
-        .find(|row| view_of::<hub::Repository>(row).name.as_deref() == Some(wanted))
-        .ok_or_else(|| {
-            Error::new(
-                Failure::NotFound,
-                format!("the Hub registry has no repository `{wanted}`"),
-            )
-            .with_hint("run `hipc hub repositories list` to see each repository's name")
-        })
+/// `not_found` when no row on any page has that name, and the page loop's refusals.
+fn repository_named(
+    ctx: &Context<'_>,
+    client: &Client,
+    list: &Request,
+    wanted: &str,
+) -> Result<Printed> {
+    if ctx.dry_run() {
+        return ctx.dry_run_of(client, &[list]).map(Printed::from);
+    }
+    let paging = list
+        .paging()
+        .expect("the repository list is paged on its row");
+    let found = list::walk(ctx, client, list.clone(), "", |answer| {
+        let page = list::read_page(paging, answer)?;
+        let next = page.next_page_token()?;
+        if let Some(row) = page
+            .items
+            .into_iter()
+            .find(|row| view_of::<hub::Repository>(row).name.as_deref() == Some(wanted))
+        {
+            return Ok(list::Turn::Done(Some(row)));
+        }
+        let Some(token) = next else {
+            return Ok(list::Turn::Done(None));
+        };
+        let request = list::at_page(list.clone(), paging, Some(&token));
+        Ok(list::Turn::Next { token, request })
+    })?;
+    found.map(Printed::Document).ok_or_else(|| {
+        Error::new(
+            Failure::NotFound,
+            format!("the Hub registry has no repository `{wanted}`"),
+        )
+        .with_hint("run `hipc hub repositories list --all` to see each repository's name")
+    })
 }
 
 /// `hipc hub artifacts`, under `/registry/repositories/<repository>/artifacts/`. Swagger
@@ -731,11 +754,12 @@ fn namespace(ctx: &Context<'_>, command: &HubNamespace) -> Result<Printed> {
             Gate::Open,
             |r| robot_login(ctx, r.document()?),
         )
-        .map_err(|error| with_provision_hint(ctx, error)),
+        .map_err(|error| with_robot_hint(ctx, error)),
         HubNamespace::Robot(HubRobot::Rotate {
             secret: OneTimeSecret { reveal, path },
-        }) => rotate_robot(ctx, *reveal, path.as_deref())
-            .map_err(|error| with_provision_hint(ctx, error)),
+        }) => {
+            rotate_robot(ctx, *reveal, path.as_deref()).map_err(|error| with_robot_hint(ctx, error))
+        }
         HubNamespace::Create {
             namespace,
             secret: OneTimeSecret { reveal, path },
@@ -1168,6 +1192,36 @@ fn with_provision_hint(ctx: &Context<'_>, error: Error) -> Error {
 /// The words after `hipc` of the command that issues a new docker robot secret.
 const ROTATE_ROBOT: &str = "hub namespace robot rotate --reveal --yes";
 
+/// The words after `hipc` of the command that issues a registry login now that the API has
+/// retired the robot: a Hub access key, which the API's own refusal names in its place.
+const CREATE_KEY: &str = "hub keys create --name <name> --role push --reveal --yes";
+
+/// The code of the API's `410` to the robot read and rotate: it retired Harbor's robot logins,
+/// and a Hub access key replaces them (`details.keys_endpoint` names `/api/registry/keys/`).
+const ROBOT_RETIRED: &str = "harbor_robots_retired";
+
+/// The hint of a robot command's failure: the namespace's set-up hint
+/// ([`with_provision_hint`]), or, when the API says it retired the robot logins, the command
+/// that issues a Hub access key, in place of the generic hint to upgrade `hipc` that a `410`
+/// gets, which no release of `hipc` could follow. The error stays `validation`, exit 1.
+fn with_robot_hint(ctx: &Context<'_>, error: Error) -> Error {
+    let refusal = error
+        .details()
+        .map(view_of::<hippius::routes::compute::Refusal>)
+        .unwrap_or_default();
+    if error.http_status() == Some(410) && refusal.is(ROBOT_RETIRED) {
+        let hint = run_hint(
+            ctx,
+            CREATE_KEY,
+            "to issue a Hub access key: the API retired the robot login, and a key logs in to \
+             the registry in its place",
+        );
+        error.with_hint(hint)
+    } else {
+        with_provision_hint(ctx, error)
+    }
+}
+
 /// `POST /api/registry/provision/ {"namespace"}`. A fresh namespace returns the docker robot
 /// secret once, so `--reveal` is required before anything is sent (tenet 9).
 fn provision(
@@ -1195,7 +1249,7 @@ fn provision(
             Issued {
                 what: "the Hub namespace create answer",
                 done: "the create was sent",
-                again: Some(ROTATE_ROBOT),
+                again: Some(CREATE_KEY),
                 secret_file,
             },
         )?;
@@ -1205,8 +1259,8 @@ fn provision(
         } else if secret.is_none() {
             let why = "no `robot_secret` was issued, because the namespace already \
                        exists or is pending";
-            match ctx.next_command(ROTATE_ROBOT) {
-                Some(rotate) => ctx.note(&format!("{why}; `{rotate}` issues one")),
+            match ctx.next_command(CREATE_KEY) {
+                Some(create) => ctx.note(&format!("{why}; `{create}` issues a Hub access key")),
                 None => ctx.note(why),
             }
         } else if let (Some(secret), Some(_)) =

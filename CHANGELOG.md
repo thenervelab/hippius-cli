@@ -6,6 +6,13 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the versio
 
 ## [Unreleased]
 
+### Fixed
+
+- `hipc hub repositories list` reads the API's paged answer, `{repositories, next_cursor}`, which it refused as `internal` ("something other than a list"): it prints one page as the list envelope with `next_cursor` as `next_page_token`, takes `--page-token` (asked for as `?cursor=`) and `--all`, and takes no `--limit`, since the server fixes the page size. `hipc hub repositories get` follows the pages until it finds the name. A bare array or a DRF page, a page without `next_cursor`, or a `next_cursor` that is not text is `internal` rather than printed as the whole list. `hipc schema` marks the list paginated (#170).
+- `hipc hub namespace robot get` and `rotate`, which the API retired (`410` `harbor_robots_retired`), still fail `validation`, but the hint names `hipc hub keys create --name <name> --role push --reveal --yes` in place of upgrading `hipc`, which no release could fix; their help says they are retired. `hipc hub namespace create` names the key create, not the robot rotate, when no robot secret is issued. `scripts/manual_test.sh`, `scripts/release-check.sh`, `docs/user-journeys.md`, and `docs/agents/hub.md` no longer run or show the robot commands; `--excluded` lists them with the reason. TENETS tenet 15 says when a `410` hint names a command (#169).
+- `hipc compute public-prices` and `hipc dns prices` send no token, even one that is configured, so `HIPPIUS_TOKEN` or a stored token for another origin no longer fails them with `auth`; the selection headers their routes take are unchanged (#172).
+- `hipc status` skips an account stored by `hipc account use` instead of failing with `account_scope_unsupported`: the read goes out without `X-Hippius-Account` and reports the signed-in user's own products, as the console does. `--account` and `HIPPIUS_ACCOUNT` with a membership are still refused, since the answer is never another account's. TENETS tenet 12 says so (#173).
+
 ## [0.26.0] - 2026-12-14
 
 ### Added

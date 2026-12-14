@@ -268,6 +268,10 @@ pub struct Endpoint {
     /// Acts in the selected account beside `X-Hippius-Billing`, though it refuses the account
     /// header alone: the recurring card routes.
     account_beside_billing: bool,
+    /// Skips a membership stored in the profile, rather than refusing it as its
+    /// [`RouteClass::OwnAccount`] class refuses one given for the run: a read of the
+    /// signed-in user's own state that the console sends in every account.
+    skips_stored_account: bool,
     project: Take,
     billing: Take,
 
@@ -308,6 +312,13 @@ pub enum Paging {
     },
     /// A cursor: `before`, answered `{results, next_before}`; the server fixes the page size.
     Cursor,
+    /// An opaque cursor: `cursor`, answered `{<items>, next_cursor}` with the items under
+    /// `items` and `next_cursor` a string, or null on the last page, as the Hub repositories
+    /// answer; the server fixes the page size.
+    NextCursor {
+        /// The key that holds the items, such as `repositories`.
+        items: &'static str,
+    },
     /// S3's `ListObjectsV2`: `max_keys` and `continuation_token`, answered `{Contents,
     /// NextContinuationToken, IsTruncated}`.
     Continuation,
@@ -328,6 +339,7 @@ impl Paging {
         match self {
             Self::Numbered | Self::Totalled { .. } | Self::UntilShort { .. } => "page",
             Self::Cursor => "before",
+            Self::NextCursor { .. } => "cursor",
             Self::Continuation => "continuation_token",
         }
     }
@@ -336,7 +348,7 @@ impl Paging {
     pub const fn size_query(self) -> Option<&'static str> {
         match self {
             Self::Numbered | Self::Totalled { .. } | Self::UntilShort { .. } => Some("page_size"),
-            Self::Cursor => None,
+            Self::Cursor | Self::NextCursor { .. } => None,
             Self::Continuation => Some("max_keys"),
         }
     }
@@ -372,6 +384,10 @@ impl Endpoint {
 
     pub(crate) fn account_beside_billing(&self) -> bool {
         self.account_beside_billing
+    }
+
+    pub(crate) fn skips_stored_account(&self) -> bool {
+        self.skips_stored_account
     }
 
     pub(crate) fn project(&self) -> Take {
@@ -641,6 +657,7 @@ impl<const N: usize> Route<N> {
                 template,
                 account: None,
                 account_beside_billing: false,
+                skips_stored_account: false,
                 project: Take::Refuse,
                 billing: Take::Refuse,
                 reveals: false,
@@ -691,6 +708,13 @@ impl<const N: usize> Route<N> {
         self.endpoint.account = Some(RouteClass::Personal);
         self.endpoint.project = Take::Skip;
         self.endpoint.billing = Take::Skip;
+        self
+    }
+
+    /// Refuses a membership given for the run, as [`Route::own_account`] does, but goes out
+    /// without the header when the membership is the one the profile stores.
+    pub(crate) const fn skips_stored_account(mut self) -> Self {
+        self.endpoint.skips_stored_account = true;
         self
     }
 

@@ -11,7 +11,9 @@ use crate::cli::{BucketName, DnsRecordId, DnsZoneTarget, VmId, examples, new_fil
 pub(crate) enum Dns {
     /// The public Authoritative DNS tier catalog, nameserver domain, and limits
     ///
-    /// GET /api/dns/prices/ needs no token and sends no account or project header. Free zones
+    /// GET /api/dns/prices/ needs no token and sends none, even one that is configured, so a
+    /// token for another origin does not stop the read; it sends no account or project header
+    /// either. Free zones
     /// allow up to 200 records with a 60-second minimum TTL; Pro zones are billed hourly from the
     /// credit balance (waived while a paid WAF is active on a linked CDN zone) and allow up to
     /// 5000 records, a 10-second minimum TTL, 30-day analytics, health-check failover, and GeoDNS

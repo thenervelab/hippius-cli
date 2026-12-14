@@ -80,3 +80,26 @@ fn status_refuses_a_membership_and_a_dry_run_sends_nothing() {
     );
     assert!(server.requests().is_empty());
 }
+
+/// A membership stored by `hipc account use` is skipped rather than refused: the read goes out
+/// without `X-Hippius-Account` and reports the signed-in user's own products, as the console
+/// does (#173). One given for the run is still refused, above.
+#[test]
+fn status_skips_a_stored_membership() {
+    let server = server();
+    let home = Home::new();
+    home.write_config(&format!("[profiles.default]\naccount = \"{MEMBER}\"\n"));
+    let doc = Hipc::against(&home, &server).run(&["status"]).ok();
+    assert_eq!(doc["drive"], json!({"state": "active"}));
+    let request = server.only_request();
+    assert_eq!(request.header("x-hippius-account"), None);
+    let dry = Hipc::against(&home, &server)
+        .run(&["--dry-run", "status"])
+        .ok();
+    assert_eq!(draft(&dry)["account_header"], json!(null));
+    // `--account` names the stored membership for this run, so it is refused.
+    Hipc::against(&home, &server)
+        .run(&["--account", MEMBER, "status"])
+        .fails(2, "account_scope_unsupported");
+    assert_eq!(server.requests().len(), 1);
+}
