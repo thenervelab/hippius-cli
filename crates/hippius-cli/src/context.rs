@@ -73,9 +73,9 @@ pub(crate) struct Question<'a> {
 
 /// The `--dry-run` document of a command that sends requests (tenet 5): `dry_run`, then
 /// `requests`, every request a real run sends, reads included, in the order it sends them,
-/// then the fields only some commands add. Only [`Context::dry_run_of`] makes one, so every
-/// dry run that would send anything lists its requests in one place, and no command writes a
-/// field of it by name.
+/// then the fields only some commands add. Only [`Context::dry_run_of`] and its siblings make
+/// one, so every dry run that would send anything lists its requests in one place, and no
+/// command writes a field of it by name.
 #[derive(Debug)]
 #[must_use = "a dry run is the document the command prints"]
 pub(crate) struct DryRun {
@@ -704,6 +704,13 @@ impl<'a> Context<'a> {
             .map(|request| self.describe(client, request))
             .collect::<Result<Vec<_>>>()?;
         Ok(DryRun::of(requests))
+    }
+
+    /// The `--dry-run` document of `requests`, already described, in the order a real run
+    /// sends them: [`Context::describe`] documents of API requests among requests to a host
+    /// no [`Client`] sends to, such as an App Engine VM, built with the same fields.
+    pub(crate) fn dry_run_described(&self, requests: Vec<Value>) -> DryRun {
+        DryRun::of(requests)
     }
 
     /// The `--dry-run` document of a command that sends each of `sends` with its own client,

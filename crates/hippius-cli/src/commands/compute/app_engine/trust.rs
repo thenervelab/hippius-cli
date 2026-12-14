@@ -4,11 +4,13 @@
 use std::time::Duration;
 
 use hippius::app_verify::{
-    MAX_OVMF_BYTES, ReleaseKey, TrustRoots, TrustedManifest, TrustedManifests, manifest,
-    parse_pin_file,
+    DEFAULT_KDS_BASE_URL, MAX_OVMF_BYTES, ReleaseKey, TrustRoots, TrustedManifest,
+    TrustedManifests, manifest, parse_pin_file,
 };
 use hippius::{Error, Result, phrase, sha256_hex};
+use serde_json::Value;
 
+use super::dry_run::outside;
 use super::trust_io::{
     ReportCerts, derive_index_and_head, effective_cache_dir, fetch_manifest_by_sha,
     load_indexed_manifests, load_missing_ovmfs, load_release_key, resolve_public_vceks,
@@ -138,6 +140,45 @@ impl<'a> PreparedTrust<'a> {
             ovmf_images,
             mode,
         })
+    }
+
+    /// The public reads [`PreparedTrust::load`] may send, in order, for a dry run: the index
+    /// and its head, the manifests, the OVMF images no `--ovmf-file` gives, and the AMD KDS
+    /// VCEK. A file path is read, not sent; a blob already in `--cache-dir` is not read again.
+    pub(super) fn dry_run_reads(&self) -> Vec<Value> {
+        let get = |url: String| outside("GET", url, Value::Null);
+        let is_http = |loc: &str| loc.starts_with("https://") || loc.starts_with("http://");
+        let mut reads = Vec::new();
+        let manifest_base = match &self.mode {
+            PreparedMode::Index {
+                index_loc,
+                head_loc,
+                ..
+            } => {
+                reads.extend(
+                    [index_loc, head_loc]
+                        .into_iter()
+                        .filter(|loc| is_http(loc))
+                        .map(|loc| get(loc.clone())),
+                );
+                let beside_index = index_loc.rsplit_once('/').map_or(".", |(b, _)| b);
+                Some(self.flags.manifests.as_deref().unwrap_or(beside_index))
+            }
+            PreparedMode::Pinned(_) => self.flags.manifests.as_deref(),
+        };
+        if let Some(base) = manifest_base.filter(|b| is_http(b)) {
+            let base = base.trim_end_matches('/');
+            reads.push(get(format!(
+                "{base}/<each trusted manifest's SHA-256>.json"
+            )));
+        }
+        if self.ovmf_images.is_empty() {
+            reads.push(get("<the OVMF `url` of the matching manifest>".to_owned()));
+        }
+        reads.push(get(format!(
+            "{DEFAULT_KDS_BASE_URL}/vcek/v1/<the chip's product, id and TCB, when the evidence carries no VCEK>"
+        )));
+        reads
     }
 
     /// Resolves manifests, OVMF images, and VCEK certificates for a specific evidence/quote blob.

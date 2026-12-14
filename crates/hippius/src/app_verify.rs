@@ -34,7 +34,8 @@ pub use self::manifest::{
     hex32, is_unset_hint, verify_index_with_head,
 };
 pub use self::owner::{
-    LogsQuery, OwnerKey, build_secrets_payload, is_valid_owner_public_key, load_secrets_payload,
+    LogsQuery, OWNER_NONCE_PATH, OWNER_SECRETS_NONCE_PATH, OWNER_SECRETS_PATH, OwnerKey,
+    build_secrets_payload, is_valid_owner_public_key, load_secrets_payload,
     owner_body_request_message, owner_request_message, parse_owner_public_key, sanitize_logs,
     validate_master_seed_hex,
 };

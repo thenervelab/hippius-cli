@@ -779,6 +779,58 @@ fn apps_verify_logs_and_push_secrets_support_dry_run() {
             .run(&dry_args)
             .ok();
         assert_eq!(doc["dry_run"], true);
+        // Issue 144: every request in the order a real run first sends it, the requests to
+        // the VM and the trust-material reads included, and no secret value.
+        let sent: Vec<String> = doc["requests"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| {
+                let url = r["url"].as_str().unwrap();
+                let at = url.find("/api/").or_else(|| url.find(":9443/")).unwrap();
+                format!("{} {}", r["method"].as_str().unwrap(), &url[at..])
+            })
+            .collect();
+        let api = "/api/compute/app-engine";
+        let (app, index, head) = (
+            format!("GET {api}/apps/vm-1a2b/"),
+            format!("GET {api}/manifests/index.json"),
+            format!("GET {api}/manifests/index-head.json"),
+        );
+        let manifests = format!("GET {api}/manifests/<each indexed manifest's SHA-256>.json");
+        let ovmf = format!("GET {api}/manifests/artefacts/<the manifest's OVMF SHA-256>");
+        let kds =
+            format!("GET {api}/kds/<the chip's VCEK path, when the evidence carries no VCEK>");
+        let evidence = "GET :9443/.well-known/hippius/app-evidence?nonce=<a fresh 64-hex nonce>";
+        let want: Vec<String> = match dry_args[4] {
+            "verify" => vec![app, index, head, manifests, evidence.into(), ovmf, kds],
+            "logs" => vec![
+                app,
+                index,
+                head,
+                manifests,
+                ovmf,
+                evidence.into(),
+                kds,
+                "GET :9443/logs/nonce".into(),
+                "GET :9443/logs?service=web".into(),
+            ],
+            _ => vec![
+                index,
+                head,
+                manifests,
+                ovmf,
+                app,
+                evidence.into(),
+                format!("GET {api}/apps/vm-1a2b/runtime/"),
+                kds,
+                "GET :9443/secrets/nonce".into(),
+                "POST :9443/secrets".into(),
+                evidence.into(),
+            ],
+        };
+        assert_eq!(sent, want, "{}", dry_args[4]);
+        assert!(!doc.to_string().contains("top-secret-val"));
     }
 }
 

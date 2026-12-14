@@ -3,28 +3,42 @@
 use std::time::Instant;
 
 use hippius::app_verify::{
-    CertExtension, Channel, Evidence, ExpectedCompose, FetchError, IO_TIMED_OUT, Level,
-    NonceSource, RaTlsChannel, SpkiSource, TrustRoots, Verdict, VerifyInput, WorkloadQuote,
+    CertExtension, Channel, EVIDENCE_PATH, Evidence, ExpectedCompose, FetchError, IO_TIMED_OUT,
+    Level, NonceSource, RaTlsChannel, SpkiSource, TrustRoots, Verdict, VerifyInput, WorkloadQuote,
     WorkloadQuoteVerifyInput, builtin_kernel_table, draw_nonce, fetch_http_evidence,
     fetch_ratls_evidence, grammar, parse_http_url, parse_tls_url, quote, verify,
     verify_workload_quote, verity_root_from_cmdline,
 };
 use hippius::routes::compute;
 use hippius::{Error, Failure, Result, phrase, view_of};
+use serde_json::Value;
 
-use super::relay::{RelayConfig, RelayWarm, app_request, head_request, index_request};
+use super::dry_run::{EvidenceAt, OwnerCalls, RelayPlan, outside, relay_dry_run};
+use super::relay::{RelayConfig, RelayWarm, app_request};
 use super::trust::{PreparedTrust, TrustHint};
 use super::trust_io::ReportCerts;
 use super::verdict::render_verdict;
 use super::{APPS_LIST_COMMAND, read_compose, unavailable_hint};
 use crate::cli::{AppLiveVerify, AppVerify, AppVerifyQuote};
-use crate::commands::{Input, Printed, local_dry_run, object};
+use crate::commands::{Input, Printed, object};
 use crate::context::Context;
 
 #[derive(Debug)]
 enum TargetEndpoint {
     Tls { host: String, port: u16 },
     Http { host: String, port: u16 },
+}
+
+impl TargetEndpoint {
+    /// The evidence `GET` a live run sends, for its dry run: over RA-TLS it goes to
+    /// `evidence_port`, after a handshake on the `--url` port when that is another.
+    fn evidence_url(&self, evidence_port: u16) -> String {
+        let (scheme, host, port) = match self {
+            Self::Tls { host, .. } => ("tls", host, evidence_port),
+            Self::Http { host, port } => ("http", host, *port),
+        };
+        format!("{scheme}://{host}:{port}{EVIDENCE_PATH}?nonce=<a fresh 64-hex nonce>")
+    }
 }
 
 fn parse_verify_url(url: &str) -> Result<TargetEndpoint> {
@@ -109,15 +123,21 @@ pub(super) fn verify_cmd(ctx: &Context<'_>, args: &AppVerify) -> Result<Printed>
     };
     let prepared = PreparedTrust::prepare(&args.trust, live_endpoint.is_some())?;
     if ctx.dry_run() {
-        let mode = if live_endpoint.is_some() {
-            "live"
-        } else {
-            "offline"
+        let mut requests = Vec::new();
+        let mode = match &live_endpoint {
+            Some(endpoint) => {
+                requests.push(outside(
+                    "GET",
+                    endpoint.evidence_url(args.evidence_port),
+                    Value::Null,
+                ));
+                "live"
+            }
+            None => "offline",
         };
-        return Ok(Printed::Document(local_dry_run(
-            "verify_app",
-            object([("mode", mode.into())]),
-        )));
+        requests.extend(prepared.dry_run_reads());
+        let fields = object([("action", "verify_app".into()), ("mode", mode.into())]);
+        return Ok(ctx.dry_run_described(requests).with_fields(fields).into());
     }
     let timeout = ctx.request_timeout();
     let expected = match (&compose, args.compose_sha256) {
@@ -299,10 +319,14 @@ pub(super) fn verify_quote_cmd(ctx: &Context<'_>, args: &AppVerifyQuote) -> Resu
     .read(quote::MAX_WORKLOAD_QUOTE_BYTES as u64)?;
     let prepared = PreparedTrust::prepare(&args.trust, false)?;
     if ctx.dry_run() {
-        return Ok(Printed::Document(local_dry_run(
-            "verify_workload_quote",
-            object([("compose_sha256", compose.sha256.into())]),
-        )));
+        let fields = object([
+            ("action", "verify_workload_quote".into()),
+            ("compose_sha256", compose.sha256.into()),
+        ]);
+        return Ok(ctx
+            .dry_run_described(prepared.dry_run_reads())
+            .with_fields(fields)
+            .into());
     }
     let roots = TrustRoots::amd_builtin();
     let (kernel_table, kernel_sha) = builtin_kernel_table().map_err(Error::internal)?;
@@ -358,11 +382,30 @@ pub(super) fn apps_verify_with(
     }
     let client = cfg.load_client(ctx)?;
     let vm_id = args.target.vm_id.as_str();
-    let (app_req, idx_req, hd_req) = (app_request(vm_id), index_request(), head_request());
+    let app_req = app_request(vm_id);
+    let parsed_local = local_compose
+        .as_ref()
+        .and_then(|c| grammar::parse(c.text.as_bytes()).ok());
     if ctx.dry_run() {
-        return ctx
-            .dry_run_of(&client, &[&app_req, &idx_req, &hd_req])
-            .map(Printed::from);
+        // The local compose decides TLS when it names a TLS port or owner secrets; otherwise
+        // the app's settings, which a dry run does not read, decide.
+        let tls = parsed_local.as_ref().is_some_and(|g| {
+            g.x_hippius.tls.is_some()
+                || g.x_hippius.effective_secrets_source() == grammar::SecretsSource::Owner
+        });
+        let plan = RelayPlan {
+            vm_id,
+            index_first: false,
+            reads_floor: args.min_guest_release.is_none(),
+            warms_latest: false,
+            evidence_at: if tls {
+                EvidenceAt::Tls
+            } else {
+                EvidenceAt::TlsOrHttp
+            },
+            owner: OwnerCalls::None,
+        };
+        return relay_dry_run(ctx, &client, cfg, &plan).map(Printed::from);
     }
     let app_doc = ctx
         .send(&client, &app_req)
@@ -378,9 +421,6 @@ pub(super) fn apps_verify_with(
     };
     let mut warm = RelayWarm::fetch_index(ctx, &client, cfg)?;
     let min_guest_release = warm.resolve_min_guest_release(ctx, &client, args.min_guest_release)?;
-    let parsed_local = local_compose
-        .as_ref()
-        .and_then(|c| grammar::parse(c.text.as_bytes()).ok());
     let tls_port = parsed_local
         .as_ref()
         .and_then(|g| g.x_hippius.tls.as_ref().map(|t| t.port))
@@ -613,7 +653,45 @@ mod tests {
                 evidence_port: 9443,
                 trust: trust_flags(&fx),
             };
-            assert!(verify_cmd(ctx, &live_dry).is_ok());
+            // Issue 144: the dry run lists the evidence read and the public trust reads, and
+            // keeps its `action` and `mode`.
+            let urls = |doc: &Value| -> Vec<String> {
+                let requests = doc["requests"].as_array().unwrap();
+                requests.iter().map(|r| r["url"].to_string()).collect()
+            };
+            let kds = "\"https://kdsintf.amd.com/vcek/v1/<the chip's product, id and TCB, when the evidence carries no VCEK>\"";
+            let tls_doc = verify_cmd(ctx, &live_dry).unwrap();
+            let tls_want = [
+                "\"tls://127.0.0.1:9443/.well-known/hippius/app-evidence?nonce=<a fresh 64-hex nonce>\"",
+                kds,
+            ];
+            assert!(
+                matches!(&tls_doc, Printed::Document(d) if urls(d) == tls_want && d["mode"] == "live" && d["action"] == "verify_app")
+            );
+            let mut http_dry = AppVerify {
+                url: Some("http://127.0.0.1:9080".to_owned()),
+                evidence_file: None,
+                nonce: None,
+                compose_file: None,
+                compose_sha256: Some([0x11; 32]),
+                compose_from_evidence: false,
+                evidence_port: 9443,
+                trust: trust_flags(&fx),
+            };
+            http_dry.trust.manifest_files = Vec::new();
+            http_dry.trust.ovmf_files = Vec::new();
+            http_dry.trust.trust_index = Some("https://rel.example/m/index.json".to_owned());
+            http_dry.trust.release_keys = vec![fx.release_pub_hex.clone()];
+            let http_doc = verify_cmd(ctx, &http_dry).unwrap();
+            let http_want = [
+                "\"http://127.0.0.1:9080/.well-known/hippius/app-evidence?nonce=<a fresh 64-hex nonce>\"",
+                "\"https://rel.example/m/index.json\"",
+                "\"https://rel.example/m/index-head.json\"",
+                "\"https://rel.example/m/<each trusted manifest's SHA-256>.json\"",
+                "\"<the OVMF `url` of the matching manifest>\"",
+                kds,
+            ];
+            assert!(matches!(&http_doc, Printed::Document(d) if urls(d) == http_want));
             live_dry.url = None;
             live_dry.evidence_file = Some(ev_path.clone());
             live_dry.nonce = Some([5; 32]);
@@ -829,6 +907,27 @@ mod tests {
                 Code::Usage
             );
             assert!(apps_verify_with(ctx, &args_bare, &cfg_http, None).is_ok());
+            // Issue 144: an owner compose decides RA-TLS, and with `--min-guest-release` the
+            // manifest the evidence names is read after it.
+            let owner_pinned = live_args(
+                "vm-1a2b",
+                Some(fx.compose_path.clone()),
+                None,
+                false,
+                Some(1),
+            );
+            let doc = apps_verify_with(ctx, &owner_pinned, &cfg_http, None).unwrap();
+            let evidence_then_manifest = |d: &Value| {
+                d["requests"][3]["url"]
+                    .as_str()
+                    .unwrap()
+                    .starts_with("tls://")
+                    && d["requests"][4]["url"]
+                        .as_str()
+                        .unwrap()
+                        .contains("<the evidence's manifest SHA-256>")
+            };
+            assert!(matches!(&doc, Printed::Document(d) if evidence_then_manifest(d)));
         });
         assert_relayed_http_and_tls_cases(
             (&cli.global, &fx, &api, &cfg_http, &mode_slot),

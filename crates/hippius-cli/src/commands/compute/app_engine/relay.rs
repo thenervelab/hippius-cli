@@ -659,6 +659,36 @@ mod tests {
         assert_eq!(w_kds2.fetched_vceks.len(), 1);
     }
 
+    /// Issue 145: a manifest is kept by its SHA-256 between runs, so a second run reads it
+    /// from the cache directory and not from the API.
+    #[test]
+    fn relay_keeps_manifests_between_runs() {
+        use std::sync::Arc;
+
+        use super::super::test_support::{AttestedEnv, parse_cli, start_relay_api, with_ctx};
+        use crate::output::Mode;
+        use crate::spec::Asks;
+
+        let fx = Arc::new(AttestedEnv::new("relay-cache"));
+        let api = start_relay_api(&fx, Arc::new(|| b"{}".to_vec()));
+        let cfg = fx.relay_cfg(&api.url(), 9443);
+        let cli = parse_cli(&["hipc", "version"]);
+        with_ctx(&cli.global, Mode::Json, Asks::Never, |ctx| {
+            let client = cfg.load_client(ctx).unwrap();
+            let sha = fx.manifest_sha.as_str();
+            let mut first = RelayWarm::fetch_index(ctx, &client, &cfg).unwrap();
+            assert!(first.ensure_manifest(ctx, &client, sha).unwrap().is_some());
+            drop(api);
+            // The API is gone: the second run's manifest can only come from the cache.
+            let mut second = RelayWarm {
+                manifests: BTreeMap::new(),
+                ..first
+            };
+            let cached = second.ensure_manifest(ctx, &client, sha).unwrap();
+            assert_eq!(cached.as_deref(), Some(fx.manifest_bytes.as_slice()));
+        });
+    }
+
     #[test]
     fn relay_persists_head_seq_floor_per_release_key_and_resolves_newest_guest_release() {
         use std::sync::Arc;
