@@ -489,9 +489,14 @@ impl Error {
     /// A read that a server other than the API (an app VM, a public manifest host) refused
     /// with HTTP `status`, or, with `None`, that got no answer: the code tenet 4's table gives
     /// the status (`unavailable` with no answer), `http_status` set, and retryable when the
-    /// code is `rate_limited` or `unavailable`, since a read changed nothing.
+    /// code is `rate_limited` or `unavailable`, since a read changed nothing. A 401, 402, or
+    /// 403 is `validation`: `auth`, `payment_required`, and `permission` name the API token
+    /// and account, which that server does not check.
     pub fn read_failed(status: Option<u16>, message: impl Into<String>) -> Self {
         let error = match status {
+            Some(status @ 401..=403) => {
+                Self::new(Failure::Validation, message).with_http(status, None)
+            }
             Some(status) => Self::new(Failure::of_status(status), message).with_http(status, None),
             None => Self::new(Failure::Unavailable, message),
         };
@@ -1020,9 +1025,9 @@ mod tests {
             (None, Code::Unavailable, true),
             (Some(302), Code::Internal, false),
             (Some(400), Code::Validation, false),
-            (Some(401), Code::Auth, false),
-            (Some(402), Code::PaymentRequired, false),
-            (Some(403), Code::Permission, false),
+            (Some(401), Code::Validation, false),
+            (Some(402), Code::Validation, false),
+            (Some(403), Code::Validation, false),
             (Some(404), Code::NotFound, false),
             (Some(412), Code::Conflict, false),
             (Some(418), Code::Validation, false),

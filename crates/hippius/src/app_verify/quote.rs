@@ -1900,9 +1900,10 @@ impl Run {
 
 /// Whether `name`, observed with `status`, is a one-shot service that finished as the compose
 /// asks: it has exited, it is never restarted (`restart` unset or `"no"`), and a service the
-/// runner observes `running` depends on it with `service_completed_successfully`. The engine
-/// starts such a dependent only after the one-shot exits with status 0, so the dependent
-/// running is the proof of success the observation, which carries no exit code, cannot give.
+/// runner observes `running` depends on it with `service_completed_successfully` and
+/// `required: true`. The engine starts such a dependent only after the one-shot exits with
+/// status 0 (a dependency that is not required starts it anyway), so the dependent running is
+/// the proof of success the observation, which carries no exit code, cannot give.
 fn completed_one_shot(c: &Compose, o: &Observation, name: &str, status: &str) -> bool {
     let never_restarted = c
         .services
@@ -1911,7 +1912,7 @@ fn completed_one_shot(c: &Compose, o: &Observation, name: &str, status: &str) ->
     let awaited_by_running = c.services.iter().any(|(other, s)| {
         s.depends_on
             .get(name)
-            .is_some_and(|d| d.condition == "service_completed_successfully")
+            .is_some_and(|d| d.required && d.condition == "service_completed_successfully")
             && o.services
                 .iter()
                 .any(|seen| seen.name == *other && seen.status == "running")
@@ -3594,9 +3595,9 @@ mod tests {
     #[test]
     fn issue_148_a_completed_one_shot_service_reaches_running() {
         let digest = "aa".repeat(32);
-        let compose = |restart: &str, condition: &str| {
+        let compose = |restart: &str, condition: &str, more: &str| {
             let yaml = format!(
-                "x-hippius:\n  version: 1\nservices:\n  migrate:\n    image: \"ghcr.io/o/m@sha256:{digest}\"\n{restart}  web:\n    image: \"ghcr.io/o/w@sha256:{digest}\"\n    depends_on:\n      migrate:\n        condition: \"{condition}\"\n"
+                "x-hippius:\n  version: 1\nservices:\n  migrate:\n    image: \"ghcr.io/o/m@sha256:{digest}\"\n{restart}  web:\n    image: \"ghcr.io/o/w@sha256:{digest}\"\n    depends_on:\n      migrate:\n        condition: \"{condition}\"\n{more}"
             );
             grammar::parse(yaml.as_bytes()).unwrap()
         };
@@ -3624,8 +3625,12 @@ mod tests {
             ],
             foreign: 0,
         };
-        let one_shot = compose("    restart: \"no\"\n", "service_completed_successfully");
-        let default_restart = compose("", "service_completed_successfully");
+        let one_shot = compose(
+            "    restart: \"no\"\n",
+            "service_completed_successfully",
+            "",
+        );
+        let default_restart = compose("", "service_completed_successfully", "");
         let ok = observed("exited", "running");
         assert_eq!(Run::running(&ok, Some(&one_shot), &runner), None);
         assert_eq!(Run::running(&ok, Some(&default_restart), &runner), None);
@@ -3633,9 +3638,17 @@ mod tests {
         let always = compose(
             "    restart: \"always\"\n",
             "service_completed_successfully",
+            "",
         );
-        let started_only = compose("    restart: \"no\"\n", "service_started");
+        let started_only = compose("    restart: \"no\"\n", "service_started", "");
+        // A dependency that is not required starts the dependent even after a failed exit.
+        let optional = compose(
+            "    restart: \"no\"\n",
+            "service_completed_successfully",
+            "        required: false\n",
+        );
         for (obs, c) in [
+            (observed("exited", "running"), &optional),
             (observed("exited", "running"), &always),
             (observed("exited", "running"), &started_only),
             (observed("exited", "restarting"), &one_shot),

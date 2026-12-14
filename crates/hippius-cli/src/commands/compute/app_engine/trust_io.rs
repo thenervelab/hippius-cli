@@ -159,11 +159,12 @@ pub(super) fn fetch_manifest_by_sha(
     }
     let bytes = if is_http(base) {
         let url = format!("{}/{fname}", base.trim_end_matches('/'));
-        // Only a 404 means the manifest is not there; any other failure leaves the search
-        // undone, so it is reported rather than read as a missing manifest.
+        // A 404, or the 403 an object store answers for a missing object, means the manifest
+        // is not there; any other failure leaves the search undone, so it is reported rather
+        // than read as a missing manifest.
         match fetch_public_url(&url, manifest::MAX_MANIFEST_BYTES, timeout) {
             Ok(b) => b,
-            Err(why) if why.status == Some(404) => return Ok(None),
+            Err(why) if matches!(why.status, Some(403 | 404)) => return Ok(None),
             Err(why) => return Err(fetch_err(&format!("the manifest `{fname}`"), &why)),
         }
     } else {
@@ -310,13 +311,16 @@ pub(super) fn load_indexed_manifests(
         .map_err(validation_err)
 }
 
+/// Adds the OVMF images the manifests name and `ovmf_images` lacks, from the cache or their
+/// URL. A failed read is skipped: an image another candidate needs may be unreachable, and
+/// only the image the verdict needs decides it, so a missing one fails the measurement step.
 pub(super) fn load_missing_ovmfs(
     manifests: &TrustedManifests,
     (verity_root, hint_sha): (Option<&str>, Option<&str>),
     flags: &TrustFlags,
     ovmf_images: &mut Vec<Vec<u8>>,
     timeout: Duration,
-) -> Result<()> {
+) {
     let needed = match (verity_root, hint_sha) {
         (Some(vr), Some(h)) => manifests.ovmf_for(vr, h),
         _ => manifests
@@ -337,21 +341,16 @@ pub(super) fn load_missing_ovmfs(
             ovmf_images.push(cached);
             continue;
         }
-        // Only a 404 means the image is not there; any other failed read is reported.
-        let read = is_http(&ovmf.url).then(|| fetch_public_url(&ovmf.url, MAX_OVMF_BYTES, timeout));
-        let fetched = match read {
-            Some(Ok(fetched)) if sha256_hex(&fetched) == ovmf.sha256 => fetched,
-            Some(Err(why)) if why.status != Some(404) => {
-                return Err(fetch_err("an OVMF image", &why));
+        if is_http(&ovmf.url)
+            && let Ok(fetched) = fetch_public_url(&ovmf.url, MAX_OVMF_BYTES, timeout)
+            && sha256_hex(&fetched) == ovmf.sha256
+        {
+            if let Some(cache) = cache_dir.as_deref() {
+                write_cached_blob(cache, "ovmf", &fname, &fetched);
             }
-            _ => continue,
-        };
-        if let Some(cache) = cache_dir.as_deref() {
-            write_cached_blob(cache, "ovmf", &fname, &fetched);
+            ovmf_images.push(fetched);
         }
-        ovmf_images.push(fetched);
     }
-    Ok(())
 }
 
 pub(super) fn resolve_public_vceks(
@@ -799,39 +798,16 @@ mod tests {
             cache_dir: None,
             allow_unknown_kernel: false,
         };
-        // issue 147: an OVMF host that cannot be reached is `unavailable`, not a missing image.
-        let dead = load_missing_ovmfs(
-            &tm_dead,
-            (None, None),
-            &no_cache_flags,
-            &mut Vec::new(),
-            timeout,
-        );
-        assert_eq!(dead.unwrap_err().code(), hippius::Code::Unavailable);
-        let gone = ApiMock::start(Arc::new(|_, _| (404, "text/plain", Vec::new())));
-        let mut gone_val: serde_json::Value = serde_json::from_slice(&fx.manifest_bytes).unwrap();
-        gone_val["ovmf"]["url"] = format!("{}/ovmf.fd", gone.url()).into();
-        let gone_bytes = serde_json::to_vec(&gone_val).unwrap();
-        let tm_gone = TrustedManifests::pinned(
-            &[sha256_hex(&gone_bytes)],
-            std::slice::from_ref(&gone_bytes),
-        )
-        .unwrap();
+        // An unreachable image is skipped: only the one the verdict needs decides it.
         let mut none_found = Vec::new();
-        load_missing_ovmfs(
-            &tm_gone,
-            (None, None),
-            &no_cache_flags,
-            &mut none_found,
-            timeout,
-        )
-        .unwrap();
+        let dead = (None, None);
+        load_missing_ovmfs(&tm_dead, dead, &no_cache_flags, &mut none_found, timeout);
         assert_eq!(none_found, Vec::<Vec<u8>>::new());
 
         let mut ovmfs = Vec::new();
-        load_missing_ovmfs(tm, (None, None), flags, &mut ovmfs, timeout).unwrap();
+        load_missing_ovmfs(tm, (None, None), flags, &mut ovmfs, timeout);
         assert_eq!(ovmfs.len(), 1);
-        load_missing_ovmfs(tm, (None, None), flags, &mut ovmfs, timeout).unwrap();
+        load_missing_ovmfs(tm, (None, None), flags, &mut ovmfs, timeout);
         let mut from_cache = Vec::new();
         load_missing_ovmfs(
             tm,
@@ -839,8 +815,7 @@ mod tests {
             flags,
             &mut from_cache,
             timeout,
-        )
-        .unwrap();
+        );
         assert_eq!(from_cache.len(), 1);
         check_vcek_resolution(fx, flags.cache_dir.as_deref().unwrap(), timeout);
     }

@@ -18,6 +18,7 @@ use super::trust_io::{
 };
 use crate::cli::TrustFlags;
 use crate::commands::Input;
+use crate::context::Context;
 
 /// Hints extracted from an unverified evidence or quote envelope to pre-warm trust material.
 pub(super) struct TrustHint<'a> {
@@ -145,8 +146,8 @@ impl<'a> PreparedTrust<'a> {
     /// The public reads [`PreparedTrust::load`] may send, in order, for a dry run: the index
     /// and its head, the manifests, the OVMF images no `--ovmf-file` gives, and the AMD KDS
     /// VCEK. A file path is read, not sent; a blob already in `--cache-dir` is not read again.
-    pub(super) fn dry_run_reads(&self) -> Vec<Value> {
-        let get = |url: String| outside("GET", url, Value::Null);
+    pub(super) fn dry_run_reads(&self, ctx: &Context<'_>) -> Vec<Value> {
+        let get = |url: String| outside(ctx, "GET", &url, Value::Null);
         let is_http = |loc: &str| loc.starts_with("https://") || loc.starts_with("http://");
         let mut reads = Vec::new();
         let manifest_base = match &self.mode {
@@ -218,7 +219,7 @@ impl<'a> PreparedTrust<'a> {
         };
         let mut ovmf_images = self.ovmf_images;
         let wanted = (hint.verity_root, hint.manifest_sha);
-        load_missing_ovmfs(&manifests, wanted, self.flags, &mut ovmf_images, timeout)?;
+        load_missing_ovmfs(&manifests, wanted, self.flags, &mut ovmf_images, timeout);
         let fetched_vceks = match &hint.certs {
             Some(certs) => resolve_public_vceks(certs, roots, cache_dir.as_deref(), timeout),
             None => Vec::new(),

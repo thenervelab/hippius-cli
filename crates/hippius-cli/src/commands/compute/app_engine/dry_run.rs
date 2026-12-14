@@ -4,9 +4,11 @@
 //!
 //! A value only a read gives is a `<...>` placeholder: the manifest's SHA-256, the VM's public
 //! IP, a fresh nonce. A request to the VM goes to no API, so its account, project and billing
-//! headers are `null`. A request a real run repeats (a poll) is listed once, and one a real
-//! run may skip (a manifest already cached, a VCEK the evidence carries) is listed where it
-//! would be sent. The secrets `POST` body is a placeholder: no value is ever shown.
+//! headers are `null`. A request a real run repeats (a poll) is listed once, where it is first
+//! sent, and `push-secrets` lists the evidence challenge again after `POST /secrets`, as it
+//! then waits for `running`; one a real run may skip (a manifest already cached, a VCEK the
+//! evidence carries) is listed where it would be sent. A URL is shown as
+//! [`Context::describe`] shows one. The secrets `POST` body is a placeholder: no value is ever shown.
 
 use hippius::app_verify::{
     DEFAULT_HTTP_PORT, EVIDENCE_PATH, OWNER_NONCE_PATH, OWNER_SECRETS_NONCE_PATH,
@@ -88,10 +90,11 @@ pub(super) fn relay_dry_run(
     let evidence_target = format!("{EVIDENCE_PATH}?nonce=<a fresh 64-hex nonce>");
     let tls = |target: &str| format!("tls://{ip}:{}{target}", cfg.evidence_port);
     let evidence = match plan.evidence_at {
-        EvidenceAt::Tls => outside("GET", tls(&evidence_target), Value::Null),
+        EvidenceAt::Tls => outside(ctx, "GET", &tls(&evidence_target), Value::Null),
         EvidenceAt::TlsOrHttp => outside(
+            ctx,
             "GET",
-            format!(
+            &format!(
                 "<tls://{ip}:{}, or http://{ip}:{} for an app with no TLS port and no owner secrets>{evidence_target}",
                 cfg.evidence_port, DEFAULT_HTTP_PORT
             ),
@@ -137,18 +140,24 @@ pub(super) fn relay_dry_run(
     match plan.owner {
         OwnerCalls::None => {}
         OwnerCalls::Logs(target) => {
-            requests.push(outside("GET", tls(OWNER_NONCE_PATH), Value::Null));
-            requests.push(outside("GET", tls(target), Value::Null));
+            requests.push(outside(ctx, "GET", &tls(OWNER_NONCE_PATH), Value::Null));
+            requests.push(outside(ctx, "GET", &tls(target), Value::Null));
         }
         OwnerCalls::PushSecrets { waits } => {
-            requests.push(outside("GET", tls(OWNER_SECRETS_NONCE_PATH), Value::Null));
             requests.push(outside(
+                ctx,
+                "GET",
+                &tls(OWNER_SECRETS_NONCE_PATH),
+                Value::Null,
+            ));
+            requests.push(outside(
+                ctx,
                 "POST",
-                tls(OWNER_SECRETS_PATH),
+                &tls(OWNER_SECRETS_PATH),
                 "<the secrets of `--secrets-file`, signed with the owner key; never shown>".into(),
             ));
             if waits {
-                requests.push(outside("GET", tls(&evidence_target), Value::Null));
+                requests.push(outside(ctx, "GET", &tls(&evidence_target), Value::Null));
             }
         }
     }
@@ -156,12 +165,12 @@ pub(super) fn relay_dry_run(
 }
 
 /// A request to the VM or a public trust-material URL, with the fields [`Context::describe`]
-/// gives an API request: it goes to no API, so it carries no account, project or billing
-/// header.
-pub(super) fn outside(method: &str, url: String, body: Value) -> Value {
+/// gives an API request, its URL shown as that shows one ([`Context::shown_url`]): it goes
+/// to no API, so it carries no account, project or billing header.
+pub(super) fn outside(ctx: &Context<'_>, method: &str, url: &str, body: Value) -> Value {
     Value::Object(object([
         ("method", method.into()),
-        ("url", url.into()),
+        ("url", ctx.shown_url(url).into()),
         ("account_header", Value::Null),
         ("project_header", Value::Null),
         ("billing_header", Value::Null),

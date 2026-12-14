@@ -75,7 +75,10 @@ pub(super) fn transport_err(action: &str, err: &FetchError) -> Error {
         || why.contains("timed out")
     {
         Error::new(Failure::Timeout, message)
-    } else if why.contains("server certificate")
+    } else if why.contains(": RA-TLS")
+        || why.contains("certificate")
+        || why.contains("SubjectPublicKeyInfo")
+        || why.contains("DiceConceptualMessageWrapper")
         || why.contains("not TLS 1.3")
         || why.contains("not a full TLS 1.3 handshake")
     {
@@ -127,15 +130,16 @@ pub(super) fn verify_cmd(ctx: &Context<'_>, args: &AppVerify) -> Result<Printed>
         let mode = match &live_endpoint {
             Some(endpoint) => {
                 requests.push(outside(
+                    ctx,
                     "GET",
-                    endpoint.evidence_url(args.evidence_port),
+                    &endpoint.evidence_url(args.evidence_port),
                     Value::Null,
                 ));
                 "live"
             }
             None => "offline",
         };
-        requests.extend(prepared.dry_run_reads());
+        requests.extend(prepared.dry_run_reads(ctx));
         let fields = object([("mode", mode.into())]);
         return Ok(Context::dry_run_described(requests)
             .with_fields(fields)
@@ -322,7 +326,7 @@ pub(super) fn verify_quote_cmd(ctx: &Context<'_>, args: &AppVerifyQuote) -> Resu
     let prepared = PreparedTrust::prepare(&args.trust, false)?;
     if ctx.dry_run() {
         let fields = object([("compose_sha256", compose.sha256.into())]);
-        return Ok(Context::dry_run_described(prepared.dry_run_reads())
+        return Ok(Context::dry_run_described(prepared.dry_run_reads(ctx))
             .with_fields(fields)
             .into());
     }
@@ -616,10 +620,16 @@ mod tests {
         let stalled = format!("GET /e over RA-TLS: {IO_TIMED_OUT}");
         assert_eq!(failed(None, &stalled).0, Code::Timeout);
         assert_eq!(failed(None, "deadline hit").0, Code::Timeout);
-        assert_eq!(
-            failed(None, "server certificate is a CA").0,
-            Code::Validation
-        );
+        // A certificate or handshake the RA-TLS verifier refuses is not worth a retry.
+        for refused in [
+            "server certificate is a CA",
+            "TLS to 10.0.0.1:9443: RA-TLS: TLS 1.2 is refused",
+            "TLS to 10.0.0.1:9443: missing peer certificate",
+            "TLS to 10.0.0.1:9443: server SubjectPublicKeyInfo rejected by webpki",
+            "TLS to 10.0.0.1:9443: DiceConceptualMessageWrapper: truncated",
+        ] {
+            assert_eq!(failed(None, refused).0, Code::Validation, "{refused}");
+        }
         let busy = (Code::RateLimited, Some(429), true);
         assert_eq!(failed(Some(429), "GET /e over RA-TLS: HTTP 429"), busy);
         let broken = (Code::Internal, Some(500), false);

@@ -707,12 +707,20 @@ impl<'a> Context<'a> {
         if let Value::Object(fields) = &mut doc {
             fields.shift_remove("dry_run");
         }
-        if self.terminal.person_reads_stdout(self.mode)
-            && let Some(Value::String(url)) = doc.get_mut("url")
-        {
-            *url = hippius::without_query_values(url);
+        if let Some(Value::String(url)) = doc.get_mut("url") {
+            *url = self.shown_url(url);
         }
         Ok(doc)
+    }
+
+    /// `url` as a dry run shows it: without its query values when a person reads stdout,
+    /// since one may hold a signature or a token (tenet 9), and whole on a pipe.
+    pub(crate) fn shown_url(&self, url: &str) -> String {
+        if self.terminal.person_reads_stdout(self.mode) {
+            hippius::without_query_values(url)
+        } else {
+            url.to_owned()
+        }
     }
 
     /// The `--dry-run` document of a command whose real run sends `requests`, the
