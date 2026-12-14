@@ -290,9 +290,9 @@ impl fmt::Debug for SecretKey {
 /// about the files as they are written. Each lock is `flock` on `.<name>.lock` beside its
 /// file, created on the first run and never removed (`PrivateFile::lock_all`). A new file gets
 /// mode `0600` and a file that exists keeps its owner bits (`PrivateFile::write`), through a
-/// temporary file and a rename. Both directories are checked, since `AWS_CONFIG_FILE` can name
-/// a different one than the credentials file, and someone who can replace the config file can
-/// point the endpoint at their own host.
+/// temporary file and a rename; a file its owner cannot write is refused. Both directories
+/// are checked, since `AWS_CONFIG_FILE` can name a different one than the credentials file, and
+/// someone who can replace the config file can point the endpoint at their own host.
 ///
 /// The config file is written first. If the credentials write then fails, a new profile
 /// names an endpoint but no key, which fails loudly rather than reaching AWS; a profile
@@ -303,7 +303,7 @@ impl fmt::Debug for SecretKey {
 ///
 /// What `confirm` returns. `usage` for a file or a directory that is a symlink, a file that
 /// is not UTF-8, belongs to another user, or has a permission bit for the group or others,
-/// a directory others can write, or when `AWS_CONFIG_FILE` and
+/// a directory others can write, a file its owner cannot write, or when `AWS_CONFIG_FILE` and
 /// `AWS_SHARED_CREDENTIALS_FILE` name one file, and when the system denies a read or a
 /// write. `internal` when a file cannot be read or written for another reason.
 pub fn configure(
@@ -326,6 +326,9 @@ pub fn configure(
     let _locks = PrivateFile::lock_all(&[&config_file, &credentials_file])?;
     let config = read(&config_file)?;
     let credentials = read(&credentials_file)?;
+    // Both are checked before either is written, so a read-only one leaves the other as it is.
+    config_file.check_owner_can_write()?;
+    credentials_file.check_owner_can_write()?;
     if has_section(&config, Kind::Config, &profile.0)
         || has_section(&credentials, Kind::Credentials, &profile.0)
     {
@@ -1680,6 +1683,37 @@ mod tests {
             "[default]\nregion = x\n"
         );
         assert!(!files.credentials.exists(), "nothing was written");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A file its owner made read-only is refused before either file is written, so the
+    /// other one keeps its contents too (hippius-cli#180).
+    #[test]
+    fn issue_180_a_read_only_aws_file_is_refused_and_neither_is_written() {
+        let dir = temp_dir("read-only");
+        let files = AwsFiles {
+            config: dir.join("config"),
+            credentials: dir.join("credentials"),
+        };
+        fs::write(&files.config, "[default]\nregion = x\n").unwrap();
+        fs::set_permissions(&files.config, fs::Permissions::from_mode(0o600)).unwrap();
+        fs::write(&files.credentials, "").unwrap();
+        fs::set_permissions(&files.credentials, fs::Permissions::from_mode(0o400)).unwrap();
+        let error = configure_new(&files);
+        assert_eq!(error.code(), crate::Code::Usage, "{error}");
+        assert!(
+            error.to_string().contains("is read-only for its owner"),
+            "{error}"
+        );
+        assert!(
+            error.hint().unwrap().starts_with("run `chmod 600 "),
+            "{error}"
+        );
+        assert_eq!(
+            fs::read_to_string(&files.config).unwrap(),
+            "[default]\nregion = x\n"
+        );
+        assert_eq!(fs::read_to_string(&files.credentials).unwrap(), "");
         fs::remove_dir_all(dir).unwrap();
     }
 

@@ -390,9 +390,10 @@ impl PrivateFile {
     }
 
     /// Writes `bytes` to the file and replaces the old file in one rename. A new file gets
-    /// mode `0600`; a file that exists keeps its owner bits (a file the user made `0400`
-    /// stays `0400`), and never gets a bit for the group or others, because `hipc` does not
-    /// change a mode behind the user's back (tenet 8).
+    /// mode `0600`; a file that exists keeps its owner bits, and never gets a bit for the
+    /// group or others, because `hipc` does not change a mode behind the user's back (tenet 8).
+    /// A file its owner cannot write (`chmod 400`) is refused, not replaced: the rename needs
+    /// only the directory's write bit, so it would undo a freeze the user meant.
     ///
     /// The temporary file is created with `O_CREAT | O_EXCL | O_NOFOLLOW` in the same
     /// directory, so the write cannot follow a symlink someone planted at that name, and
@@ -403,7 +404,8 @@ impl PrivateFile {
     /// [`take_split_link_warnings`], including when the directory sync fails after the
     /// rename: the link is already split.
     pub(crate) fn write(&self, bytes: &[u8]) -> Result<()> {
-        let temporary = self.sibling(&format!("{}.tmp", std::process::id()));
+        self.check_owner_can_write()?;
+        let temporary = self.temporary();
         // A crashed run can leave this name as the other hard link. Remove it before
         // counting: if it was the only other name, no name keeps the old contents, and a
         // count taken first would warn about a link this write just removed.
@@ -435,6 +437,57 @@ impl PrivateFile {
                 Denied::Chmod("700", dir),
             )
         })
+    }
+
+    /// Proves that [`PrivateFile::write`] could replace the file now, writing nothing: the
+    /// file's owner can write it, and the temporary file can be created in the directory and is
+    /// removed again. For a run that must not start what it cannot store, such as a sign-in
+    /// that mints a token. Call it under [`PrivateFile::lock`], as a write is.
+    ///
+    /// # Errors
+    ///
+    /// `usage`, naming the `chmod` that fixes it, when the file is read-only for its owner or
+    /// the system denies creating the temporary file; `internal` when the creation fails for
+    /// another reason.
+    pub(crate) fn check_writable(&self) -> Result<()> {
+        self.check_owner_can_write()?;
+        let temporary = self.temporary();
+        self.unlink(&temporary);
+        let flags = OFlags::WRONLY | CREATE_NEW | OFlags::CLOEXEC;
+        let created = rustix::fs::openat(&self.dir, &temporary, flags, PRIVATE);
+        self.unlink(&temporary);
+        created.map(drop).map_err(|error| {
+            file_error(
+                "write",
+                &self.path,
+                &error.into(),
+                Denied::Chmod("700", directory(&self.path)),
+            )
+        })
+    }
+
+    /// Refuses a file at the name that its owner cannot write: a person who made it read-only
+    /// meant it to stay as it is, and the rename that replaces it would not ask.
+    pub(crate) fn check_owner_can_write(&self) -> Result<()> {
+        if self.owner_mode().contains(Mode::WUSR) {
+            return Ok(());
+        }
+        let Guarded { what, .. } = self.guarded;
+        Err(Error::usage(
+            format!(
+                "{what} {} is read-only for its owner, so hipc does not change it",
+                quote_path(&self.path)
+            ),
+            format!(
+                "run `chmod 600 {}` to let hipc change it",
+                crate::phrase::shell_word(&self.path.to_string_lossy())
+            ),
+        ))
+    }
+
+    /// The name of this process's temporary file beside the file, `.<name>.<pid>.tmp`.
+    fn temporary(&self) -> String {
+        self.sibling(&format!("{}.tmp", std::process::id()))
     }
 
     /// Removes the temporary files that writers killed before their rename left beside the

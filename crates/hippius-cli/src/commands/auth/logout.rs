@@ -1,5 +1,11 @@
-//! `hipc auth logout`: revoke the stored tokens of a profile, its extension slots' first,
-//! each with itself, and remove them from the config file in one change.
+//! `hipc auth logout`: revoke the stored tokens of a profile that it may revoke, its extension
+//! slots' first, each with itself, and remove them, and the profile's account, project, and
+//! billing selections, from the config file in one change.
+//!
+//! By default only a token this config's browser sign-in stored is revoked: its profile holds
+//! the `token_id` the sign-in returned. A token stored from `--token-file` or `--paste` may be
+//! shared with CI or another machine, so it is removed locally only, with a warning, unless
+//! `--revoke` asks for it.
 
 use std::path::Path;
 
@@ -13,8 +19,37 @@ use super::{
     ServerRevoke, after_server_revoke_error, revoke_failure_hint, revoke_on_server,
     warn_if_env_token_remains,
 };
+use crate::cli::LogoutArgs;
 use crate::commands::{Printed, local_dry_run, object};
 use crate::context::{self, Confirmed, Context, Question};
+
+/// Where the console lists the tokens of an account, to revoke one `hipc` did not.
+const CONSOLE_TOKENS: &str = "https://console.hippius.com/dashboard/settings";
+
+/// Which stored tokens a logout revokes on the server before it removes them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Revoking {
+    /// `--local-only`: none.
+    Nothing,
+    /// The default: the profile's own token when this config's browser sign-in stored it, which
+    /// its `token_id` says.
+    SignedIn,
+    /// `--revoke`: every stored token, wherever it came from; a legacy slot token, which
+    /// cannot revoke itself, is still removed locally only.
+    Every,
+}
+
+impl Revoking {
+    pub(super) const fn of(args: &LogoutArgs) -> Self {
+        if args.local_only {
+            Self::Nothing
+        } else if args.revoke {
+            Self::Every
+        } else {
+            Self::SignedIn
+        }
+    }
+}
 
 /// Where a token is stored, as a message names it: `` the profile `work` `` or `` the `drive`
 /// extension slot of the profile `work` ``.
@@ -35,8 +70,11 @@ enum Step {
         client: Box<Client>,
         request: Box<Request>,
     },
-    /// Remove it without telling the server: `--local-only`, or nothing is stored.
+    /// No token is stored there, or it was removed meanwhile: nothing to send or warn about.
     Remove,
+    /// Remove a stored token without telling the server, and warn that it stays valid:
+    /// `--local-only`, or a token the logout does not revoke by default.
+    Kept,
     /// A slot's legacy console token, which cannot revoke itself: remove it, and warn.
     Legacy,
     /// A slot that holds the profile's own token, which the profile's revoke covers.
@@ -70,7 +108,9 @@ impl Held {
                 "revoke the token in {place} on `{}` and remove it",
                 client.origin_str()
             ),
-            _ => format!("remove the stored token from {place}"),
+            (Step::Remove | Step::Kept | Step::Legacy | Step::SameAsProfile, _) => {
+                format!("remove the stored token from {place}")
+            }
         }
     }
 
@@ -83,15 +123,25 @@ impl Held {
     fn legacy(&self) -> bool {
         match self.step {
             Step::Legacy => true,
-            Step::SameAsProfile => false,
-            _ => self.outcome == Some(ServerRevoke::LegacyUnrevoked),
+            Step::SameAsProfile | Step::Kept | Step::Remove => false,
+            Step::Revoke { .. } => self.outcome == Some(ServerRevoke::LegacyUnrevoked),
         }
+    }
+
+    /// Whether the logout removes a stored token here without telling the server.
+    const fn kept(&self) -> bool {
+        matches!(self.step, Step::Kept)
     }
 }
 
-/// `hipc auth logout [--extension <name>] [--local-only]`: without `--extension`, the
-/// profile's extension slots, then its own token; with it, that slot alone.
-pub(super) fn run(ctx: &Context<'_>, local_only: bool, extension: Option<&str>) -> Result<Printed> {
+/// `hipc auth logout [--extension <name>] [--local-only | --revoke]`: without `--extension`,
+/// the profile's extension slots, then its own token and its selections; with it, that slot
+/// alone.
+pub(super) fn run(
+    ctx: &Context<'_>,
+    revoking: Revoking,
+    extension: Option<&str>,
+) -> Result<Printed> {
     let extension = extension
         .map(crate::extensions::named)
         .transpose()?
@@ -100,11 +150,11 @@ pub(super) fn run(ctx: &Context<'_>, local_only: bool, extension: Option<&str>) 
     let overrides = ctx.overrides()?;
     let config = ConfigFile::load(path.clone())?;
     let profile = config.profile_name(&overrides)?;
-    let mut held = plan(ctx, &config, &profile, extension, local_only)?;
+    let mut held = plan(ctx, &config, &profile, extension, revoking)?;
     if ctx.dry_run() {
         return dry_run(ctx, &profile, extension, &held);
     }
-    let confirmed = confirm(ctx, &profile, &held, local_only)?;
+    let confirmed = confirm(ctx, &profile, &held)?;
 
     // Another `hipc` may have removed or replaced a token while the question waited: one
     // replaced is not touched, and one removed is not revoked.
@@ -135,11 +185,21 @@ pub(super) fn run(ctx: &Context<'_>, local_only: bool, extension: Option<&str>) 
             )),
         );
     }
-    let retry = revoke_failure_hint(overrides.profile.as_ref(), extension);
+    // A revoke cannot be taken back, so a file the removal could not write is refused first.
+    if held
+        .iter()
+        .any(|one| matches!(one.step, Step::Revoke { .. }))
+    {
+        ConfigFile::check_writable(&path)?;
+    }
+    let retry = revoke_failure_hint(overrides.profile.as_ref(), extension, revoking);
     send(ctx, &mut held, &confirmed, &retry)?;
     clear(ctx, (&path, &config), &profile, &held)?;
     for one in held.iter().filter(|one| one.legacy()) {
         ctx.run_warning(&legacy_warning(&profile, one.extension()));
+    }
+    for one in held.iter().filter(|one| one.kept()) {
+        ctx.run_warning(&kept_warning(&profile, one.extension(), revoking));
     }
     if extension.is_none() {
         warn_if_env_token_remains(ctx, &overrides);
@@ -156,8 +216,9 @@ fn plan(
     config: &ConfigFile,
     profile: &str,
     extension: Option<&'static str>,
-    local_only: bool,
+    revoking: Revoking,
 ) -> Result<Vec<Held>> {
+    let local_only = revoking == Revoking::Nothing;
     let own = match extension {
         _ if local_only => None,
         None => config.stored_credential(profile)?,
@@ -171,22 +232,30 @@ fn plan(
     );
     let mut held = Vec::new();
     for slot in slots {
-        let stored = if local_only {
+        let in_slot = if local_only {
             None
         } else {
             config
                 .extension_token(profile, &slot)
                 .map_err(|error| unknown_slot_hint(error, config, profile, &slot))?
         };
-        let step = match stored {
+        let step = match in_slot {
+            None if local_only && stored(config, profile, Some(&slot)) => Step::Kept,
             None => Step::Remove,
+            // Revoking the slot's copy would end the profile's token too; without `--revoke`
+            // nothing is revoked, so the copy alone is removed.
             Some(token) if own.as_ref().is_some_and(|(own, _)| own == token.token()) => {
-                if let Some(extension) = extension {
-                    return Err(shared_with_profile(config, profile, extension));
+                match extension {
+                    Some(extension) if revoking == Revoking::Every => {
+                        return Err(shared_with_profile(config, profile, extension));
+                    }
+                    Some(_) => Step::Kept,
+                    None => Step::SameAsProfile,
                 }
-                Step::SameAsProfile
             }
             Some(token) if !token.token().is_personal() => Step::Legacy,
+            // A slot's token comes from `--token-file` or `--paste`, never the browser sign-in.
+            Some(_) if revoking == Revoking::SignedIn => Step::Kept,
             Some(token) => {
                 let origin = Given {
                     value: token.origin().to_owned(),
@@ -208,8 +277,11 @@ fn plan(
     }
     if extension.is_none() {
         let step = match own {
-            Some((token, origin)) => revoke(ctx, token, &origin, profile, None)?,
-            None => Step::Remove,
+            Some((token, origin)) if revoking == Revoking::Every || signed_in(config, profile) => {
+                revoke(ctx, token, &origin, profile, None)?
+            }
+            _ if config.has_non_empty_token(profile) => Step::Kept,
+            _ => Step::Remove,
         };
         held.push(Held {
             extension: None,
@@ -220,8 +292,18 @@ fn plan(
     Ok(held)
 }
 
-/// The refusal of `--extension` for a slot that holds the profile's own token: revoking it
-/// would leave the profile with a dead token.
+/// Whether this config's browser sign-in stored the profile's own token: only it stores the
+/// token's `token_id`, which a token from `--token-file` or `--paste` clears.
+fn signed_in(config: &ConfigFile, profile: &str) -> bool {
+    config.stored_tokens().iter().any(|stored| {
+        stored.profile == profile
+            && stored.extension.is_none()
+            && stored.metadata.token_id.is_some()
+    })
+}
+
+/// The refusal of `--extension --revoke` for a slot that holds the profile's own token:
+/// revoking it would leave the profile with a dead token.
 fn shared_with_profile(config: &ConfigFile, profile: &str, extension: &str) -> Error {
     Error::usage(
         format!(
@@ -231,7 +313,7 @@ fn shared_with_profile(config: &ConfigFile, profile: &str, extension: &str) -> E
         ),
         format!(
             "run `{}` to revoke and remove both, or `{}` to remove the slot's copy only",
-            config.command_in(profile, "auth logout --yes"),
+            config.command_in(profile, "auth logout --revoke --yes"),
             config.command_in(
                 profile,
                 &format!("auth logout --extension {extension} --local-only --yes")
@@ -316,11 +398,11 @@ fn dry_run(
 
 /// The one question of the logout, after the checks of each revoke, naming what it does with
 /// each stored token, in order.
-fn confirm(ctx: &Context<'_>, profile: &str, held: &[Held], local_only: bool) -> Result<Confirmed> {
+fn confirm(ctx: &Context<'_>, profile: &str, held: &[Held]) -> Result<Confirmed> {
     let actions: Vec<String> = held.iter().map(|one| one.action(profile)).collect();
-    let consequence = match held {
-        _ if !local_only => None,
-        [_] => {
+    let consequence = match held.iter().filter(|one| one.kept()).count() {
+        0 => None,
+        1 => {
             Some("the token stays active on the server until it is revoked in the console settings")
         }
         _ => Some(
@@ -384,9 +466,13 @@ fn clear(
 ) -> Result<()> {
     let revoked: Vec<&Held> = held.iter().filter(|one| one.revoked()).collect();
     let conflict = |one: &Held| conflict(ctx, profile, one, !revoked.is_empty());
+    // The profile's selections go with its own token: kept, the next token stored there would
+    // act in the account the last one picked.
+    let selection = held.iter().any(|one| one.extension.is_none());
     let result = if held
         .iter()
         .any(|one| stored(initial, profile, one.extension()))
+        || (selection && initial.has_selection(profile))
     {
         ConfigFile::edit(path.to_owned(), |now| {
             for one in held {
@@ -401,6 +487,9 @@ fn clear(
                     None => now.clear_token(profile),
                     Some(extension) => now.clear_extension_token(profile, extension),
                 }
+            }
+            if selection {
+                now.clear_selection(profile);
             }
             Ok(())
         })
@@ -495,7 +584,27 @@ fn legacy_warning(profile: &str, extension: Option<&str>) -> String {
     };
     format!(
         "{which} was a legacy account-wide token and was removed locally only; rotate it at \
-         `https://console.hippius.com/dashboard/settings` if it should be invalidated"
+         `{CONSOLE_TOKENS}` if it should be invalidated"
+    )
+}
+
+/// The warning after a token was removed without telling the server: it still works for
+/// whoever holds a copy (hippius-cli#181, hippius-cli#153).
+fn kept_warning(profile: &str, extension: Option<&str>, revoking: Revoking) -> String {
+    let which = match extension {
+        None => "the stored token".to_owned(),
+        Some(_) => format!("the token of {}", place(profile, extension)),
+    };
+    let why = match revoking {
+        Revoking::SignedIn => {
+            "has no `token_id`, so `hipc auth login --web` did not store it; it may be in use \
+             elsewhere and was removed locally only"
+        }
+        Revoking::Nothing | Revoking::Every => "was removed locally only",
+    };
+    format!(
+        "{which} {why}; it stays valid on the server until it is revoked or rotated at \
+         `{CONSOLE_TOKENS}`"
     )
 }
 
