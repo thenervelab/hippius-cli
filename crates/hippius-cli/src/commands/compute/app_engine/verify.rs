@@ -384,6 +384,11 @@ pub(super) fn apps_verify_with(
         || app.secrets_source.as_deref() == Some("owner");
     let expected = match (&local_compose, args.compose_sha256, app.compose.as_deref()) {
         (Some(c), _, _) => ExpectedCompose::Bytes(c.text.as_bytes()),
+        // The API's compose is used only when it has the digest given, so the services can
+        // be compared and the run can reach `running`; any other compose leaves the digest.
+        (None, Some(sha), Some(stored)) if hippius::sha256_bytes(stored.as_bytes()) == sha => {
+            ExpectedCompose::Bytes(stored.as_bytes())
+        }
         (None, Some(sha), _) => ExpectedCompose::Sha256(sha),
         (None, None, Some(stored)) => ExpectedCompose::Bytes(stored.as_bytes()),
         (None, None, None) => {
@@ -724,6 +729,14 @@ mod tests {
             )
         }));
         let http_port = ev_http.port();
+        let fx_quiet = Arc::clone(&fx);
+        let ev_quiet = ApiMock::start(Arc::new(move |_, target| {
+            let nonce = extract_nonce(target);
+            let mut ev: serde_json::Value =
+                serde_json::from_slice(&fx_quiet.http_evidence(&nonce, "running", true)).unwrap();
+            ev.as_object_mut().unwrap().remove("compose_b64");
+            (200, "application/json", serde_json::to_vec(&ev).unwrap())
+        }));
 
         let fx_tls1 = Arc::clone(&fx);
         let tls1 = TlsMock::start(
@@ -794,6 +807,47 @@ mod tests {
             (&cli.global, &fx, &api, &cfg_http, &mode_slot),
             (&args_bare, &args_sha, http_port, tls2.port()),
         );
+        assert_digest_uses_the_api_compose(
+            &cli.global,
+            &fx,
+            &cfg_http,
+            &mode_slot,
+            ev_quiet.port(),
+        );
+    }
+
+    /// Issue 143: with a VM that does not publish its compose, the right digest uses the
+    /// API's compose and reaches `running`; with no compose from the API, it stops at
+    /// `launched`, and the reason names `--compose-file`.
+    fn assert_digest_uses_the_api_compose(
+        global: &crate::cli::Global,
+        fx: &AttestedEnv,
+        cfg_http: &RelayConfig,
+        mode_slot: &AtomicUsize,
+        quiet_port: u16,
+    ) {
+        let args = AppLiveVerify {
+            target: AppTarget {
+                vm_id: VmId::parse("vm-1a2b").unwrap(),
+            },
+            compose_file: None,
+            compose_sha256: Some(fx.compose_sha_bytes),
+            trust_api_compose: false,
+            min_guest_release: None,
+        };
+        with_ctx(global, Mode::Json, Asks::Never, |ctx| {
+            mode_slot.store(0, Ordering::Relaxed);
+            assert!(apps_verify_with(ctx, &args, cfg_http, Some(quiet_port)).is_ok());
+            mode_slot.store(1, Ordering::Relaxed);
+            let launched = apps_verify_with(ctx, &args, cfg_http, Some(quiet_port)).unwrap_err();
+            mode_slot.store(0, Ordering::Relaxed);
+            assert_eq!(launched.code(), Code::Validation);
+            assert!(launched.message().contains("not `running`"), "{launched}");
+            assert!(
+                launched.message().contains("(pass --compose-file)"),
+                "{launched}"
+            );
+        });
     }
 
     fn assert_relayed_http_and_tls_cases(

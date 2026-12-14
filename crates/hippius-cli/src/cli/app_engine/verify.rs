@@ -78,7 +78,7 @@ pub(crate) struct AppVerify {
         conflicts_with_all = ["compose_sha256", "compose_from_evidence"]
     )]
     pub(crate) compose_file: Option<PathBuf>,
-    /// Expected 64-hex SHA-256 digest of the measured compose when --compose-file is not given
+    /// Expected 64-hex SHA-256 digest of the measured compose; with no compose bytes to compare services against, the verdict stops at launched unless the VM publishes its compose
     #[arg(long, value_name = "HEX", value_parser = sha256_hex_arg, conflicts_with = "compose_from_evidence")]
     pub(crate) compose_sha256: Option<[u8; 32]>,
     /// Accept whatever compose YAML the VM publishes in its evidence instead of verifying an expected compose
@@ -150,7 +150,7 @@ pub(crate) struct AppLiveVerify {
         conflicts_with_all = ["compose_sha256", "trust_api_compose"]
     )]
     pub(crate) compose_file: Option<PathBuf>,
-    /// Expected 64-hex SHA-256 digest of the measured compose when --compose-file is not given
+    /// Expected 64-hex SHA-256 digest of the measured compose; the API's compose is compared against the services when it has this digest, else the verdict stops at launched
     #[arg(long, value_name = "HEX", value_parser = sha256_hex_arg, conflicts_with = "trust_api_compose")]
     pub(crate) compose_sha256: Option<[u8; 32]>,
     /// Use the compose and TLS port returned by the control-plane API instead of a local --compose-file

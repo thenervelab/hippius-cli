@@ -1866,7 +1866,7 @@ impl Run {
         }
         let Some(c) = compose else {
             return not(
-                "the compose bytes are needed to compare services (pass --compose)".to_owned(),
+                "the compose bytes are needed to compare services (pass --compose-file)".to_owned(),
             );
         };
         let want: Vec<(&String, Option<[u8; 32]>)> = c
