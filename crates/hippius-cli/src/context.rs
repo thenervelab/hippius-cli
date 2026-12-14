@@ -434,32 +434,13 @@ impl<'a> Context<'a> {
     /// not UTF-8.
     pub(crate) fn overrides(&self) -> Result<Overrides> {
         let token = Source::Variable("HIPPIUS_TOKEN");
+        let flags = &self.global;
         Ok(Overrides {
-            profile: flag_or_env(
-                self.global.profile.as_deref(),
-                "--profile",
-                "HIPPIUS_PROFILE",
-            )?,
-            api_url: flag_or_env(
-                self.global.api_url.as_deref(),
-                "--api-url",
-                "HIPPIUS_API_URL",
-            )?,
-            account: flag_or_env(
-                self.global.account.as_deref(),
-                "--account",
-                "HIPPIUS_ACCOUNT",
-            )?,
-            project: flag_or_env(
-                self.global.project.as_deref(),
-                "--project",
-                "HIPPIUS_PROJECT",
-            )?,
-            billing: flag_or_env(
-                self.global.billing.as_deref(),
-                "--billing",
-                "HIPPIUS_BILLING",
-            )?,
+            profile: flag_or_env(flags.profile.as_deref(), "--profile", "HIPPIUS_PROFILE")?,
+            api_url: flag_or_env(flags.api_url.as_deref(), "--api-url", "HIPPIUS_API_URL")?,
+            account: flag_or_env(flags.account.as_deref(), "--account", "HIPPIUS_ACCOUNT")?,
+            project: flag_or_env(flags.project.as_deref(), "--project", "HIPPIUS_PROJECT")?,
+            billing: flag_or_env(flags.billing.as_deref(), "--billing", "HIPPIUS_BILLING")?,
             token: env("HIPPIUS_TOKEN")?
                 .map(|text| Token::new(&text, &token))
                 .transpose()?,

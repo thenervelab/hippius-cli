@@ -156,22 +156,18 @@ fn is_public_key(line: &str) -> bool {
 /// could then not be reached. The numbers inside are not checked: that a key is on its curve
 /// or its modulus is sound is for `sshd` to judge.
 fn is_whole_key(line: &str) -> bool {
+    // A missing word reads as empty, which decodes to no field and fails the type check.
     let mut words = line.split_ascii_whitespace();
-    let (Some(kind), Some(blob)) = (words.next(), words.next()) else {
-        return false;
-    };
+    let (kind, blob) = (words.next().unwrap_or(""), words.next().unwrap_or(""));
     let Ok(blob) = Base64::decode_vec(blob) else {
         return false;
     };
     let Some(fields) = wire_strings(&blob) else {
         return false;
     };
-    let Some(after_type) = fields_after_type(kind) else {
-        return false;
-    };
     let point_fits = !kind.contains("ed25519") || fields.get(1).is_some_and(|p| p.len() == 32);
     fields.first() == Some(&kind.as_bytes())
-        && fields.len() == 1 + after_type
+        && fields_after_type(kind).is_some_and(|after| fields.len() == 1 + after)
         && fields.iter().all(|field| !field.is_empty())
         && point_fits
 }
@@ -239,6 +235,11 @@ mod tests {
             "ssh-rsa AAAAB3NzaC1yc2EAAAAgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
             // A type with a whole blob of another: `ssh-rsa` with two fields, one empty.
             "ssh-rsa AAAAB3NzaC1yc2EAAAAAAAAAAQE=",
+            // No blob, and nothing at all.
+            "ssh-ed25519",
+            "",
+            // A whole key of a type OpenSSH does not write.
+            "ssh-foo AAAAB3NzaC1yc2EAAAADAQABAAAAAgDF",
             // A DSA key missing y.
             "ssh-dss AAAAB3NzaC1kc3MAAAABAQAAAAECAAAAAQM=",
         ] {
