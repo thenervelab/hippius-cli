@@ -1890,12 +1890,33 @@ impl Run {
                     "service {name}: the observed image digest is not the compose's"
                 ));
             }
-            if seen.status != "running" {
+            if seen.status != "running" && !completed_one_shot(c, o, name, &seen.status) {
                 return not(format!("service {name} is {:?}, not running", seen.status));
             }
         }
         None
     }
+}
+
+/// Whether `name`, observed with `status`, is a one-shot service that finished as the compose
+/// asks: it has exited, it is never restarted (`restart` unset or `"no"`), and a service the
+/// runner observes `running` depends on it with `service_completed_successfully`. The engine
+/// starts such a dependent only after the one-shot exits with status 0, so the dependent
+/// running is the proof of success the observation, which carries no exit code, cannot give.
+fn completed_one_shot(c: &Compose, o: &Observation, name: &str, status: &str) -> bool {
+    let never_restarted = c
+        .services
+        .get(name)
+        .is_some_and(|s| matches!(s.restart.as_deref(), None | Some("no")));
+    let awaited_by_running = c.services.iter().any(|(other, s)| {
+        s.depends_on
+            .get(name)
+            .is_some_and(|d| d.condition == "service_completed_successfully")
+            && o.services
+                .iter()
+                .any(|seen| seen.name == *other && seen.status == "running")
+    });
+    status == "exited" && never_restarted && awaited_by_running
 }
 
 fn bind_ra_tls(
@@ -3564,6 +3585,64 @@ mod tests {
                 },
             );
             assert_eq!(v.failed_step, Some(Step::Binding), "{:?}", v.reason);
+        }
+    }
+
+    /// Issue 148: a one-shot service (`restart: "no"`) that a running service waited for with
+    /// `service_completed_successfully` counts once it has exited; any other exited service,
+    /// or one whose dependent is not running, still keeps the verdict at `launched`.
+    #[test]
+    fn issue_148_a_completed_one_shot_service_reaches_running() {
+        let digest = "aa".repeat(32);
+        let compose = |restart: &str, condition: &str| {
+            let yaml = format!(
+                "x-hippius:\n  version: 1\nservices:\n  migrate:\n    image: \"ghcr.io/o/m@sha256:{digest}\"\n{restart}  web:\n    image: \"ghcr.io/o/w@sha256:{digest}\"\n    depends_on:\n      migrate:\n        condition: \"{condition}\"\n"
+            );
+            grammar::parse(yaml.as_bytes()).unwrap()
+        };
+        let runner = Runner {
+            version: "hippius-app-runner/0.1.0".to_owned(),
+            compose_grammar: 1,
+            transform: 1,
+            source_commit: "0".repeat(40),
+        };
+        let observed = |migrate: &str, web: &str| Observation {
+            state: "running".to_owned(),
+            runner: runner.version.clone(),
+            transform_v: 1,
+            services: vec![
+                ObservedService {
+                    name: "migrate".to_owned(),
+                    image_digest: [0xaa; 32],
+                    status: migrate.to_owned(),
+                },
+                ObservedService {
+                    name: "web".to_owned(),
+                    image_digest: [0xaa; 32],
+                    status: web.to_owned(),
+                },
+            ],
+            foreign: 0,
+        };
+        let one_shot = compose("    restart: \"no\"\n", "service_completed_successfully");
+        let default_restart = compose("", "service_completed_successfully");
+        let ok = observed("exited", "running");
+        assert_eq!(Run::running(&ok, Some(&one_shot), &runner), None);
+        assert_eq!(Run::running(&ok, Some(&default_restart), &runner), None);
+
+        let always = compose(
+            "    restart: \"always\"\n",
+            "service_completed_successfully",
+        );
+        let started_only = compose("    restart: \"no\"\n", "service_started");
+        for (obs, c) in [
+            (observed("exited", "running"), &always),
+            (observed("exited", "running"), &started_only),
+            (observed("exited", "restarting"), &one_shot),
+            (observed("dead", "running"), &one_shot),
+        ] {
+            let refused = Run::running(&obs, Some(c), &runner).unwrap();
+            assert_eq!(refused.0, Step::Running);
         }
     }
 }
