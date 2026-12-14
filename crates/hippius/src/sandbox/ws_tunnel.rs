@@ -347,7 +347,7 @@ impl WsByteStream {
                 format!("sandbox tunnel write {IO_TIMED_OUT}"),
             ));
         }
-        self.raw_sock.set_write_timeout(Some(left))
+        tolerate_disconnected_sockopt(self.raw_sock.set_write_timeout(Some(left)))
     }
 
     fn perform_ws_upgrade(&mut self, parsed: &ParsedWsUrl) -> Result<()> {
@@ -392,8 +392,7 @@ impl WsByteStream {
                 ));
             }
             let left = remaining_deadline(self.deadline)?;
-            self.raw_sock
-                .set_read_timeout(Some(left))
+            tolerate_disconnected_sockopt(self.raw_sock.set_read_timeout(Some(left)))
                 .map_err(map_upgrade_io_err)?;
             let n = self
                 .transport
@@ -533,7 +532,7 @@ impl WsByteStream {
             } else {
                 left
             };
-            self.raw_sock.set_read_timeout(Some(wait))?;
+            tolerate_disconnected_sockopt(self.raw_sock.set_read_timeout(Some(wait)))?;
             match self.transport.read(&mut tmp) {
                 Ok(0) => return Ok(0),
                 Ok(n) => {
@@ -733,7 +732,7 @@ impl WsByteStream {
     ) -> io::Result<PollFrame> {
         if self.raw_read_buf.is_empty() {
             let mut tmp = [0_u8; 16 * 1024];
-            self.raw_sock.set_read_timeout(Some(poll_slice))?;
+            tolerate_disconnected_sockopt(self.raw_sock.set_read_timeout(Some(poll_slice)))?;
             match self.transport.read(&mut tmp) {
                 Ok(0) => return Ok(PollFrame::Eof),
                 Ok(n) => self.raw_read_buf.extend_from_slice(&tmp[..n]),
@@ -827,6 +826,24 @@ fn forward_stdin_loop(stdin: &mut dyn Read, tx: &std::sync::mpsc::SyncSender<Std
                 break;
             }
         }
+    }
+}
+
+/// Passes on the result of arming a socket timeout, except an OS `EINVAL`, which it drops.
+///
+/// macOS refuses every `setsockopt` with `EINVAL` once the socket can neither receive nor
+/// send, as after the peer resets the connection (`sosetoptlock` in XNU,
+/// <https://github.com/apple-oss-distributions/xnu/blob/f6217f891ac0bb64f3d375211650a4c1ff8ca1ea/bsd/kern/uipc_socket.c#L4749-L4755>);
+/// Linux arms it. Bytes the peer sent before the reset stay readable, and a read or write on
+/// such a socket returns at once (those bytes, EOF, `ECONNRESET` or `EPIPE`), so it needs no
+/// timeout and the next call reports the socket's real state. std's own refusal of a zero
+/// duration is also `InvalidInput` but carries no OS code, so it still fails.
+fn tolerate_disconnected_sockopt(armed: io::Result<()>) -> io::Result<()> {
+    match armed {
+        Err(err) if err.kind() == io::ErrorKind::InvalidInput && err.raw_os_error().is_some() => {
+            Ok(())
+        }
+        other => other,
     }
 }
 
@@ -1323,9 +1340,8 @@ fn connect_outer(
     drop(sock.set_nodelay(true));
     let raw_sock = sock.try_clone().map_err(map_upgrade_io_err)?;
     let left = remaining_deadline(deadline)?;
-    raw_sock
-        .set_read_timeout(Some(left))
-        .and_then(|()| raw_sock.set_write_timeout(Some(left)))
+    tolerate_disconnected_sockopt(raw_sock.set_read_timeout(Some(left)))
+        .and_then(|()| tolerate_disconnected_sockopt(raw_sock.set_write_timeout(Some(left))))
         .map_err(map_upgrade_io_err)?;
     if !parsed.use_tls {
         return Ok((OuterIo::Plain(sock), raw_sock));
