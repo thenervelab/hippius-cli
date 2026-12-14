@@ -111,7 +111,7 @@ scenario setup: install hipc, log in for the snapshot, snapshot the account
   [read] hipc --json s3 tokens list
   [read] hipc --json compute ssh-keys list --all
   [read] hipc --json hub keys list
-  [read] hipc --json hub repositories list
+  [read] hipc --json hub repositories list --all
   [read] hipc --json cdn zones list
   [read] hipc --json cdn lists list
   [read] hipc --json dns zones list
@@ -287,9 +287,7 @@ scenario hub: read the registry; the write tier creates and deletes a CI key
   [read] hipc --output text hub namespace availability <namespace>
   [dry-run] hipc --output text hub namespace create <namespace> --reveal --yes --dry-run
   [read] hipc --json hub namespace get
-  [read] hipc --json hub namespace robot get
   [dry-run] hipc --output text hub namespace update --visibility private --yes --dry-run
-  [dry-run] hipc --output text hub namespace robot rotate --reveal --yes --dry-run
   [read] hipc --json hub events list
   [read] hipc --json hub usage
   [read] hipc --json hub usage --repositories
@@ -318,9 +316,10 @@ scenario hub: read the registry; the write tier creates and deletes a CI key
   [check] the config file no longer holds the token
 ```
 
-- Reads: the plans, the subscription, the namespace, whether a new namespace name is free, the robot login, the usage, the repositories, the registry events, the first repository and its first artifact (skipped when there is none), the keys, and the model index, its formats, and the first model. The namespace, robot, events, and usage reads accept `not_found`, and they, the repositories, and the keys accept the 403 "You must call /api/registry/provision/ first." (`hub_unprovisioned`), for an account with no namespace. Writes (write tier): the CI key, read-only and expiring after a day, read back, rotated once, undone by `hub keys delete`. Making the namespace public or private, rotating the robot secret, subscribing to a plan, cancelling it, claiming a namespace, and deleting an artifact or a repository are dry runs only.
+- Reads: the plans, the subscription, the namespace, whether a new namespace name is free, the usage, the repositories, the registry events, the first repository and its first artifact (skipped when there is none), the keys, and the model index, its formats, and the first model. The namespace, events, and usage reads accept `not_found`, and they, the repositories, and the keys accept the 403 "You must call /api/registry/provision/ first." (`hub_unprovisioned`), for an account with no namespace. Writes (write tier): the CI key, read-only and expiring after a day, read back, rotated once, undone by `hub keys delete`. Making the namespace public or private, subscribing to a plan, cancelling it, claiming a namespace, and deleting an artifact or a repository are dry runs only.
 - `docker login` runs only with `--docker`, when Docker is installed, and never offline. It reads the key's secret from stdin and stores the login in the temporary `DOCKER_CONFIG`, and `docker logout` removes it.
 - In the read tier, the steps from the key create to the last check are replaced by two dry runs, the key create and a rotation.
+- The robot login commands (`hub namespace robot get` and `rotate`) are not run: the API retired the Harbor robot logins and answers `410` `harbor_robots_retired`, and a Hub key logs in to the registry in their place.
 - The user sees the new key in the list, its login, and then no key. The secret goes to `~/hub-key.json`, mode 0600 under the script's `umask 077`, and is masked in the transcript. Outside the script, `hipc hub keys create --secret-file` writes the secret alone to a new private file, which `docker login --password-stdin` reads.
 
 ### 6. Compute, with an SSH key
@@ -752,7 +751,7 @@ scenario teardown: work off the ledger, snapshot again, diff, log out, scan the 
   [read] hipc --json s3 tokens list
   [read] hipc --json compute ssh-keys list --all
   [read] hipc --json hub keys list
-  [read] hipc --json hub repositories list
+  [read] hipc --json hub repositories list --all
   [read] hipc --json cdn zones list
   [read] hipc --json cdn lists list
   [read] hipc --json dns zones list

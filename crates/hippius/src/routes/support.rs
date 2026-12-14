@@ -31,8 +31,10 @@ routes! {
         Route::post("/api/support/tickets/{ticket_id}/messages/{message_id}/attachments/")
             .personal();
 
-    /// The status of the Hippius services.
-    SERVICES_STATUS: 0 = Route::get("/api/services/status/").own_account();
+    /// The state of each product for the signed-in user. A membership stored by `hipc account
+    /// use` is skipped, as the console reads it in every account; one given for the run is
+    /// refused, since the answer is never another account's.
+    SERVICES_STATUS: 0 = Route::get("/api/services/status/").own_account().skips_stored_account();
 }
 
 /// The body of [`TICKET_CREATE`]. `Debug` shows the sizes of the texts, not the texts.

@@ -1562,6 +1562,40 @@ fn membership_sends_skips_or_refuses_by_class() {
     assert_eq!(error.code().as_str(), "account_scope_unsupported");
 }
 
+/// The services status skips a membership the profile stores, in every form of its path, and
+/// refuses one given for the run; another own-account route refuses a stored one too.
+#[test]
+fn the_services_status_skips_a_stored_membership_and_refuses_a_given_one() {
+    let stored = Selection::parse(
+        ID,
+        &Source::Profile {
+            field: "account",
+            profile: "default".to_owned(),
+            path: "/h/config.toml".into(),
+        },
+    )
+    .unwrap();
+    for path in [
+        "/api/services/status/",
+        "/api/services/status",
+        "/api/services/status/?format=json",
+        "/api/services/status.json",
+    ] {
+        assert_eq!(
+            header(&stored, Method::Get, path, None).unwrap(),
+            None,
+            "{path}"
+        );
+        let error = header(&member(), Method::Get, path, None).unwrap_err();
+        assert_eq!(error.code(), Code::AccountScopeUnsupported, "{path}");
+    }
+    let error = header(&stored, Method::Get, "/api/drive/subscription/", None).unwrap_err();
+    assert_eq!(error.code(), Code::AccountScopeUnsupported);
+    // A route no row matches skips nothing.
+    let error = header(&stored, Method::Get, "/api/unknown/", None).unwrap_err();
+    assert_eq!(error.code(), Code::AccountScopeUnsupported);
+}
+
 /// The recurring card routes act in a membership only beside a billing account; without
 /// one they stay refused, and no other refused route is opened by one.
 #[test]

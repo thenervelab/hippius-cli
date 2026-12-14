@@ -56,7 +56,7 @@ use hippius::{Error, Request, Result, view_of};
 
 use crate::cli::{Compute, Firewall, VmTarget};
 use crate::commands::{Printed, print_body, print_envelope};
-use crate::context::{self, Context, Gate};
+use crate::context::{Context, Gate};
 
 pub(crate) fn run(ctx: &Context<'_>, command: &Compute) -> Result<Printed> {
     let get = |route: &Route<0>, action: &str| {
@@ -66,13 +66,13 @@ pub(crate) fn run(ctx: &Context<'_>, command: &Compute) -> Result<Printed> {
     };
     match command {
         Compute::Prices => get(&compute::PRICES, "get the compute prices"),
-        // Swagger documents the public list with no security, so it sends a token only when
-        // one is configured, as `cdn prices` does. It is a command of its own, not what
+        // Swagger documents the public list with no security, so no token goes with it, and
+        // one for another origin does not stop it. It is a command of its own, not what
         // `prices` reads when no token is set: the two answers differ in shape and unit,
         // and a document must not change with the configuration (tenet 15).
         Compute::PublicPrices => print_body(
             ctx,
-            &ctx.client(&context::config()?)?,
+            &ctx.load_public_client()?,
             &Request::to(&compute::PUBLIC_PRICES, []).about("get the public compute prices"),
             Gate::Open,
         ),

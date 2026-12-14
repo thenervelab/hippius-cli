@@ -5168,13 +5168,32 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
       "effect": "read_only",
       "confirmation": false,
       "reveal": false,
-      "pagination": false,
+      "pagination": true,
       "confirmation_when": null,
       "reveal_when": null,
       "refused_when": null,
       "guards": [],
       "args": [],
-      "flags": [],
+      "flags": [
+        {
+          "name": "--page-token",
+          "value_name": "TOKEN",
+          "required": false,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "The page to fetch, from a previous answer's next_page_token"
+        },
+        {
+          "name": "--all",
+          "value_name": null,
+          "required": false,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "Follow every page: one JSON array, or one table in text mode"
+        }
+      ],
       "required_groups": [],
       "routes": [
         {

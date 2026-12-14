@@ -1001,6 +1001,10 @@ enum AuthMode {
     StoredProfileOnly,
 }
 
+/// The public routes `hipc` reads with no token, even one that is configured
+/// (`Context::load_public_client`).
+const NO_TOKEN_PATHS: [&str; 2] = ["/api/compute/public-prices/", "/api/dns/prices/"];
+
 /// What each request of one run must carry: the run's settings and the client the library
 /// builds from them, or `None` when they do not resolve and `hipc` refuses before sending.
 struct Expected(Option<Resolved>, AuthMode);
@@ -1060,6 +1064,10 @@ impl Expected {
                     stored_client.identity(),
                     "{what} sent a token other than the stored profile token"
                 );
+            }
+            // A public route goes out with no token, configured or not.
+            AuthMode::Standard if NO_TOKEN_PATHS.contains(&request.path()) => {
+                assert_eq!(authorization, None, "{what} carries a token");
             }
             AuthMode::Standard => match (settings.token().is_some(), api_origin) {
                 (true, true) => {

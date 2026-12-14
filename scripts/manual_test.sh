@@ -1392,16 +1392,10 @@ scenario_hub() {
     -- hipc --output text hub namespace create "$namespace" --reveal --yes --dry-run
   step read net/not_found,hub_unprovisioned "Read the namespace" "see the namespace's name and limits" \
     -- hipc --json hub namespace get
-  step read net/not_found,hub_unprovisioned "Read the robot login" "see the login a pipeline pushes with" \
-    -- hipc --json hub namespace robot get
-  # Both change what every pipeline and every puller of the namespace sees, so they are dry
-  # runs in every tier.
+  # It changes what every puller of the namespace sees, so it is a dry run in every tier.
   step dry-run ok "Preview making the namespace private" \
     "see the request; who may pull would change for everyone" \
     -- hipc --output text hub namespace update --visibility private --yes --dry-run
-  step dry-run ok "Preview rotating the robot secret" \
-    "see the request; every docker login with the old secret would stop working" \
-    -- hipc --output text hub namespace robot rotate --reveal --yes --dry-run
   step read net/not_found,hub_unprovisioned "List the registry events" "see the namespace's audit trail" \
     -- hipc --json hub events list
   step read net/not_found,hub_unprovisioned "Read the usage" "see storage and pulls against the plan" \
@@ -3136,7 +3130,7 @@ SNAPSHOT_READS='buckets s3 buckets list
 s3-tokens s3 tokens list
 ssh-keys compute ssh-keys list --all
 hub-keys hub keys list
-hub-repositories hub repositories list
+hub-repositories hub repositories list --all
 cdn-zones cdn zones list
 cdn-lists cdn lists list
 dns-zones dns zones list
@@ -4209,7 +4203,9 @@ compute seal derive-luks-key: derives a VM disk key offline from the local seal 
 compute seal approve-reinit: resets a sealed VM'\''s local anti-rollback volume stamp floor; the local seal vault is covered by the test suite
 compute seal agent: runs the local auto-unlock guardian loop for sealed VMs; the script launches no sealed VM
 compute vms unlock: verifies SEV-SNP attestation and releases a customer-held disk key over the guardian WebSocket relay; the script launches no sealed VM
-compute backups export: downloads and verifies encrypted VM backup disk artifacts into a local directory; the script takes no VM backup'
+compute backups export: downloads and verifies encrypted VM backup disk artifacts into a local directory; the script takes no VM backup
+hub namespace robot get: the API retired the Harbor robot logins and answers 410 harbor_robots_retired; a Hub access key (hub keys) logs in in their place
+hub namespace robot rotate: the API retired the Harbor robot logins and answers 410 harbor_robots_retired; a Hub access key (hub keys) logs in in their place'
 
 if [[ $EXCLUDED_ONLY == 1 ]]; then
   printf '%s\n' "$EXCLUDED"

@@ -76,8 +76,10 @@ routes! {
     /// The namespace's audit events.
     EVENTS: 0 = Route::get("/api/registry/events/").own_account();
 
-    /// The repositories.
-    REPOSITORIES: 0 = Route::get("/api/registry/repositories/").own_account();
+    /// The repositories, `{repositories, next_cursor}` a page.
+    REPOSITORIES: 0 = Route::get("/api/registry/repositories/")
+        .own_account()
+        .paged(Paging::NextCursor { items: "repositories" });
 
     /// Deletes a repository.
     REPOSITORY_DELETE: 1 = Route::delete("/api/registry/repositories/{repository..}/")

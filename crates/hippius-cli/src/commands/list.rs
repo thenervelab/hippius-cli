@@ -10,7 +10,8 @@ use hippius::{Client, Error, Next, Page, Request, Result, phrase};
 use serde_json::{Map, Value};
 
 use crate::cli::{
-    CursorArgs, ListArgs, MAX_CONTINUATION_TOKEN_BYTES, ObjectsList, continuation_token,
+    CursorArgs, ListArgs, MAX_CONTINUATION_TOKEN_BYTES, MAX_CURSOR_BYTES, NextCursorArgs,
+    ObjectsList, continuation_token, opaque_cursor,
 };
 use crate::commands::Printed;
 use crate::context::Context;
@@ -36,6 +37,16 @@ impl<'a> From<&'a ListArgs> for PageFlags<'a> {
 
 impl<'a> From<&'a CursorArgs> for PageFlags<'a> {
     fn from(args: &'a CursorArgs) -> Self {
+        Self {
+            limit: None,
+            page_token: args.page_token.as_deref(),
+            all: args.all,
+        }
+    }
+}
+
+impl<'a> From<&'a NextCursorArgs> for PageFlags<'a> {
+    fn from(args: &'a NextCursorArgs) -> Self {
         Self {
             limit: None,
             page_token: args.page_token.as_deref(),
@@ -177,8 +188,63 @@ pub(crate) fn read_page(paging: Paging, answer: Value) -> Result<Page> {
             Ok(page)
         }
         Paging::Cursor => hippius::cursor_page(answer),
+        Paging::NextCursor { items } => next_cursor_page(answer, items),
         Paging::Continuation => objects_page(answer),
     }
+}
+
+/// Reads a page of a list paged by an opaque cursor ([`Paging::NextCursor`]): an object with
+/// the items under `items` and `next_cursor`, a string or null on the last page, which the
+/// Hub repositories answer as `{repositories, next_cursor}`. The answer's other fields stay
+/// beside the items.
+///
+/// # Errors
+///
+/// `internal` for any other shape, a missing `next_cursor` included, since reading it as the
+/// last page would print a short list as if it were complete; and for a `next_cursor` that
+/// `--page-token` would refuse, so every `next_page_token` printed is one it takes.
+fn next_cursor_page(answer: Value, items: &str) -> Result<Page> {
+    let Value::Object(mut fields) = answer else {
+        return Err(not_a_cursor_list(items));
+    };
+    let Some(Value::Array(rows)) = fields.shift_remove(items) else {
+        return Err(not_a_cursor_list(items));
+    };
+    let next = match fields.shift_remove("next_cursor") {
+        Some(Value::Null) => None,
+        Some(Value::String(cursor)) if opaque_cursor(&cursor).is_ok() => Some(Next::Token(cursor)),
+        // The cursor is not quoted: it is the server's, and may be long.
+        Some(Value::String(_)) => {
+            return Err(Error::internal(format!(
+                "the API's `next_cursor` is not one `--page-token` takes: it is empty, holds a \
+                 space or a control character, or is longer than {MAX_CURSOR_BYTES} bytes"
+            )));
+        }
+        Some(_) => {
+            return Err(Error::internal(
+                "the API's `next_cursor` is neither text nor null, so the next page cannot be \
+                 read",
+            ));
+        }
+        None => {
+            return Err(Error::internal(
+                "the API answered a cursor list without `next_cursor`, so whether more pages \
+                 exist is unknown",
+            ));
+        }
+    };
+    Ok(Page {
+        items: rows,
+        next,
+        fields,
+    })
+}
+
+fn not_a_cursor_list(items: &str) -> Error {
+    Error::internal(format!(
+        "the API answered a list request with something other than an object holding a \
+         `{items}` list"
+    ))
 }
 
 /// What the page loop does after a page ([`walk`]).

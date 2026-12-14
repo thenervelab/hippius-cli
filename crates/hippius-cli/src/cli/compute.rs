@@ -31,7 +31,8 @@ pub(crate) enum Compute {
     /// tier, with the dedicated disks free per region, public IPv4, backups, the managed
     /// database and Kubernetes fees, and the runner sizes. Nothing in it is per account; hipc
     /// compute prices reads the account's own list. A flavor's hourly and monthly at a tier
-    /// price the whole VM, its OS disk of disk_gb GB included.
+    /// price the whole VM, its OS disk of disk_gb GB included. No token is sent, even one that
+    /// is configured, so a token for another origin does not stop the read.
     #[command(after_help = examples(&[
         "hipc compute public-prices",
     ]))]
