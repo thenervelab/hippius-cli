@@ -31,7 +31,7 @@ use serde_json::{Value, json};
 
 use crate::cli::{
     Sandbox, SandboxCreate, SandboxDelete, SandboxExec, SandboxExtend, SandboxId, SandboxList,
-    SandboxLs, SandboxRm, SandboxStatusFilter, SandboxTarget,
+    SandboxLs, SandboxRm, SandboxStart, SandboxStatusFilter, SandboxStop, SandboxTarget,
 };
 use crate::commands::compute::balance_hint;
 use crate::commands::poll::{Schedule, Turn, Wait, poll_until};
@@ -77,6 +77,8 @@ pub(crate) fn run(ctx: &Context<'_>, command: &Sandbox) -> Result<Printed> {
         Sandbox::Ls(args) => ls(ctx, args),
         Sandbox::Rm(args) => rm(ctx, args),
         Sandbox::Extend(args) => extend(ctx, args),
+        Sandbox::Stop(args) => stop_sandbox(ctx, args),
+        Sandbox::Start(args) => start_sandbox(ctx, args),
         Sandbox::Delete(args) => delete(ctx, args),
     }
 }
@@ -365,6 +367,7 @@ fn build_create_request(args: &SandboxCreate, owner_pk_hex: &str, action: &str) 
         region: args.region.as_deref(),
         ttl_seconds: args.ttl,
         request_netbird_setup_key: args.request_netbird_setup_key.then_some(true),
+        persistent: args.persistent,
     };
     let req = Request::to(&sandboxes::SANDBOX_CREATE, [])
         .json(&body)
@@ -456,8 +459,13 @@ fn note_private_network_setup(ctx: &Context<'_>, nb: &NetbirdSetupView) {
 fn create_action(args: &SandboxCreate) -> String {
     let flavor = args.flavor.as_deref().unwrap_or("small");
     let template = args.template.as_deref().unwrap_or("ubuntu-24.04");
+    let kind = if args.persistent {
+        "persistent confidential sandbox"
+    } else {
+        "confidential sandbox"
+    };
     let mut action = format!(
-        "launch a confidential sandbox of flavor {} from template {}",
+        "launch a {kind} of flavor {} from template {}",
         phrase::quote(flavor),
         phrase::quote(template)
     );
@@ -532,7 +540,14 @@ fn sandbox_state(doc: &Value) -> SandboxTurn {
         Some(SandboxStatus::Failed) => SandboxTurn::Ended("failed", err),
         Some(SandboxStatus::Stopping) => SandboxTurn::Ended("stopping", err),
         Some(SandboxStatus::Stopped) => SandboxTurn::Ended("stopped", err),
-        Some(SandboxStatus::Suspended | SandboxStatus::Other(_)) | None => SandboxTurn::Waiting,
+        Some(SandboxStatus::Paused) => SandboxTurn::Ended("paused", err),
+        Some(
+            SandboxStatus::Starting
+            | SandboxStatus::Provisioning
+            | SandboxStatus::Suspended
+            | SandboxStatus::Other(_),
+        )
+        | None => SandboxTurn::Waiting,
     }
 }
 
@@ -788,6 +803,56 @@ fn extend(ctx: &Context<'_>, args: &SandboxExtend) -> Result<Printed> {
     map_result(ctx, print_body(ctx, &client, &request, gate))
 }
 
+fn stop_sandbox(ctx: &Context<'_>, args: &SandboxStop) -> Result<Printed> {
+    let client = ctx.load_authed_client()?;
+    let id = &args.sandbox.sandbox_id;
+    let request = Request::to(&sandboxes::SANDBOX_STOP, [&id])
+        .listed_by(SANDBOX_LIST_COMMAND)
+        .json(&EmptyBody {})
+        .about(format!("pause the persistent sandbox `{id}`"));
+    let request = match args.idempotency_key.as_deref() {
+        Some(key) => request.idempotency_key(key),
+        None => request,
+    };
+    let gate = Gate::Confirm {
+        consequence: Some(
+            "running processes inside the sandbox stop while its encrypted disk is retained",
+        ),
+    };
+    map_result(ctx, print_body(ctx, &client, &request, gate))
+}
+
+fn start_sandbox(ctx: &Context<'_>, args: &SandboxStart) -> Result<Printed> {
+    let client = ctx.load_authed_client()?;
+    let id = &args.sandbox.sandbox_id;
+    let action = format!("resume the paused persistent sandbox `{id}`");
+    let request = Request::to(&sandboxes::SANDBOX_START, [&id])
+        .listed_by(SANDBOX_LIST_COMMAND)
+        .json(&EmptyBody {})
+        .about(&action);
+    let request = match args.idempotency_key.as_deref() {
+        Some(key) => request.idempotency_key(key),
+        None => request,
+    };
+    let checked = match ctx.check_write(&client, &WritePlan::new(&[], &request))? {
+        Write::DryRun(doc) => return Ok(doc.into()),
+        Write::Checked(checked) => checked,
+    };
+    let confirmed = ctx.confirm_write(
+        checked,
+        &action,
+        Some("per-second VM billing resumes once the sandbox reaches `ready`"),
+    )?;
+    let response = map_result(ctx, ctx.send_confirmed(&client, &request, &confirmed))?;
+    let started = response.document()?;
+    if args.no_wait {
+        return Ok(Printed::Document(started));
+    }
+    let timeout = Duration::from_secs(args.wait_timeout.unwrap_or(DEFAULT_WAIT_TIMEOUT_SECS));
+    let ready_doc = wait_for_ready(ctx, &client, started, timeout)?;
+    Ok(Printed::Document(ready_doc))
+}
+
 fn delete(ctx: &Context<'_>, args: &SandboxDelete) -> Result<Printed> {
     let client = ctx.load_authed_client()?;
     let id = &args.sandbox.sandbox_id;
@@ -1005,6 +1070,10 @@ mod tests {
         assert_eq!(
             sandbox_state(&json!({"status": "stopping", "error": ""})),
             SandboxTurn::Ended("stopping", None)
+        );
+        assert_eq!(
+            sandbox_state(&json!({"status": "paused", "error": ""})),
+            SandboxTurn::Ended("paused", None)
         );
         assert_eq!(
             sandbox_state(&json!({"status": "stopped"})),
@@ -1489,6 +1558,7 @@ mod tests {
             owner_key_file: Some(owner_key_path.clone()),
             direct: true,
             request_netbird_setup_key: false,
+            persistent: false,
         };
         assert!(create_with_connect(&ctx_yes, &create_args, &connect).is_ok());
 
@@ -1948,6 +2018,7 @@ mod tests {
             owner_key_file: Some(owner_key_path.clone()),
             direct: false,
             request_netbird_setup_key: false,
+            persistent: false,
         };
         assert!(create_with_connect(&ctx_dry, &create_args, &connect).is_ok());
         assert!(create_with_connect(&ctx_yes, &create_args, &connect).is_ok());

@@ -38,6 +38,7 @@ mod projects;
 mod runners;
 mod s3;
 pub(crate) mod sandbox;
+mod seal;
 mod support;
 pub(crate) mod values;
 mod waf;
@@ -84,7 +85,8 @@ pub(crate) use crate::cli::api::Api;
 use crate::cli::auth::LogoutArgs;
 pub(crate) use crate::cli::auth::{Auth, AuthTokens, LoginArgs};
 pub(crate) use crate::cli::backups::{
-    BackupPolicy, BackupPolicyUpdate, BackupRestore, Backups, FailoverMode, backup_interval,
+    BackupExport, BackupPolicy, BackupPolicyUpdate, BackupRestore, Backups, FailoverMode,
+    backup_interval,
 };
 pub(crate) use crate::cli::billing::{
     AutoReload, AutoReloadUpdate, Billing, BillingProfile, CHAIN_MINIMUM, Gamma, GammaConversions,
@@ -97,7 +99,7 @@ pub(crate) use crate::cli::cdn::{
 };
 pub(crate) use crate::cli::compute::{
     Compute, DedicatedDisk, DiskTier, GuestPoweroff, LaunchFlags, PowerPolicy, PublicIp, SshKeys,
-    VmCreate, Vms, flavor,
+    VmCreate, VmUnlock, Vms, flavor,
 };
 pub(crate) use crate::cli::databases::{
     CREDENTIALS_JSON, DatabaseCreate, DatabaseExposure, DatabaseRestore, Databases, ENV_FILE,
@@ -131,7 +133,10 @@ pub(crate) use crate::cli::s3::{
 pub(crate) use crate::cli::sandbox::{
     Sandbox, SandboxCp, SandboxCreate, SandboxDelete, SandboxExec, SandboxExtend, SandboxForward,
     SandboxJobGet, SandboxJobId, SandboxJobLogs, SandboxJobs, SandboxJobsList, SandboxList,
-    SandboxLs, SandboxRm, SandboxStatusFilter, SandboxVerifyReceipt,
+    SandboxLs, SandboxRm, SandboxStart, SandboxStatusFilter, SandboxStop, SandboxVerifyReceipt,
+};
+pub(crate) use crate::cli::seal::{
+    Seal, SealAgent, SealBackupCheck, SealDeriveLuksKey, SealInit, SealRestore,
 };
 pub(crate) use crate::cli::support::{
     MessageAttach, Support, TicketBody, TicketCreate, TicketList, TicketMessages, TicketPriority,
@@ -1261,7 +1266,7 @@ mod tests {
 
     /// The help pages that link a guide on the docs site, and the page each links: every
     /// top-level group, `hipc api`, and each group below that a guide page covers.
-    const GUIDES: [(&str, &str); 26] = [
+    const GUIDES: [(&str, &str); 27] = [
         ("auth", "/use/console/settings"),
         ("account", "/use/console/team"),
         ("account projects", "/use/console/projects"),
@@ -1272,6 +1277,7 @@ mod tests {
         ("compute", "/use/compute"),
         ("compute app-engine", "/use/compute/app-engine"),
         ("compute vms", "/use/virtual-machines"),
+        ("compute seal", "/use/compute/sealed-customer-keys"),
         ("compute public-ip", "/use/compute/networking"),
         ("compute firewall", "/use/compute/networking"),
         ("compute exposures", "/use/compute/networking"),

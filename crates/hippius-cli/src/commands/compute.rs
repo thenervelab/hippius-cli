@@ -37,6 +37,8 @@ mod public_ip;
 
 pub(crate) mod runners;
 
+mod seal;
+
 mod ssh_keys;
 
 mod vms;
@@ -122,6 +124,7 @@ pub(crate) fn run(ctx: &Context<'_>, command: &Compute) -> Result<Printed> {
             print_body(ctx, &ctx.load_authed_client()?, &request, Gate::Open)
         }
         Compute::Vms(command) => vms::vms(ctx, &ctx.load_authed_client()?, command),
+        Compute::Seal(command) => seal::run(ctx, command),
         Compute::PublicIp(command) => {
             public_ip::public_ip(ctx, &ctx.load_authed_client()?, command)
         }

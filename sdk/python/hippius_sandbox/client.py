@@ -377,6 +377,15 @@ class Sandbox:
         return str(val) if isinstance(val, str) else None
 
     @property
+    def persistent(self) -> bool:
+        return bool(self._data.get("persistent", False))
+
+    @property
+    def paused_at(self) -> str | None:
+        val = self._data.get("paused_at")
+        return str(val) if isinstance(val, str) else None
+
+    @property
     def attestation(self) -> dict[str, Any] | None:
         att = self._data.get("attestation")
         return dict(att) if isinstance(att, Mapping) else None
@@ -410,6 +419,7 @@ class Sandbox:
         ttl: int | None = None,
         env: Mapping[str, str] | None = None,
         idempotency_key: str | None = None,
+        persistent: bool = False,
         wait: bool = True,
         wait_timeout: int | None = None,
         options: SandboxClientOptions | None = None,
@@ -449,6 +459,8 @@ class Sandbox:
             args.append(f"--owner-key-file={opts.owner_key_file}")
         if opts.direct:
             args.append("--direct")
+        if persistent:
+            args.append("--persistent")
         if not wait:
             args.append("--no-wait")
         elif wait_timeout is not None:
@@ -731,6 +743,36 @@ class Sandbox:
             ["sandbox", "extend", "--ttl", str(ttl_seconds), "--yes", "--", self._sandbox_id],
         )
         self._data = dict(doc)
+        return self
+
+    def stop(self, *, idempotency_key: str | None = None) -> Sandbox:
+        """Pause a persistent sandbox while retaining its encrypted disk."""
+        args = ["sandbox", "stop", "--yes"]
+        if idempotency_key:
+            args.append(f"--idempotency-key={idempotency_key}")
+        args.extend(["--", self._sandbox_id])
+        doc = _run_hipc(self._options, args)
+        self._data = {**self._data, **dict(doc), "sandbox_id": self._sandbox_id}
+        return self
+
+    def start(
+        self,
+        *,
+        wait: bool = True,
+        wait_timeout: int | None = None,
+        idempotency_key: str | None = None,
+    ) -> Sandbox:
+        """Resume a paused persistent sandbox."""
+        args = ["sandbox", "start", "--yes"]
+        if idempotency_key:
+            args.append(f"--idempotency-key={idempotency_key}")
+        if not wait:
+            args.append("--no-wait")
+        elif wait_timeout is not None:
+            args.extend(["--wait-timeout", str(wait_timeout)])
+        args.extend(["--", self._sandbox_id])
+        doc = _run_hipc(self._options, args)
+        self._data = {**self._data, **dict(doc), "sandbox_id": self._sandbox_id}
         return self
 
     def delete(self, *, idempotency_key: str | None = None) -> dict[str, Any]:

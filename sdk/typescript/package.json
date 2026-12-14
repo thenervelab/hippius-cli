@@ -1,6 +1,6 @@
 {
   "name": "@hippius/sandbox",
-  "version": "0.25.1",
+  "version": "0.26.0",
   "description": "Official TypeScript/Node.js SDK for Hippius Confidential Sandboxes (AMD SEV-SNP + RA-TLS mTLS via hipc)",
   "license": "MIT OR Apache-2.0",
   "type": "module",

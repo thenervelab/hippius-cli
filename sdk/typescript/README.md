@@ -4,7 +4,7 @@ Typed, zero-dependency TypeScript/Node.js client for Hippius Confidential Sandbo
 
 ## Prerequisites
 
-Install the `hipc` CLI binary (`0.25.1` or newer):
+Install the `hipc` CLI binary (`0.26.0` or newer):
 
 ```sh
 curl -q --proto '=https' --tlsv1.2 -fsSL https://github.com/thenervelab/hippius-cli/releases/latest/download/install.sh | sh

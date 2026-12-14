@@ -1,11 +1,16 @@
 //! `hipc compute backups`: a VM's backup policy, its backups, and a restore.
 
-use hippius::routes::compute::{self, Vm};
-use hippius::{Client, Error, Request, Response, Result, phrase, view_of};
+use hippius::routes::EmptyBody;
+use hippius::routes::compute::{self, BackupExportView, Vm};
+use hippius::seal::{
+    BACKUP_EXPORT_FORMAT_V1, download_and_verify_artifact, ensure_private_export_dir,
+    reconstruct_luks_image,
+};
+use hippius::{Client, Error, Failure, Request, Response, Result, phrase, view_of};
 use serde_json::{Value, json};
 
 use crate::cli::{
-    BackupPolicy, BackupPolicyUpdate, BackupRestore, Backups, FailoverMode, VmTarget,
+    BackupExport, BackupPolicy, BackupPolicyUpdate, BackupRestore, Backups, FailoverMode, VmTarget,
 };
 use crate::commands::compute::launch::failover_clause;
 use crate::commands::compute::{VMS_LIST_COMMAND, of_vm, refused_as};
@@ -60,6 +65,7 @@ pub(super) fn backups(ctx: &Context<'_>, client: &Client, command: &Backups) -> 
             "get the restore status of",
             vm_id,
         )),
+        Backups::Export(args) => export_backup(ctx, client, args),
     }
 }
 
@@ -193,3 +199,83 @@ fn restore(ctx: &Context<'_>, client: &Client, args: &BackupRestore) -> Result<P
 /// What a backup policy delete leaves, for its question and `hipc api`'s.
 pub(crate) const BACKUPS_KEPT: &str =
     "the backups already taken are kept 7 days, billed while kept, then deleted";
+
+fn export_backup(ctx: &Context<'_>, client: &Client, args: &BackupExport) -> Result<Printed> {
+    let vm_id = &args.vm.vm_id;
+    let run_id = &args.run_id;
+    let request = Request::to(&compute::BACKUP_EXPORT, [vm_id, run_id])
+        .json(&EmptyBody {})
+        .changes_nothing()
+        .listed_by("hipc compute backups list")
+        .about(format!(
+            "export the encrypted artifacts of backup `{run_id}` for the VM `{vm_id}`"
+        ));
+    if ctx.dry_run() {
+        return ctx.dry_run_of(client, &[&request]).map(Printed::from);
+    }
+    ensure_private_export_dir(&args.out_dir)?;
+    let raw = ctx.send(client, &request)?.document()?;
+    let mut parsed: BackupExportView = match serde_json::from_value(raw) {
+        Ok(v) => v,
+        Err(e) => {
+            return Err(Error::internal(format!(
+                "the API returned an unreadable backup export document for `{vm_id}`: `{e}`"
+            )));
+        }
+    };
+    if let Some(fmt) = parsed.format.as_deref()
+        && fmt != BACKUP_EXPORT_FORMAT_V1
+    {
+        return Err(Error::new(
+            Failure::Validation,
+            format!(
+                "unsupported backup export format `{fmt}` (expected `{BACKUP_EXPORT_FORMAT_V1}`)"
+            ),
+        ));
+    }
+    if parsed.artifacts.is_empty() {
+        return Err(Error::new(
+            Failure::Validation,
+            format!("backup `{run_id}` for `{vm_id}` returned zero exportable artifacts"),
+        ));
+    }
+    parsed.artifacts.sort_by_key(|a| a.seq);
+
+    let timeout = ctx.request_timeout();
+    let mut full_raw_path = None;
+    let mut inc_paths = Vec::new();
+    let mut verified_summaries = Vec::with_capacity(parsed.artifacts.len());
+    for spec in &parsed.artifacts {
+        let (local_path, summary) = download_and_verify_artifact(spec, &args.out_dir, timeout)?;
+        match spec.kind.as_str() {
+            "full.raw" => full_raw_path = Some(local_path),
+            "inc.qcow2" => inc_paths.push(local_path),
+            _ => {}
+        }
+        verified_summaries.push(summary);
+    }
+
+    let reconstructed_path = if let Some(dest) = args.reconstruct_luks_image.as_deref() {
+        let Some(full) = full_raw_path.as_deref() else {
+            return Err(Error::new(
+                Failure::Validation,
+                "cannot reconstruct LUKS2 image because the export bundle lacks a `full.raw` base",
+            ));
+        };
+        reconstruct_luks_image(full, &inc_paths, dest)?;
+        Some(dest.display().to_string())
+    } else {
+        None
+    };
+
+    Ok(Printed::Document(json!({
+        "vm_id": parsed.vm_id.as_deref().unwrap_or(vm_id.as_str()),
+        "run_id": parsed.run_id.as_deref().unwrap_or(run_id),
+        "key_mode": parsed.key_mode,
+        "format": parsed.format.as_deref().unwrap_or(BACKUP_EXPORT_FORMAT_V1),
+        "kdf": parsed.kdf,
+        "out_dir": args.out_dir.display().to_string(),
+        "artifacts": verified_summaries,
+        "reconstructed_luks_image": reconstructed_path,
+    })))
+}

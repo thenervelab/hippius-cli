@@ -39,6 +39,7 @@ mod redact;
 mod regular;
 pub mod routes;
 pub mod sandbox;
+pub mod seal;
 mod secret;
 mod selector;
 mod source;

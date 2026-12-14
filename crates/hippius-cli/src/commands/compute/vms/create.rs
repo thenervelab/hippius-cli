@@ -40,6 +40,13 @@ pub(super) fn create(ctx: &Context<'_>, client: &Client, args: &VmCreate) -> Res
         ));
     }
     let dedicated = dedicated_disks(&args.dedicated_disk)?;
+    let ovmf_override =
+        crate::commands::compute::seal::load_ovmf_override(args.ovmf_file.as_deref())?;
+    let guardian_pk = if args.sealed {
+        Some(crate::commands::compute::seal::load_vault_pubkey_for_launch()?)
+    } else {
+        None
+    };
     let timeout = launch_wait(ctx, &args.launch);
     let public_key = args
         .ssh_public_key_file
@@ -54,7 +61,12 @@ pub(super) fn create(ctx: &Context<'_>, client: &Client, args: &VmCreate) -> Res
     };
     let ports = open_ports(args);
     let request = Request::to(&compute::VM_CREATE, [])
-        .json(&create_body(args, public_key.as_deref(), dedicated))
+        .json(&create_body(
+            args,
+            public_key.as_deref(),
+            dedicated,
+            guardian_pk.as_deref(),
+        ))
         .about(launch_action(args, dedicated, &ports));
     // A backup interval the server does not offer is refused after the question and before
     // the launch, as `backups policy update` refuses it (owner decision D19).
@@ -94,27 +106,46 @@ pub(super) fn create(ctx: &Context<'_>, client: &Client, args: &VmCreate) -> Res
                 .into());
         }
     };
-    // The rules the PUT set, added to the VM printed on success and after a wait that ends
-    // early alike, so a JSON caller sees what was opened without another read.
+    finish_create_launch(
+        ctx,
+        client,
+        args,
+        (launched, confirmed),
+        (ports, timeout, ovmf_override.as_deref()),
+    )
+}
+
+fn finish_create_launch(
+    ctx: &Context<'_>,
+    client: &Client,
+    args: &VmCreate,
+    (launched, confirmed): (Value, Confirmed),
+    (ports, timeout, ovmf_override): (Vec<u16>, Option<std::time::Duration>, Option<&[u8]>),
+) -> Result<Printed> {
     let firewall = (!ports.is_empty()).then(|| open_ports_rules(&ports));
     if firewall.is_some() {
         open_launched_ports(ctx, client, &confirmed, &launched, args)?;
     }
-    // Kept before the wait takes the 202: a polled document that omits the field must not
-    // turn a failed attach into a warning about an address that does not exist.
     let Vm {
         public_ip_error: launch_error,
         backup_error,
         ..
     } = view_of(&launched);
-    // A failed attach leaves no address that could turn `network_ready`, so the wait then
-    // ends at `running`.
     let goal = if args.public_ip && launch_error.is_none() {
         Goal::Reachable
     } else {
         Goal::Running
     };
     let printed = match timeout {
+        Some(timeout) if args.sealed && args.guardian_endpoint.is_none() => {
+            wait_with_sealed_auto_unlock(
+                ctx,
+                client,
+                launched,
+                (args.passphrase_stdin, ovmf_override),
+                (goal, timeout),
+            )
+        }
         Some(timeout) => wait(ctx, client, launched, Kind::Vm(goal), timeout),
         None => Ok(Printed::Document(launched)),
     };
@@ -420,12 +451,50 @@ fn launch_action(args: &VmCreate, dedicated: Option<Dedicated>, ports: &[u16]) -
     if !ports.is_empty() {
         clauses.push(format!("{} open to every IPv4 address", ports_named(ports)));
     }
+    if args.sealed {
+        clauses.push("customer-held disk-key custody (`key_mode: customer`)".to_owned());
+    }
     let launch = format!("launch a VM of flavor {}", phrase::quote(&args.flavor));
     if clauses.is_empty() {
         launch
     } else {
         format!("{launch} with {}", clauses.join("; with "))
     }
+}
+
+fn wait_with_sealed_auto_unlock(
+    ctx: &Context<'_>,
+    client: &Client,
+    launched: Value,
+    (passphrase_stdin, ovmf_override): (bool, Option<&[u8]>),
+    (goal, timeout): (Goal, std::time::Duration),
+) -> Result<Printed> {
+    let vault = match crate::commands::compute::seal::unlock_local_vault(ctx, passphrase_stdin) {
+        Ok(v) => v,
+        Err(err) => {
+            let parsed = view_of::<Vm>(&launched);
+            let hint_id = match parsed.vm_id.as_deref() {
+                Some(id) => {
+                    crate::cli::as_argument(id, crate::cli::VmId::parse).unwrap_or("<vm_id>")
+                }
+                None => "<vm_id>",
+            };
+            return Err(err
+                .with_hint(format!(
+                    "the sealed VM was launched; run `hipc compute vms unlock {hint_id}` to unlock \
+                     its first boot"
+                ))
+                .after_write(launched));
+        }
+    };
+    let (after_unlock, remaining) = crate::commands::compute::seal::auto_unlock_sealed_first_boot(
+        ctx,
+        client,
+        launched,
+        (&vault, ovmf_override),
+        timeout,
+    )?;
+    wait(ctx, client, after_unlock, Kind::Vm(goal), remaining)
 }
 
 /// The create body: exactly the flags given, nothing defaulted. `public_key` is
@@ -435,6 +504,7 @@ fn create_body<'a>(
     args: &'a VmCreate,
     public_key: Option<&'a str>,
     dedicated: Option<Dedicated>,
+    guardian_pubkey: Option<&'a str>,
 ) -> compute::VmCreateBody<'a> {
     compute::VmCreateBody {
         flavor: &args.flavor,
@@ -460,5 +530,8 @@ fn create_body<'a>(
         backup_interval_s: args.launch.backup_interval,
         failover_mode: args.launch.failover.map(FailoverMode::code),
         on_guest_poweroff: args.launch.on_guest_poweroff.map(GuestPoweroff::code),
+        key_mode: args.sealed.then_some("customer"),
+        guardian_pubkey,
+        guardian_endpoint: args.guardian_endpoint.as_deref(),
     }
 }

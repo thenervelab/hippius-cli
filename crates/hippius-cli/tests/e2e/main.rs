@@ -63,6 +63,7 @@ mod runners;
 mod s3;
 mod s3_objects;
 mod sandbox;
+mod seal;
 mod secret_file;
 mod server_words;
 mod snapshots;

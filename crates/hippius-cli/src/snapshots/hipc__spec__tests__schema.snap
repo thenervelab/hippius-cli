@@ -7330,6 +7330,42 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "help": "A whole physical disk for the VM, SIZE:TIER, such as 2000:hdd; repeat it once per disk, up to 8"
         },
         {
+          "name": "--sealed",
+          "value_name": null,
+          "required": false,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "Launch in customer-held disk-key mode (key_mode customer) bound to the local seal vault"
+        },
+        {
+          "name": "--guardian-endpoint",
+          "value_name": "HOST:PORT",
+          "required": false,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "Custom guardian endpoint HOST:PORT for a sealed VM instead of the default zero-secret relay"
+        },
+        {
+          "name": "--passphrase-stdin",
+          "value_name": null,
+          "required": false,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "Read the local seal vault passphrase from stdin when automatically unlocking first boot"
+        },
+        {
+          "name": "--ovmf-file",
+          "value_name": "PATH",
+          "required": false,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "Local OVMF firmware image file used when verifying first-boot SEV-SNP launch digest"
+        },
+        {
           "name": "--placement-group",
           "value_name": "NAME",
           "required": false,
@@ -7437,6 +7473,77 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
         {
           "method": "GET",
           "path": "/api/compute/backup-options/"
+        },
+        {
+          "method": "POST",
+          "path": "/api/compute/vms/{vm_id}/unlock-ticket/"
+        }
+      ]
+    },
+    {
+      "path": [
+        "compute",
+        "vms",
+        "unlock"
+      ],
+      "about": "Verify a sealed VM's AMD SEV-SNP boot measurement and release its customer-held disk key",
+      "effect": "idempotent",
+      "confirmation": false,
+      "reveal": false,
+      "pagination": false,
+      "confirmation_when": null,
+      "reveal_when": null,
+      "refused_when": null,
+      "guards": [],
+      "args": [
+        {
+          "name": "vm_id",
+          "value_name": "VM_ID",
+          "required": true,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "The vm_id from hipc compute vms list"
+        }
+      ],
+      "flags": [
+        {
+          "name": "--timeout",
+          "value_name": "SECONDS",
+          "required": false,
+          "repeats": false,
+          "possible_values": [],
+          "default": "120",
+          "help": "Maximum seconds to wait for the guest to complete guardian key release, 5 to 900"
+        },
+        {
+          "name": "--passphrase-stdin",
+          "value_name": null,
+          "required": false,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "Read the local seal vault passphrase as a single line from stdin instead of prompting"
+        },
+        {
+          "name": "--ovmf-file",
+          "value_name": "PATH",
+          "required": false,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "Local OVMF firmware image file used when recomputing the SEV-SNP launch digest"
+        }
+      ],
+      "required_groups": [],
+      "routes": [
+        {
+          "method": "GET",
+          "path": "/api/compute/vms/{vm_id}/"
+        },
+        {
+          "method": "POST",
+          "path": "/api/compute/vms/{vm_id}/unlock-ticket/"
         }
       ]
     },
@@ -7790,6 +7897,288 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
         {
           "method": "GET",
           "path": "/api/compute/vms/{vm_id}/"
+        }
+      ]
+    },
+    {
+      "path": [
+        "compute",
+        "seal",
+        "init"
+      ],
+      "about": "Initialize a local encrypted customer-key seal vault from a fresh 24-word BIP-39 phrase",
+      "effect": "idempotent",
+      "confirmation": false,
+      "reveal": false,
+      "pagination": false,
+      "confirmation_when": null,
+      "reveal_when": null,
+      "refused_when": null,
+      "guards": [],
+      "args": [],
+      "flags": [
+        {
+          "name": "--passphrase-stdin",
+          "value_name": null,
+          "required": false,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "Read the vault passphrase as a single line from stdin instead of prompting at the terminal"
+        },
+        {
+          "name": "--mnemonic-out",
+          "value_name": "PATH",
+          "required": false,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "Write the 24-word BIP-39 recovery phrase to a new mode-0600 file at this path"
+        }
+      ],
+      "required_groups": [],
+      "routes": []
+    },
+    {
+      "path": [
+        "compute",
+        "seal",
+        "restore"
+      ],
+      "about": "Restore a local encrypted customer-key seal vault from an existing 24-word BIP-39 phrase",
+      "effect": "idempotent",
+      "confirmation": false,
+      "reveal": false,
+      "pagination": false,
+      "confirmation_when": null,
+      "reveal_when": null,
+      "refused_when": null,
+      "guards": [],
+      "args": [],
+      "flags": [
+        {
+          "name": "--passphrase-stdin",
+          "value_name": null,
+          "required": false,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "Read the new vault passphrase as a single line from stdin instead of prompting at the terminal"
+        },
+        {
+          "name": "--phrase-file",
+          "value_name": "PATH",
+          "required": false,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "Read the 24-word BIP-39 recovery phrase from a private regular file instead of prompting"
+        }
+      ],
+      "required_groups": [],
+      "routes": []
+    },
+    {
+      "path": [
+        "compute",
+        "seal",
+        "backup-check"
+      ],
+      "about": "Verify that a 24-word BIP-39 recovery phrase matches the local seal vault public key",
+      "effect": "read_only",
+      "confirmation": false,
+      "reveal": false,
+      "pagination": false,
+      "confirmation_when": null,
+      "reveal_when": null,
+      "refused_when": null,
+      "guards": [],
+      "args": [],
+      "flags": [
+        {
+          "name": "--phrase-file",
+          "value_name": "PATH",
+          "required": false,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "Read the 24-word BIP-39 recovery phrase from a private regular file instead of prompting"
+        }
+      ],
+      "required_groups": [],
+      "routes": []
+    },
+    {
+      "path": [
+        "compute",
+        "seal",
+        "status"
+      ],
+      "about": "Show the local seal vault public key and per-VM anti-rollback volume stamp state",
+      "effect": "read_only",
+      "confirmation": false,
+      "reveal": false,
+      "pagination": false,
+      "confirmation_when": null,
+      "reveal_when": null,
+      "refused_when": null,
+      "guards": [],
+      "args": [],
+      "flags": [],
+      "required_groups": [],
+      "routes": []
+    },
+    {
+      "path": [
+        "compute",
+        "seal",
+        "derive-luks-key"
+      ],
+      "about": "Derive a sealed VM's 32-byte LUKS2 keyslot KEK into a new mode-0600 file for offline recovery",
+      "effect": "idempotent",
+      "confirmation": false,
+      "reveal": false,
+      "pagination": false,
+      "confirmation_when": null,
+      "reveal_when": null,
+      "refused_when": null,
+      "guards": [],
+      "args": [
+        {
+          "name": "vm_id",
+          "value_name": "VM_ID",
+          "required": true,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "The vm_id from hipc compute vms list"
+        }
+      ],
+      "flags": [
+        {
+          "name": "--out",
+          "value_name": "PATH",
+          "required": true,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "New mode-0600 file path to write the 32-byte raw LUKS2 keyslot key to"
+        },
+        {
+          "name": "--share-version",
+          "value_name": "VERSION",
+          "required": false,
+          "repeats": false,
+          "possible_values": [],
+          "default": "1",
+          "help": "Customer share_C version to derive, 1 or higher"
+        },
+        {
+          "name": "--passphrase-stdin",
+          "value_name": null,
+          "required": false,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "Read the vault passphrase as a single line from stdin instead of prompting at the terminal"
+        }
+      ],
+      "required_groups": [],
+      "routes": []
+    },
+    {
+      "path": [
+        "compute",
+        "seal",
+        "approve-reinit"
+      ],
+      "about": "Approve a one-time blank-disk LUKS2 format on a sealed VM and reset its anti-rollback stamp; needs --yes",
+      "effect": "idempotent",
+      "confirmation": true,
+      "reveal": false,
+      "pagination": false,
+      "confirmation_when": null,
+      "reveal_when": null,
+      "refused_when": null,
+      "guards": [],
+      "args": [
+        {
+          "name": "vm_id",
+          "value_name": "VM_ID",
+          "required": true,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "The vm_id from hipc compute vms list"
+        }
+      ],
+      "flags": [],
+      "required_groups": [],
+      "routes": []
+    },
+    {
+      "path": [
+        "compute",
+        "seal",
+        "agent"
+      ],
+      "about": "Watch the account's sealed VMs and automatically unlock verified boots awaiting key release",
+      "effect": "non_idempotent",
+      "confirmation": false,
+      "reveal": false,
+      "pagination": false,
+      "confirmation_when": null,
+      "reveal_when": null,
+      "refused_when": null,
+      "guards": [],
+      "args": [],
+      "flags": [
+        {
+          "name": "--interval",
+          "value_name": "SECONDS",
+          "required": false,
+          "repeats": false,
+          "possible_values": [],
+          "default": "15",
+          "help": "Poll interval in seconds between VM checks, 2 to 3600"
+        },
+        {
+          "name": "--once",
+          "value_name": null,
+          "required": false,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "Run a single poll-and-unlock sweep and exit instead of looping"
+        },
+        {
+          "name": "--passphrase-stdin",
+          "value_name": null,
+          "required": false,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "Read the vault passphrase as a single line from stdin instead of prompting at the terminal"
+        },
+        {
+          "name": "--ovmf-file",
+          "value_name": "PATH",
+          "required": false,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "Local OVMF firmware image file used when recomputing the SEV-SNP launch digest"
+        }
+      ],
+      "required_groups": [],
+      "routes": [
+        {
+          "method": "GET",
+          "path": "/api/compute/vms/"
+        },
+        {
+          "method": "POST",
+          "path": "/api/compute/vms/{vm_id}/unlock-ticket/"
         }
       ]
     },
@@ -8524,6 +8913,69 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
         {
           "method": "GET",
           "path": "/api/compute/vms/{vm_id}/backups/restore/"
+        }
+      ]
+    },
+    {
+      "path": [
+        "compute",
+        "backups",
+        "export"
+      ],
+      "about": "Download and SHA-256 verify a VM backup's encrypted artifacts for offline recovery",
+      "effect": "idempotent",
+      "confirmation": false,
+      "reveal": false,
+      "pagination": false,
+      "confirmation_when": null,
+      "reveal_when": null,
+      "refused_when": null,
+      "guards": [],
+      "args": [
+        {
+          "name": "vm_id",
+          "value_name": "VM_ID",
+          "required": true,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "The vm_id from hipc compute vms list"
+        },
+        {
+          "name": "run_id",
+          "value_name": "RUN_ID",
+          "required": true,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "The backup's run_id from hipc compute backups list"
+        }
+      ],
+      "flags": [
+        {
+          "name": "--out-dir",
+          "value_name": "DIR",
+          "required": true,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "Private local directory (created with mode 0700 if absent) to save verified artifacts in"
+        },
+        {
+          "name": "--reconstruct-luks-image",
+          "value_name": "PATH",
+          "required": false,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "Reconstruct a standalone raw LUKS2 disk image by applying incremental qcow2 v3 overlays onto full.raw"
+        }
+      ],
+      "required_groups": [],
+      "routes": [
+        {
+          "method": "POST",
+          "path": "/api/compute/vms/{vm_id}/backups/{run_id}/export/"
         }
       ]
     },
@@ -15374,6 +15826,15 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "help": "Ask the control plane to mint a short-lived setup key for enrolling this device in the account's isolated private network for --direct access"
         },
         {
+          "name": "--persistent",
+          "value_name": null,
+          "required": false,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "Create a persistent sandbox that can be paused with hipc sandbox stop and resumed with hipc sandbox start, auto-pausing instead of deleting on TTL expiry"
+        },
+        {
           "name": "--wait",
           "value_name": null,
           "required": false,
@@ -15440,9 +15901,12 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [
             "pending",
+            "provisioning",
+            "starting",
             "booting",
             "attesting",
             "ready",
+            "paused",
             "suspended",
             "stopped",
             "failed"
@@ -16296,6 +16760,125 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
         {
           "method": "POST",
           "path": "/api/compute/sandboxes/{sandbox_id}/extend/"
+        }
+      ]
+    },
+    {
+      "path": [
+        "sandbox",
+        "stop"
+      ],
+      "about": "Pause a persistent confidential sandbox while retaining its encrypted disk; needs --yes",
+      "effect": "idempotent",
+      "confirmation": true,
+      "reveal": false,
+      "pagination": false,
+      "confirmation_when": null,
+      "reveal_when": null,
+      "refused_when": null,
+      "guards": [],
+      "args": [
+        {
+          "name": "sandbox_id",
+          "value_name": "SANDBOX_ID",
+          "required": true,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "The sandbox_id from hipc sandbox list"
+        }
+      ],
+      "flags": [
+        {
+          "name": "--idempotency-key",
+          "value_name": "KEY",
+          "required": false,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "Client idempotency key (1 to 128 visible ASCII characters) sent as Idempotency-Key for safe deduplicated retries"
+        }
+      ],
+      "required_groups": [],
+      "routes": [
+        {
+          "method": "POST",
+          "path": "/api/compute/sandboxes/{sandbox_id}/stop/"
+        }
+      ]
+    },
+    {
+      "path": [
+        "sandbox",
+        "start"
+      ],
+      "about": "Resume a paused persistent confidential sandbox, and wait until it is ready unless --no-wait is passed; spends money: needs --yes",
+      "effect": "non_idempotent",
+      "confirmation": true,
+      "reveal": false,
+      "pagination": false,
+      "confirmation_when": null,
+      "reveal_when": null,
+      "refused_when": null,
+      "guards": [],
+      "args": [
+        {
+          "name": "sandbox_id",
+          "value_name": "SANDBOX_ID",
+          "required": true,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "The sandbox_id from hipc sandbox list"
+        }
+      ],
+      "flags": [
+        {
+          "name": "--idempotency-key",
+          "value_name": "KEY",
+          "required": false,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "Client idempotency key (1 to 128 visible ASCII characters) sent as Idempotency-Key for safe deduplicated retries"
+        },
+        {
+          "name": "--wait",
+          "value_name": null,
+          "required": false,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "Wait until status is ready (the default unless --no-wait is passed)"
+        },
+        {
+          "name": "--no-wait",
+          "value_name": null,
+          "required": false,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "Return immediately after triggering start without polling for ready"
+        },
+        {
+          "name": "--wait-timeout",
+          "value_name": "SECONDS",
+          "required": false,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "Maximum seconds to poll for ready, 1 to 3600, default 180"
+        }
+      ],
+      "required_groups": [],
+      "routes": [
+        {
+          "method": "POST",
+          "path": "/api/compute/sandboxes/{sandbox_id}/start/"
+        },
+        {
+          "method": "GET",
+          "path": "/api/compute/sandboxes/{sandbox_id}/"
         }
       ]
     },

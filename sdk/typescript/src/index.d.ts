@@ -19,16 +19,26 @@ export interface SandboxCreateOptions extends SandboxClientOptions {
   readonly ttl?: number;
   readonly env?: Readonly<Record<string, string>>;
   readonly idempotencyKey?: string;
+  readonly persistent?: boolean;
   readonly wait?: boolean;
   readonly waitTimeout?: number;
+}
+
+export interface SandboxStartOptions {
+  readonly wait?: boolean;
+  readonly waitTimeout?: number;
+  readonly idempotencyKey?: string;
 }
 
 export interface SandboxListOptions extends SandboxClientOptions {
   readonly status?:
     | "pending"
+    | "provisioning"
+    | "starting"
     | "booting"
     | "attesting"
     | "ready"
+    | "paused"
     | "suspended"
     | "stopped"
     | "failed";
@@ -71,6 +81,8 @@ export interface SandboxDocument {
   readonly size?: string | null;
   readonly region?: string | null;
   readonly expires_at?: string | null;
+  readonly persistent?: boolean;
+  readonly paused_at?: string | null;
   readonly billed?: boolean;
   readonly failed_by?: "platform" | "client" | null;
   readonly is_promo_trial?: boolean;
@@ -179,6 +191,8 @@ export declare class Sandbox {
   get template(): string | null;
   get flavor(): string | null;
   get expiresAt(): string | null;
+  get persistent(): boolean;
+  get pausedAt(): string | null;
   get attestation(): Readonly<Record<string, unknown>> | null;
   get data(): SandboxDocument;
   [Symbol.asyncDispose](): Promise<void>;
@@ -205,5 +219,7 @@ export declare class Sandbox {
   listFiles(path?: string): Promise<DirectoryEntry[]>;
   removeFile(path: string): Promise<Record<string, unknown>>;
   extend(ttlSeconds: number): Promise<Sandbox>;
+  stop(idempotencyKey?: string): Promise<Sandbox>;
+  start(options?: SandboxStartOptions): Promise<Sandbox>;
   delete(idempotencyKey?: string): Promise<Record<string, unknown>>;
 }

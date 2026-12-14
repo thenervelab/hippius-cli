@@ -3,6 +3,7 @@
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use zeroize::Zeroize as _;
 
 use crate::routes::{Guard, Paging, Route, RouteFlag};
 use crate::view::{Slot, each, field, nested};
@@ -93,6 +94,12 @@ routes! {
     /// A VM's attestation.
     VM_ATTESTATION: 1 = Route::get("/api/compute/vms/{vm_id}/attestation/").scoped().project();
 
+    /// Mints a short-lived single-use guardian WebSocket unlock ticket for a sealed VM.
+    VM_UNLOCK_TICKET: 1 = Route::post("/api/compute/vms/{vm_id}/unlock-ticket/")
+        .scoped()
+        .project()
+        .reveals();
+
     /// A VM's failovers.
     VM_FAILOVERS: 1 = Route::get("/api/compute/vms/{vm_id}/failovers/").scoped().project();
 
@@ -152,6 +159,12 @@ routes! {
     BACKUP_RESTORE_STATUS: 1 = Route::get("/api/compute/vms/{vm_id}/backups/restore/")
         .scoped()
         .project();
+
+    /// Exports a VM backup's encrypted artifacts as short-lived signed download URLs.
+    BACKUP_EXPORT: 2 = Route::post("/api/compute/vms/{vm_id}/backups/{run_id}/export/")
+        .scoped()
+        .project()
+        .reveals();
 
     /// The caller's SSH keys.
     SSH_KEYS: 0 = Route::get("/api/ssh-keys/").personal().paged(Paging::Numbered);
@@ -295,6 +308,15 @@ pub struct VmCreateBody<'a> {
     /// What a power-off from inside the VM does.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub on_guest_poweroff: Option<&'a str>,
+    /// Disk-key custody mode (`customer` or `split`); left out for standard `hippius` VMs.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub key_mode: Option<&'a str>,
+    /// 64 lowercase hex digits of the customer's Ed25519 guardian public key.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub guardian_pubkey: Option<&'a str>,
+    /// Optional explicit `host:port` guardian endpoint when not using the zero-secret relay.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub guardian_endpoint: Option<&'a str>,
 }
 
 /// The `dedicated_disks` of a [`VmCreateBody`]: `count` disks of one size and tier.
@@ -548,6 +570,138 @@ pub struct Vm {
     /// that names none from one that names another.
     #[serde(default)]
     pub compose_sha256: Slot<String>,
+    /// Disk-key custody mode (`hippius`, `customer`, or `split`).
+    #[serde(default, deserialize_with = "field")]
+    pub key_mode: Option<String>,
+    /// 64 lowercase hex digits of the guardian Ed25519 public key bound to a sealed VM.
+    #[serde(default, deserialize_with = "field")]
+    pub guardian_pubkey: Option<String>,
+    /// Guardian `host:port` endpoint bound into the guest kernel command line.
+    #[serde(default, deserialize_with = "field")]
+    pub guardian_endpoint: Option<String>,
+    /// Active guardian wait state while the VM pauses in initramfs awaiting customer key release.
+    #[serde(default, deserialize_with = "nested")]
+    pub guardian_wait: Option<GuardianWaitView>,
+    /// SHA-256 of the one-time first-boot cloud-init user-data payload, when reported.
+    #[serde(default, deserialize_with = "field")]
+    pub userdata_sha256: Option<String>,
+}
+
+/// Active `guardian_wait` object on a sealed [`Vm`].
+#[derive(Debug, Default, Deserialize)]
+pub struct GuardianWaitView {
+    /// Boot stage (`awaiting-guardian`).
+    #[serde(default, deserialize_with = "field")]
+    pub boot: Option<String>,
+    /// Wait or denial reason (`unreachable`, `awaiting_approval`, ...).
+    #[serde(default, deserialize_with = "field")]
+    pub reason: Option<String>,
+    /// ISO-8601 timestamp when waiting began.
+    #[serde(default, deserialize_with = "field")]
+    pub since: Option<String>,
+    /// Whether the wait is terminal without a reboot.
+    #[serde(default, deserialize_with = "field")]
+    pub terminal: Option<bool>,
+}
+
+/// Measured boot artifact digests echoed on [`VmUnlockTicketView`], when provided.
+#[derive(Debug, Default, Deserialize)]
+pub struct VmMeasurementArtifactsView {
+    /// Static-ACPI OVMF SHA-256 digest (`64` lowercase hex).
+    #[serde(default, deserialize_with = "field")]
+    pub ovmf_static_acpi_sha256: Option<String>,
+    /// Static-ACPI OVMF SHA-384 digest (`96` lowercase hex).
+    #[serde(default, deserialize_with = "field")]
+    pub ovmf_static_acpi_sha384: Option<String>,
+    /// Kernel SHA-256 digest (`64` lowercase hex).
+    #[serde(default, deserialize_with = "field")]
+    pub kernel_sha256: Option<String>,
+    /// Initrd SHA-256 digest (`64` lowercase hex).
+    #[serde(default, deserialize_with = "field")]
+    pub initrd_sha256: Option<String>,
+    /// `dm-verity` root hash (`64` lowercase hex).
+    #[serde(default, deserialize_with = "field")]
+    pub verity_root_hash: Option<String>,
+}
+
+/// Short-lived single-use WebSocket unlock ticket returned by [`VM_UNLOCK_TICKET`].
+///
+/// `Debug` redacts `ticket` and `Drop` clears its bytes in memory.
+#[derive(Deserialize)]
+pub struct VmUnlockTicketView {
+    /// Single-use bearer ticket sent as `?ticket=<ticket>` on the WebSocket upgrade.
+    pub ticket: String,
+    /// WebSocket rendezvous URL (`wss://...`, or loopback `ws://127.0.0.1:...` in tests).
+    pub ws_url: String,
+    /// Target VM identifier, when echoed.
+    #[serde(default, deserialize_with = "field")]
+    pub vm_id: Option<String>,
+    /// Disk-key custody mode (`customer` or `split`), when echoed.
+    #[serde(default, deserialize_with = "field")]
+    pub key_mode: Option<String>,
+    /// Bound 64-hex guardian Ed25519 public key, when echoed.
+    #[serde(default, deserialize_with = "field")]
+    pub guardian_pubkey: Option<String>,
+    /// SHA-256 of the first-boot cloud-init user-data, when echoed.
+    #[serde(default, deserialize_with = "field")]
+    pub userdata_sha256: Option<String>,
+    /// Optional content-addressed OVMF download URL, verified against pinned OVMF SHA-384.
+    #[serde(default, deserialize_with = "field")]
+    pub ovmf_url: Option<String>,
+    /// Optional measured boot artifact digests echoed by the control plane.
+    #[serde(default, deserialize_with = "nested")]
+    pub measurement_artifacts: Option<VmMeasurementArtifactsView>,
+    /// Lifetime of `ticket` in seconds.
+    pub expires_in: u64,
+}
+
+impl std::fmt::Debug for VmUnlockTicketView {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("VmUnlockTicketView")
+            .field("ticket", &"[REDACTED]")
+            .field("ws_url", &self.ws_url)
+            .field("vm_id", &self.vm_id)
+            .field("key_mode", &self.key_mode)
+            .field("guardian_pubkey", &self.guardian_pubkey)
+            .field("userdata_sha256", &self.userdata_sha256)
+            .field("ovmf_url", &self.ovmf_url)
+            .field("measurement_artifacts", &self.measurement_artifacts)
+            .field("expires_in", &self.expires_in)
+            .finish()
+    }
+}
+
+impl Drop for VmUnlockTicketView {
+    fn drop(&mut self) {
+        self.ticket.zeroize();
+    }
+}
+
+/// Encrypted backup export manifest and signed artifact download URLs returned by
+/// [`BACKUP_EXPORT`].
+#[derive(Debug, Default, Deserialize)]
+pub struct BackupExportView {
+    /// Target VM identifier.
+    #[serde(default, deserialize_with = "field")]
+    pub vm_id: Option<String>,
+    /// Exported backup run identifier.
+    #[serde(default, deserialize_with = "field")]
+    pub run_id: Option<String>,
+    /// Disk-key custody mode (`customer`, `split`, or `hippius`).
+    #[serde(default, deserialize_with = "field")]
+    pub key_mode: Option<String>,
+    /// Export bundle format (`hippius-vm-backup/1`).
+    #[serde(default, deserialize_with = "field")]
+    pub format: Option<String>,
+    /// Key-derivation metadata block, when present.
+    #[serde(default)]
+    pub kdf: Option<Value>,
+    /// Raw backup manifest JSON object, when present.
+    #[serde(default)]
+    pub manifest: Option<Value>,
+    /// Signed artifact entries to download and SHA-256 verify.
+    #[serde(default)]
+    pub artifacts: Vec<crate::seal::ExportArtifactSpec>,
 }
 
 vocabulary! {
@@ -565,12 +719,16 @@ vocabulary! {
 }
 
 vocabulary! {
-    /// The `boot_phase` of an App Engine app, of the values a launch wait acts on.
+    /// The `boot_phase` of a VM or an App Engine app, of the values a launch wait acts on.
     BootPhase {
-        /// The compose runs.
+        /// The guest or compose runs.
         Running = "running",
         /// Waiting for owner-pushed secrets over RA-TLS (`:9443`).
         AwaitingSecrets = "awaiting-secrets",
+        /// Waiting for customer-held disk-key release (`hipc compute vms unlock`).
+        AwaitingGuardian = "awaiting_guardian",
+        /// Hyphenated spelling of [`BootPhase::AwaitingGuardian`].
+        AwaitingGuardianDash = "awaiting-guardian",
         /// The boot failed.
         Failed = "failed",
     }
@@ -770,6 +928,8 @@ mod tests {
         for status in [
             "running",
             "awaiting-secrets",
+            "awaiting_guardian",
+            "awaiting-guardian",
             "failed",
             "decommissioning",
             "decommissioned",
@@ -780,9 +940,19 @@ mod tests {
             assert_eq!((read.as_str(), phase.as_str()), (status, status));
             assert_eq!(
                 matches!(read, VmStatus::Other(_)),
-                matches!(status, "pending" | "awaiting-secrets")
+                matches!(
+                    status,
+                    "pending" | "awaiting-secrets" | "awaiting_guardian" | "awaiting-guardian"
+                )
             );
-            let known = matches!(status, "running" | "awaiting-secrets" | "failed");
+            let known = matches!(
+                status,
+                "running"
+                    | "awaiting-secrets"
+                    | "awaiting_guardian"
+                    | "awaiting-guardian"
+                    | "failed"
+            );
             assert_eq!(matches!(phase, BootPhase::Other(_)), !known);
         }
     }
@@ -806,8 +976,22 @@ mod tests {
             backup_interval_s: None,
             failover_mode: None,
             on_guest_poweroff: None,
+            key_mode: None,
+            guardian_pubkey: None,
+            guardian_endpoint: None,
         };
         assert_eq!(serde_json::to_string(&bare).unwrap(), r#"{"flavor":"s"}"#);
+        let sealed = VmCreateBody {
+            key_mode: Some("customer"),
+            guardian_pubkey: Some(&"aa".repeat(32)),
+            guardian_endpoint: Some("100.64.0.10:7443"),
+            ..bare
+        };
+        assert!(
+            serde_json::to_string(&sealed)
+                .unwrap()
+                .contains(r#""key_mode":"customer""#)
+        );
         let full = VmCreateBody {
             ssh_key_ids: &[3],
             public_ip: true,
@@ -862,6 +1046,41 @@ mod tests {
         let shown = format!("{update:?}");
         assert!(!shown.contains("hunter2"), "{shown}");
         assert!(shown.contains("<withheld>"), "{shown}");
+
+        let tkt: VmUnlockTicketView = serde_json::from_value(json!({
+            "ticket": "unl_secret_tkt_999",
+            "ws_url": "wss://api.hippius.com/ws/compute/vms/vm-1/unlock/",
+            "vm_id": "vm-1",
+            "key_mode": "customer",
+            "guardian_pubkey": "aa".repeat(32),
+            "userdata_sha256": "bb".repeat(32),
+            "ovmf_url": "https://s3.hippius.com/ovmf.fd",
+            "measurement_artifacts": {
+                "ovmf_static_acpi_sha256": "42".repeat(32),
+                "ovmf_static_acpi_sha384": "9c".repeat(48),
+            },
+            "expires_in": 60,
+        }))
+        .unwrap();
+        let tkt_dbg = format!("{tkt:?}");
+        assert!(!tkt_dbg.contains("unl_secret_tkt_999"), "{tkt_dbg}");
+
+        let exp: BackupExportView = serde_json::from_value(json!({
+            "vm_id": "vm-1",
+            "run_id": "run-1",
+            "key_mode": "customer",
+            "format": "hippius-vm-backup/1",
+            "artifacts": [{
+                "seq": 1,
+                "kind": "full.raw",
+                "bytes": 65536,
+                "sha256_hex": "cc".repeat(32),
+                "url": "https://s3.example.com/a.raw?X-Amz-Signature=topsecret",
+            }],
+        }))
+        .unwrap();
+        let exp_dbg = format!("{exp:?}");
+        assert!(!exp_dbg.contains("topsecret"), "{exp_dbg}");
     }
 
     /// A compose update sends only the fields given, and a guest upgrade sends `null` for the

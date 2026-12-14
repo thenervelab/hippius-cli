@@ -281,7 +281,7 @@ pub(crate) struct AttestedEnv {
     pub(super) compose_sha_bytes: [u8; 32],
     pub(super) owner_key_path: PathBuf,
     pub(super) secrets_path: PathBuf,
-    pub(super) ovmf: Vec<u8>,
+    pub(crate) ovmf: Vec<u8>,
     pub(super) ovmf_path: PathBuf,
     pub(super) ovmf_sha: String,
     pub(super) manifest_bytes: Vec<u8>,
@@ -588,6 +588,14 @@ impl AttestedEnv {
 
     pub(crate) fn sign_report(&self, rd: [u8; 64]) -> Vec<u8> {
         sign_raw_snp_report(&self.vcek_key_pem, self.measurement, rd)
+    }
+
+    pub(crate) fn sign_report_with_measurement(
+        &self,
+        measurement: [u8; 48],
+        rd: [u8; 64],
+    ) -> Vec<u8> {
+        sign_raw_snp_report(&self.vcek_key_pem, measurement, rd)
     }
 
     fn certs_field(&self, inline_vcek: bool) -> Certs {

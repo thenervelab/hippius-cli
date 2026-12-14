@@ -33,6 +33,16 @@ routes! {
         .scoped()
         .project();
 
+    /// Pauses a persistent sandbox, retaining its encrypted disk while halting CPU billing.
+    SANDBOX_STOP: 1 = Route::post("/api/compute/sandboxes/{sandbox_id}/stop/")
+        .scoped()
+        .project();
+
+    /// Resumes a paused persistent sandbox.
+    SANDBOX_START: 1 = Route::post("/api/compute/sandboxes/{sandbox_id}/start/")
+        .scoped()
+        .project();
+
     /// Mints a short-lived single-use L4 WebSocket byte-tunnel ticket for a ready sandbox.
     SANDBOX_TUNNEL_TICKET: 1 = Route::post("/api/compute/sandboxes/{sandbox_id}/tunnel-ticket/")
         .scoped()
@@ -64,6 +74,10 @@ pub struct SandboxCreateBody<'a> {
     /// this client device.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub request_netbird_setup_key: Option<bool>,
+    /// When `true`, creates a persistent sandbox that can be paused (`stop`) and resumed (`start`);
+    /// left out when `false` so ephemeral launches stay byte-identical.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub persistent: bool,
 }
 
 /// The body of [`SANDBOX_EXTEND`].
@@ -82,6 +96,12 @@ vocabulary! {
         /// Reconnect resumes `ready`; `extend` returns 409; contact support for a manual credit
         /// request.
         Suspended = "suspended",
+        /// Halted persistent sandbox with encrypted disk retained and CPU billing paused.
+        Paused = "paused",
+        /// Persistent sandbox resuming from `paused`.
+        Starting = "starting",
+        /// Provisioning or resuming before the guest agent connects.
+        Provisioning = "provisioning",
         /// Reserved/unused in v1; delete transitions directly to stopped.
         Stopping = "stopping",
         /// Stopped and destroyed.
@@ -200,6 +220,12 @@ pub struct SandboxView {
     /// SEV-SNP attestation material returned on `GET /api/compute/sandboxes/<id>/`.
     #[serde(default, deserialize_with = "field")]
     pub attestation: Option<SandboxAttestationView>,
+    /// Whether this sandbox is persistent (`stop` and `start` supported).
+    #[serde(default, deserialize_with = "field")]
+    pub persistent: Option<bool>,
+    /// ISO-8601 timestamp when a persistent sandbox was paused, when present.
+    #[serde(default, deserialize_with = "field")]
+    pub paused_at: Option<String>,
 }
 
 impl SandboxView {
@@ -258,6 +284,7 @@ mod tests {
             region: None,
             ttl_seconds: None,
             request_netbird_setup_key: None,
+            persistent: false,
         };
         assert_eq!(
             serde_json::to_string(&bare).unwrap(),
@@ -271,11 +298,12 @@ mod tests {
             region: Some("DE"),
             ttl_seconds: Some(900),
             request_netbird_setup_key: Some(true),
+            persistent: true,
         };
         assert_eq!(
             serde_json::to_string(&full).unwrap(),
             format!(
-                r#"{{"owner_ed25519_pk":"{pk}","template":"python-3.12","flavor":"medium","region":"DE","ttl_seconds":900,"request_netbird_setup_key":true}}"#
+                r#"{{"owner_ed25519_pk":"{pk}","template":"python-3.12","flavor":"medium","region":"DE","ttl_seconds":900,"request_netbird_setup_key":true,"persistent":true}}"#
             )
         );
 
@@ -291,6 +319,9 @@ mod tests {
         for status in [
             "ready",
             "suspended",
+            "paused",
+            "starting",
+            "provisioning",
             "stopping",
             "stopped",
             "failed",

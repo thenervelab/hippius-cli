@@ -48,11 +48,11 @@ pub const WS_ACK_THRESHOLD_BYTES: u64 = 262_144;
 /// Client idle heartbeat interval (`25s`), well below the bridge's `60s` idle timer.
 pub const DEFAULT_WS_HEARTBEAT_INTERVAL: Duration = Duration::from_secs(25);
 
-const OPCODE_TEXT: u8 = 0x01;
+pub(crate) const OPCODE_TEXT: u8 = 0x01;
 const OPCODE_BINARY: u8 = 0x02;
-const OPCODE_CLOSE: u8 = 0x08;
-const OPCODE_PING: u8 = 0x09;
-const OPCODE_PONG: u8 = 0x0a;
+pub(crate) const OPCODE_CLOSE: u8 = 0x08;
+pub(crate) const OPCODE_PING: u8 = 0x09;
+pub(crate) const OPCODE_PONG: u8 = 0x0a;
 
 struct ParsedWsUrl {
     use_tls: bool,
@@ -371,7 +371,7 @@ impl WsByteStream {
         }
     }
 
-    fn write_masked_frame(&mut self, opcode: u8, payload: &[u8]) -> io::Result<()> {
+    pub(crate) fn write_masked_frame(&mut self, opcode: u8, payload: &[u8]) -> io::Result<()> {
         let mut mask = [0_u8; 4];
         getrandom::getrandom(&mut mask).map_err(ws_random_io_err)?;
         let len = payload.len();
@@ -400,7 +400,7 @@ impl WsByteStream {
         Ok(())
     }
 
-    fn maybe_send_idle_ping(&mut self) -> io::Result<()> {
+    pub(crate) fn maybe_send_idle_ping(&mut self) -> io::Result<()> {
         if Instant::now().saturating_duration_since(self.last_activity_sent)
             >= self.heartbeat_interval
         {
@@ -477,7 +477,7 @@ impl WsByteStream {
         Ok(true)
     }
 
-    fn read_server_frame(&mut self) -> io::Result<Option<(u8, Vec<u8>)>> {
+    pub(crate) fn read_server_frame(&mut self) -> io::Result<Option<(u8, Vec<u8>)>> {
         if !self.ensure_raw_bytes(2, true)? {
             return Ok(None);
         }

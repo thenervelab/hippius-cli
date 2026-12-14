@@ -295,20 +295,26 @@ pub(super) fn of_compute(path: &[&str]) -> Option<Spec> {
         | ["firewall" | "ssh-keys", "get"]
         | ["ssh-keys" | "exposures", "list"]
         | ["backups", "options" | "list" | "restore-status"]
-        | ["backups", "policy", "get"] => Some(READ_ONLY),
+        | ["backups", "policy", "get"]
+        | ["seal", "status" | "backup-check"] => Some(READ_ONLY),
         // A stop takes down what the VM serves; a repeat leaves it stopped (tenet 7).
         ["vms", "stop"] => Some(CONFIRMED_UNGATED),
-        // A repeat of a VM power change leaves the power state as one call did (tenet 7).
-        ["vms", "start"]
-        // A power policy sets one value, so a repeat leaves the same policy. Either value
-        // spends nothing and is undone by setting the other, and it decides only whether a
-        // VM shut down from inside is started again, which `start` does unasked.
-        | ["vms", "power-policy", "update"] => Some(UNGATED_WRITE),
+        // A repeat of a VM power change or customer-held disk-key unlock leaves the VM unlocked,
+        // and exclusive local vault / LUKS2 key / backup export writes stop safely on repeat.
+        ["vms", "start" | "unlock"]
+        | ["vms", "power-policy", "update"]
+        | ["backups", "export"]
+        | ["seal", "init" | "restore" | "derive-luks-key"] => Some(UNGATED_WRITE),
+        // `seal agent` polls for sealed VMs awaiting key release and unlocks them; a repeat runs
+        // the watcher again without spending money.
+        ["seal", "agent"] => Some(REPEATS),
         ["vms", "create" | "reboot" | "resize"]
         // A repeat restores again once the first is done, losing what was written since.
         | ["backups", "restore"]
         | ["ssh-keys", "create"] => Some(SPEND),
         ["vms" | "ssh-keys", "delete"]
+        // Authorizing a one-time blank-disk LUKS2 format resets the anti-rollback volume stamp to 0.
+        | ["seal", "approve-reinit"]
         // Swagger: a policy PUT sets the interval and the DELETE is "Idempotent". Stored
         // backups are billed, and turning them off ends new ones, so both are confirmed.
         | ["backups", "policy", "update" | "delete"]
@@ -674,9 +680,13 @@ pub(super) fn of_sandbox(path: &[&str]) -> Option<Spec> {
         // Running a command or forwarding local connections inside an already-launched sandbox
         // adds no extra fee, and a repeat runs the operation again.
         ["exec" | "forward"] => Some(REPEATS),
-        // Launching a sandbox starts per-second VM billing (60s minimum), and extending its TTL
-        // adds seconds to its billed lifetime.
-        ["create" | "extend"] => Some(SPEND),
+        // Launching a sandbox starts per-second VM billing (60s minimum), resuming a paused
+        // persistent sandbox resumes per-second VM billing, and extending its TTL adds seconds
+        // to its billed lifetime.
+        ["create" | "extend" | "start"] => Some(SPEND),
+        // Pausing a persistent sandbox stops running processes while retaining its disk; a repeat
+        // leaves it paused.
+        ["stop"] => Some(CONFIRMED_UNGATED),
         // Destroying a sandbox terminates the VM and erases its disk key; terminating a detached
         // background job stops its process group and leaves it stopped on repeat.
         ["delete"] | ["jobs", "kill"] => Some(UNDO),

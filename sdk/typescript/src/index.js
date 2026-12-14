@@ -216,6 +216,14 @@ export class Sandbox {
     return typeof this.#doc.expires_at === "string" ? this.#doc.expires_at : null;
   }
 
+  get persistent() {
+    return Boolean(this.#doc.persistent);
+  }
+
+  get pausedAt() {
+    return typeof this.#doc.paused_at === "string" ? this.#doc.paused_at : null;
+  }
+
   get attestation() {
     return isRecord(this.#doc.attestation) ? this.#doc.attestation : null;
   }
@@ -258,6 +266,9 @@ export class Sandbox {
     }
     if (options.direct) {
       args.push("--direct");
+    }
+    if (options.persistent) {
+      args.push("--persistent");
     }
     if (options.wait === false) {
       args.push("--no-wait");
@@ -509,6 +520,37 @@ export class Sandbox {
       "--",
       this.sandboxId,
     ]);
+    if (isRecord(raw)) {
+      this.#doc = { ...this.#doc, ...raw, sandbox_id: this.sandboxId };
+    }
+    return this;
+  }
+
+  async stop(idempotencyKey) {
+    const args = ["sandbox", "stop", "--yes"];
+    if (idempotencyKey) {
+      args.push(`--idempotency-key=${idempotencyKey}`);
+    }
+    args.push("--", this.sandboxId);
+    const raw = await runHipc(this.#options, args);
+    if (isRecord(raw)) {
+      this.#doc = { ...this.#doc, ...raw, sandbox_id: this.sandboxId };
+    }
+    return this;
+  }
+
+  async start(options = {}) {
+    const args = ["sandbox", "start", "--yes"];
+    if (options.idempotencyKey) {
+      args.push(`--idempotency-key=${options.idempotencyKey}`);
+    }
+    if (options.wait === false) {
+      args.push("--no-wait");
+    } else if (options.waitTimeout !== undefined) {
+      args.push("--wait-timeout", String(options.waitTimeout));
+    }
+    args.push("--", this.sandboxId);
+    const raw = await runHipc(this.#options, args);
     if (isRecord(raw)) {
       this.#doc = { ...this.#doc, ...raw, sandbox_id: this.sandboxId };
     }

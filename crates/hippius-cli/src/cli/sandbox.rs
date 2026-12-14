@@ -40,6 +40,7 @@ pub(crate) enum Sandbox {
     /// directly to https://<wt0_ip>:8443 with --direct).
     #[command(after_help = examples(&[
         "hipc sandbox create --yes",
+        "hipc sandbox create --persistent --template python-3.12 --yes",
         "hipc sandbox create --template python-3.12 --flavor medium --region DE --ttl 900 --yes",
         "hipc sandbox create --template node-22 --env NODE_ENV=production --yes",
     ]))]
@@ -195,6 +196,25 @@ pub(crate) enum Sandbox {
         "hipc sandbox extend sbx_0123456789abcdef01234567 --ttl 600 --yes",
     ]))]
     Extend(SandboxExtend),
+    /// Pause a persistent confidential sandbox while retaining its encrypted disk; needs --yes
+    ///
+    /// POST /api/compute/sandboxes/<sandbox_id>/stop/ stops a ready persistent sandbox, closes
+    /// its active CPU billing interval, retains its encrypted disk in status paused, and lets
+    /// hipc sandbox start resume it later. Needs --yes because stopping halts running processes.
+    #[command(after_help = examples(&[
+        "hipc sandbox stop sbx_0123456789abcdef01234567 --yes",
+    ]))]
+    Stop(SandboxStop),
+    /// Resume a paused persistent confidential sandbox, and wait until it is ready unless --no-wait is passed; spends money: needs --yes
+    ///
+    /// POST /api/compute/sandboxes/<sandbox_id>/start/ powers a paused persistent sandbox back on,
+    /// resumes per-second VM billing for a fresh TTL window, and unless --no-wait is passed polls
+    /// GET /api/compute/sandboxes/<sandbox_id>/ until status reaches ready.
+    #[command(after_help = examples(&[
+        "hipc sandbox start sbx_0123456789abcdef01234567 --yes",
+        "hipc sandbox start sbx_0123456789abcdef01234567 --no-wait --yes",
+    ]))]
+    Start(SandboxStart),
     /// Destroy a confidential sandbox at once and erase its disk; needs --yes
     ///
     /// DELETE /api/compute/sandboxes/<sandbox_id>/: terminates the VM immediately, stops
@@ -308,6 +328,10 @@ pub(crate) struct SandboxCreate {
     /// account's isolated private network for --direct access
     #[arg(long)]
     pub(crate) request_netbird_setup_key: bool,
+    /// Create a persistent sandbox that can be paused with hipc sandbox stop and resumed with
+    /// hipc sandbox start, auto-pausing instead of deleting on TTL expiry
+    #[arg(long)]
+    pub(crate) persistent: bool,
     /// Wait until status is ready (the default unless --no-wait is passed)
     #[arg(long, conflicts_with = "no_wait")]
     pub(crate) wait: bool,
@@ -342,9 +366,12 @@ pub(crate) struct SandboxList {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub(crate) enum SandboxStatusFilter {
     Pending,
+    Provisioning,
+    Starting,
     Booting,
     Attesting,
     Ready,
+    Paused,
     Suspended,
     Stopped,
     Failed,
@@ -354,9 +381,12 @@ impl SandboxStatusFilter {
     pub(crate) const fn code(self) -> &'static str {
         match self {
             Self::Pending => "pending",
+            Self::Provisioning => "provisioning",
+            Self::Starting => "starting",
             Self::Booting => "booting",
             Self::Attesting => "attesting",
             Self::Ready => "ready",
+            Self::Paused => "paused",
             Self::Suspended => "suspended",
             Self::Stopped => "stopped",
             Self::Failed => "failed",
@@ -627,6 +657,41 @@ pub(crate) struct SandboxExtend {
         value_parser = clap::value_parser!(u64).range(60..=86400)
     )]
     pub(crate) ttl: u64,
+}
+
+/// Arguments and flags of `hipc sandbox stop`.
+#[derive(Debug, Args)]
+pub(crate) struct SandboxStop {
+    #[command(flatten)]
+    pub(crate) sandbox: SandboxTarget,
+    /// Client idempotency key (1 to 128 visible ASCII characters) sent as Idempotency-Key for safe
+    /// deduplicated retries
+    #[arg(long, value_name = "KEY", value_parser = sandbox_idempotency_key)]
+    pub(crate) idempotency_key: Option<String>,
+}
+
+/// Arguments and flags of `hipc sandbox start`.
+#[derive(Debug, Args)]
+pub(crate) struct SandboxStart {
+    #[command(flatten)]
+    pub(crate) sandbox: SandboxTarget,
+    /// Client idempotency key (1 to 128 visible ASCII characters) sent as Idempotency-Key for safe
+    /// deduplicated retries
+    #[arg(long, value_name = "KEY", value_parser = sandbox_idempotency_key)]
+    pub(crate) idempotency_key: Option<String>,
+    /// Wait until status is ready (the default unless --no-wait is passed)
+    #[arg(long, conflicts_with = "no_wait")]
+    pub(crate) wait: bool,
+    /// Return immediately after triggering start without polling for ready
+    #[arg(long, conflicts_with = "wait_timeout")]
+    pub(crate) no_wait: bool,
+    /// Maximum seconds to poll for ready, 1 to 3600, default 180
+    #[arg(
+        long,
+        value_name = "SECONDS",
+        value_parser = clap::value_parser!(u64).range(1..=3600)
+    )]
+    pub(crate) wait_timeout: Option<u64>,
 }
 
 /// Arguments and flags of `hipc sandbox delete`.

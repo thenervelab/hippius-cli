@@ -1,10 +1,16 @@
 //! The grammar of `hipc compute backups`.
 
+use std::path::PathBuf;
+
 use clap::{Args, Subcommand, ValueEnum};
 
 use crate::cli::values::{Charset, Dash, word};
-use crate::cli::{VmTarget, examples};
+use crate::cli::{VmTarget, examples, new_file};
 use crate::units::whole_number;
+
+fn luks_image_file(text: &str) -> Result<PathBuf, String> {
+    new_file(text, "the reconstructed LUKS2 disk image")
+}
 
 /// A backup `run_id`. Swagger types it as a string with no pattern. It goes into the
 /// request body, not the path, but is held to the same rule as a `vm_id`, wide enough for
@@ -62,6 +68,19 @@ pub(crate) enum Backups {
         "hipc compute backups restore-status vm-1a2b",
     ]))]
     RestoreStatus(VmTarget),
+    /// Download and SHA-256 verify a VM backup's encrypted artifacts for offline recovery
+    ///
+    /// Calls POST /api/compute/vms/<vm_id>/backups/<run_id>/export/, creates --out-dir as a
+    /// private mode-0700 directory, streams and verifies the exact byte size and SHA-256 of every
+    /// artifact into mode-0600 files without exposing presigned URLs on stdout, and with
+    /// --reconstruct-luks-image applies incremental qcow2 v3 overlays onto full.raw in safe Rust
+    /// so customer-keyed M2 volumes can be opened offline with hipc compute seal derive-luks-key
+    /// and cryptsetup open.
+    #[command(after_help = examples(&[
+        "hipc compute backups export vm-1a2b run-20261214 --out-dir backup-export",
+        "hipc compute backups export vm-1a2b run-20261214 --out-dir backup-export --reconstruct-luks-image vm-1a2b.luks.img",
+    ]))]
+    Export(BackupExport),
 }
 
 #[derive(Debug, Subcommand)]
@@ -150,4 +169,19 @@ pub(crate) struct BackupRestore {
     /// without it
     #[arg(long)]
     pub(crate) accept_rollback: bool,
+}
+
+#[derive(Debug, Args)]
+pub(crate) struct BackupExport {
+    #[command(flatten)]
+    pub(crate) vm: VmTarget,
+    /// The backup's run_id from hipc compute backups list
+    #[arg(value_name = "RUN_ID", value_parser = point_id)]
+    pub(crate) run_id: String,
+    /// Private local directory (created with mode 0700 if absent) to save verified artifacts in
+    #[arg(long, value_name = "DIR")]
+    pub(crate) out_dir: PathBuf,
+    /// Reconstruct a standalone raw LUKS2 disk image by applying incremental qcow2 v3 overlays onto full.raw
+    #[arg(long, value_name = "PATH", value_parser = luks_image_file)]
+    pub(crate) reconstruct_luks_image: Option<PathBuf>,
 }

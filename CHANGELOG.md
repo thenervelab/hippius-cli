@@ -6,6 +6,18 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the versio
 
 ## [Unreleased]
 
+## [0.26.0] - 2026-12-14
+
+### Added
+
+- Sealed customer-held disk-key custody ("You Hold the Key", `key_mode: customer`) in `crates/hippius/src/seal/` (`#![forbid(unsafe_code)]`, zero new crates):
+  - Pure-`ring` RFC 9180 Base-mode HPKE (`DHKEM(X25519, HKDF-SHA256)` + `HKDF-SHA256` + `ChaCha20Poly1305`), verified against the official RFC 9180 Base-mode vector.
+  - Encrypted local seal vault (`~/.config/hippius/seal_vault.json`, mode `0600`) backed by a 24-word English BIP-39 recovery phrase, `PBKDF2-HMAC-SHA256` (`600,000` iterations) + `ChaCha20Poly1305`, and deterministic `HKDF-SHA256` derivation of the Ed25519 guardian keypair, per-VM `share_C`, and M2 LUKS2 keyslot KEK.
+  - Full `GUARDIAN_WIRE_V = 1` canonical-CBOR local verification engine implementing all 6 mandatory gates (closed cmdline grammar v2, AMD `ARK -> ASK -> VCEK` + strict TCB + `DEBUG=0` + `VMPL=0`, SHA-384 `launch_digest` recomputation from pinned/verified OVMF + `LaunchRecipe`, `REPORT_DATA` binding, and local anti-rollback volume stamp state in `~/.config/hippius/seal_state.json`).
+  - `hipc compute seal` (`init`, `restore`, `backup-check`, `status`, `derive-luks-key`, `approve-reinit`, and `agent`), `hipc compute vms create --sealed [--guardian-endpoint <HOST:PORT>]`, and `hipc compute vms unlock <vm_id>` over the zero-secret guardian unlock WebSocket relay.
+- `hipc compute backups export <vm_id> <run_id> --out-dir <DIR> [--reconstruct-luks-image <PATH>]` downloads and SHA-256 verifies encrypted backup artifacts into mode-`0700`/`0600` private storage without printing presigned URLs, and optionally reconstructs a standalone raw LUKS2 disk image by applying incremental `qcow2` v3 overlays onto `full.raw` in 100% safe Rust.
+- Persistent confidential sandboxes: `hipc sandbox create --persistent`, `hipc sandbox stop <sandbox_id> --yes`, `hipc sandbox start <sandbox_id> --yes`, and `paused` / `starting` / `provisioning` status support, mirrored in `hippius-sandbox` (Python) and `@hippius/sandbox` (TypeScript) via `persistent`, `.stop()`, and `.start()`.
+
 ## [0.25.1] - 2026-12-13
 
 ### Fixed

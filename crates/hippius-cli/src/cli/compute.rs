@@ -4,10 +4,11 @@ use std::path::PathBuf;
 
 use clap::{Args, Subcommand, ValueEnum};
 
+use crate::cli::seal::guardian_endpoint_arg;
 use crate::cli::values::{Charset, Dash, Spaces, label, word};
 use crate::cli::{
     AppEngine, Backups, Databases, Exposures, FailoverMode, Firewall, Kubernetes, ListArgs,
-    RESIZE_ID, Runners, SSH_KEY_ID, VmTarget, backup_interval, examples, examples_with_guide,
+    RESIZE_ID, Runners, SSH_KEY_ID, Seal, VmTarget, backup_interval, examples, examples_with_guide,
     number, region,
 };
 
@@ -136,6 +137,15 @@ pub(crate) enum Compute {
         "hipc compute vms get vm-1a2b",
     ], "/use/virtual-machines"))]
     Vms(Vms),
+    /// Customer-held disk-key custody (You Hold the Key): local seal vault, offline LUKS2 key
+    /// derivation, anti-rollback state, and the auto-unlock agent
+    #[command(subcommand)]
+    #[command(after_help = examples_with_guide(&[
+        "hipc compute seal init --passphrase-stdin --mnemonic-out new-recovery-phrase.txt",
+        "hipc compute seal status",
+        "hipc compute seal agent --once --passphrase-stdin",
+    ], "/use/compute/sealed-customer-keys"))]
+    Seal(Seal),
     /// Attach, read, and detach a VM's dedicated public IPv4, and see what is free
     #[command(subcommand)]
     #[command(after_help = examples_with_guide(&[
@@ -268,12 +278,25 @@ pub(crate) enum Vms {
     /// answer, before any wait, and a dry run lists that request after the launch.
     #[command(after_help = examples(&[
         "hipc compute vms create --flavor small --ssh-key-id 1 --yes",
+        "hipc compute vms create --flavor small --ssh-key-id 1 --sealed --no-wait --yes",
         "hipc compute vms create --flavor small --ssh-public-key-file id_ed25519.pub --yes",
         "hipc compute vms create --flavor small --ssh-key-id 1 --public-ip --no-wait --yes",
         "hipc compute vms create --flavor small --ssh-key-id 1 --public-ip \
          --open-ssh --open-port 80 --open-port 443 --yes",
     ]))]
     Create(Box<VmCreate>),
+    /// Verify a sealed VM's AMD SEV-SNP boot measurement and release its customer-held disk key
+    ///
+    /// Connects to the zero-secret guardian unlock relay via a single-use
+    /// POST /api/compute/vms/<vm_id>/unlock-ticket/ WebSocket session, verifies all 6 local AMD
+    /// SEV-SNP attestation, closed cmdline grammar v2, launch digest, REPORT_DATA, and
+    /// anti-rollback volume stamp gates, and wraps share_C directly to the attested guest's
+    /// ephemeral X25519 key under RFC 9180 Base-mode HPKE.
+    #[command(after_help = examples(&[
+        "hipc compute vms unlock vm-1a2b --passphrase-stdin",
+        "hipc compute vms unlock vm-1a2b --timeout 180 --passphrase-stdin --ovmf-file ovmf.fd",
+    ]))]
+    Unlock(VmUnlock),
     /// Power a VM on
     ///
     /// A VM that is already running answers conflict.
@@ -398,6 +421,10 @@ impl GuestPoweroff {
 // The server refuses a launch with no key. A group names both flags in clap's refusal,
 // where `required_unless_present` on one flag named only that one.
 #[derive(Debug, Args)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each bool is one independent command-line switch parsed by clap"
+)]
 #[command(group(
     clap::ArgGroup::new("key")
         .required(true)
@@ -487,11 +514,55 @@ pub(crate) struct VmCreate {
         long,
         value_name = "SIZE:TIER",
         value_parser = dedicated_disk,
-        conflicts_with_all = ["backup_interval", "failover"]
+        conflicts_with_all = ["backup_interval", "failover", "sealed"]
     )]
     pub(crate) dedicated_disk: Vec<DedicatedDisk>,
+    /// Launch in customer-held disk-key mode (key_mode customer) bound to the local seal vault
+    ///
+    /// Hippius's hardware KBS holds zero disk key for the VM; on each boot, the guest pauses in
+    /// awaiting_guardian until hipc compute vms unlock (or hipc compute seal agent, or an
+    /// explicit --guardian-endpoint) verifies all 6 local AMD SEV-SNP and anti-rollback gates and
+    /// releases share_C. When waiting at a terminal (or with --wait) without --guardian-endpoint,
+    /// hipc automatically unlocks first boot once awaiting_guardian is reached.
+    #[arg(long)]
+    pub(crate) sealed: bool,
+    /// Custom guardian endpoint HOST:PORT for a sealed VM instead of the default zero-secret relay
+    #[arg(
+        long,
+        value_name = "HOST:PORT",
+        requires = "sealed",
+        value_parser = guardian_endpoint_arg
+    )]
+    pub(crate) guardian_endpoint: Option<String>,
+    /// Read the local seal vault passphrase from stdin when automatically unlocking first boot
+    #[arg(long, requires = "sealed")]
+    pub(crate) passphrase_stdin: bool,
+    /// Local OVMF firmware image file used when verifying first-boot SEV-SNP launch digest
+    #[arg(long, value_name = "PATH", requires = "sealed")]
+    pub(crate) ovmf_file: Option<PathBuf>,
     #[command(flatten)]
     pub(crate) launch: LaunchFlags,
+}
+
+/// Arguments and flags of `hipc compute vms unlock`.
+#[derive(Debug, Args)]
+pub(crate) struct VmUnlock {
+    #[command(flatten)]
+    pub(crate) vm: VmTarget,
+    /// Maximum seconds to wait for the guest to complete guardian key release, 5 to 900
+    #[arg(
+        long,
+        value_name = "SECONDS",
+        default_value_t = 120,
+        value_parser = clap::value_parser!(u64).range(5..=900)
+    )]
+    pub(crate) timeout: u64,
+    /// Read the local seal vault passphrase as a single line from stdin instead of prompting
+    #[arg(long)]
+    pub(crate) passphrase_stdin: bool,
+    /// Local OVMF firmware image file used when recomputing the SEV-SNP launch digest
+    #[arg(long, value_name = "PATH")]
+    pub(crate) ovmf_file: Option<PathBuf>,
 }
 
 /// The flags the VM launch and the App Engine launch share: where the VM lands, its backups,

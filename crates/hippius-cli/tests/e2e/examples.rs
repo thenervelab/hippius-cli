@@ -308,6 +308,31 @@ fn write_app_engine_example_files(home: &Home) {
     home.file("evidence.json", b"{}");
     home.file("quote.json", b"{}");
     home.file("receipt.json", b"{}");
+    write_seal_example_files(home);
+}
+
+fn write_seal_example_files(home: &Home) {
+    static SEAL_FIXTURE: OnceLock<(String, String)> = OnceLock::new();
+    let (vault_json, phrase) = SEAL_FIXTURE.get_or_init(|| {
+        let seed = [0x42_u8; 32];
+        let mnemonic = hippius::seal::mnemonic_from_master_seed(&seed);
+        let tmp = std::env::temp_dir().join(format!("hipc-example-seal-{}", std::process::id()));
+        drop(std::fs::remove_dir_all(&tmp));
+        let vpath =
+            hippius::seal::default_vault_path(Some(tmp.clone())).expect("resolve temp vault path");
+        hippius::seal::SealVaultFile::create_exclusive(
+            &vpath,
+            &seed,
+            "example-seal-passphrase-1234",
+            hippius::seal::DEFAULT_PBKDF2_ITERATIONS,
+        )
+        .expect("seal example vault");
+        let raw = std::fs::read_to_string(&vpath).expect("read example vault");
+        drop(std::fs::remove_dir_all(&tmp));
+        (raw, format!("{}\n", *mnemonic))
+    });
+    home.file(".config/hippius/seal_vault.json", vault_json.as_bytes());
+    home.file("recovery-phrase.txt", phrase.as_bytes());
 }
 
 /// The file flags that write a file rather than read one.
@@ -551,7 +576,7 @@ fn every_confirmed_command_refuses_without_yes_and_sends_no_write() {
 /// The commands whose real run always sends more than one request, which a dry run lists
 /// (`TENETS.md` tenet 5). A list replace is told by its `reads_first`, and Hub
 /// `--replace` by its `may_cancel_first`.
-const MORE_THAN_ONE_REQUEST: [&str; 30] = [
+const MORE_THAN_ONE_REQUEST: [&str; 31] = [
     "auth status",
     "billing subscriptions",
     "billing auto-reload update",
@@ -559,6 +584,7 @@ const MORE_THAN_ONE_REQUEST: [&str; 30] = [
     "billing gamma hotkeys create",
     "s3 tokens list",
     "compute vms delete",
+    "compute vms unlock",
     "compute backups restore",
     // The backup options, then the policy.
     "compute backups policy update",

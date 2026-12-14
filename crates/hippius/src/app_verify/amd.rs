@@ -45,7 +45,8 @@ const TURIN_ARK: &[u8] = include_bytes!("certs/turin_ark.der");
 const TURIN_ASK: &[u8] = include_bytes!("certs/turin_ask.der");
 
 /// Constant-time equality over byte slices of equal length.
-pub(crate) fn ct_eq(a: &[u8], b: &[u8]) -> bool {
+#[must_use]
+pub fn ct_eq(a: &[u8], b: &[u8]) -> bool {
     if a.len() != b.len() {
         return false;
     }

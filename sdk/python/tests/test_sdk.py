@@ -166,6 +166,12 @@ FAKE_HIPC_SCRIPT = textwrap.dedent(
     elif sub == "extend":
         pos = positionals_after_dd(tail_args)
         print(json.dumps({"sandbox_id": pos[0], "status": "ready", "expires_at": "2026-12-13T13:00:00Z"}))
+    elif sub == "stop":
+        pos = positionals_after_dd(tail_args)
+        print(json.dumps({"sandbox_id": pos[0], "status": "paused", "persistent": True, "paused_at": "2026-12-14T12:00:00Z"}))
+    elif sub == "start":
+        pos = positionals_after_dd(tail_args)
+        print(json.dumps({"sandbox_id": pos[0], "status": "ready", "persistent": True, "paused_at": None}))
     elif sub == "delete":
         pos = positionals_after_dd(tail_args)
         print(json.dumps({"sandbox_id": pos[0], "status": "stopped"}))
@@ -284,7 +290,18 @@ class SandboxPythonSdkTests(unittest.TestCase):
 
             sbx.extend(600)
             self.assertEqual(sbx.expires_at, "2026-12-13T13:00:00Z")
+            sbx.stop(idempotency_key="idem-stop-1")
+            self.assertEqual(sbx.status, "paused")
+            self.assertTrue(sbx.persistent)
+            self.assertEqual(sbx.paused_at, "2026-12-14T12:00:00Z")
+            sbx.start(wait=True, wait_timeout=120, idempotency_key="idem-start-1")
+            self.assertEqual(sbx.status, "ready")
+            self.assertIsNone(sbx.paused_at)
             sbx.refresh()
+
+        p_sbx = Sandbox.create(persistent=True, wait=False, options=opts)
+        self.assertEqual(p_sbx.sandbox_id, "sbx_py_1")
+        p_sbx.start(wait=False)
 
         listed = Sandbox.list(status="ready", limit=10, options=opts)
         self.assertEqual(len(listed), 1)

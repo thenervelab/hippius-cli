@@ -453,6 +453,8 @@ fn secret_store_paths() -> Vec<(PathBuf, &'static str)> {
         hippius::config_path(None, home.clone()).ok(),
     ];
     let sandbox_owner_key = hippius::sandbox::default_owner_key_path(home.clone()).ok();
+    let seal_vault = hippius::seal::default_vault_path(home.clone()).ok();
+    let seal_state = hippius::seal::default_state_path(home.clone()).ok();
     let aws = home.as_ref().map(|home| home.join(".aws"));
     let credentials = [
         context::env_os("AWS_SHARED_CREDENTIALS_FILE").map(PathBuf::from),
@@ -468,6 +470,18 @@ fn secret_store_paths() -> Vec<(PathBuf, &'static str)> {
             (
                 path,
                 "the hipc sandbox owner key file, which signs sandbox mTLS sessions",
+            )
+        }))
+        .chain(seal_vault.map(|path| {
+            (
+                path,
+                "the hipc seal vault file, which holds the encrypted customer disk-key seed",
+            )
+        }))
+        .chain(seal_state.map(|path| {
+            (
+                path,
+                "the hipc seal state file, which tracks anti-rollback volume stamps",
             )
         }))
         .chain(

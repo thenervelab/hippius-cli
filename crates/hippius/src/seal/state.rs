@@ -1,0 +1,678 @@
+//! Local anti-rollback volume-stamp and forced-reinit protection state
+//! (`~/.config/hippius/seal_state.json`, mode `0600` via `PrivateFile`).
+//!
+//! Enforces:
+//! - Blank-disk re-initialization (`share_c_version == None`) is permitted only on a VM's very
+//!   first grant (`!initialized && confirmed_stamp == 0`) or after an explicit one-shot
+//!   `hipc compute seal approve-reinit <vm_id> --yes`.
+//! - At most [`MAX_UNCONFIRMED_RELEASES`] (`8`) releases without a confirmed M2 volume stamp, so a
+//!   hostile relay dropping `/v1/guardian/stamp/confirm` cannot freeze `confirmed_stamp` forever.
+//! - Fresh random 32-byte single-use `stamp_token` per M2 release (storing only its SHA-256 hash),
+//!   with constant-time compare-and-swap on `target == confirmed_stamp + 1` and idempotent
+//!   re-acknowledgement if a committed ack was lost in transit.
+
+#![forbid(unsafe_code)]
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+use sha2::{Digest as _, Sha256};
+
+use crate::app_verify::amd::ct_eq;
+use crate::app_verify::fetch::draw_nonce;
+use crate::app_verify::owner::decode_hex32_lower;
+use crate::encode::hex;
+use crate::error::{Error, Failure, Result};
+use crate::private_file::{Guarded, NamedBy, PrivateFile};
+
+use super::grammar::KeyMode;
+
+/// Current schema version of `seal_state.json`.
+pub const SEAL_STATE_VERSION: u32 = 1;
+
+/// Maximum unconfirmed M2 key releases permitted before requiring customer intervention (`8`).
+pub const MAX_UNCONFIRMED_RELEASES: u64 = 8;
+
+/// Closed denial reasons matching `hippius_types::guardian::GuardianDenyReason` wire strings.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum GuardianDenyReason {
+    /// Unknown/uninitialized re-init or unconfirmed-stamp limit reached; awaits customer action.
+    AwaitingApproval,
+    /// An OVMF, kernel, or initrd digest is not in the trusted/pinned set.
+    ReleaseNotPinned,
+    /// Recomputed launch digest or measured cmdline binding does not match.
+    MeasurementMismatch,
+    /// SNP guest policy (`DEBUG`, `MIGRATE_MA`, `VMPL != 0`, or cmdline policy) rejected.
+    Policy,
+    /// Chip or report TCB is below the required floor or rolled back below launch TCB.
+    Tcb,
+    /// Chip is not approved by chip policy.
+    ChipNotApproved,
+    /// Request or cmdline `key_mode` differs from the enrolled mode.
+    ModeMismatch,
+    /// Guardian does not recognize this VM.
+    UnknownVm,
+    /// VM shares were permanently erased (terminal).
+    Erased,
+    /// Nonce is unknown, expired, or already spent.
+    BadNonce,
+    /// Report is malformed, signature invalid, or `REPORT_DATA` mismatched.
+    BadReport,
+    /// Certificate chain does not verify up to a pinned AMD ARK.
+    BadChain,
+    /// Rate limited.
+    Rate,
+    /// Requested `share_c_version` is unavailable.
+    ShareVersionUnavailable,
+}
+
+impl GuardianDenyReason {
+    /// All 14 wire denial reasons.
+    pub const ALL: [Self; 14] = [
+        Self::AwaitingApproval,
+        Self::ReleaseNotPinned,
+        Self::MeasurementMismatch,
+        Self::Policy,
+        Self::Tcb,
+        Self::ChipNotApproved,
+        Self::ModeMismatch,
+        Self::UnknownVm,
+        Self::Erased,
+        Self::BadNonce,
+        Self::BadReport,
+        Self::BadChain,
+        Self::Rate,
+        Self::ShareVersionUnavailable,
+    ];
+
+    /// Kebab-case wire string.
+    pub const fn as_wire(self) -> &'static str {
+        match self {
+            Self::AwaitingApproval => "awaiting-approval",
+            Self::ReleaseNotPinned => "release-not-pinned",
+            Self::MeasurementMismatch => "measurement-mismatch",
+            Self::Policy => "policy",
+            Self::Tcb => "tcb",
+            Self::ChipNotApproved => "chip-not-approved",
+            Self::ModeMismatch => "mode-mismatch",
+            Self::UnknownVm => "unknown-vm",
+            Self::Erased => "erased",
+            Self::BadNonce => "bad-nonce",
+            Self::BadReport => "bad-report",
+            Self::BadChain => "bad-chain",
+            Self::Rate => "rate",
+            Self::ShareVersionUnavailable => "share-version-unavailable",
+        }
+    }
+
+    /// Parses a kebab-case wire string.
+    pub fn from_wire(s: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|r| r.as_wire() == s)
+    }
+}
+
+/// Returns the default path of the local anti-rollback seal state file:
+/// `$HOME/.config/hippius/seal_state.json`.
+///
+/// # Errors
+///
+/// Returns a `usage` error if `HOME` is unset or empty.
+pub fn default_state_path(home: Option<PathBuf>) -> Result<PathBuf> {
+    match home.filter(|h| !h.as_os_str().is_empty()) {
+        Some(home) => Ok(home.join(".config").join("hippius").join("seal_state.json")),
+        None => Err(Error::usage(
+            "`HOME` is not set, so the seal anti-rollback state has no default path",
+            "set `HOME` to a private home directory before running `hipc compute seal`",
+        )),
+    }
+}
+
+fn state_guarded() -> Guarded {
+    Guarded {
+        what: "the seal anti-rollback state file",
+        holds: "per-VM volume stamp floors",
+        included: None,
+        named_by: NamedBy::Variable("HOME"),
+    }
+}
+
+/// Computes `SHA-256(token)` as stored in [`StampTicket`] and echoed in `GuardianStampAck`.
+pub fn stamp_token_hash(token: &[u8]) -> [u8; 32] {
+    Sha256::digest(token).into()
+}
+
+/// Recorded hash of an issued or last-acknowledged M2 volume stamp token.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StampTicket {
+    /// Target stamp value (`E + 1`).
+    pub target: u64,
+    /// 64 lowercase hex digits of `SHA-256(token)`.
+    pub token_hash_hex: String,
+}
+
+/// Per-VM anti-rollback and enrollment state persisted in `seal_state.json`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct VmSealState {
+    /// Enrolled key custody mode (`customer` or `split`).
+    pub key_mode: KeyMode,
+    /// Active `share_C` version (`>= 1`).
+    pub share_c_version: u32,
+    /// `true` once at least one key release has been granted.
+    pub initialized: bool,
+    /// One-shot authorization for a blank-disk format (`share_c_version == None`) on the next boot.
+    pub reinit_allowed: bool,
+    /// Confirmed M2 volume stamp `E` (`0` before first boot confirm).
+    pub confirmed_stamp: u64,
+    /// Number of M2 releases issued since the last `stamp/confirm`.
+    pub unconfirmed_releases: u64,
+    /// Monotonic reset epoch incremented by `approve-reinit`.
+    pub stamp_epoch: u64,
+    /// Currently outstanding M2 stamp ticket (`E + 1`), if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending_stamp: Option<StampTicket>,
+    /// Most recently committed M2 stamp ticket (re-acknowledged idempotently on retry).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_ack: Option<StampTicket>,
+    /// Lowercase hex chip ID observed on the most recent attested release.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_chip_id: Option<String>,
+    /// Total releases granted to this VM.
+    pub releases_granted: u64,
+    /// Unix timestamp of the most recent granted release.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_release_unix: Option<u64>,
+}
+
+impl VmSealState {
+    /// Creates a fresh approved record for `key_mode` at `share_c_version = 1`.
+    pub const fn new(key_mode: KeyMode) -> Self {
+        Self {
+            key_mode,
+            share_c_version: 1,
+            initialized: false,
+            reinit_allowed: false,
+            confirmed_stamp: 0,
+            unconfirmed_releases: 0,
+            stamp_epoch: 0,
+            pending_stamp: None,
+            last_ack: None,
+            last_chip_id: None,
+            releases_granted: 0,
+            last_release_unix: None,
+        }
+    }
+
+    /// Whether a blank-disk release (`share_c_version == None`) is currently allowed.
+    pub const fn may_format(&self) -> bool {
+        (!self.initialized && self.confirmed_stamp == 0) || self.reinit_allowed
+    }
+}
+
+/// Top-level JSON document stored at `~/.config/hippius/seal_state.json`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SealStateFile {
+    /// Schema version (`1`).
+    pub version: u32,
+    /// Deterministic map of `vm_id` -> [`VmSealState`].
+    pub vms: BTreeMap<String, VmSealState>,
+}
+
+impl Default for SealStateFile {
+    fn default() -> Self {
+        Self {
+            version: SEAL_STATE_VERSION,
+            vms: BTreeMap::new(),
+        }
+    }
+}
+
+/// Request parameters for [`SealStateFile::grant_release`].
+#[derive(Clone, Copy, Debug)]
+pub struct ReleaseGrantInput<'a> {
+    /// Target VM identifier.
+    pub vm_id: &'a str,
+    /// Verified key custody mode (`customer` or `split`).
+    pub key_mode: KeyMode,
+    /// Share version requested by the guest (`None` on blank-disk first boot).
+    pub requested_share_version: Option<u32>,
+    /// Verified lowercase hex chip ID.
+    pub chip_id_hex: &'a str,
+    /// Current Unix timestamp in seconds.
+    pub now_unix: u64,
+}
+/// Grant decision produced by [`SealStateFile::grant_release`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StateGrant {
+    /// Share version to derive (`>= 1`).
+    pub share_c_version: u32,
+    /// M2 (`customer`) stamp fields: `(expected_volume_stamp_E, fresh_32B_stamp_token)`.
+    pub m2_stamp: Option<(u64, [u8; 32])>,
+}
+
+/// Confirmed M2 stamp ticket returned by [`SealStateFile::confirm_stamp`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StampConfirmOutcome {
+    /// Confirmed target value (`E`).
+    pub target: u64,
+    /// 32-byte `SHA-256(token)` echoed in `GuardianStampAck`.
+    pub token_hash: [u8; 32],
+}
+
+/// Error returned when an M2 `/v1/guardian/stamp/confirm` CAS fails.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum StampConfirmError {
+    /// Unknown VM, non-customer mode, or token mismatch (`HTTP 403`).
+    Forbidden(&'static str),
+    /// Target is not `confirmed_stamp + 1` (`HTTP 409`).
+    Conflict(&'static str),
+}
+
+impl SealStateFile {
+    /// Loads `path` if it exists, returning `SealStateFile::default()` when absent.
+    ///
+    /// # Errors
+    ///
+    /// Returns a `usage` error if `path` has unsafe permissions, is malformed JSON, or carries an
+    /// unsupported version.
+    pub fn load_or_default(path: &Path) -> Result<Self> {
+        let Some(raw) = PrivateFile::load(path, state_guarded())? else {
+            return Ok(Self::default());
+        };
+        Self::parse_bytes(&raw, path)
+    }
+
+    fn parse_bytes(raw: &[u8], path: &Path) -> Result<Self> {
+        let parsed: Self = match serde_json::from_slice(raw) {
+            Ok(v) => v,
+            Err(err) => {
+                return Err(Error::usage(
+                    format!("malformed seal state file `{}`: `{err}`", path.display()),
+                    "inspect or restore `~/.config/hippius/seal_state.json`",
+                ));
+            }
+        };
+        if parsed.version != SEAL_STATE_VERSION {
+            return Err(Error::usage(
+                format!(
+                    "unsupported seal state version `{}` in `{}`",
+                    parsed.version,
+                    path.display()
+                ),
+                "upgrade `hipc` to read this seal state version",
+            ));
+        }
+        Ok(parsed)
+    }
+
+    /// Atomically loads, mutates under an exclusive file lock, and persists `seal_state.json`
+    /// (`0600`). If `mutate` returns `Err`, nothing is written to disk.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if locking, parsing, `mutate`, or atomic writing fails.
+    pub fn transact<T, F>(path: &Path, mutate: F) -> Result<T>
+    where
+        F: FnOnce(&mut Self) -> Result<T>,
+    {
+        let file = PrivateFile::ensure(path, state_guarded())?;
+        let _lock = file.lock()?;
+        let mut state = match file.read()? {
+            Some(raw) => Self::parse_bytes(&raw, path)?,
+            None => Self::default(),
+        };
+        let out = mutate(&mut state)?;
+        let mut json =
+            serde_json::to_string_pretty(&state).expect("SealStateFile always serializes to JSON");
+        json.push('\n');
+        file.write(json.as_bytes())?;
+        Ok(out)
+    }
+
+    /// Authorizes one blank-disk format (`share_c_version == None`) on `vm_id`'s next boot and
+    /// resets its M2 anti-rollback stamp floor (`confirmed_stamp = 0`, `unconfirmed_releases = 0`,
+    /// `stamp_epoch += 1`), invalidating any previously issued stamp token or ack.
+    ///
+    /// # Errors
+    ///
+    /// Returns a `not_found` error if `vm_id` is not recorded in `seal_state.json` yet.
+    pub fn approve_reinit(&mut self, vm_id: &str) -> Result<&VmSealState> {
+        let Some(rec) = self.vms.get_mut(vm_id) else {
+            return Err(Error::new(
+                Failure::NotFound,
+                format!("no seal state is recorded yet for the VM `{vm_id}`"),
+            )
+            .with_hint("a newly created VM needs no `approve-reinit` before its first unlock"));
+        };
+        rec.reinit_allowed = true;
+        rec.confirmed_stamp = 0;
+        rec.unconfirmed_releases = 0;
+        rec.stamp_epoch = rec.stamp_epoch.saturating_add(1);
+        rec.pending_stamp = None;
+        rec.last_ack = None;
+        Ok(rec)
+    }
+
+    /// Evaluates anti-rollback and share-version state for an attested release request and mutates
+    /// `self` on grant. On `Err(GuardianDenyReason)`, `self` is left completely unchanged.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`GuardianDenyReason`] if `key_mode` mismatches, `unconfirmed_releases >= 8`,
+    /// blank-disk re-init is unauthorized, or `requested_share_version` is unavailable.
+    pub fn grant_release(
+        &mut self,
+        input: ReleaseGrantInput<'_>,
+    ) -> std::result::Result<StateGrant, GuardianDenyReason> {
+        self.grant_release_with_rng(input, &mut draw_nonce)
+    }
+
+    fn grant_release_with_rng(
+        &mut self,
+        input: ReleaseGrantInput<'_>,
+        mint_token: &mut dyn FnMut() -> std::result::Result<[u8; 32], String>,
+    ) -> std::result::Result<StateGrant, GuardianDenyReason> {
+        let ReleaseGrantInput {
+            vm_id,
+            key_mode,
+            requested_share_version,
+            chip_id_hex,
+            now_unix,
+        } = input;
+        if let Some(existing) = self.vms.get(vm_id) {
+            if existing.key_mode != key_mode {
+                return Err(GuardianDenyReason::ModeMismatch);
+            }
+            if key_mode == KeyMode::Customer
+                && existing.unconfirmed_releases >= MAX_UNCONFIRMED_RELEASES
+            {
+                return Err(GuardianDenyReason::AwaitingApproval);
+            }
+            if requested_share_version.is_none() && !existing.may_format() {
+                return Err(GuardianDenyReason::AwaitingApproval);
+            }
+            if requested_share_version.is_some_and(|v| v != existing.share_c_version) {
+                return Err(GuardianDenyReason::ShareVersionUnavailable);
+            }
+        } else if requested_share_version.is_some_and(|v| v != 1) {
+            return Err(GuardianDenyReason::ShareVersionUnavailable);
+        }
+
+        let expected_stamp = self.vms.get(vm_id).map_or(0, |r| r.confirmed_stamp);
+        let m2_stamp = if key_mode == KeyMode::Customer {
+            let Some(target) = expected_stamp.checked_add(1) else {
+                return Err(GuardianDenyReason::UnknownVm);
+            };
+            let Ok(token) = mint_token() else {
+                return Err(GuardianDenyReason::Rate);
+            };
+            Some((expected_stamp, target, token))
+        } else {
+            None
+        };
+
+        let rec = self
+            .vms
+            .entry(vm_id.to_owned())
+            .or_insert_with(|| VmSealState::new(key_mode));
+        let out_stamp = if let Some((expected, target, token)) = m2_stamp {
+            rec.pending_stamp = Some(StampTicket {
+                target,
+                token_hash_hex: hex(&stamp_token_hash(&token)),
+            });
+            rec.unconfirmed_releases = rec.unconfirmed_releases.saturating_add(1);
+            Some((expected, token))
+        } else {
+            None
+        };
+        // A pending approve-reinit is strictly for the next boot: consumed on blank-disk format,
+        // or withdrawn automatically if the existing volume booted with a version instead.
+        rec.reinit_allowed = false;
+        rec.initialized = true;
+        rec.releases_granted = rec.releases_granted.saturating_add(1);
+        rec.last_release_unix = Some(now_unix);
+        rec.last_chip_id = Some(chip_id_hex.to_owned());
+
+        Ok(StateGrant {
+            share_c_version: rec.share_c_version,
+            m2_stamp: out_stamp,
+        })
+    }
+
+    /// Processes an M2 `/v1/guardian/stamp/confirm` compare-and-swap for `(vm_id, target, token)`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StampConfirmError::Forbidden`] on unknown VM, non-customer mode, or bad token, or
+    /// [`StampConfirmError::Conflict`] if `target != confirmed_stamp + 1`.
+    pub fn confirm_stamp(
+        &mut self,
+        vm_id: &str,
+        target: u64,
+        token: &[u8],
+    ) -> std::result::Result<StampConfirmOutcome, StampConfirmError> {
+        let Some(rec) = self.vms.get_mut(vm_id) else {
+            return Err(StampConfirmError::Forbidden("unknown VM"));
+        };
+        if rec.key_mode != KeyMode::Customer {
+            return Err(StampConfirmError::Forbidden(
+                "VM has no customer volume stamp",
+            ));
+        }
+        let presented_hash = stamp_token_hash(token);
+        if let Some(last) = &rec.last_ack
+            && last.target == target
+            && rec.confirmed_stamp == target
+            && let Some(last_bytes) = decode_hex32_lower(&last.token_hash_hex)
+            && ct_eq(&last_bytes, &presented_hash)
+        {
+            return Ok(StampConfirmOutcome {
+                target,
+                token_hash: presented_hash,
+            });
+        }
+        let Some(pending) = rec.pending_stamp.clone() else {
+            return Err(StampConfirmError::Forbidden("no stamp token pending"));
+        };
+        let Some(pending_bytes) = decode_hex32_lower(&pending.token_hash_hex) else {
+            return Err(StampConfirmError::Forbidden("corrupt pending token hash"));
+        };
+        if !ct_eq(&pending_bytes, &presented_hash) || pending.target != target {
+            return Err(StampConfirmError::Forbidden("stamp token mismatch"));
+        }
+        if Some(target) != rec.confirmed_stamp.checked_add(1) {
+            return Err(StampConfirmError::Conflict(
+                "stamp target is not stored + 1",
+            ));
+        }
+        rec.confirmed_stamp = target;
+        rec.unconfirmed_releases = 0;
+        rec.pending_stamp = None;
+        rec.last_ack = Some(pending);
+        Ok(StampConfirmOutcome {
+            target,
+            token_hash: presented_hash,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn deny_reasons_roundtrip_wire_names() {
+        for r in GuardianDenyReason::ALL {
+            assert_eq!(GuardianDenyReason::from_wire(r.as_wire()), Some(r));
+        }
+        assert_eq!(GuardianDenyReason::from_wire("nope"), None);
+    }
+
+    fn inp(
+        vm_id: &str,
+        key_mode: KeyMode,
+        requested_share_version: Option<u32>,
+        now_unix: u64,
+    ) -> ReleaseGrantInput<'_> {
+        ReleaseGrantInput {
+            vm_id,
+            key_mode,
+            requested_share_version,
+            chip_id_hex: "chip1",
+            now_unix,
+        }
+    }
+
+    #[test]
+    fn anti_rollback_reinit_unconfirmed_cap_and_stamp_cas_enforced() {
+        assert!(default_state_path(None).is_err());
+        let dir = std::env::temp_dir().join(format!("hipc-seal-state-{}", std::process::id()));
+        drop(std::fs::remove_dir_all(&dir));
+        let state_path = default_state_path(Some(dir.clone())).unwrap();
+        assert_eq!(
+            SealStateFile::load_or_default(&state_path).unwrap(),
+            SealStateFile::default()
+        );
+
+        let mut st = SealStateFile::default();
+        assert!(st.approve_reinit("vm-missing").is_err());
+        assert_eq!(
+            st.grant_release(inp("vm-new-v2", KeyMode::Customer, Some(2), 100)),
+            Err(GuardianDenyReason::ShareVersionUnavailable)
+        );
+
+        let g1 = st
+            .grant_release(inp("vm-1", KeyMode::Customer, None, 100))
+            .unwrap();
+        assert_eq!(g1.share_c_version, 1);
+        let (e1, tok1) = g1.m2_stamp.unwrap();
+        assert_eq!(e1, 0);
+
+        assert_eq!(
+            st.grant_release(inp("vm-1", KeyMode::Customer, None, 101)),
+            Err(GuardianDenyReason::AwaitingApproval)
+        );
+        assert_eq!(
+            st.grant_release(inp("vm-1", KeyMode::Split, Some(1), 101)),
+            Err(GuardianDenyReason::ModeMismatch)
+        );
+        assert_eq!(
+            st.grant_release(inp("vm-1", KeyMode::Customer, Some(9), 101)),
+            Err(GuardianDenyReason::ShareVersionUnavailable)
+        );
+
+        assert!(matches!(
+            st.confirm_stamp("vm-missing", 1, &tok1),
+            Err(StampConfirmError::Forbidden(_))
+        ));
+        assert!(matches!(
+            st.confirm_stamp("vm-1", 1, &[0_u8; 32]),
+            Err(StampConfirmError::Forbidden(_))
+        ));
+        let ack1 = st.confirm_stamp("vm-1", 1, &tok1).unwrap();
+        assert_eq!(ack1.target, 1);
+        assert_eq!(st.confirm_stamp("vm-1", 1, &tok1).unwrap(), ack1);
+        assert!(matches!(
+            st.confirm_stamp("vm-1", 2, &tok1),
+            Err(StampConfirmError::Forbidden(_))
+        ));
+
+        let g2 = st
+            .grant_release(inp("vm-1", KeyMode::Customer, Some(1), 102))
+            .unwrap();
+        let (e2, tok2) = g2.m2_stamp.unwrap();
+        assert_eq!(e2, 1);
+        st.vms.get_mut("vm-1").unwrap().confirmed_stamp = 5;
+        assert!(matches!(
+            st.confirm_stamp("vm-1", 2, &tok2),
+            Err(StampConfirmError::Conflict(_))
+        ));
+        st.vms
+            .get_mut("vm-1")
+            .unwrap()
+            .pending_stamp
+            .as_mut()
+            .unwrap()
+            .token_hash_hex = "bad".to_owned();
+        assert!(matches!(
+            st.confirm_stamp("vm-1", 2, &tok2),
+            Err(StampConfirmError::Forbidden(_))
+        ));
+
+        verify_reinit_unconfirmed_and_persistence(&mut st, &state_path);
+        drop(std::fs::remove_dir_all(&dir));
+    }
+
+    fn verify_reinit_unconfirmed_and_persistence(st: &mut SealStateFile, state_path: &Path) {
+        st.approve_reinit("vm-1").unwrap();
+        assert_eq!(st.vms["vm-1"].confirmed_stamp, 0);
+        assert_eq!(st.vms["vm-1"].stamp_epoch, 1);
+        st.grant_release(inp("vm-1", KeyMode::Customer, Some(1), 103))
+            .unwrap();
+        assert!(!st.vms["vm-1"].reinit_allowed);
+        assert_eq!(
+            st.grant_release(inp("vm-1", KeyMode::Customer, None, 104)),
+            Err(GuardianDenyReason::AwaitingApproval)
+        );
+        st.approve_reinit("vm-1").unwrap();
+        assert!(
+            st.grant_release(inp("vm-1", KeyMode::Customer, None, 105))
+                .is_ok()
+        );
+
+        for i in 1..MAX_UNCONFIRMED_RELEASES {
+            st.grant_release(inp("vm-1", KeyMode::Customer, Some(1), 200 + i))
+                .unwrap();
+        }
+        assert_eq!(
+            st.vms["vm-1"].unconfirmed_releases,
+            MAX_UNCONFIRMED_RELEASES
+        );
+        assert_eq!(
+            st.grant_release(inp("vm-1", KeyMode::Customer, Some(1), 300)),
+            Err(GuardianDenyReason::AwaitingApproval)
+        );
+
+        st.approve_reinit("vm-1").unwrap();
+        assert_eq!(
+            st.grant_release_with_rng(inp("vm-1", KeyMode::Customer, Some(1), 301), &mut || Err(
+                "rng-err".to_owned()
+            ),),
+            Err(GuardianDenyReason::Rate)
+        );
+        st.vms.get_mut("vm-1").unwrap().confirmed_stamp = u64::MAX;
+        assert_eq!(
+            st.grant_release(inp("vm-1", KeyMode::Customer, Some(1), 301)),
+            Err(GuardianDenyReason::UnknownVm)
+        );
+
+        let gs = st
+            .grant_release(inp("vm-split", KeyMode::Split, None, 400))
+            .unwrap();
+        assert!(gs.m2_stamp.is_none());
+        assert!(matches!(
+            st.confirm_stamp("vm-split", 1, &[0_u8; 32]),
+            Err(StampConfirmError::Forbidden(_))
+        ));
+
+        SealStateFile::transact(state_path, |disk| {
+            disk.grant_release(inp("vm-disk", KeyMode::Customer, None, 500))
+                .unwrap();
+            Ok(())
+        })
+        .unwrap();
+        let reloaded = SealStateFile::load_or_default(state_path).unwrap();
+        assert!(reloaded.vms.contains_key("vm-disk"));
+
+        let f = PrivateFile::ensure(state_path, state_guarded()).unwrap();
+        let _l = f.lock().unwrap();
+        f.write(b"{\"version\":99,\"vms\":{}}\n").unwrap();
+        assert!(SealStateFile::load_or_default(state_path).is_err());
+        f.write(b"{corrupt").unwrap();
+        assert!(SealStateFile::load_or_default(state_path).is_err());
+    }
+}

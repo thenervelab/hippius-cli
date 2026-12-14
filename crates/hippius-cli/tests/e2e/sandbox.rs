@@ -885,3 +885,149 @@ fn cp_upload_allows_macos_symlinked_tmp_and_var_ancestors_and_refuses_leaf_symli
     }
     assert!(empty_srv.requests().is_empty());
 }
+
+#[test]
+fn persistent_sandbox_create_stop_and_start_lifecycle() {
+    let home = Home::new();
+    let (key_path, pk_hex) = write_owner_key(&home, "persist-owner.key", [0x61; 32]);
+    let key_str = key_path.to_str().expect("utf8 key path");
+
+    // 1. `create --persistent --no-wait --yes` sends `"persistent": true`.
+    let srv_create = Server::start(vec![route_of(
+        &sandboxes::SANDBOX_CREATE,
+        [],
+        Reply::json(
+            201,
+            &json!({
+                "id": SBX,
+                "sandbox_id": SBX,
+                "status": "provisioning",
+                "persistent": true,
+                "paused_at": null,
+                "owner_ed25519_pk": pk_hex,
+            })
+            .to_string(),
+        ),
+    )]);
+    let created = Hipc::against(&home, &srv_create)
+        .run(&[
+            "sandbox",
+            "create",
+            "--persistent",
+            "--owner-key-file",
+            key_str,
+            "--no-wait",
+            "--yes",
+        ])
+        .json();
+    assert_eq!(created["persistent"], true);
+    let create_body: Value =
+        serde_json::from_slice(&srv_create.requests()[0].body).expect("create json body");
+    assert_eq!(create_body["persistent"], true);
+
+    // 2. `stop` requires `--yes`, supports `--dry-run` and `--idempotency-key`, and POSTs `/stop/`.
+    let empty_srv = Server::start(vec![]);
+    Hipc::against(&home, &empty_srv)
+        .run(&["sandbox", "stop", SBX])
+        .fails(2, "confirmation_required");
+
+    let srv_stop = Server::start(vec![route_of(
+        &sandboxes::SANDBOX_STOP,
+        [&SBX],
+        Reply::json(
+            200,
+            &json!({
+                "id": SBX,
+                "sandbox_id": SBX,
+                "status": "paused",
+                "persistent": true,
+                "paused_at": "2026-12-14T12:00:00Z",
+            })
+            .to_string(),
+        ),
+    )]);
+    let paused = Hipc::against(&home, &srv_stop)
+        .run(&[
+            "sandbox",
+            "stop",
+            SBX,
+            "--idempotency-key",
+            "stop-1",
+            "--yes",
+        ])
+        .json();
+    assert_eq!(paused["status"], "paused");
+    let srv_stop_bare = Server::start(vec![route_of(
+        &sandboxes::SANDBOX_STOP,
+        [&SBX],
+        Reply::json(200, &json!({"id": SBX, "status": "paused"}).to_string()),
+    )]);
+    assert_eq!(
+        Hipc::against(&home, &srv_stop_bare)
+            .run(&["sandbox", "stop", SBX, "--yes"])
+            .json()["status"],
+        "paused"
+    );
+    verify_persistent_sandbox_start(&home, &pk_hex);
+}
+
+fn verify_persistent_sandbox_start(home: &Home, pk_hex: &str) {
+    let empty_srv = Server::start(vec![]);
+    // 3. `start` requires `--yes`, supports `--no-wait`, and polls `starting` -> `ready` by default.
+    Hipc::against(home, &empty_srv)
+        .run(&["sandbox", "start", SBX])
+        .fails(2, "confirmation_required");
+
+    let srv_start = Server::start(vec![
+        route_of(
+            &sandboxes::SANDBOX_START,
+            [&SBX],
+            Reply::json(
+                200,
+                &json!({
+                    "id": SBX,
+                    "sandbox_id": SBX,
+                    "status": "starting",
+                    "persistent": true,
+                    "paused_at": null,
+                })
+                .to_string(),
+            ),
+        ),
+        route_of(
+            &sandboxes::SANDBOX,
+            [&SBX],
+            Reply::json(200, &sandbox_json(SBX, "ready", pk_hex, true, "")),
+        ),
+    ]);
+    let resumed = Hipc::against(home, &srv_start)
+        .run(&[
+            "sandbox",
+            "start",
+            SBX,
+            "--idempotency-key",
+            "start-1",
+            "--yes",
+        ])
+        .json();
+    assert_eq!(resumed["status"], "ready");
+
+    let srv_start_nw = Server::start(vec![route_of(
+        &sandboxes::SANDBOX_START,
+        [&SBX],
+        Reply::json(
+            200,
+            &json!({
+                "id": SBX,
+                "sandbox_id": SBX,
+                "status": "provisioning",
+                "persistent": true,
+            })
+            .to_string(),
+        ),
+    )]);
+    let resumed_nw = Hipc::against(home, &srv_start_nw)
+        .run(&["sandbox", "start", SBX, "--no-wait", "--yes"])
+        .json();
+    assert_eq!(resumed_nw["status"], "provisioning");
+}

@@ -300,6 +300,8 @@ pub fn verify_sandbox_exec_receipt_with_roots(
         agent_endpoint: None,
         netbird_setup: None,
         attestation: None,
+        persistent: None,
+        paused_at: None,
     };
     let (_spki, product) =
         verify_attestation_block(&view, &att, &receipt.owner_public_key_hex, roots, policy)?;

@@ -62,6 +62,7 @@ pub(super) fn vms(ctx: &Context<'_>, client: &Client, command: &Vms) -> Result<P
             print_keyed_list(ctx, client, &request, "failovers")
         }
         Vms::Create(args) => create::create(ctx, client, args),
+        Vms::Unlock(args) => super::seal::unlock_vm_cmd(ctx, client, args),
         // Not confirmed: a start spends nothing new and deletes nothing (tenet 5), since the VM
         // is billed until it is deleted, stopped or not.
         Vms::Start(VmTarget { vm_id }) => print_body(

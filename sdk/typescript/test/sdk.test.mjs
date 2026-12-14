@@ -127,6 +127,12 @@ if (sub === "create") {
 } else if (sub === "extend") {
   const pos = positionalsAfterDd(tailArgs);
   process.stdout.write(JSON.stringify({ sandbox_id: pos[0], status: "ready", expires_at: "2026-12-13T14:00:00Z" }));
+} else if (sub === "stop") {
+  const pos = positionalsAfterDd(tailArgs);
+  process.stdout.write(JSON.stringify({ sandbox_id: pos[0], status: "paused", persistent: true, paused_at: "2026-12-14T12:00:00Z" }));
+} else if (sub === "start") {
+  const pos = positionalsAfterDd(tailArgs);
+  process.stdout.write(JSON.stringify({ sandbox_id: pos[0], status: "ready", persistent: true, paused_at: null }));
 } else if (sub === "delete") {
   const pos = positionalsAfterDd(tailArgs);
   process.stdout.write(JSON.stringify({ sandbox_id: pos[0], status: "stopped" }));
@@ -227,8 +233,19 @@ test("Sandbox TypeScript SDK covers lifecycle, jobs, files, receipts, AsyncDispo
 
     await sbx.extend(600);
     assert.equal(sbx.expiresAt, "2026-12-13T14:00:00Z");
+    await sbx.stop("idem-stop-ts");
+    assert.equal(sbx.status, "paused");
+    assert.equal(sbx.persistent, true);
+    assert.equal(sbx.pausedAt, "2026-12-14T12:00:00Z");
+    await sbx.start({ wait: true, waitTimeout: 120, idempotencyKey: "idem-start-ts" });
+    assert.equal(sbx.status, "ready");
+    assert.equal(sbx.pausedAt, null);
     await sbx.refresh();
     await sbx[Symbol.asyncDispose]();
+
+    const pSbx = await Sandbox.create({ ...baseOpts, persistent: true, wait: false });
+    assert.equal(pSbx.sandboxId, "sbx_ts_1");
+    await pSbx.start({ wait: false });
 
     const listed = await Sandbox.list({ ...baseOpts, status: "ready", limit: 10 });
     assert.equal(listed.length, 1);
