@@ -2,6 +2,7 @@
 
 use clap::{Args, Subcommand, ValueEnum};
 
+use crate::cli::time::{Day, day};
 use crate::cli::values::catalog;
 use crate::cli::{CursorArgs, INSTALLATION_ID, country_code, examples, number};
 use crate::units;
@@ -78,11 +79,11 @@ pub(crate) struct RunnerUsage {
     #[arg(long, value_enum, conflicts_with_all = ["from", "to"])]
     pub(crate) period: Option<UsagePeriod>,
     /// The first day of a custom range, as YYYY-MM-DD in UTC; needs --to
-    #[arg(long, value_name = "DAY", value_parser = usage_day, requires = "to")]
-    pub(crate) from: Option<UsageDay>,
+    #[arg(long, value_name = "DAY", value_parser = day, requires = "to")]
+    pub(crate) from: Option<Day>,
     /// The last day of a custom range, included, as YYYY-MM-DD in UTC; needs --from
-    #[arg(long, value_name = "DAY", value_parser = usage_day, requires = "from")]
-    pub(crate) to: Option<UsageDay>,
+    #[arg(long, value_name = "DAY", value_parser = day, requires = "from")]
+    pub(crate) to: Option<Day>,
 }
 
 /// The named periods of `GET /api/runners/usage/`, as checked against the live API on
@@ -111,29 +112,6 @@ impl UsagePeriod {
             Self::SevenDays => "7d",
             Self::ThirtyDays => "30d",
         }
-    }
-}
-
-/// A day of `--from` or `--to`: the text sent, and its days since 1970, which the range
-/// checks compare.
-#[derive(Debug, Clone)]
-pub(crate) struct UsageDay {
-    pub(crate) text: String,
-    pub(crate) unix_day: u64,
-}
-
-const DAY_SHAPE: &str =
-    "a day is YYYY-MM-DD, a date from 1970 on that exists, such as `2026-09-30`";
-
-/// A day that exists, as `YYYY-MM-DD`: the server takes only that form, and a day such as
-/// `2026-02-30` is refused here rather than by the server.
-fn usage_day(text: &str) -> Result<UsageDay, String> {
-    match hippius::unix_day(text) {
-        Some(unix_day) => Ok(UsageDay {
-            text: text.to_owned(),
-            unix_day,
-        }),
-        None => Err(DAY_SHAPE.to_owned()),
     }
 }
 

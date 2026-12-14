@@ -6,6 +6,17 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the versio
 
 ## [Unreleased]
 
+### Changed
+
+- `--from` and `--to` of `hipc cdn stats` and `hipc cdn waf analytics` take an RFC 3339 time with `Z` or an offset, as `hipc cdn waf events` does: a bare date (`2026-10-01`) or a time with no zone, which the help never named, is refused with `usage` instead of sent (hippius-cli#175).
+
+### Fixed
+
+- Day, date-time, IP, and CIDR flags are checked before anything is sent, and a bad value exits 2 `usage` naming the flag (hippius-cli#175). `hipc account billing-accounts costs --from/--to` refuses a day that does not exist (`2026-02-30`) and a `--from` after `--to`, as `hipc compute runners usage` does. `--from` and `--to` of `hipc cdn waf events` (and of `hipc cdn stats` and `hipc cdn waf analytics`, under Changed), and `--expires-at` and `--not-before` of `hipc s3 tokens create`, take an RFC 3339 time with `Z` or an offset on a date that exists (not `tomorrow`, `2026-10-01`, or a time with no zone, which the server read by a guess), and refuse a start after the end (`--not-before` after `--expires-at`). `hipc cdn waf events --ip` takes one IPv4 or IPv6 address (not `999.1.1.1`), and `hipc s3 tokens create --ip` an address or a CIDR network with a prefix of at most 32 or 128 bits. `hipc network vpcs resources create` and `update` refuse an `--address` with a `/` or a `:`, or of digits and dots alone, that is not an IP address or a CIDR network (`10.0.0.0/33`), and an `--address` that is not one with `--kind host` or `--kind subnet`; a domain is still the server's to judge.
+- `hipc compute ssh-keys create --public-key-file` and `hipc compute vms create --ssh-public-key-file` refuse with `usage` a public key cut short, such as `ssh-rsa AAAA`: the base64 must decode to a whole key of the type the first word names, with every field that type has (hippius-cli#176).
+- `hipc cdn lists create` and `hipc cdn lists items create`, `update`, and `delete` drop a byte order mark at the start of the `--items-file`, which a Windows editor writes and which stayed in the first item, so that item matched nothing; `hipc cdn lists create --kind ip` refuses with `usage`, naming the line, an item that is not an IP address or a CIDR network (hippius-cli#177).
+- Every command but `hipc version`, `hipc schema`, and `hipc completions` refuses a `--profile` or `HIPPIUS_PROFILE` outside the name rules that the config file does not already have, with the `usage` error `hipc auth status` gives (tenet 4); an extension's commands keep their own, stricter check. `hipc auth tokens list` and the local `hipc compute seal` commands ignored it and exited 0. The config file is read for this only when the name breaks the rules (hippius-cli#174).
+
 ## [0.26.0] - 2026-12-14
 
 ### Added

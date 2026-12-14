@@ -2,6 +2,7 @@
 
 use clap::{ArgAction, Args, Subcommand, ValueEnum};
 
+use crate::cli::addresses::is_ip_or_cidr;
 use crate::cli::examples;
 use crate::cli::values::{Charset, Dash, Spaces, label, number, word};
 
@@ -716,18 +717,21 @@ fn group_name(value: &str) -> Result<String, String> {
     )
 }
 
-/// A resource's address: one word of up to 253 characters, the longest domain name. Whether it
-/// is an IP address, a CIDR subnet, or a domain is the server's to judge, which infers the
-/// kind from it.
+/// A resource's address: one word of up to 253 characters, the longest domain name. A value
+/// that can only be meant as an IP address or a CIDR network, one with a `/` or a `:`, which no
+/// domain holds, or one of digits and dots alone, which no domain is, must be one
+/// ([`is_ip_or_cidr`]), so `10.0.0.0/33` or `999.1.1.1` is refused here. Whether any other
+/// word is a domain is the server's to judge, which infers the kind from the address; a
+/// `--kind` of `host` or `subnet` is checked against the address when the command runs.
 fn address(value: &str) -> Result<String, String> {
-    word(
-        value,
-        1..=253,
-        Charset::OneWord,
-        Dash::Refused,
-        "an address is an IP address, a CIDR subnet, or a domain, one word of up to 253 \
-         characters",
-    )
+    const REFUSED: &str = "an address is an IP address, a CIDR subnet, or a domain, one word of up to 253 \
+         characters";
+    let value = word(value, 1..=253, Charset::OneWord, Dash::Refused, REFUSED)?;
+    let numeric = value.bytes().all(|b| b.is_ascii_digit() || b == b'.');
+    if (numeric || value.contains(['/', ':'])) && !is_ip_or_cidr(&value) {
+        return Err(REFUSED.to_owned());
+    }
+    Ok(value)
 }
 
 /// A port of a policy: a port, or an inclusive `low-high` range, each 1 to 65535, the low end
@@ -757,6 +761,35 @@ fn port_spec(value: &str) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Issue 175: a value that can only be an IP address or a CIDR network is held to that
+    /// form, and a domain is left to the server.
+    #[test]
+    fn issue_175_an_address_that_looks_like_an_ip_is_one() {
+        for good in [
+            "10.0.0.5",
+            "10.0.0.0/24",
+            "2001:db8::/32",
+            "db.internal",
+            "example.com",
+            "not-an-ip",
+        ] {
+            assert_eq!(address(good).as_deref(), Ok(good), "{good}");
+        }
+        for bad in [
+            "10.0.0.0/33",
+            "999.1.1.1",
+            "10.0.0",
+            "1.2.3.4.5",
+            "2001:db8::/129",
+            "example.com/24",
+            "host:22",
+            "",
+            "two words",
+        ] {
+            assert!(address(bad).is_err(), "{bad:?}");
+        }
+    }
 
     #[test]
     fn a_port_is_one_number_or_an_ordered_range_within_1_to_65535() {

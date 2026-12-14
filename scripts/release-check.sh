@@ -1490,8 +1490,8 @@ confirmation_required|DELETE|7|null|hub keys delete 7
 confirmation_required|DELETE|hipc-check/app|null|hub repositories delete hipc-check/app
 confirmation_required|DELETE|hipc-check/app v1|null|hub artifacts delete hipc-check/app v1
 confirmation_required|POST|-|{"flavor":"small","region":"FR","ssh_key_ids":[1,2]}|compute vms create --flavor small --ssh-key-id 1 --ssh-key-id 2 --region FR
-confirmation_required|POST|-|{"flavor":"small","ssh_public_key":"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIReleaseCheck hipc@check"}|compute vms create --flavor small --ssh-public-key-file @DIR@/id.pub
-confirmation_required|POST|-|{"flavor":"small","ssh_key_ids":[1],"ssh_public_key":"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIReleaseCheck hipc@check","public_ip":true}|compute vms create --flavor small --ssh-key-id 1 --ssh-public-key-file @DIR@/id.pub --public-ip
+confirmation_required|POST|-|{"flavor":"small","ssh_public_key":"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8g hipc@check"}|compute vms create --flavor small --ssh-public-key-file @DIR@/id.pub
+confirmation_required|POST|-|{"flavor":"small","ssh_key_ids":[1],"ssh_public_key":"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8g hipc@check","public_ip":true}|compute vms create --flavor small --ssh-key-id 1 --ssh-public-key-file @DIR@/id.pub --public-ip
 confirmation_required|POST|-|{"flavor":"small","ssh_key_ids":[1],"os_disk_tier":"hdd","backup_interval_s":3600}|compute vms create --flavor small --ssh-key-id 1 --os-disk-tier hdd --backup-interval 3600
 confirmation_required|POST|-|{"flavor":"small","ssh_key_ids":[1],"dedicated_disks":{"tier":"hdd","count":2,"min_size_gb":2000},"pinned_ack":true}|compute vms create --flavor small --ssh-key-id 1 --dedicated-disk 2000:hdd --dedicated-disk 2000:hdd
 -|POST|@UUID@|null|compute vms start @UUID@
@@ -1520,7 +1520,7 @@ confirmation_required|DELETE|3|null|compute runners installations delete 3
 -|POST|vm-1a2b|{"confirm":true,"release":"<the newest guest components release>","not_before":"@SOON@","expected_current_release":"<the release the app runs>"}|compute app-engine guest-components update vm-1a2b --not-before @SOON@
 -|POST|-|{"compose":"services:\n  web:\n    image: nginx\n"}|compute app-engine fix --compose-file @DIR@/compose.yaml --output-file @DIR@/fixed.yaml
 -|PUT|-|{"monthly_cap":"5"}|compute runners limit update --monthly-cap 5
-confirmation_required|POST|-|{"name":"hipc-dry","public_key":"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIReleaseCheck hipc@check"}|compute ssh-keys create --name hipc-dry --public-key-file @DIR@/id.pub
+confirmation_required|POST|-|{"name":"hipc-dry","public_key":"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8g hipc@check"}|compute ssh-keys create --name hipc-dry --public-key-file @DIR@/id.pub
 confirmation_required|DELETE|1|null|compute ssh-keys delete 1
 reveal_required|POST|-|{"tier":"starter","size":"s","engine_version":"17"}|compute databases create --tier starter --size s --engine-version 17
 confirmation_required|DELETE|56|null|compute databases delete 56
@@ -1748,7 +1748,7 @@ dry_run_checks() {
   printf '{"public": true}\n' >"$dir/public.json"
   printf '{"Statement": []}\n' >"$dir/policy.json"
   printf '{"allow_origins": ["https://app.example.com"]}\n' >"$dir/cors.json"
-  printf 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIReleaseCheck hipc@check\n' >"$dir/id.pub"
+  printf 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8g hipc@check\n' >"$dir/id.pub"
   printf '{"path": "/"}\n' >"$dir/waf-request.json"
   printf '192.0.2.1 # a documentation address\n' >"$dir/items.txt"
   printf 'release check message\n' >"$dir/message"

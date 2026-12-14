@@ -1018,16 +1018,96 @@ fn a_sub_key_flag_on_a_master_key_is_usage() {
         &["--action", "x"],
         &["--prefix", "p"],
         &["--ip", "1.2.3.4"],
-        &["--not-before", "t"],
+        &["--not-before", "2026-11-01T00:00:00Z"],
     ] {
         let mut args = vec![
             "s3", "tokens", "create", "--kind", "master", "--reveal", "--yes",
         ];
         args.extend_from_slice(flags);
-        Hipc::against(&Home::new(), &server)
+        let error = Hipc::against(&Home::new(), &server)
             .run(&args)
             .fails(2, "usage");
+        assert!(
+            error["message"]
+                .as_str()
+                .unwrap()
+                .ends_with("are for sub tokens, and `--kind` is `master`"),
+            "{error}"
+        );
     }
+    assert!(server.requests().is_empty());
+}
+
+/// Issue 175: a token's times are RFC 3339 with a zone, on dates that exist, the start not
+/// after the expiry, and each `--ip` is an address or a CIDR network, refused with `usage`
+/// before `--reveal` is checked or anything is sent, a dry run included.
+#[test]
+fn issue_175_token_times_and_addresses_are_checked_before_anything_is_sent() {
+    let server = Server::start(vec![]);
+    let time = "a time is RFC 3339 with `Z` or an offset, such as `2026-10-27T09:30:00Z`";
+    let cidr = "an IP address or a CIDR network, such as `203.0.113.7` or `203.0.113.0/24`";
+    for (flags, message) in [
+        (
+            &["--kind", "master", "--expires-at", "tomorrow"][..],
+            format!("invalid value `tomorrow` for `--expires-at <DATETIME>`: {time}"),
+        ),
+        (
+            &["--kind", "master", "--expires-at", "2027-01-01T00:00:00"],
+            format!("invalid value `2027-01-01T00:00:00` for `--expires-at <DATETIME>`: {time}"),
+        ),
+        (
+            &["--kind", "sub", "--not-before", "2026-02-30"],
+            format!("invalid value `2026-02-30` for `--not-before <DATETIME>`: {time}"),
+        ),
+        (
+            &["--kind", "sub", "--ip", "999.1.1.1"],
+            format!("invalid value `999.1.1.1` for `--ip <CIDR>`: {cidr}"),
+        ),
+        (
+            &["--kind", "sub", "--ip", "10.0.0.0/33"],
+            format!("invalid value `10.0.0.0/33` for `--ip <CIDR>`: {cidr}"),
+        ),
+        (
+            &[
+                "--kind",
+                "sub",
+                "--not-before",
+                "2027-01-02T00:00:00Z",
+                "--expires-at",
+                "2027-01-01T00:00:00Z",
+            ],
+            "`--not-before` `2027-01-02T00:00:00Z` is after `--expires-at` \
+             `2027-01-01T00:00:00Z`"
+                .to_owned(),
+        ),
+    ] {
+        for last in [None, Some("--dry-run")] {
+            let mut args = vec!["s3", "tokens", "create"];
+            args.extend_from_slice(flags);
+            args.extend(last);
+            let error = Hipc::against(&Home::new(), &server)
+                .run(&args)
+                .fails(2, "usage");
+            assert_eq!(error["message"], message, "{args:?}");
+        }
+    }
+    let doc = Hipc::against(&Home::new(), &server)
+        .run(&[
+            "s3",
+            "tokens",
+            "create",
+            "--kind",
+            "master",
+            "--expires-at",
+            "2027-01-01t00:00:00+02:00",
+            "--reveal",
+            "--dry-run",
+        ])
+        .ok();
+    assert_eq!(
+        doc["requests"][0]["body"]["expires_at"],
+        "2027-01-01T00:00:00+02:00"
+    );
     assert!(server.requests().is_empty());
 }
 

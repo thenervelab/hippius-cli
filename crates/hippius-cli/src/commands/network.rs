@@ -22,6 +22,7 @@ use hippius::routes::network::{self, IsolationBody, PolicyBody, ResourceBody, Ro
 use hippius::{Error, Failure, ISSUES_URL, Request, Response, Result, view_of};
 use serde_json::{Value, json};
 
+use crate::cli::addresses::{IP_OR_CIDR, is_ip_or_cidr};
 use crate::cli::{
     Groups, Isolation, IsolationMode, Network, Peers, Policies, PolicyAction, PolicyCreate,
     PolicyFields, PolicyUpdate, Protocol, ResourceFields, ResourceKind, ResourceUpdate,
@@ -309,7 +310,7 @@ fn resources(ctx: &Context<'_>, command: &VpcResources) -> Result<Printed> {
             address,
             fields,
         } => {
-            let body = resource_body(Some(name), Some(address), fields);
+            let body = resource_body(Some(name), Some(address), fields)?;
             let request = Request::to(&network::VPC_RESOURCE_CREATE, [vpc_id])
                 .json(&body)
                 .listed_by("hipc network vpcs list")
@@ -330,7 +331,7 @@ fn resources(ctx: &Context<'_>, command: &VpcResources) -> Result<Printed> {
             fields,
             remove_others,
         }) => {
-            let body = resource_body(name.as_deref(), address.as_deref(), fields);
+            let body = resource_body(name.as_deref(), address.as_deref(), fields)?;
             let request = Request::to(&network::VPC_RESOURCE_UPDATE, [vpc_id, resource_id])
                 .json(&body)
                 .listed_by(format!("hipc network vpcs resources list {vpc_id}"))
@@ -428,18 +429,32 @@ fn listed<T: serde::de::DeserializeOwned + Default>(
         })
 }
 
-/// The body of a resource create or update: every field given.
+/// The body of a resource create or update. An `--address` given with `--kind host` or
+/// `--kind subnet` must be an IP address or a CIDR network: the server would otherwise store
+/// a host that no peer can reach. A domain is left to the server.
 fn resource_body<'a>(
     name: Option<&'a str>,
     address: Option<&'a str>,
     fields: &'a ResourceFields,
-) -> ResourceBody<'a> {
-    ResourceBody {
+) -> Result<ResourceBody<'a>> {
+    if let (Some(address), Some(kind @ (ResourceKind::Host | ResourceKind::Subnet))) =
+        (address, fields.kind)
+        && !is_ip_or_cidr(address)
+    {
+        return Err(Error::usage(
+            format!(
+                "the `--address` of a `{}` resource must be {IP_OR_CIDR}",
+                kind.code()
+            ),
+            "pass an IP address or a CIDR network to `--address`, or `--kind domain` for a domain",
+        ));
+    }
+    Ok(ResourceBody {
         name,
         address,
         kind: fields.kind.map(ResourceKind::code),
         groups: (!fields.groups.is_empty()).then_some(fields.groups.as_slice()),
-    }
+    })
 }
 
 fn routers(ctx: &Context<'_>, command: &VpcRouters) -> Result<Printed> {

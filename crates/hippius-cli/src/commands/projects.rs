@@ -17,6 +17,7 @@ use hippius::{
 };
 use serde_json::{Value, json};
 
+use crate::cli::time::Day;
 use crate::cli::{
     BillingAccount, BillingAccounts, Budget, BudgetUpdate, Costs, ProjectTarget, ProjectTransfer,
     ProjectTransfers, Projects, Quota, QuotaLimit, QuotaUpdate,
@@ -192,8 +193,10 @@ pub(crate) fn billing_accounts(ctx: &Context<'_>, command: &BillingAccounts) -> 
 
 /// `GET /api/accounts/billing-accounts/<id>/costs/` with the console's query names: `from`
 /// and `to`, and `group` as a comma list in the console's order. The query sends only
-/// those three, each only when given, so the server's defaults apply.
+/// those three, each only when given, so the server's defaults apply. A `--from` after
+/// `--to` is refused before anything is sent.
 fn costs(ctx: &Context<'_>, args: &Costs) -> Result<Printed> {
+    Day::refuse_reversed(args.from.as_ref(), args.to.as_ref())?;
     let mut request = Request::to(
         &routes::account::BILLING_ACCOUNT_COSTS,
         [&args.billing_account_id],
@@ -204,10 +207,10 @@ fn costs(ctx: &Context<'_>, args: &Costs) -> Result<Printed> {
     ))
     .listed_by(BILLING_ACCOUNTS_LIST_COMMAND);
     if let Some(from) = &args.from {
-        request = request.query("from", from);
+        request = request.query("from", &from.text);
     }
     if let Some(to) = &args.to {
-        request = request.query("to", to);
+        request = request.query("to", &to.text);
     }
     if !args.group_by.is_empty() {
         let mut groups = args.group_by.clone();

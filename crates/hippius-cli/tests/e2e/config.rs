@@ -347,6 +347,70 @@ fn a_profile_name_outside_the_name_rules_is_usage_and_writes_nothing() {
     }
 }
 
+/// Issue 174: a command that never reads the profile, such as `auth tokens list` or a local
+/// `compute seal` command, refuses a profile name outside the rules as every other command
+/// does, a dry run included, from `--profile` and from `HIPPIUS_PROFILE`, and still takes a
+/// name the file already has. Version, schema, and completions read no config, and take any.
+#[test]
+fn issue_174_every_command_refuses_a_profile_name_outside_the_rules() {
+    let home = Home::new();
+    let message = "the profile name from `--profile` breaks the name rules: a name is 1 to 64 \
+                   letters, digits, `.`, `_`, or `-`; it is not repeated here, in case it is a \
+                   secret";
+    let commands = [
+        &["auth", "tokens", "list"][..],
+        &["--dry-run", "auth", "tokens", "list"],
+        &["compute", "seal", "status"],
+        &["--dry-run", "compute", "seal", "status"],
+    ];
+    for command in commands {
+        for bad in ["", "a b", "../x"] {
+            let argv = [&["--profile", bad][..], command].concat();
+            let error = Hipc::new(&home).run(&argv).fails(2, "usage");
+            assert_eq!(error["message"], message, "{argv:?}");
+            assert_eq!(error["hint"], "pass a `--profile` such as `default`");
+        }
+        let error = Hipc::new(&home)
+            .env("HIPPIUS_PROFILE", "a b")
+            .run(command)
+            .fails(2, "usage");
+        assert_eq!(
+            error["hint"],
+            "unset `HIPPIUS_PROFILE`, or set it to a profile name such as `default`"
+        );
+    }
+    for exempt in [
+        &["version"][..],
+        &["schema", "auth"],
+        &["completions", "bash"],
+    ] {
+        let argv = [&["--profile", "a b"][..], exempt].concat();
+        assert_eq!(Hipc::new(&home).run(&argv).code(), Some(0), "{argv:?}");
+    }
+    // A name within the rules is checked without reading the file, so a command that never
+    // reads it still runs beside a config file it would refuse.
+    home.write_config("");
+    let mode = std::os::unix::fs::PermissionsExt::from_mode(0o644);
+    std::fs::set_permissions(home.config(), mode).unwrap();
+    Hipc::new(&home)
+        .run(&["--profile", "work", "compute", "seal", "status"])
+        .ok();
+    Hipc::new(&home)
+        .env("HIPPIUS_PROFILE", "work")
+        .run(&["compute", "seal", "status"])
+        .ok();
+    let mode = std::os::unix::fs::PermissionsExt::from_mode(0o600);
+    std::fs::set_permissions(home.config(), mode).unwrap();
+    // A name the file already has, from an earlier release, is taken as it is.
+    home.write_config(&format!(
+        "[profiles.\"my work\"]\ntoken = \"{TOKEN}\"\ntoken_origin = \"https://api.hippius.com\"\n"
+    ));
+    let doc = Hipc::new(&home)
+        .run(&["--profile", "my work", "auth", "tokens", "list"])
+        .ok();
+    assert_eq!(doc["items"][0]["profile"], "my work");
+}
+
 /// A profile an earlier release stored under a name outside today's rules stays usable: a name
 /// the file already has, as a profile or as `default_profile`, is taken as it is.
 #[test]

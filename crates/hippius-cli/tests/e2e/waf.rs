@@ -172,9 +172,9 @@ fn analytics_and_events_send_only_the_query_parameters_given() {
             "analytics",
             ZONE,
             "--from",
-            "2026-10-01",
+            "2026-10-01T00:00:00Z",
             "--to",
-            "2026-10-02",
+            "2026-10-02t00:00:00+02:00",
             "--step",
             "1h",
             "--group-by",
@@ -200,7 +200,17 @@ fn analytics_and_events_send_only_the_query_parameters_given() {
     assert_eq!(doc, json!({"events": [], "cursor": null}));
     hipc(
         &server,
-        &["waf", "events", ZONE, "--from", "a", "--to", "b"],
+        &[
+            "waf",
+            "events",
+            ZONE,
+            "--from",
+            "2026-10-01T00:00:00Z",
+            "--to",
+            "2026-10-01T00:00:00Z",
+            "--ip",
+            "2001:db8::7",
+        ],
     )
     .ok();
     let waf = format!("/api/cdn/zones/{ZONE}/waf");
@@ -208,14 +218,100 @@ fn analytics_and_events_send_only_the_query_parameters_given() {
         server.targets(),
         [
             format!("GET {waf}/analytics/"),
-            format!("GET {waf}/analytics/?from=2026-10-01&to=2026-10-02&step=1h&group_by=country"),
+            format!(
+                "GET {waf}/analytics/?from=2026-10-01T00%3A00%3A00Z&to=2026-10-02T00%3A00%3A00%2B02%3A00&step=1h&group_by=country"
+            ),
             format!("GET {waf}/events/?rule=r1&action=block&ip=1.2.3.4"),
-            format!("GET {waf}/events/?from=a&to=b"),
+            format!(
+                "GET {waf}/events/?from=2026-10-01T00%3A00%3A00Z&to=2026-10-01T00%3A00%3A00Z&ip=2001%3Adb8%3A%3A7"
+            ),
         ]
     );
     hipc(&server, &["waf", "analytics", ZONE, "--group-by", "path"]).fails(2, "usage");
     hipc(&server, &["waf", "events", ZONE, "--action", "drop"]).fails(2, "usage");
     assert_eq!(server.requests().len(), 4);
+}
+
+/// Issue 175: a window's ends are RFC 3339 times with a zone, on dates that exist, the start
+/// not after the end, and the visitor filter is an IP address, each refused with `usage`
+/// before anything is sent, a dry run included.
+#[test]
+fn issue_175_waf_windows_and_the_visitor_ip_are_checked_before_anything_is_sent() {
+    let server = Server::start(vec![]);
+    let time = "a time is RFC 3339 with `Z` or an offset, such as `2026-10-27T09:30:00Z`";
+    for (args, message) in [
+        (
+            &["waf", "events", ZONE, "--ip", "999.1.1.1"][..],
+            "invalid value `999.1.1.1` for `--ip <IP>`: an IP address, such as `203.0.113.7` or \
+             `2001:db8::7`"
+                .to_owned(),
+        ),
+        (
+            &["waf", "events", ZONE, "--ip", "10.0.0.0/8"],
+            "invalid value `10.0.0.0/8` for `--ip <IP>`: an IP address, such as `203.0.113.7` or \
+             `2001:db8::7`"
+                .to_owned(),
+        ),
+        (
+            &["waf", "events", ZONE, "--from", "tomorrow"],
+            format!("invalid value `tomorrow` for `--from <DATETIME>`: {time}"),
+        ),
+        (
+            &["waf", "analytics", ZONE, "--to", "2026-10-01"],
+            format!("invalid value `2026-10-01` for `--to <DATETIME>`: {time}"),
+        ),
+        // 20 characters or more: the refused value is not repeated.
+        (
+            &["waf", "analytics", ZONE, "--from", "2026-02-30T00:00:00Z"],
+            format!("invalid value for `--from <DATETIME>`: {time}"),
+        ),
+        (
+            &["waf", "events", ZONE, "--to", "2026-10-01T00:00:00"],
+            format!("invalid value `2026-10-01T00:00:00` for `--to <DATETIME>`: {time}"),
+        ),
+    ] {
+        let error = hipc(&server, args).fails(2, "usage");
+        assert_eq!(error["message"], message, "{args:?}");
+    }
+    for command in ["events", "analytics"] {
+        for dry_run in [false, true] {
+            let mut argv = vec![
+                "waf",
+                command,
+                ZONE,
+                "--from",
+                "2026-12-10T00:00:00Z",
+                "--to",
+                "2026-12-01T00:00:00Z",
+            ];
+            if dry_run {
+                argv.push("--dry-run");
+            }
+            let error = hipc(&server, &argv).fails(2, "usage");
+            assert_eq!(
+                error["message"],
+                "`--from` `2026-12-10T00:00:00Z` is after `--to` `2026-12-01T00:00:00Z`"
+            );
+            assert_eq!(error["hint"], "pass a `--from` on or before `--to`");
+        }
+    }
+    // An offset counts: 01:00+02:00 is 23:00 UTC the day before, so this range is in order.
+    let doc = hipc(
+        &server,
+        &[
+            "waf",
+            "events",
+            ZONE,
+            "--from",
+            "2026-12-02T01:00:00+02:00",
+            "--to",
+            "2026-12-01T23:30:00Z",
+            "--dry-run",
+        ],
+    )
+    .ok();
+    assert_eq!(doc["dry_run"], true);
+    assert!(server.requests().is_empty());
 }
 
 #[test]
@@ -1095,6 +1191,96 @@ fn rollback_needs_yes_and_sends_an_empty_object() {
     .fails(2, "usage");
     hipc(&server, &["waf", "versions", "get", ZONE, "../1"]).fails(2, "usage");
     assert_eq!(server.requests().len(), 1);
+}
+
+/// Issue 177: a byte order mark at the start of an `--items-file` is dropped, so it is not
+/// sent in the first item, by every command that reads one.
+#[test]
+fn issue_177_a_byte_order_mark_is_not_part_of_the_first_item() {
+    let server = Server::start(vec![]);
+    let marked = "\u{feff}10.0.0.1\r\n198.51.100.0/24\r\n";
+    for args in [
+        &["lists", "create", "l", "--kind", "ip", "--items-file", "-"][..],
+        &["lists", "items", "create", "l", "--items-file", "-"],
+        &["lists", "items", "delete", "l", "--items-file", "-"],
+    ] {
+        let mut argv = args.to_vec();
+        argv.push("--dry-run");
+        let doc = piped(&server, marked, &argv).ok();
+        let requests = doc["requests"].as_array().unwrap();
+        assert_eq!(
+            requests.last().unwrap()["body"]["items"],
+            json!(["10.0.0.1", "198.51.100.0/24"]),
+            "{args:?}"
+        );
+    }
+    let doc = piped(
+        &server,
+        marked,
+        &[
+            "lists",
+            "items",
+            "update",
+            "l",
+            "--items-file",
+            "-",
+            "--dry-run",
+        ],
+    )
+    .ok();
+    assert_eq!(
+        doc["requests"][1]["body"]["items"],
+        json!(["10.0.0.1", "198.51.100.0/24"])
+    );
+    assert!(server.requests().is_empty());
+}
+
+/// Issue 177: each item of a new `ip` list is an IP address or a CIDR network; the first
+/// that is not is refused with its line number, unquoted, before anything is sent. The
+/// other kinds are the server's to judge.
+#[test]
+fn issue_177_an_ip_list_refuses_an_item_that_is_not_an_address() {
+    let server = Server::start(vec![]);
+    for (items, line) in [
+        ("999.1.1.1\n", 1),
+        ("# office\n\n203.0.113.7\n10.0.0.0/33  # vpn\n", 4),
+        ("203.0.113.7\nexample.com\n", 2),
+    ] {
+        let error = piped(
+            &server,
+            items,
+            &["lists", "create", "l", "--kind", "ip", "--items-file", "-"],
+        )
+        .fails(2, "usage");
+        assert_eq!(
+            error["message"],
+            format!(
+                "line {line} of the list of items from stdin is not an IP address or a CIDR \
+                 network, such as `203.0.113.7` or `203.0.113.0/24`"
+            )
+        );
+        assert_eq!(
+            error["hint"],
+            "write one IP address or CIDR network per line in the file passed to `--items-file`"
+        );
+    }
+    let doc = piped(
+        &server,
+        "AS13335\n",
+        &[
+            "lists",
+            "create",
+            "l",
+            "--kind",
+            "asn",
+            "--items-file",
+            "-",
+            "--dry-run",
+        ],
+    )
+    .ok();
+    assert_eq!(doc["requests"][0]["body"]["items"], json!(["AS13335"]));
+    assert!(server.requests().is_empty());
 }
 
 #[test]

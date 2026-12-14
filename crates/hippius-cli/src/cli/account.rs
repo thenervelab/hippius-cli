@@ -6,6 +6,7 @@ use clap::{Args, Subcommand, ValueEnum};
 use hippius::phrase;
 
 use crate::cli::ids::billing_account_id;
+use crate::cli::time::{Day, day};
 use crate::cli::values::{Spaces, label};
 use crate::cli::{
     BillingAccount, Budget, CursorArgs, INVITE_ID, MEMBER_ID, ProjectCreate, ProjectTarget,
@@ -411,10 +412,10 @@ pub(crate) struct Costs {
     pub(crate) billing_account_id: BillingAccount,
     /// The first day, as YYYY-MM-DD in UTC
     #[arg(long, value_name = "DAY", value_parser = day)]
-    pub(crate) from: Option<String>,
-    /// The last day, as YYYY-MM-DD in UTC
+    pub(crate) from: Option<Day>,
+    /// The last day, on or after --from, as YYYY-MM-DD in UTC
     #[arg(long, value_name = "DAY", value_parser = day)]
-    pub(crate) to: Option<String>,
+    pub(crate) to: Option<Day>,
     /// What the rows are split by; repeat for more
     ///
     /// Without it the server picks.
@@ -438,30 +439,6 @@ impl CostGroup {
             Self::Kind => "kind",
             Self::Day => "day",
         }
-    }
-}
-
-/// A day as `YYYY-MM-DD`, months 01 to 12 and days 01 to 31, the shape the console checks.
-/// Whether the day exists in its month, and the range, are the server's to check
-/// (`bad_range`).
-fn day(text: &str) -> Result<String, String> {
-    let valid = match text.as_bytes() {
-        [y1, y2, y3, y4, b'-', m1, m2, b'-', d1, d2] => {
-            [y1, y2, y3, y4, m1, m2, d1, d2]
-                .iter()
-                .all(|b| b.is_ascii_digit())
-                && matches!((m1, m2), (b'0', b'1'..=b'9') | (b'1', b'0'..=b'2'))
-                && matches!(
-                    (d1, d2),
-                    (b'0', b'1'..=b'9') | (b'1' | b'2', _) | (b'3', b'0' | b'1')
-                )
-        }
-        _ => false,
-    };
-    if valid {
-        Ok(text.to_owned())
-    } else {
-        Err("a day is YYYY-MM-DD, such as `2026-09-30`".to_owned())
     }
 }
 
