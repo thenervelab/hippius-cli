@@ -136,8 +136,10 @@ pub(super) fn verify_cmd(ctx: &Context<'_>, args: &AppVerify) -> Result<Printed>
             None => "offline",
         };
         requests.extend(prepared.dry_run_reads());
-        let fields = object([("action", "verify_app".into()), ("mode", mode.into())]);
-        return Ok(ctx.dry_run_described(requests).with_fields(fields).into());
+        let fields = object([("mode", mode.into())]);
+        return Ok(Context::dry_run_described(requests)
+            .with_fields(fields)
+            .into());
     }
     let timeout = ctx.request_timeout();
     let expected = match (&compose, args.compose_sha256) {
@@ -319,12 +321,8 @@ pub(super) fn verify_quote_cmd(ctx: &Context<'_>, args: &AppVerifyQuote) -> Resu
     .read(quote::MAX_WORKLOAD_QUOTE_BYTES as u64)?;
     let prepared = PreparedTrust::prepare(&args.trust, false)?;
     if ctx.dry_run() {
-        let fields = object([
-            ("action", "verify_workload_quote".into()),
-            ("compose_sha256", compose.sha256.into()),
-        ]);
-        return Ok(ctx
-            .dry_run_described(prepared.dry_run_reads())
+        let fields = object([("compose_sha256", compose.sha256.into())]);
+        return Ok(Context::dry_run_described(prepared.dry_run_reads())
             .with_fields(fields)
             .into());
     }
@@ -387,25 +385,7 @@ pub(super) fn apps_verify_with(
         .as_ref()
         .and_then(|c| grammar::parse(c.text.as_bytes()).ok());
     if ctx.dry_run() {
-        // The local compose decides TLS when it names a TLS port or owner secrets; otherwise
-        // the app's settings, which a dry run does not read, decide.
-        let tls = parsed_local.as_ref().is_some_and(|g| {
-            g.x_hippius.tls.is_some()
-                || g.x_hippius.effective_secrets_source() == grammar::SecretsSource::Owner
-        });
-        let plan = RelayPlan {
-            vm_id,
-            index_first: false,
-            reads_floor: args.min_guest_release.is_none(),
-            warms_latest: false,
-            evidence_at: if tls {
-                EvidenceAt::Tls
-            } else {
-                EvidenceAt::TlsOrHttp
-            },
-            owner: OwnerCalls::None,
-        };
-        return relay_dry_run(ctx, &client, cfg, &plan).map(Printed::from);
+        return apps_verify_dry_run(ctx, &client, cfg, args, parsed_local.as_ref());
     }
     let app_doc = ctx
         .send(&client, &app_req)
@@ -478,6 +458,35 @@ pub(super) fn apps_verify_with(
         )?;
     }
     render_verdict(ctx, &verdict)
+}
+
+/// The `--dry-run` document of `apps verify`. The local compose decides RA-TLS when it
+/// names a TLS port or owner secrets; otherwise the app's settings, which a dry run does not
+/// read, decide.
+fn apps_verify_dry_run(
+    ctx: &Context<'_>,
+    client: &hippius::Client,
+    cfg: &RelayConfig,
+    args: &AppLiveVerify,
+    parsed_local: Option<&grammar::Compose>,
+) -> Result<Printed> {
+    let tls = parsed_local.is_some_and(|g| {
+        g.x_hippius.tls.is_some()
+            || g.x_hippius.effective_secrets_source() == grammar::SecretsSource::Owner
+    });
+    let plan = RelayPlan {
+        vm_id: args.target.vm_id.as_str(),
+        index_first: false,
+        reads_floor: args.min_guest_release.is_none(),
+        warms_latest: false,
+        evidence_at: if tls {
+            EvidenceAt::Tls
+        } else {
+            EvidenceAt::TlsOrHttp
+        },
+        owner: OwnerCalls::None,
+    };
+    relay_dry_run(ctx, client, cfg, &plan).map(Printed::from)
 }
 
 fn fetch_and_verify_relayed(
@@ -585,6 +594,10 @@ mod tests {
     }
 
     #[test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one fixture covers transport errors, dry runs, and the offline and live paths"
+    )]
     fn verify_cmd_and_verify_quote_cover_transport_offline_live_tls_and_dry_run() {
         let failed = |status, why: &str| {
             let err = transport_err(
@@ -653,8 +666,8 @@ mod tests {
                 evidence_port: 9443,
                 trust: trust_flags(&fx),
             };
-            // Issue 144: the dry run lists the evidence read and the public trust reads, and
-            // keeps its `action` and `mode`.
+            // Issue 144: the dry run is the standard document of the requests: the evidence
+            // read and the public trust reads, and the `mode`.
             let urls = |doc: &Value| -> Vec<String> {
                 let requests = doc["requests"].as_array().unwrap();
                 requests.iter().map(|r| r["url"].to_string()).collect()
@@ -666,7 +679,7 @@ mod tests {
                 kds,
             ];
             assert!(
-                matches!(&tls_doc, Printed::Document(d) if urls(d) == tls_want && d["mode"] == "live" && d["action"] == "verify_app")
+                matches!(&tls_doc, Printed::Document(d) if urls(d) == tls_want && d["mode"] == "live" && d.get("action").is_none())
             );
             let mut http_dry = AppVerify {
                 url: Some("http://127.0.0.1:9080".to_owned()),
@@ -819,6 +832,10 @@ mod tests {
     }
 
     #[test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one relay fixture serves the HTTP, RA-TLS, and API-compose cases"
+    )]
     fn apps_verify_with_verifies_relayed_http_and_ratls_and_detects_vm_mismatch() {
         let fx = Arc::new(AttestedEnv::new("apps-verify"));
         let cli = parse_cli(&["hipc", "--request-timeout", "120", "version"]);
@@ -839,7 +856,7 @@ mod tests {
             let nonce = extract_nonce(target);
             let mut ev: serde_json::Value =
                 serde_json::from_slice(&fx_quiet.http_evidence(&nonce, "running", true)).unwrap();
-            ev.as_object_mut().unwrap().remove("compose_b64");
+            ev.as_object_mut().unwrap().shift_remove("compose_b64");
             (200, "application/json", serde_json::to_vec(&ev).unwrap())
         }));
 

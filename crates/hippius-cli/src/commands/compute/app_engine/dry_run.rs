@@ -14,9 +14,10 @@ use hippius::app_verify::{
 };
 use hippius::routes::compute;
 use hippius::{Client, Request, Result};
-use serde_json::{Value, json};
+use serde_json::Value;
 
 use super::relay::{RelayConfig, app_request, head_request, index_request};
+use crate::commands::object;
 use crate::context::{Context, DryRun};
 
 /// The stand-in the URLs are built with before the placeholder replaces it: a word no SHA-256,
@@ -153,19 +154,19 @@ pub(super) fn relay_dry_run(
             }
         }
     }
-    Ok(ctx.dry_run_described(requests))
+    Ok(Context::dry_run_described(requests))
 }
 
 /// A request to the VM or a public trust-material URL, with the fields [`Context::describe`]
 /// gives an API request: it goes to no API, so it carries no account, project or billing
 /// header.
 pub(super) fn outside(method: &str, url: String, body: Value) -> Value {
-    json!({
-        "method": method,
-        "url": url,
-        "account_header": null,
-        "project_header": null,
-        "billing_header": null,
-        "body": body,
-    })
+    Value::Object(object([
+        ("method", method.into()),
+        ("url", url.into()),
+        ("account_header", Value::Null),
+        ("project_header", Value::Null),
+        ("billing_header", Value::Null),
+        ("body", body),
+    ]))
 }

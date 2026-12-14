@@ -1691,6 +1691,10 @@ mod tests {
     }
 
     #[test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one kept session carries the evidence, logs, and two secrets pushes, the second over 64 KiB"
+    )]
     fn ratls_dual_port_kept_session_logs_and_secrets() {
         let deadline = Instant::now() + Duration::from_secs(10);
         let nonce = [0xab_u8; 32];

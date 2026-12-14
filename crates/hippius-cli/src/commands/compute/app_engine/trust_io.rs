@@ -419,6 +419,10 @@ mod tests {
     use super::*;
 
     #[test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one fixture covers every manifest source and how each read fails"
+    )]
     fn release_keys_index_derivation_and_manifest_fetching_cover_all_sources() {
         assert_eq!(tlv(0x04, &[0_u8; 130]).len(), 133);
         let fx = AttestedEnv::new("trust-io-1");
@@ -823,7 +827,7 @@ mod tests {
             timeout,
         )
         .unwrap();
-        assert!(none_found.is_empty());
+        assert_eq!(none_found, Vec::<Vec<u8>>::new());
 
         let mut ovmfs = Vec::new();
         load_missing_ovmfs(tm, (None, None), flags, &mut ovmfs, timeout).unwrap();

@@ -709,7 +709,7 @@ impl<'a> Context<'a> {
     /// The `--dry-run` document of `requests`, already described, in the order a real run
     /// sends them: [`Context::describe`] documents of API requests among requests to a host
     /// no [`Client`] sends to, such as an App Engine VM, built with the same fields.
-    pub(crate) fn dry_run_described(&self, requests: Vec<Value>) -> DryRun {
+    pub(crate) fn dry_run_described(requests: Vec<Value>) -> DryRun {
         DryRun::of(requests)
     }
 

@@ -265,6 +265,10 @@ mod tests {
     }
 
     #[test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one verdict fixture walks every refusal of the channel-bound gate"
+    )]
     fn renders_running_and_failed_verdicts_and_enforces_channel_bound_gate() {
         let cli = crate::cli::Cli::try_parse_from(["hipc", "version"]).unwrap();
         let terminal = crate::output::Terminal::detect();
