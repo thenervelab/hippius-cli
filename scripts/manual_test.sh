@@ -2941,6 +2941,10 @@ sandbox_spend() {
   rm -f "$WORK/sandbox-before"
   if [[ $LIST == 0 && -z "$BLOCK_SKIP" ]]; then
     sandbox_ids >"$WORK/sandbox-before" || rm -f "$WORK/sandbox-before"
+    # The list holds at most 50, so a full one may hide older sandboxes that would later look
+    # new: it is no basis for deleting anything.
+    [[ ! -e "$WORK/sandbox-before" || $(wc -l <"$WORK/sandbox-before") -lt 50 ]] ||
+      rm -f "$WORK/sandbox-before"
   fi
   ledger_add sandbox "$tag"
   step spend net "Launch a sandbox" \
@@ -3399,7 +3403,7 @@ cleanup_list() {
 # $SANDBOX_TTL seconds after its launch. The run owns the account for its length, so a
 # sandbox that appeared meanwhile is taken to be this run's.
 cleanup_lost_sandbox() {
-  local name="$1" state="$2" i found=0 failed=0
+  local name="$1" state="$2" i code found=0 failed=0
   if [[ ! -e "$WORK/sandbox-before" ]]; then
     say "cleanup: sandbox $name ($state): no list from before the launch, so nothing is" \
       "deleted; it ends by itself $SANDBOX_TTL seconds after its launch"
@@ -3415,13 +3419,22 @@ cleanup_lost_sandbox() {
     found=1
     say "cleanup: sandbox $name ($state): $i is new since the launch; destroying it"
     cleanup_undo sandbox sandbox delete "$i"
-    if "$HIPC" --json sandbox get "$i" >"$WORK/clean.out" 2>"$WORK/clean.err" </dev/null &&
-      ! undone sandbox "$WORK/clean.out"; then
-      failed=1
+    if "$HIPC" --json sandbox get "$i" >"$WORK/clean.out" 2>"$WORK/clean.err" </dev/null; then
+      undone sandbox "$WORK/clean.out" || failed=1
+    else
+      code="$(error_code "$WORK/clean.err")"
+      [[ "$code" == not_found || "$code" == gone ]] || failed=1
+    fi
+    if [[ $failed == 1 ]]; then
+      say "cleanup: sandbox $i: FAIL, not provably destroyed; destroy it by hand"
+      record FAIL "cleanup: sandbox $i may be left as launched"
     fi
   done < <(grep -vxFf "$WORK/sandbox-before" "$WORK/sandbox-now")
   if [[ $found == 0 ]]; then
-    say "cleanup: sandbox $name ($state): no sandbox is new since the launch; nothing to delete"
+    # A create cut off mid-request may only appear later, so the line stays.
+    say "cleanup: sandbox $name ($state): no sandbox is new since the launch; nothing to" \
+      "delete (one may still appear; it ends by itself $SANDBOX_TTL seconds after its launch)"
+    return 0
   fi
   [[ $failed == 1 ]] || ledger_remove sandbox "$name"
 }
