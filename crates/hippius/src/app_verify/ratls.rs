@@ -762,6 +762,10 @@ fn read_tls_once(
     Ok(n)
 }
 
+/// Plaintext bytes handed to rustls before each flush of a kept session: the 16 KiB maximum
+/// TLS record payload (RFC 8446, section 5.1), well under rustls' 64 KiB send buffer.
+const SEND_CHUNK: usize = 16 * 1024;
+
 /// An open TLS 1.3 RA-TLS connection whose handshake and leaf SPKI have been verified, kept open
 /// for channel-bound owner `/logs` or `/secrets` exchanges on the same session.
 pub struct KeptSession {
@@ -970,9 +974,16 @@ impl KeptSession {
         }
     }
 
+    /// Writes `bytes` one TLS record's worth at a time, sending each before the next. rustls
+    /// buffers at most 64 KiB of outgoing data by default (`DEFAULT_BUFFER_LIMIT` in rustls
+    /// 0.23), so one `write_all` of a larger body stops with `WriteZero`. After a flush its
+    /// buffer is empty, and a chunk of [`SEND_CHUNK`] bytes always fits.
     fn send_tls(&mut self, bytes: &[u8]) -> io::Result<()> {
-        self.conn.writer().write_all(bytes)?;
-        flush_tls(&mut self.conn, &mut self.sock, self.deadline)
+        for chunk in bytes.chunks(SEND_CHUNK) {
+            self.conn.writer().write_all(chunk)?;
+            flush_tls(&mut self.conn, &mut self.sock, self.deadline)?;
+        }
+        Ok(())
     }
 
     fn request_inner(&mut self, req: &HttpReq<'_>, limit: usize) -> Result<(u16, Vec<u8>), String> {
@@ -1510,7 +1521,7 @@ mod tests {
         while body.len() < cl {
             conn.read_tls(sock).unwrap();
             conn.process_new_packets().unwrap();
-            if let Ok(n) = conn.reader().read(&mut tmp) {
+            while let Ok(n @ 1..) = conn.reader().read(&mut tmp) {
                 body.extend_from_slice(&tmp[..n]);
             }
         }
@@ -1695,6 +1706,20 @@ mod tests {
                 .verify_strict(&smsg, &parse_owner_sig_hdr(&h5))
                 .unwrap();
             write_srv_resp(&mut econn, &mut esock, 200, br#"{"ok":true}"#);
+
+            // issue 149: a body past rustls' 64 KiB send buffer arrives whole.
+            let (h6, _) = read_srv_req(&mut econn, &mut esock);
+            assert!(h6.starts_with("GET /secrets/nonce HTTP/1.1\r\n"));
+            write_srv_resp(
+                &mut econn,
+                &mut esock,
+                200,
+                format!(r#"{{"nonce":"{}"}}"#, hex(&snonce)).as_bytes(),
+            );
+            let (_, b7) = read_srv_req(&mut econn, &mut esock);
+            assert_eq!(b7.len(), 300 * 1024);
+            assert!(b7.iter().all(|&b| b == b'x'));
+            write_srv_resp(&mut econn, &mut esock, 200, br#"{"ok":true}"#);
         });
 
         let (fetched, kept) =
@@ -1715,6 +1740,8 @@ mod tests {
         let logs = kept.fetch_logs("hipc-vm-1", &owner, &q).unwrap();
         assert_eq!(logs, b"hello \\x1b[31mred\n");
         kept.push_secrets("hipc-vm-1", &owner, br#"{"v":1,"secrets":{"K":"dg=="}}"#)
+            .unwrap();
+        kept.push_secrets("hipc-vm-1", &owner, &vec![b'x'; 300 * 1024])
             .unwrap();
         srv_thr.join().unwrap();
     }
