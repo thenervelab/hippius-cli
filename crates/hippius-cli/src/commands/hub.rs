@@ -1194,7 +1194,7 @@ const ROTATE_ROBOT: &str = "hub namespace robot rotate --reveal --yes";
 
 /// The words after `hipc` of the command that issues a registry login now that the API has
 /// retired the robot: a Hub access key, which the API's own refusal names in its place.
-const CREATE_KEY: &str = "hub keys create --name <name> --role push --reveal --yes";
+const CREATE_KEY: &str = "hub keys create --name <name> --role push --secret-file <path> --yes";
 
 /// The code of the API's `410` to the robot read and rotate: it retired Harbor's robot logins,
 /// and a Hub access key replaces them (`details.keys_endpoint` names `/api/registry/keys/`).

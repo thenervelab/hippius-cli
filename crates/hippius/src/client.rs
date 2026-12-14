@@ -804,8 +804,10 @@ impl Client {
 
     /// `Ok` for a client that does not require a token. Otherwise refuses, before anything
     /// is sent, a client from [`Client::requiring_token`] that has no token to send. A
-    /// `HIPPIUS_TOKEN` bound to another origin is refused by every client: the caller asked
-    /// for a token on this run, and a request sent without it would answer for no one.
+    /// `HIPPIUS_TOKEN` bound to another origin is refused by every client but one from
+    /// [`Client::sending_no_token`]: the caller asked for a token on this run, and a request
+    /// sent without it would answer for no one, unless the route is public and answers the
+    /// same for everyone.
     ///
     /// # Errors
     ///

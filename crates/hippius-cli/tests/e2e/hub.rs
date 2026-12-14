@@ -902,7 +902,7 @@ fn namespace_create_refuses_an_answer_with_another_login_command() {
         error["hint"]
             .as_str()
             .unwrap()
-            .contains("hub keys create --name <name> --role push --reveal --yes"),
+            .contains("hub keys create --name <name> --role push --secret-file <path> --yes"),
         "{error}"
     );
 }
@@ -953,7 +953,7 @@ fn namespace_create_without_a_secret_succeeds_and_text_mode_names_the_rotate() {
         format!(
             "note: no `robot_secret` was issued, because the namespace already exists \
              or is pending; `hipc --api-url {} hub keys create --name <name> --role push \
-             --reveal --yes` issues a Hub access key\n",
+             --secret-file <path> --yes` issues a Hub access key\n",
             server.url()
         )
     );

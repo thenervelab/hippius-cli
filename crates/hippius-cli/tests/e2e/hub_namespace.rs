@@ -618,8 +618,8 @@ fn the_retired_robot_commands_point_to_a_hub_access_key() {
         route_of(&hub::ROBOT_ROTATE, [], Reply::json(410, ROBOTS_RETIRED)),
     ]);
     let hint = format!(
-        "run `hipc --api-url {} hub keys create --name <name> --role push --reveal --yes` to \
-         issue a Hub access key: the API retired the robot login, and a key logs in to the \
+        "run `hipc --api-url {} hub keys create --name <name> --role push --secret-file <path> \
+         --yes` to issue a Hub access key: the API retired the robot login, and a key logs in to the \
          registry in its place",
         server.url()
     );
