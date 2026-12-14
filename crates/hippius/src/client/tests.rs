@@ -508,8 +508,15 @@ fn a_full_url_on_another_origin_is_refused() {
         .unwrap_err();
     assert_eq!(
         error.message(),
-        "`https://evil.example/x/?key=<redacted>` is not on the API origin \
-         `https://api.hippius.com`: `hipc` sends only there"
+        "the URL is not on the API origin `https://api.hippius.com`: `hipc` sends only \
+         there; it is not repeated here, in case it is a secret"
+    );
+    // A short one is quoted.
+    let error = c.resolve(&Request::get("https://e.co/")).unwrap_err();
+    assert_eq!(
+        error.message(),
+        "`https://e.co/` is not on the API origin `https://api.hippius.com`: `hipc` sends only \
+         there"
     );
     for url in [
         "https://api.hippius.com/api/compute/vms/",
@@ -590,7 +597,8 @@ fn issue_115_a_full_url_on_the_api_origin_outside_api_is_refused() {
 #[test]
 fn issue_115_the_refusal_names_the_target_and_leaves_api_urls_alone() {
     let c = client(member());
-    // The message quotes the target as written, with its query values hidden.
+    // The message names the target without repeating it: a URL is 20 characters or more,
+    // which may be a secret pasted in the wrong place (tenet 9).
     let error = c
         .resolve(&Request::get(
             "https://api.hippius.com/agentcore/?key=s3cr3t",
@@ -598,8 +606,8 @@ fn issue_115_the_refusal_names_the_target_and_leaves_api_urls_alone() {
         .unwrap_err();
     assert_eq!(
         error.message(),
-        "`https://api.hippius.com/agentcore/?key=<redacted>` is not under `/api/`, where \
-         every API route is"
+        "the URL is not under `/api/`, where every API route is; it is not repeated here, in \
+         case it is a secret"
     );
     // A `#` before the path is named, not read as the origin refusing itself.
     let error = c
@@ -2507,6 +2515,53 @@ fn non_sandbox_insufficient_scope_hints_validate_required_scope_slug() {
             sent_secrets: &[],
         });
         assert!(err.hint().unwrap().contains("`account`"));
+    }
+
+    // A login with `--scopes` sets the whole list, so the hint keeps the default scopes:
+    // none named when they hold the scope, else all of them and the scope after them
+    // (hippius-cli#166).
+    for (scope, token, login) in [
+        ("dns", TokenFrom::Stored, "`hipc auth login --web` "),
+        ("dns", TokenFrom::Variable, "`hipc auth login --web`"),
+        (
+            "storage:read",
+            TokenFrom::Stored,
+            "`hipc auth login --web` ",
+        ),
+        (
+            "account",
+            TokenFrom::Stored,
+            "`hipc auth login --web --scopes billing,compute,dns,read,registry,storage,account`",
+        ),
+        (
+            "account:read",
+            TokenFrom::Variable,
+            "`hipc auth login --web --scopes \
+             billing,compute,dns,read,registry,storage,account:read`",
+        ),
+    ] {
+        let body = format!(r#"{{"code":"insufficient_token_scope","required_scope":"{scope}"}}"#);
+        let att = Attempt {
+            api_path: "/api/dns/zones/dz_1/",
+            token,
+            ..attempt()
+        };
+        let err = status_error(&StatusAnswer {
+            attempt: &att,
+            write: false,
+            not_done_on_503: false,
+            status: 403,
+            body: body.as_bytes(),
+            body_unread: None,
+            retry_after: None,
+            request_id: None,
+            location: None,
+            token_spellings: &[],
+            sent_secrets: &[],
+        });
+        let hint = err.hint().unwrap();
+        assert!(hint.contains(login), "{hint}");
+        assert!(hint.contains(&format!("the `{scope}` scope")), "{hint}");
     }
 
     // Malformed `required_scope` on a non-sandbox route is never echoed into a hint.

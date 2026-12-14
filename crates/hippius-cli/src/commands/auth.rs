@@ -605,18 +605,7 @@ fn is_legacy_not_self_revocable(error: &Error) -> bool {
 }
 
 fn logout_command(profile_override: Option<&Given>, words: &str) -> String {
-    match profile_override {
-        Some(given) => {
-            let word = phrase::shell_word(&given.value);
-            let joiner = if given.value.starts_with('-') {
-                '='
-            } else {
-                ' '
-            };
-            format!("hipc --profile{joiner}{word} {words}")
-        }
-        None => format!("hipc {words}"),
-    }
+    phrase::hipc_command(profile_override.map(|given| given.value.as_str()), words)
 }
 
 /// The hint of a failed revoke: the logout to run again, or the local one, with

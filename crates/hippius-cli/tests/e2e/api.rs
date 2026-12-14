@@ -260,7 +260,7 @@ fn issue_115_a_full_url_on_the_api_origin_outside_api_sends_nothing() {
         let error = Hipc::against(&home, &server).run(args).fails(2, "usage");
         let message = error["message"].as_str().expect("the message is a string");
         assert!(
-            message.ends_with("is not under `/api/`, where every API route is"),
+            message.starts_with("the URL is not under `/api/`, where every API route is"),
             "{args:?}: {message}"
         );
     }

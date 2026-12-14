@@ -34,6 +34,27 @@ pub fn quote(text: impl Display) -> String {
     quoted
 }
 
+/// The length, in characters, from which a value a check refuses is not repeated in the
+/// refusal (tenet 9): a console token is 40 characters and no id or command name is 20, so
+/// the cut sits between them.
+pub const TOKEN_SHAPED_CHARS: usize = 20;
+
+/// A value a check refused, as its refusal names it: the subject, and the clause that ends
+/// the message. A value shorter than [`TOKEN_SHAPED_CHARS`] is the subject in backticks
+/// ([`quote`]) and the clause is empty; a longer one may be a secret pasted in the wrong
+/// place, so the subject is `noun` (such as `the value`) and the clause says why it is not
+/// repeated. The check's reason stays in the message either way.
+pub fn refused_value(value: &str, noun: &'static str) -> (String, &'static str) {
+    if value.chars().count() < TOKEN_SHAPED_CHARS {
+        (quote(value), "")
+    } else {
+        (
+            noun.to_owned(),
+            "; it is not repeated here, in case it is a secret",
+        )
+    }
+}
+
 /// An object of the API whose id is `id` as a message names it: its `name` and the id,
 /// `` `prod` (`7`) ``, or `` `7` `` when it has no `name` string.
 pub fn named(id: u64, object: &Value) -> String {
@@ -120,6 +141,19 @@ pub fn command_line(args: &[String], added: &[&str]) -> String {
     command(&args)
 }
 
+/// The command `hipc words`, with `--profile` naming `profile` first when one is given, as a
+/// hint names it, ready to paste: the profile is one shell word ([`shell_word`]), joined with
+/// `=` when it starts with `-`, so it is not read as a flag.
+pub fn hipc_command(profile: Option<&str>, words: &str) -> String {
+    match profile {
+        Some(profile) => {
+            let joiner = if profile.starts_with('-') { '=' } else { ' ' };
+            format!("hipc --profile{joiner}{} {words}", shell_word(profile))
+        }
+        None => format!("hipc {words}"),
+    }
+}
+
 /// `word` as one word of a POSIX shell command: as it is when every byte is one a shell
 /// leaves alone, otherwise in single quotes, so a hint's command runs as written. A path
 /// that is not UTF-8 reaches here through `to_string_lossy`, with U+FFFD in place of the
@@ -192,6 +226,36 @@ pub fn changes_how_text_reads(c: char) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_refused_value_of_20_characters_or_more_is_not_repeated() {
+        let short = "a".repeat(TOKEN_SHAPED_CHARS - 1);
+        assert_eq!(
+            refused_value(&short, "the value"),
+            (format!("`{short}`"), "")
+        );
+        let long = "é".repeat(TOKEN_SHAPED_CHARS);
+        assert_eq!(
+            refused_value(&long, "the value"),
+            (
+                "the value".to_owned(),
+                "; it is not repeated here, in case it is a secret"
+            )
+        );
+    }
+
+    #[test]
+    fn a_hint_names_the_profile_as_one_shell_word() {
+        assert_eq!(hipc_command(None, "auth status"), "hipc auth status");
+        assert_eq!(
+            hipc_command(Some("work"), "auth status"),
+            "hipc --profile work auth status"
+        );
+        assert_eq!(
+            hipc_command(Some("-x y"), "auth status"),
+            "hipc --profile='-x y' auth status"
+        );
+    }
 
     #[test]
     fn a_number_agrees_with_its_noun() {

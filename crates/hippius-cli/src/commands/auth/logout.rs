@@ -176,13 +176,13 @@ fn plan(
         } else {
             config
                 .extension_token(profile, &slot)
-                .map_err(|error| unknown_slot_hint(error, &slot))?
+                .map_err(|error| unknown_slot_hint(error, config, profile, &slot))?
         };
         let step = match stored {
             None => Step::Remove,
             Some(token) if own.as_ref().is_some_and(|(own, _)| own == token.token()) => {
                 if let Some(extension) = extension {
-                    return Err(shared_with_profile(profile, extension));
+                    return Err(shared_with_profile(config, profile, extension));
                 }
                 Step::SameAsProfile
             }
@@ -222,7 +222,7 @@ fn plan(
 
 /// The refusal of `--extension` for a slot that holds the profile's own token: revoking it
 /// would leave the profile with a dead token.
-fn shared_with_profile(profile: &str, extension: &str) -> Error {
+fn shared_with_profile(config: &ConfigFile, profile: &str, extension: &str) -> Error {
     Error::usage(
         format!(
             "{} holds the same token as the profile `{profile}`, so revoking it would also end \
@@ -230,22 +230,26 @@ fn shared_with_profile(profile: &str, extension: &str) -> Error {
             place(profile, Some(extension))
         ),
         format!(
-            "run `hipc auth logout --yes` to revoke and remove both, or `hipc auth logout \
-             --extension {extension} --local-only --yes` to remove the slot's copy only"
+            "run `{}` to revoke and remove both, or `{}` to remove the slot's copy only",
+            config.command_in(profile, "auth logout --yes"),
+            config.command_in(
+                profile,
+                &format!("auth logout --extension {extension} --local-only --yes")
+            )
         ),
     )
 }
 
 /// A broken slot's refusal, with a hint `hipc` accepts: the library's names `--extension`
 /// with the slot's name, which `hipc` refuses for a name not on its list.
-fn unknown_slot_hint(error: Error, slot: &str) -> Error {
+fn unknown_slot_hint(error: Error, config: &ConfigFile, profile: &str, slot: &str) -> Error {
     if crate::extensions::named(slot).is_ok() {
         return error;
     }
-    error.with_hint(
-        "run `hipc auth logout --local-only --yes` to remove the profile's tokens and its \
-         broken slot locally",
-    )
+    error.with_hint(format!(
+        "run `{}` to remove the profile's tokens and its broken slot locally",
+        config.command_in(profile, "auth logout --local-only --yes")
+    ))
 }
 
 /// The revoke of `token`, sent with itself to `origin`.

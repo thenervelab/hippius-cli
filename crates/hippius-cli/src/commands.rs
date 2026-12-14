@@ -355,6 +355,34 @@ impl Input<'_> {
             })
     }
 
+    /// [`Input::read_secret`], with a file held to the config file's checks (tenet 8) on top
+    /// of [`Input::read`]'s: a regular file of the current user with no bits for the group or
+    /// others, in a directory no one else can write. `file` names the file in a refusal and
+    /// `holds` says what it holds. stdin (`-`) is read as [`Input::read_secret`] reads it. A
+    /// path that names no file is refused without being quoted, as there, and the config file
+    /// and the other secret stores are refused by name, as [`Input::read`] refuses them,
+    /// before what was read is used: one of them passes the private checks and may hold a
+    /// secret of one word.
+    pub(crate) fn read_private_secret(
+        &self,
+        file: &'static str,
+        holds: &'static str,
+    ) -> Result<Zeroizing<String>> {
+        if self.path == Path::new("-") {
+            return self.read_secret();
+        }
+        let Some(mut bytes) = hippius::read_private_file(self.path, self.flag, file, holds)? else {
+            return Err(self.missing(&std::io::Error::from(std::io::ErrorKind::NotFound)));
+        };
+        drop(self.open_file(self.path, Dash::Stdin)?);
+        String::from_utf8(std::mem::take(&mut *bytes))
+            .map(Zeroizing::new)
+            .map_err(|refused| {
+                refused.into_bytes().zeroize();
+                self.not_utf8()
+            })
+    }
+
     /// Refuses a path that names no file, such as one that does not exist, without quoting
     /// it: a secret passed in place of the file that holds it is no file, and a message that
     /// quoted the path would copy the secret into a log or a transcript. stdin (`-`) passes.
@@ -364,21 +392,26 @@ impl Input<'_> {
         }
         match std::fs::symlink_metadata(self.path) {
             Ok(_) => Ok(()),
-            Err(error) => Err(Error::usage(
-                format!(
-                    "cannot read the {} from the file `{}` names: {}; the path is not repeated \
-                     here, in case it is the {} itself",
-                    self.what,
-                    self.flag,
-                    phrase::io_reason(&error),
-                    self.what
-                ),
-                format!(
-                    "pass `{}` the path of a file that holds the {}",
-                    self.flag, self.what
-                ),
-            )),
+            Err(error) => Err(self.missing(&error)),
         }
+    }
+
+    /// The refusal of a path that names no file, for `error`, without the path.
+    fn missing(&self, error: &std::io::Error) -> Error {
+        Error::usage(
+            format!(
+                "cannot read the {} from the file `{}` names: {}; the path is not repeated \
+                 here, in case it is the {} itself",
+                self.what,
+                self.flag,
+                phrase::io_reason(error),
+                self.what
+            ),
+            format!(
+                "pass `{}` the path of a file that holds the {}",
+                self.flag, self.what
+            ),
+        )
     }
 
     /// [`Input::read_secret`] as bytes, at most `limit`, for a document that holds a secret.

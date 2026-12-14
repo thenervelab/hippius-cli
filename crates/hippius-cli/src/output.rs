@@ -368,14 +368,10 @@ fn done_on_failure(error: &Error) -> Option<Value> {
     Some(done)
 }
 
-/// The length, in characters, from which a word a usage error would quote is not repeated:
-/// a console token is 40 characters and no command name is 20, so the cut sits between them.
-const TOKEN_SHAPED_CHARS: usize = 20;
-
 /// Whether `word`, the caller's, is long enough to be a token pasted in the wrong place
-/// ([`TOKEN_SHAPED_CHARS`]); clap's own name for an argument starts with `-` or `<`.
+/// ([`phrase::TOKEN_SHAPED_CHARS`]); clap's own name for an argument starts with `-` or `<`.
 fn token_shaped(word: &str) -> bool {
-    !word.starts_with(['-', '<']) && word.chars().count() >= TOKEN_SHAPED_CHARS
+    !word.starts_with(['-', '<']) && word.chars().count() >= phrase::TOKEN_SHAPED_CHARS
 }
 
 /// Prints a clap parse result that is not a successful parse: help and version go to

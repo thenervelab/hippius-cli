@@ -124,6 +124,98 @@ fn a_bad_account_names_the_flag_the_variable_or_the_profile() {
     );
 }
 
+/// A refused selector value or `hipc api` path of 20 characters or more is described, not
+/// repeated, since it may be a secret pasted in the wrong place; the check's reason stays
+/// (tenet 9, hippius-cli#167). Each selector's flag, variable, and positional.
+#[test]
+fn a_long_refused_value_is_not_repeated() {
+    let home = Home::new();
+    let long = "nonexistent-value-longer-than-20-chars";
+    let not_repeated = "; it is not repeated here, in case it is a secret";
+    let list = ["--json", "--dry-run", "account", "list"];
+    let cases: [(&[&str], Option<&str>, &str); 10] = [
+        (
+            &["--account", long],
+            None,
+            "the value from `--account` is not an account id",
+        ),
+        (
+            &["--project", long],
+            None,
+            "the value from `--project` is not a project id",
+        ),
+        (
+            &["--billing", long],
+            None,
+            "the value from `--billing` is not a billing account id",
+        ),
+        (
+            &[],
+            Some("HIPPIUS_ACCOUNT"),
+            "the value from `HIPPIUS_ACCOUNT` is not an account id",
+        ),
+        (
+            &[],
+            Some("HIPPIUS_PROJECT"),
+            "the value from `HIPPIUS_PROJECT` is not a project id",
+        ),
+        (
+            &[],
+            Some("HIPPIUS_BILLING"),
+            "the value from `HIPPIUS_BILLING` is not a billing account id",
+        ),
+        (&["use", long], None, "the value is not an account id"),
+        (
+            &["projects", "use", long],
+            None,
+            "the value is not a project id",
+        ),
+        (
+            &["billing-accounts", "use", long],
+            None,
+            "the value is not a billing account id",
+        ),
+        (&["api", "GET", long], None, "the path is not an API path"),
+    ];
+    for (args, variable, start) in cases {
+        let argv: Vec<&str> = match args.first() {
+            Some(&("use" | "projects" | "billing-accounts")) => {
+                [&["--json", "--dry-run", "account"][..], args].concat()
+            }
+            Some(&"api") => [&["--json", "--dry-run"][..], args].concat(),
+            _ => [&list[..], args].concat(),
+        };
+        let hipc = match variable {
+            Some(name) => Hipc::new(&home).env(name, long),
+            None => Hipc::new(&home),
+        };
+        let run = hipc.run(&argv);
+        assert!(!run.stderr().contains(long), "{argv:?}: {}", run.stderr());
+        let error = run.fails(2, "usage");
+        let message = error["message"].as_str().unwrap();
+        assert!(message.starts_with(start), "{argv:?}: {message}");
+        assert!(message.ends_with(not_repeated), "{argv:?}: {message}");
+    }
+    // A value under 20 characters is still quoted.
+    let error = Hipc::new(&home)
+        .run(&[
+            "--json",
+            "--dry-run",
+            "account",
+            "list",
+            "--account",
+            "short-value",
+        ])
+        .fails(2, "usage");
+    assert!(
+        error["message"]
+            .as_str()
+            .unwrap()
+            .starts_with("`short-value` from `--account` is not an account id"),
+        "{error}"
+    );
+}
+
 #[test]
 fn a_bad_origin_names_the_flag_the_variable_or_the_profile() {
     let home = Home::new();

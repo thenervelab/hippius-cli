@@ -331,6 +331,42 @@ fn a_bad_token_file_is_usage_and_sends_nothing() {
     assert!(server.requests().is_empty());
 }
 
+/// An invite token file the group or others can read is refused as every other secret file
+/// is, with the `chmod` that fixes it, before anything is sent, a dry run included
+/// (hippius-cli#178).
+#[test]
+fn a_token_file_others_can_read_is_refused() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let server = Server::start(vec![]);
+    let home = Home::new();
+    let path = token_file(&home);
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+    let path = path.to_str().unwrap();
+    for (verb, extra) in [
+        ("preview", &[][..]),
+        ("accept", &["--yes"][..]),
+        ("accept", &["--yes", "--dry-run"][..]),
+    ] {
+        let argv = [
+            &["account", "invites", verb, "--token-file", path][..],
+            extra,
+        ]
+        .concat();
+        let error = no_invite_token(Hipc::against(&home, &server).run(&argv)).fails(2, "usage");
+        assert_eq!(
+            error["message"],
+            format!(
+                "the invite token file `{path}` has permission bits for the group or others, \
+                 and it holds an invite token"
+            ),
+            "{verb} {extra:?}"
+        );
+        assert_eq!(error["hint"], format!("run `chmod 600 {path}`"));
+    }
+    assert!(server.requests().is_empty());
+}
+
 /// A dry run shows where the token goes, never the token, and sends nothing.
 #[test]
 fn a_dry_run_shows_a_placeholder_for_the_token() {

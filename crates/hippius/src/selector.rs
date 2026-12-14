@@ -5,7 +5,7 @@
 use std::fmt;
 
 use crate::error::{Error, Result};
-use crate::phrase::quote;
+use crate::phrase::{quote, refused_value};
 use crate::source::Source;
 
 /// An account id: `acct_` and 20 lowercase hex characters, and where it came from.
@@ -300,11 +300,11 @@ pub(crate) fn parse_id(
             format!("run `{group} list` to see the {noun} ids the token can act in")
         }
     };
+    let (value, not_repeated) = refused_value(text, "the value");
     Err(Error::usage(
         format!(
-            "{}{} is not {a_noun} id: {a_noun} is `{reset}`, or `{prefix}` and 20 lowercase \
-             hex characters",
-            quote(text),
+            "{value}{} is not {a_noun} id: {a_noun} is `{reset}`, or `{prefix}` and 20 \
+             lowercase hex characters{not_repeated}",
             source.suffix()
         ),
         hint,

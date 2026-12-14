@@ -407,15 +407,17 @@ impl InviteToken {
     ///
     /// # Errors
     ///
-    /// `usage` when the file cannot be read, or holds nothing but whitespace, or more than
-    /// one word. The message names the file and never quotes what is in it.
+    /// `usage` when the file cannot be read, is refused by the config file's checks (tenet
+    /// 8: another user's, open to the group or others, a symlink, or in a directory others
+    /// can write), or holds nothing but whitespace, or more than one word. The message names
+    /// the file and never quotes what is in it.
     fn read(path: &Path) -> Result<Self> {
         let input = Input {
             path,
             flag: "--token-file",
             what: "invite token",
         };
-        let text = input.read_secret()?;
+        let text = input.read_private_secret("the invite token file", "an invite token")?;
         let token = text.trim();
         let problem = if token.is_empty() && !text.is_empty() {
             "holds only whitespace"
