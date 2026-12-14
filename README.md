@@ -44,7 +44,7 @@ hipc auth login --paste             # or paste a token at the hidden prompt
 hipc auth status
 ```
 
-The token never goes on the command line. `hipc auth logout --yes` revokes the stored token on the server and removes it locally (`hipc auth logout --local-only --yes` removes it locally without revoking it). For a single run, set `HIPPIUS_TOKEN` instead.
+The token never goes on the command line. `hipc auth logout --yes` revokes the token `hipc auth login --web` stored on the server and removes it locally; a token stored from a file or pasted may be in use elsewhere, so it is removed locally only unless `--revoke` is passed (`hipc auth logout --local-only --yes` removes every token locally without revoking it). A logout also clears the profile's account, project, and billing selections. For a single run, set `HIPPIUS_TOKEN` instead.
 
 ## First commands
 

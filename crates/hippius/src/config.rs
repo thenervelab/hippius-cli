@@ -5,9 +5,10 @@
 //!
 //! - `hipc` creates the directory with mode `0700` and writes a new file with mode `0600`
 //!   (a file that exists keeps its owner bits), through a new temporary file and a rename,
-//!   so no reader ever sees a partial file or a wider mode. Each change rewrites the whole
-//!   file, so comments are not kept: keeping them needs a format-preserving TOML editor, a
-//!   dependency `hipc` does not have.
+//!   so no reader ever sees a partial file or a wider mode. A file its owner cannot write
+//!   (`chmod 400`) is refused rather than replaced, since the rename would not ask. Each
+//!   change rewrites the whole file, so comments are not kept: keeping them needs a
+//!   format-preserving TOML editor, a dependency `hipc` does not have.
 //! - `hipc` refuses to read the file when its mode gives the group or others any
 //!   permission bit (`mode & 0o077`, execute included), and refuses to read or write it
 //!   when the directory is writable by anyone but the owner, because then someone else
@@ -742,6 +743,24 @@ impl ConfigFile {
         Ok(changed)
     }
 
+    /// Proves that [`ConfigFile::edit`] could change the file at `path` now, without changing
+    /// it: under the lock, the file passes the checks of a read, its owner can write it, and a
+    /// temporary file can be created beside it. Creates the directory, and its lock file, as
+    /// `edit` does. For a run that must not start what it cannot store, such as a browser
+    /// sign-in, which mints a token on the server.
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`ConfigFile::edit`] short of a parse: `usage`, with the `chmod` that
+    /// fixes it, when the file is read-only for its owner or the system denies the lock or the
+    /// temporary file; `internal` when they fail for another reason.
+    pub fn check_writable(path: &Path) -> Result<()> {
+        let file = PrivateFile::ensure(path, CONFIG_FILE)?;
+        let _lock = file.lock()?;
+        file.read()?;
+        file.check_writable()
+    }
+
     /// The file's path.
     pub fn path(&self) -> &Path {
         &self.path
@@ -1141,6 +1160,24 @@ impl ConfigFile {
             .profiles
             .get(profile)
             .and_then(|p| p.token.as_deref().map(String::as_str))
+    }
+
+    /// Whether `profile` stores an account, project, or billing account selection.
+    pub fn has_selection(&self, profile: &str) -> bool {
+        self.document.profiles.get(profile).is_some_and(|stored| {
+            stored.account.is_some() || stored.project.is_some() || stored.billing.is_some()
+        })
+    }
+
+    /// Removes the account, project, and billing account selections from `profile`, so the
+    /// next token stored there acts in its own account until one is chosen again. Other fields
+    /// stay.
+    pub fn clear_selection(&mut self, profile: &str) {
+        if let Some(stored) = self.document.profiles.get_mut(profile) {
+            stored.account = None;
+            stored.project = None;
+            stored.billing = None;
+        }
     }
 
     /// Removes the token and its metadata from `profile`. Other fields stay.

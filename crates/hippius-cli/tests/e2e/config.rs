@@ -830,3 +830,38 @@ fn argv_and_reveal_come_before_the_config_file() {
         );
     }
 }
+
+/// A config file its owner made read-only is refused with the `chmod` that lets `hipc` change
+/// it, and is left as it is: the rename of a write needs only the directory's write bit
+/// (hippius-cli#180).
+#[test]
+fn issue_180_a_read_only_config_is_refused_not_replaced() {
+    let home = Home::new();
+    home.write_config("[profiles.default]\n");
+    chmod(&home.config(), 0o400);
+    let error = Hipc::without_api_url(&home)
+        .run(&["account", "use", "acct_0123456789abcdef0123"])
+        .fails(2, "usage");
+    assert_eq!(
+        error["message"],
+        format!(
+            "the config file `{}` is read-only for its owner, so hipc does not change it",
+            home.config().display()
+        )
+    );
+    assert_eq!(
+        error["hint"],
+        format!(
+            "run `chmod 600 {}` to let hipc change it",
+            home.config().display()
+        )
+    );
+    assert_eq!(error["side_effects"], "none");
+    assert_eq!(home.config_text(), "[profiles.default]\n");
+    let mode = std::fs::metadata(home.config())
+        .unwrap()
+        .permissions()
+        .mode()
+        & 0o777;
+    assert_eq!(mode, 0o400);
+}

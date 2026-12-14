@@ -639,6 +639,10 @@ fn status_dry_run_describes_the_request() {
     assert!(server.requests().is_empty());
 }
 
+/// The warning of a logout that removed the profile's token without telling the server.
+const KEPT_LOCAL_ONLY: &str = "the stored token was removed locally only; it stays valid on the \
+    server until it is revoked or rotated at `https://console.hippius.com/dashboard/settings`";
+
 fn logged_in(home: &Home) {
     let token_file = home.file("token", TOKEN.as_bytes());
     Hipc::without_api_url(home)
@@ -685,7 +689,7 @@ fn logout_with_yes_removes_the_token_and_repeats_cleanly() {
         ])
         .ok();
     let doc = Hipc::tokenless(&home, &server)
-        .run(&["auth", "logout", "--yes"])
+        .run(&["auth", "logout", "--revoke", "--yes"])
         .ok();
     assert_eq!(
         doc,
@@ -745,8 +749,8 @@ fn logout_from_a_hard_linked_config_warns_that_the_other_link_keeps_the_token() 
     assert_eq!(
         run.stderr(),
         format!(
-            "warning: the config file `{}` had another hard link, which still holds its old \
-             contents, tokens included; only this name was changed\n",
+            "warning: {KEPT_LOCAL_ONLY}\nwarning: the config file `{}` had another hard link, \
+             which still holds its old contents, tokens included; only this name was changed\n",
             home.config().display()
         )
     );
@@ -762,7 +766,7 @@ fn logout_from_a_hard_linked_config_warns_that_the_other_link_keeps_the_token() 
         "--local-only",
         "--yes",
     ]);
-    assert_eq!(run.stderr(), "");
+    assert_eq!(run.stderr(), format!("warning: {KEPT_LOCAL_ONLY}\n"));
     // JSON mode keeps stderr empty on success (tenet 3), and says it in the document.
     logged_in(&home);
     std::fs::remove_file(&other).unwrap();
@@ -777,19 +781,119 @@ fn logout_from_a_hard_linked_config_warns_that_the_other_link_keeps_the_token() 
             "token_stored": false,
             "server_revoked": false,
             "extensions": [],
-            "warnings": [format!(
-                "the config file `{}` had another hard link, which still holds its old \
-                 contents, tokens included; only this name was changed",
-                home.config().display()
-            )],
+            "warnings": [
+                KEPT_LOCAL_ONLY.to_owned(),
+                format!(
+                    "the config file `{}` had another hard link, which still holds its old \
+                     contents, tokens included; only this name was changed",
+                    home.config().display()
+                ),
+            ],
         })
     );
-    // With no other link, no `warnings` field.
+    // With no other link, only the logout's own warning.
     logged_in(&home);
     let doc = Hipc::new(&home)
         .run(&["--json", "auth", "logout", "--local-only", "--yes"])
         .ok();
-    assert!(doc.get("warnings").is_none(), "{doc}");
+    assert_eq!(
+        doc["warnings"],
+        serde_json::json!([KEPT_LOCAL_ONLY]),
+        "{doc}"
+    );
+}
+
+/// A token stored from a file may be shared with CI or another machine, so a plain logout
+/// removes it locally only and says it stays valid, sending nothing; `--revoke` revokes it
+/// (hippius-cli#153).
+#[test]
+fn issue_153_logout_revokes_only_a_token_the_browser_sign_in_stored() {
+    let server = Server::start(vec![route_of(
+        &hippius::routes::auth::TOKEN_REVOKE_SELF,
+        [],
+        Reply::json(200, r#"{"revoked":true,"token_id":"tok_1"}"#),
+    )]);
+    let home = Home::new();
+    let stored = format!(
+        "[profiles.default]\ntoken = \"{TOKEN}\"\ntoken_origin = \"{}\"\n",
+        server.url()
+    );
+    home.write_config(&stored);
+    let refused = Hipc::tokenless(&home, &server)
+        .run(&["auth", "logout"])
+        .fails(2, "confirmation_required");
+    assert_eq!(
+        refused["message"],
+        "this would remove the stored token from the profile `default`, and `--yes` was not \
+         passed"
+    );
+    let run = Hipc::tokenless(&home, &server).run(&["--output", "text", "auth", "logout", "--yes"]);
+    assert_eq!(run.code(), Some(0), "{}", run.stderr());
+    assert_eq!(
+        run.stderr(),
+        "warning: the stored token did not come from `hipc auth login --web` on this machine, so \
+         it may be in use elsewhere and was removed locally only; it stays valid on the server \
+         until it is revoked or rotated at `https://console.hippius.com/dashboard/settings`\n"
+    );
+    assert!(server.requests().is_empty());
+    assert!(!home.config_text().contains(TOKEN));
+
+    home.write_config(&stored);
+    let doc = Hipc::tokenless(&home, &server)
+        .run(&["auth", "logout", "--revoke", "--yes"])
+        .ok();
+    assert_eq!(doc["server_revoked"], true);
+    assert_eq!(server.requests().len(), 1);
+    assert!(!home.config_text().contains(TOKEN));
+}
+
+/// A logout of the profile's token removes its account, project, and billing account
+/// selections too, so the next token stored there acts in its own account; a profile with a
+/// selection and no token is cleared as well, and `--extension` leaves them
+/// (hippius-cli#179).
+#[test]
+fn issue_179_logout_clears_the_stored_account_selection() {
+    let selected = format!(
+        "account = \"{MEMBER}\"\nproject = \"proj_0a1b2c3d4e5f60718293\"\n\
+         billing = \"bill_9f8e7d6c5b4a39281706\"\n"
+    );
+    let cleared = |home: &Home| {
+        let text = home.config_text();
+        for gone in [MEMBER, "proj_", "bill_", TOKEN] {
+            assert!(!text.contains(gone), "{gone}: {text}");
+        }
+    };
+    let home = Home::new();
+    home.write_config(&format!(
+        "[profiles.default]\ntoken = \"{TOKEN}\"\ntoken_origin = \"{}\"\n{selected}",
+        no_server()
+    ));
+    Hipc::new(&home)
+        .run(&["auth", "logout", "--local-only", "--yes"])
+        .ok();
+    cleared(&home);
+
+    home.write_config(&format!("[profiles.default]\n{selected}"));
+    Hipc::new(&home).run(&["auth", "logout", "--yes"]).ok();
+    cleared(&home);
+
+    let slot = format!(
+        "\n[profiles.default.extensions.drive]\ntoken = \"{TOKEN}\"\n\
+         token_origin = \"https://api.hippius.com\"\n"
+    );
+    home.write_config(&format!("[profiles.default]\n{selected}{slot}"));
+    Hipc::new(&home)
+        .run(&[
+            "auth",
+            "logout",
+            "--extension",
+            "drive",
+            "--local-only",
+            "--yes",
+        ])
+        .ok();
+    let text = home.config_text();
+    assert!(text.contains(MEMBER) && !text.contains(TOKEN), "{text}");
 }
 
 #[test]
@@ -806,7 +910,12 @@ fn logout_dry_run_keeps_the_token() {
             r#""profile":"default","token_stored":false,"server_revoked":false,"extensions":[]}"#
         )
     );
-    let server_doc = Hipc::new(&home).run(&["auth", "logout", "--dry-run"]).ok();
+    // A token from `--token-file` is not revoked unless `--revoke` asks for it.
+    let default_doc = Hipc::new(&home).run(&["auth", "logout", "--dry-run"]).ok();
+    assert_eq!(default_doc, local_doc);
+    let server_doc = Hipc::new(&home)
+        .run(&["auth", "logout", "--revoke", "--dry-run"])
+        .ok();
     assert_eq!(server_doc["dry_run"], true);
     assert_eq!(server_doc["confirmation"], true);
     assert_eq!(server_doc["requests"][0]["method"], "POST");

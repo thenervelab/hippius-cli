@@ -230,12 +230,26 @@ fn logout_with_extension_revokes_and_removes_the_slot_alone() {
     let home = Home::new();
     home.write_config(&config(server.url(), Some(PROFILE_PAT), Some(SLOT_PAT)));
     let dry = Hipc::new(&home)
-        .run(&["auth", "logout", "--extension", "drive", "--dry-run"])
+        .run(&[
+            "auth",
+            "logout",
+            "--extension",
+            "drive",
+            "--revoke",
+            "--dry-run",
+        ])
         .ok();
     assert_eq!(dry["requests"].as_array().unwrap().len(), 1, "{dry}");
     assert!(dry.get("extensions").is_none());
     assert!(server.requests().is_empty());
-    let run = Hipc::new(&home).run(&["auth", "logout", "--extension", "drive", "--yes"]);
+    let run = Hipc::new(&home).run(&[
+        "auth",
+        "logout",
+        "--extension",
+        "drive",
+        "--revoke",
+        "--yes",
+    ]);
     assert_no_slot_token(run.stdout());
     assert_no_slot_token(run.stderr());
     assert_eq!(
@@ -255,7 +269,14 @@ fn logout_with_extension_revokes_and_removes_the_slot_alone() {
     assert!(text.contains(PROFILE_PAT), "{text}");
     // Nothing left in the slot: removed locally, nothing sent.
     let again = Hipc::new(&home)
-        .run(&["auth", "logout", "--extension", "drive", "--yes"])
+        .run(&[
+            "auth",
+            "logout",
+            "--extension",
+            "drive",
+            "--revoke",
+            "--yes",
+        ])
         .ok();
     assert_eq!(again["server_revoked"], false);
     assert_eq!(server.requests().len(), 1);
@@ -269,7 +290,14 @@ fn logout_with_extension_removes_a_legacy_slot_token_locally() {
     let home = Home::new();
     home.write_config(&config(server.url(), None, Some(SLOT_LEGACY)));
     let dry = Hipc::new(&home)
-        .run(&["auth", "logout", "--extension", "drive", "--dry-run"])
+        .run(&[
+            "auth",
+            "logout",
+            "--extension",
+            "drive",
+            "--revoke",
+            "--dry-run",
+        ])
         .ok();
     assert_eq!(
         dry,
@@ -319,6 +347,55 @@ fn logout_with_extension_removes_a_legacy_slot_token_locally() {
     assert!(server.requests().is_empty());
 }
 
+/// A slot's token is made in the console and may be in use elsewhere, so a plain logout
+/// removes it locally only, sending nothing; that and `--local-only` say, in text and in JSON,
+/// that it stays valid until it is revoked in the console (hippius-cli#181, hippius-cli#153).
+#[test]
+fn issue_181_a_slot_token_removed_locally_is_said_to_stay_valid() {
+    let server = Server::start(vec![]);
+    let home = Home::new();
+    let stays = "stays valid on the server until it is revoked or rotated at \
+        `https://console.hippius.com/dashboard/settings`";
+    let slot = "the token of the `drive` extension slot of the profile `default`";
+    let text = |args: &[&str]| {
+        let run =
+            Hipc::new(&home).run(&[&["--output", "text", "auth", "logout"][..], args].concat());
+        assert_eq!(run.code(), Some(0), "{}", run.stderr());
+        run.stderr().to_owned()
+    };
+    home.write_config(&config(server.url(), None, Some(SLOT_PAT)));
+    assert_eq!(
+        text(&["--extension", "drive", "--yes"]),
+        format!(
+            "warning: {slot} did not come from `hipc auth login --web` on this machine, so it \
+             may be in use elsewhere and was removed locally only; it {stays}\n"
+        )
+    );
+    assert!(!home.config_text().contains(SLOT_PAT));
+    let local_only = format!("{slot} was removed locally only; it {stays}");
+    home.write_config(&config(server.url(), None, Some(SLOT_LEGACY)));
+    assert_eq!(
+        text(&["--extension", "drive", "--local-only", "--yes"]),
+        format!("warning: {local_only}\n")
+    );
+    home.write_config(&config(server.url(), None, Some(SLOT_LEGACY)));
+    let doc = Hipc::new(&home)
+        .run(&[
+            "auth",
+            "logout",
+            "--extension",
+            "drive",
+            "--local-only",
+            "--yes",
+        ])
+        .ok();
+    assert_eq!(doc["warnings"], json!([local_only]));
+    assert!(!home.config_text().contains(SLOT_LEGACY));
+    // Nothing stored: nothing to warn about.
+    assert_eq!(text(&["--extension", "drive", "--local-only", "--yes"]), "");
+    assert!(server.requests().is_empty());
+}
+
 /// A revoke that fails keeps the slot, and the hint repeats `--extension`; a slot that cannot
 /// be read is refused with the local logout that removes it.
 #[test]
@@ -327,7 +404,14 @@ fn logout_with_extension_fails_closed_and_names_the_slot() {
     let home = Home::new();
     home.write_config(&config(server.url(), None, Some(SLOT_PAT)));
     let error = Hipc::new(&home)
-        .run(&["auth", "logout", "--extension", "drive", "--yes"])
+        .run(&[
+            "auth",
+            "logout",
+            "--extension",
+            "drive",
+            "--revoke",
+            "--yes",
+        ])
         .fails(1, "internal");
     assert!(
         error["hint"]
@@ -343,7 +427,7 @@ fn logout_with_extension_fails_closed_and_names_the_slot() {
          token_origin = \"not an origin\"\n"
     ));
     let broken = Hipc::new(&home)
-        .run(&["auth", "logout", "--yes"])
+        .run(&["auth", "logout", "--revoke", "--yes"])
         .fails(2, "usage");
     assert_eq!(
         broken["hint"],
@@ -363,12 +447,14 @@ fn logout_revokes_the_slots_first_then_the_profile() {
     let server = revoke_server(vec![Reply::json(200, REVOKED), Reply::json(200, REVOKED)]);
     let home = Home::new();
     home.write_config(&config(server.url(), Some(PROFILE_PAT), Some(SLOT_PAT)));
-    let dry = Hipc::new(&home).run(&["auth", "logout", "--dry-run"]).ok();
+    let dry = Hipc::new(&home)
+        .run(&["auth", "logout", "--revoke", "--dry-run"])
+        .ok();
     assert_eq!(dry["requests"].as_array().unwrap().len(), 2, "{dry}");
     assert_eq!(dry["extensions"], json!(["drive"]));
     assert!(server.requests().is_empty());
 
-    let run = Hipc::new(&home).run(&["auth", "logout", "--yes"]);
+    let run = Hipc::new(&home).run(&["auth", "logout", "--revoke", "--yes"]);
     assert_no_slot_token(run.stdout());
     assert_no_slot_token(run.stderr());
     assert_eq!(
@@ -400,15 +486,21 @@ fn logout_revokes_a_token_held_twice_once() {
     let server = revoke_server(vec![Reply::json(200, REVOKED)]);
     let home = Home::new();
     home.write_config(&config(server.url(), Some(PROFILE_PAT), Some(PROFILE_PAT)));
-    let dry = Hipc::new(&home).run(&["auth", "logout", "--dry-run"]).ok();
+    let dry = Hipc::new(&home)
+        .run(&["auth", "logout", "--revoke", "--dry-run"])
+        .ok();
     assert_eq!(dry["requests"].as_array().unwrap().len(), 1, "{dry}");
-    let doc = Hipc::new(&home).run(&["auth", "logout", "--yes"]).ok();
+    let doc = Hipc::new(&home)
+        .run(&["auth", "logout", "--revoke", "--yes"])
+        .ok();
     assert_eq!(doc["server_revoked"], true);
     assert_eq!(doc["extensions"][0]["server_revoked"], true);
     assert_eq!(server.requests().len(), 1);
     assert!(!home.config_text().contains(PROFILE_PAT));
 
-    let empty = Hipc::new(&home).run(&["auth", "logout", "--dry-run"]).ok();
+    let empty = Hipc::new(&home)
+        .run(&["auth", "logout", "--revoke", "--dry-run"])
+        .ok();
     assert_eq!(empty["extensions"], json!([]));
     assert_eq!(empty["action"], "remove_token");
 }
@@ -422,7 +514,14 @@ fn logout_with_extension_refuses_a_slot_holding_the_profiles_token() {
     home.write_config(&config(server.url(), Some(PROFILE_PAT), Some(PROFILE_PAT)));
     for extra in [&[][..], &["--dry-run"]] {
         let args = [
-            &["auth", "logout", "--extension", "drive", "--yes"][..],
+            &[
+                "auth",
+                "logout",
+                "--extension",
+                "drive",
+                "--revoke",
+                "--yes",
+            ][..],
             extra,
         ]
         .concat();
@@ -437,8 +536,8 @@ fn logout_with_extension_refuses_a_slot_holding_the_profiles_token() {
         );
         assert_eq!(
             error["hint"],
-            "run `hipc auth logout --yes` to revoke and remove both, or `hipc auth logout \
-             --extension drive --local-only --yes` to remove the slot's copy only"
+            "run `hipc auth logout --revoke --yes` to revoke and remove both, or `hipc auth \
+             logout --extension drive --local-only --yes` to remove the slot's copy only"
         );
     }
     assert!(server.requests().is_empty());
@@ -521,7 +620,7 @@ fn a_broken_slot_of_an_unlisted_extension_names_a_logout_hipc_takes() {
         "[profiles.default]\n\n[profiles.default.extensions.photos]\ntoken = \"two words\"\n",
     );
     let error = Hipc::new(&home)
-        .run(&["auth", "logout", "--yes"])
+        .run(&["auth", "logout", "--revoke", "--yes"])
         .fails(2, "usage");
     assert_eq!(
         error["hint"],
@@ -544,7 +643,7 @@ fn a_failed_revoke_stops_the_logout_with_nothing_removed() {
     let both = config(server.url(), Some(PROFILE_PAT), Some(SLOT_PAT));
     home.write_config(&both);
     let error = Hipc::new(&home)
-        .run(&["auth", "logout", "--yes"])
+        .run(&["auth", "logout", "--revoke", "--yes"])
         .fails(1, "unavailable");
     assert_eq!(error["side_effects"], "partial", "{error}");
     assert!(
@@ -564,7 +663,7 @@ fn a_failed_revoke_stops_the_logout_with_nothing_removed() {
     let both = config(server.url(), Some(PROFILE_PAT), Some(SLOT_PAT));
     home.write_config(&both);
     let error = Hipc::new(&home)
-        .run(&["auth", "logout", "--yes"])
+        .run(&["auth", "logout", "--revoke", "--yes"])
         .fails(1, "internal");
     assert_eq!(error["side_effects"], "partial");
     assert!(
@@ -605,6 +704,13 @@ fn logout_local_only_removes_the_slots_too() {
             "extensions": [
                 {"extension": "drive", "token_stored": false, "server_revoked": false},
             ],
+            "warnings": [
+                "the token of the `drive` extension slot of the profile `default` was removed \
+                 locally only; it stays valid on the server until it is revoked or rotated at \
+                 `https://console.hippius.com/dashboard/settings`",
+                "the stored token was removed locally only; it stays valid on the server until \
+                 it is revoked or rotated at `https://console.hippius.com/dashboard/settings`",
+            ],
         })
     );
     assert!(!home.config_text().contains("token"));
@@ -631,7 +737,7 @@ fn a_change_or_a_local_failure_after_a_slot_revoke_is_partial() {
     ]);
     home.write_config(&config(server.url(), Some(SLOT_LEGACY), Some(SLOT_PAT)));
     let error = Hipc::new(&home)
-        .run(&["auth", "logout", "--yes"])
+        .run(&["auth", "logout", "--revoke", "--yes"])
         .fails(1, "conflict");
     assert_eq!(error["side_effects"], "partial");
     assert!(
@@ -657,7 +763,7 @@ fn a_change_or_a_local_failure_after_a_slot_revoke_is_partial() {
     ]);
     home.write_config(&config(server.url(), Some(PROFILE_PAT), Some(SLOT_PAT)));
     let error = Hipc::new(&home)
-        .run(&["auth", "logout", "--yes"])
+        .run(&["auth", "logout", "--revoke", "--yes"])
         .fails(1, "internal");
     assert_eq!(error["side_effects"], "partial");
     assert!(
@@ -675,7 +781,14 @@ fn a_change_or_a_local_failure_after_a_slot_revoke_is_partial() {
     })]);
     home.write_config(&config(server.url(), None, Some(SLOT_PAT)));
     let error = Hipc::new(&home)
-        .run(&["auth", "logout", "--extension", "drive", "--yes"])
+        .run(&[
+            "auth",
+            "logout",
+            "--extension",
+            "drive",
+            "--revoke",
+            "--yes",
+        ])
         .fails(1, "internal");
     assert!(
         error["message"].as_str().unwrap().starts_with(

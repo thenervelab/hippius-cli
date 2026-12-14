@@ -60,24 +60,33 @@ pub(crate) enum Auth {
         "hipc auth status",
     ]))]
     Status,
-    /// Revoke the stored token on the server and remove it from the profile; needs --yes
+    /// Revoke the token this machine's browser sign-in stored and remove the profile's tokens;
+    /// needs --yes
     ///
-    /// Sends POST /api/auth/tokens/revoke-self/ authenticated strictly with the stored profile
-    /// token against its bound token origin (never HIPPIUS_TOKEN from the environment), then
-    /// removes the token and its metadata from the profile. If the token is already invalid on
-    /// the server (401) or is a legacy account-wide token that cannot revoke itself (409), the
-    /// local token is still removed. On a network error or a 5xx response, hipc fails closed
-    /// without deleting the local token; pass --local-only to remove the local token without
-    /// contacting the server.
+    /// A token hipc auth login --web stored (its profile holds its token_id) is revoked with
+    /// POST /api/auth/tokens/revoke-self/, authenticated strictly with the stored profile token
+    /// against its bound token origin (never HIPPIUS_TOKEN from the environment), then removed
+    /// with its metadata. A token stored with --token-file or --paste may be in use elsewhere,
+    /// such as in CI, so it is removed locally only, with a warning that it stays valid until it
+    /// is revoked in the console settings; pass --revoke to revoke it on the server too. If the
+    /// token is already invalid on the server (401) or is a legacy account-wide token that
+    /// cannot revoke itself (409), the local token is still removed. On a network error or a 5xx
+    /// response, hipc fails closed without deleting the local token; pass --local-only to remove
+    /// the local tokens without contacting the server, with the same warning.
     ///
-    /// The profile's extension slots go first, each revoked with its own token: a scoped
-    /// personal access token (hipc_pat_...) through the same route, a legacy console token
-    /// removed locally with a warning, since it cannot revoke itself; a slot holding the
-    /// profile's own token is revoked once. A slot's failed revoke stops the logout before
-    /// anything is removed. The extensions array says, per slot, whether the server revoked
-    /// its token. With --extension drive, only that slot is revoked and removed.
+    /// The logout of the profile's own token also removes its account, project, and billing
+    /// account selections, so the next token stored there acts in its own account.
+    ///
+    /// The profile's extension slots go first. A slot holds a token made in the console, which
+    /// is removed locally with a warning; with --revoke a scoped personal access token
+    /// (hipc_pat_...) there is revoked with itself through the same route, and a legacy console
+    /// token is removed locally, since it cannot revoke itself. A slot holding the profile's own
+    /// token goes with the profile's. A slot's failed revoke stops the logout before anything is
+    /// removed. The extensions array says, per slot, whether the server revoked its token. With
+    /// --extension drive, only that slot is emptied.
     #[command(after_help = examples(&[
         "hipc auth logout --yes",
+        "hipc auth logout --revoke --yes",
         "hipc auth logout --local-only --yes",
         "hipc auth logout --extension drive --yes",
     ]))]
@@ -176,7 +185,11 @@ pub(crate) struct LogoutArgs {
     /// Remove the stored token from the local profile without calling the server to revoke it
     #[arg(long)]
     pub(crate) local_only: bool,
-    /// Revoke and remove only the token in this extension's slot of the profile: drive
+    /// Also revoke on the server a scoped token this machine's browser sign-in did not store,
+    /// such as one from --token-file or --paste, which may be in use elsewhere
+    #[arg(long, conflicts_with = "local_only")]
+    pub(crate) revoke: bool,
+    /// Empty only this extension's slot of the profile: drive
     #[arg(long, value_name = "NAME")]
     pub(crate) extension: Option<String>,
 }

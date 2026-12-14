@@ -360,7 +360,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
         "auth",
         "logout"
       ],
-      "about": "Revoke the stored token on the server and remove it from the profile; needs --yes",
+      "about": "Revoke the token this machine's browser sign-in stored and remove the profile's tokens; needs --yes",
       "effect": "idempotent",
       "confirmation": true,
       "reveal": false,
@@ -381,13 +381,22 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "help": "Remove the stored token from the local profile without calling the server to revoke it"
         },
         {
+          "name": "--revoke",
+          "value_name": null,
+          "required": false,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "Also revoke on the server a scoped token this machine's browser sign-in did not store, such as one from --token-file or --paste, which may be in use elsewhere"
+        },
+        {
           "name": "--extension",
           "value_name": "NAME",
           "required": false,
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "Revoke and remove only the token in this extension's slot of the profile: drive"
+          "help": "Empty only this extension's slot of the profile: drive"
         }
       ],
       "required_groups": [],
