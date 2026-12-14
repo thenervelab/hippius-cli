@@ -373,6 +373,8 @@ scenario compute: prices and capacity, VMs, databases, runners and SSH keys; a l
   [dry-run] hipc --output text compute vms reboot <vm> --yes --dry-run
   [dry-run] hipc --output text compute vms resize <vm> --flavor <flavor> --yes --dry-run
   [dry-run] hipc --output text compute vms power-policy update <vm> --on-guest-poweroff stop --dry-run
+  [dry-run] hipc --output text compute vms ssh <vm> --dry-run
+  [dry-run] hipc --output text compute vms ssh-proxy <vm> --dry-run
   [dry-run] hipc --output text compute firewall update <vm> --rules-file ~/firewall.json --remove-others --yes --dry-run
   [dry-run] hipc --output text compute exposures create <vm> --port 8080 --mode http --yes --dry-run
   [dry-run] hipc --output text compute exposures delete <vm> 999999999 --yes --dry-run
@@ -704,6 +706,7 @@ scenario sandbox: confidential sandboxes: the reads and every dry run; one is la
   [dry-run] hipc --output text sandbox extend <sandbox> --ttl 600 --yes --dry-run
   [dry-run] hipc --output text sandbox stop <sandbox> --yes --dry-run
   [dry-run] hipc --output text sandbox start <sandbox> --yes --dry-run
+  [dry-run] hipc --output text sandbox convert-to-vm <sandbox> --owner-key-file ~/sandbox-owner.key --yes --dry-run
   [dry-run] hipc --output text sandbox delete <sandbox> --yes --dry-run
   [dry-run] hipc --output text sandbox verify-receipt --receipt-file ~/receipt.json --dry-run
   [check] no step output holds the owner key

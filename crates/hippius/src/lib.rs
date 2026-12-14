@@ -56,7 +56,7 @@ pub use crate::config::{
     ConfigFile, ExtensionToken, HubMarker, Overrides, Settings, StoredToken, Token, TokenMetadata,
     config_path, take_unknown_keys_warning,
 };
-pub use crate::digest::sha256_hex;
+pub use crate::digest::{openssh_sha256_fingerprint, sha256_bytes, sha256_hex, sha256_reader_hex};
 pub use crate::dns::{DnsCredentials, DnsProvider};
 pub use crate::error::{CHECK_FIRST_HINT, Code, Error, Failure, ISSUES_URL, Result, SideEffects};
 pub use crate::ids::new_idempotency_key;

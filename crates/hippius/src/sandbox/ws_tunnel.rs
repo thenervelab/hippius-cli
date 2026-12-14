@@ -69,6 +69,20 @@ struct WsControlMessage {
     kind: Option<String>,
     #[serde(default)]
     code: Option<String>,
+    #[serde(default)]
+    message: Option<String>,
+}
+
+enum StdinMsg {
+    Chunk(Vec<u8>),
+    Eof,
+    Err(String),
+}
+
+enum PollFrame {
+    Idle,
+    Eof,
+    Frame(u8, Vec<u8>),
 }
 
 /// Thin `ureq` transport over an already-connected `TcpStream` that forwards raw `io::Error`s
@@ -219,10 +233,50 @@ impl WsByteStream {
     ) -> Result<Self> {
         let config = ureq::config::Config::default();
         Self::connect_with_config_inner(
-            (ws_url, ticket, Some(api_origin_url), true),
+            (ws_url, ticket, Some(api_origin_url), true, true),
             deadline,
             &config,
             DEFAULT_WS_HEARTBEAT_INTERVAL,
+        )
+    }
+
+    /// Connects to a VM SSH terminal WebSocket `ws_url` (`POST /api/compute/vms/<vm_id>/ssh-ticket/`),
+    /// enforcing scheme and host parity against `api_origin_url` and completing the RFC 6455
+    /// HTTP/1.1 `101` upgrade without waiting for a separate `{"type":"ready"}` control frame
+    /// (since `TerminalConsumer` streams raw binary SSH bytes directly after upgrade).
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`Failure::Validation`] error if `ws_url` downgrades `https://` to `ws://` or
+    /// points to a different host than `api_origin_url`, or an auth/rate-limit/timeout/unavailable
+    /// [`Error`] if TLS or HTTP upgrade fails.
+    pub fn connect_terminal_for_api(
+        ws_url: &str,
+        ticket: &str,
+        api_origin_url: &str,
+        deadline: Instant,
+    ) -> Result<Self> {
+        let config = ureq::config::Config::default();
+        Self::connect_with_config_inner(
+            (ws_url, ticket, Some(api_origin_url), false, false),
+            deadline,
+            &config,
+            DEFAULT_WS_HEARTBEAT_INTERVAL,
+        )
+    }
+
+    #[cfg(test)]
+    pub(crate) fn connect_terminal_with_config(
+        (ws_url, ticket, api_origin_url): (&str, &str, Option<&str>),
+        deadline: Instant,
+        tls_ureq_config: &ureq::config::Config,
+        heartbeat_interval: Duration,
+    ) -> Result<Self> {
+        Self::connect_with_config_inner(
+            (ws_url, ticket, api_origin_url, false, false),
+            deadline,
+            tls_ureq_config,
+            heartbeat_interval,
         )
     }
 
@@ -233,7 +287,7 @@ impl WsByteStream {
         heartbeat_interval: Duration,
     ) -> Result<Self> {
         Self::connect_with_config_inner(
-            (ws_url, ticket, api_origin_url, false),
+            (ws_url, ticket, api_origin_url, false, true),
             deadline,
             tls_ureq_config,
             heartbeat_interval,
@@ -241,7 +295,13 @@ impl WsByteStream {
     }
 
     fn connect_with_config_inner(
-        (ws_url, ticket, api_origin_url, allow_unlock_sibling): (&str, &str, Option<&str>, bool),
+        (ws_url, ticket, api_origin_url, allow_unlock_sibling, await_ready): (
+            &str,
+            &str,
+            Option<&str>,
+            bool,
+            bool,
+        ),
         deadline: Instant,
         tls_ureq_config: &ureq::config::Config,
         heartbeat_interval: Duration,
@@ -262,7 +322,9 @@ impl WsByteStream {
             remote_eof: false,
         };
         stream.perform_ws_upgrade(&parsed)?;
-        stream.await_server_ready()?;
+        if await_ready {
+            stream.await_server_ready()?;
+        }
         Ok(stream)
     }
 
@@ -573,6 +635,264 @@ impl WsByteStream {
         self.raw_read_buf.drain(..total_len);
         Ok(Some((opcode, payload)))
     }
+
+    /// Pumps bidirectional raw bytes between `stdin` / `stdout` and this WebSocket binary stream
+    /// until either the remote endpoint closes the WebSocket or `stdin` reaches EOF and trailing
+    /// server frames drain (`hipc compute vms ssh-proxy`).
+    ///
+    /// # Errors
+    ///
+    /// Returns an [`Error`] if the WebSocket transport fails, if the server sends an error control
+    /// frame or `4xxx` application close code, if reading `stdin` fails, or if writing `stdout`
+    /// fails with an error other than [`io::ErrorKind::BrokenPipe`].
+    pub fn pump_stdio(
+        &mut self,
+        stdin: Box<dyn Read + Send>,
+        stdout: &mut dyn Write,
+    ) -> Result<()> {
+        self.pump_stdio_with_timeouts(
+            stdin,
+            stdout,
+            (
+                Duration::from_millis(10),
+                Duration::from_secs(30),
+                Duration::from_secs(2),
+            ),
+        )
+    }
+
+    pub(crate) fn pump_stdio_with_timeouts(
+        &mut self,
+        mut stdin: Box<dyn Read + Send>,
+        stdout: &mut dyn Write,
+        (poll_slice, io_timeout, eof_drain): (Duration, Duration, Duration),
+    ) -> Result<()> {
+        let (tx, rx) = std::sync::mpsc::sync_channel::<StdinMsg>(32);
+        drop(std::thread::spawn(move || {
+            let mut buf = vec![0_u8; MAX_WS_WRITE_CHUNK_BYTES];
+            loop {
+                match stdin.read(&mut buf) {
+                    Ok(0) => {
+                        drop(tx.send(StdinMsg::Eof));
+                        break;
+                    }
+                    Ok(n) => {
+                        if tx.send(StdinMsg::Chunk(buf[..n].to_vec())).is_err() {
+                            break;
+                        }
+                    }
+                    Err(err) if err.kind() == io::ErrorKind::Interrupted => {}
+                    Err(err) => {
+                        drop(tx.send(StdinMsg::Err(err.to_string())));
+                        break;
+                    }
+                }
+            }
+        }));
+
+        let mut stdin_eof_at: Option<Instant> = None;
+        loop {
+            while stdin_eof_at.is_none() {
+                match rx.try_recv() {
+                    Ok(StdinMsg::Chunk(chunk)) => {
+                        self.deadline = Instant::now() + io_timeout;
+                        self.write_masked_frame(OPCODE_BINARY, &chunk)
+                            .map_err(map_upgrade_io_err)?;
+                    }
+                    Ok(StdinMsg::Eof) | Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                        stdin_eof_at = Some(Instant::now());
+                    }
+                    Ok(StdinMsg::Err(detail)) => {
+                        self.send_close_best_effort(io_timeout);
+                        return Err(Error::internal(format!(
+                            "cannot read local SSH proxy stdin: {detail}"
+                        )));
+                    }
+                    Err(std::sync::mpsc::TryRecvError::Empty) => break,
+                }
+            }
+
+            match self
+                .try_poll_server_frame(poll_slice, io_timeout)
+                .map_err(map_upgrade_io_err)?
+            {
+                PollFrame::Eof => return Ok(()),
+                PollFrame::Frame(opcode, payload) => {
+                    if let Some(ts) = stdin_eof_at.as_mut() {
+                        *ts = Instant::now();
+                    }
+                    if self.handle_terminal_frame(opcode, &payload, stdout, io_timeout)? {
+                        return Ok(());
+                    }
+                }
+                PollFrame::Idle => {
+                    if let Some(eof_at) = stdin_eof_at
+                        && eof_at.elapsed() >= eof_drain
+                    {
+                        self.send_close_best_effort(io_timeout);
+                        return Ok(());
+                    }
+                    if Instant::now().saturating_duration_since(self.last_activity_sent)
+                        >= self.heartbeat_interval
+                    {
+                        self.deadline = Instant::now() + io_timeout;
+                        self.write_masked_frame(OPCODE_PING, b"")
+                            .map_err(map_upgrade_io_err)?;
+                    }
+                }
+            }
+        }
+    }
+
+    fn try_poll_server_frame(
+        &mut self,
+        poll_slice: Duration,
+        io_timeout: Duration,
+    ) -> io::Result<PollFrame> {
+        if self.raw_read_buf.is_empty() {
+            let mut tmp = [0_u8; 16 * 1024];
+            self.raw_sock.set_read_timeout(Some(poll_slice))?;
+            match self.transport.read(&mut tmp) {
+                Ok(0) => return Ok(PollFrame::Eof),
+                Ok(n) => self.raw_read_buf.extend_from_slice(&tmp[..n]),
+                Err(err)
+                    if matches!(
+                        err.kind(),
+                        io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock
+                    ) =>
+                {
+                    return Ok(PollFrame::Idle);
+                }
+                Err(err) => return Err(err),
+            }
+        }
+        self.deadline = Instant::now() + io_timeout;
+        let (opcode, payload) = self
+            .read_server_frame()?
+            .expect("non-empty raw_read_buf yields a frame or UnexpectedEof");
+        Ok(PollFrame::Frame(opcode, payload))
+    }
+
+    fn handle_terminal_frame(
+        &mut self,
+        opcode: u8,
+        payload: &[u8],
+        stdout: &mut dyn Write,
+        io_timeout: Duration,
+    ) -> Result<bool> {
+        match opcode {
+            OPCODE_BINARY => {
+                if !payload.is_empty() && write_stdout_or_broken_pipe(stdout, payload)? {
+                    self.send_close_best_effort(io_timeout);
+                    return Ok(true);
+                }
+                Ok(false)
+            }
+            OPCODE_PING => {
+                self.deadline = Instant::now() + io_timeout;
+                self.write_masked_frame(OPCODE_PONG, payload)
+                    .map_err(map_upgrade_io_err)?;
+                Ok(false)
+            }
+            OPCODE_PONG => Ok(false),
+            OPCODE_TEXT => {
+                let msg: WsControlMessage = serde_json::from_slice(payload).map_err(|_| {
+                    Error::new(
+                        Failure::Unavailable,
+                        "the SSH WebSocket tunnel sent malformed JSON control frame",
+                    )
+                })?;
+                match msg.kind.as_deref() {
+                    Some("closed") => Ok(true),
+                    Some("error") => Err(map_terminal_control_error(
+                        msg.code.as_deref(),
+                        msg.message.as_deref(),
+                    )),
+                    _ => Ok(false),
+                }
+            }
+            OPCODE_CLOSE => {
+                if payload.len() >= 2 {
+                    let code = u16::from_be_bytes([payload[0], payload[1]]);
+                    if let Some(err) = map_ws_close_code(code) {
+                        return Err(err);
+                    }
+                }
+                self.send_close_best_effort(io_timeout);
+                Ok(true)
+            }
+            other => Err(Error::new(
+                Failure::Unavailable,
+                format!("the SSH WebSocket tunnel sent unsupported opcode `0x{other:02x}`"),
+            )),
+        }
+    }
+
+    fn send_close_best_effort(&mut self, io_timeout: Duration) {
+        self.deadline = Instant::now() + io_timeout;
+        drop(self.write_masked_frame(OPCODE_CLOSE, &[0x03, 0xe8]));
+    }
+}
+
+fn write_stdout_or_broken_pipe(stdout: &mut dyn Write, payload: &[u8]) -> Result<bool> {
+    match stdout.write_all(payload).and_then(|()| stdout.flush()) {
+        Ok(()) => Ok(false),
+        Err(err) if err.kind() == io::ErrorKind::BrokenPipe => Ok(true),
+        Err(err) => Err(Error::internal(format!(
+            "cannot write SSH tunnel bytes to stdout: {err}"
+        ))),
+    }
+}
+
+fn map_terminal_control_error(code: Option<&str>, message: Option<&str>) -> Error {
+    if let Some(code) = code.filter(|s| !s.is_empty()) {
+        return map_tunnel_error_code(code);
+    }
+    let detail = message
+        .filter(|s| !s.is_empty())
+        .unwrap_or("the terminal gateway closed the connection");
+    Error::new(
+        Failure::Unavailable,
+        format!("the VM SSH tunnel failed: {detail}"),
+    )
+    .with_hint("run `hipc compute vms list` to verify the VM is `running`, then retry")
+}
+
+fn map_ws_close_code(code: u16) -> Option<Error> {
+    let (failure, detail, hint) = match code {
+        4001 => (
+            Failure::Auth,
+            "the single-use SSH tunnel ticket was rejected or expired (`4001`)",
+            "run `hipc compute vms ssh` again to mint a fresh single-use ticket",
+        ),
+        4003 => (
+            Failure::Permission,
+            "the SSH tunnel denied access to this VM (`4003`)",
+            "check that the account or project holds `vms:operator` access",
+        ),
+        4004 => (
+            Failure::NotFound,
+            "the VM was not found on the SSH tunnel (`4004`)",
+            "run `hipc compute vms list` to see the account's VMs",
+        ),
+        4408 => (
+            Failure::Timeout,
+            "the SSH tunnel closed after prolonged inactivity (`4408`)",
+            "run `hipc compute vms ssh` again to open a new session",
+        ),
+        4409 => (
+            Failure::Conflict,
+            "the VM is not running or its private overlay address is not ready yet (`4409`)",
+            "wait until `hipc compute vms get` shows `running`, then retry",
+        ),
+        4502 => (
+            Failure::Unavailable,
+            "the VM SSH gateway is temporarily unavailable (`4502`)",
+            "retry in a few seconds, or check `hipc status`",
+        ),
+        _ => return None,
+    };
+    Some(Error::new(failure, detail).with_hint(hint))
 }
 
 impl Write for WsByteStream {
@@ -685,6 +1005,17 @@ pub fn compute_ws_accept(sec_ws_key: &str) -> String {
     input.extend_from_slice(WS_GUID);
     let sha1 = digest(&SHA1_FOR_LEGACY_USE_ONLY, &input);
     Base64::encode_string(sha1.as_ref())
+}
+
+/// Validates that `ws_url` and `ticket` satisfy WebSocket scheme and bare-host parity against
+/// `api_origin_url` without dialing the network.
+///
+/// # Errors
+///
+/// Returns a [`Failure::Validation`] error if `ticket` or `ws_url` is malformed, downgrades
+/// `https://` to `ws://`, or points to a different host than `api_origin_url`.
+pub fn validate_ws_url_for_api(ws_url: &str, ticket: &str, api_origin_url: &str) -> Result<()> {
+    parse_ws_url_for_api_inner(ws_url, ticket, Some(api_origin_url), false).map(drop)
 }
 
 fn ct_eq_bytes(a: &[u8], b: &[u8]) -> bool {

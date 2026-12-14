@@ -506,6 +506,7 @@ fn a_secret_route_matches_its_own_method_and_no_other() {
         (Method::Post, "/api/network/peers/enroll/"),
         (Method::Post, "/api/compute/vms/vm-1/terminal-ticket/"),
         (Method::Post, "/api/compute/vms/vm-1/unlock-ticket/"),
+        (Method::Post, "/api/compute/vms/vm-1/ssh-ticket/"),
         (Method::Post, "/api/compute/vms/vm-1/backups/run-1/export/"),
         (Method::Post, "/api/compute/sandboxes/sbx_1/tunnel-ticket/"),
         (Method::Post, "/api/agentcore/instances/vm-1/agent-sockets/"),

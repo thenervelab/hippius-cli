@@ -30,6 +30,36 @@ export interface SandboxStartOptions {
   readonly idempotencyKey?: string;
 }
 
+export interface SandboxConvertToVmOptions {
+  readonly name?: string;
+  readonly flavor?: string;
+  readonly sshKeyIds?: readonly number[];
+  readonly sshIdentityFile?: string;
+  readonly sealed?: boolean;
+  readonly keepSandbox?: boolean;
+  readonly skipFiles?: boolean;
+  readonly forceNew?: boolean;
+  readonly sealPassphrase?: string;
+  readonly wait?: boolean;
+  readonly waitTimeout?: number;
+}
+
+export type ConvertToVmOptions = SandboxConvertToVmOptions;
+
+export interface ConvertedVmResult {
+  readonly sandbox_id: string;
+  readonly vm_id: string;
+  readonly status: string;
+  readonly key_mode?: string;
+  readonly files_migrated: boolean;
+  readonly archive_sha256: string | null;
+  readonly sandbox_deleted: boolean;
+  readonly ssh_command: string;
+  readonly [key: string]: unknown;
+}
+
+export type ConvertToVmResult = ConvertedVmResult;
+
 export interface SandboxListOptions extends SandboxClientOptions {
   readonly status?:
     | "pending"
@@ -83,6 +113,8 @@ export interface SandboxDocument {
   readonly expires_at?: string | null;
   readonly persistent?: boolean;
   readonly paused_at?: string | null;
+  readonly converted_vm_id?: string | null;
+  readonly converted_at?: string | null;
   readonly billed?: boolean;
   readonly failed_by?: "platform" | "client" | null;
   readonly is_promo_trial?: boolean;
@@ -193,6 +225,8 @@ export declare class Sandbox {
   get expiresAt(): string | null;
   get persistent(): boolean;
   get pausedAt(): string | null;
+  get convertedVmId(): string | null;
+  get convertedAt(): string | null;
   get attestation(): Readonly<Record<string, unknown>> | null;
   get data(): SandboxDocument;
   [Symbol.asyncDispose](): Promise<void>;
@@ -221,5 +255,6 @@ export declare class Sandbox {
   extend(ttlSeconds: number): Promise<Sandbox>;
   stop(idempotencyKey?: string): Promise<Sandbox>;
   start(options?: SandboxStartOptions): Promise<Sandbox>;
+  convertToVm(options?: SandboxConvertToVmOptions): Promise<ConvertedVmResult>;
   delete(idempotencyKey?: string): Promise<Record<string, unknown>>;
 }

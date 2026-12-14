@@ -399,6 +399,10 @@ impl<'a> Context<'a> {
         self.terminal.can_prompt(self.mode, self.global.no_input)
     }
 
+    pub(crate) fn global(&self) -> &'a Global {
+        self.global
+    }
+
     pub(crate) fn dry_run(&self) -> bool {
         self.global.dry_run
     }

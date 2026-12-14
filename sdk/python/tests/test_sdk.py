@@ -172,6 +172,21 @@ FAKE_HIPC_SCRIPT = textwrap.dedent(
     elif sub == "start":
         pos = positionals_after_dd(tail_args)
         print(json.dumps({"sandbox_id": pos[0], "status": "ready", "persistent": True, "paused_at": None}))
+    elif sub == "convert-to-vm":
+        pos = positionals_after_dd(tail_args)
+        keep = "--keep-sandbox" in tail_args
+        skip = "--skip-files" in tail_args
+        sealed = "--sealed" in tail_args
+        print(json.dumps({
+            "sandbox_id": pos[0],
+            "vm_id": "vm-promoted-py-1",
+            "status": "running",
+            "key_mode": "customer" if sealed else "hippius",
+            "files_migrated": not skip,
+            "archive_sha256": None if skip else ("ab" * 32),
+            "sandbox_deleted": not keep,
+            "ssh_command": "hipc compute vms ssh vm-promoted-py-1",
+        }))
     elif sub == "delete":
         pos = positionals_after_dd(tail_args)
         print(json.dumps({"sandbox_id": pos[0], "status": "stopped"}))
@@ -302,6 +317,22 @@ class SandboxPythonSdkTests(unittest.TestCase):
         p_sbx = Sandbox.create(persistent=True, wait=False, options=opts)
         self.assertEqual(p_sbx.sandbox_id, "sbx_py_1")
         p_sbx.start(wait=False)
+        conv = p_sbx.convert_to_vm(
+            name="promoted-py",
+            flavor="medium",
+            ssh_key_ids=[1, 2],
+            sealed=True,
+            seal_passphrase="secret-seal-passphrase",
+            keep_sandbox=True,
+            wait_timeout=180,
+        )
+        self.assertEqual(conv["vm_id"], "vm-promoted-py-1")
+        self.assertEqual(conv["key_mode"], "customer")
+        self.assertTrue(conv["files_migrated"])
+        self.assertFalse(conv["sandbox_deleted"])
+        self.assertEqual(conv["ssh_command"], "hipc compute vms ssh vm-promoted-py-1")
+        self.assertEqual(p_sbx.converted_vm_id, "vm-promoted-py-1")
+        self.assertIsNone(p_sbx.converted_at)
 
         listed = Sandbox.list(status="ready", limit=10, options=opts)
         self.assertEqual(len(listed), 1)
@@ -393,6 +424,20 @@ class SandboxPythonSdkTests(unittest.TestCase):
         dl_dd = dl_argv.index("--")
         self.assertEqual(dl_argv[dl_dd + 1 :], ["sbx_valid-01_OK:/workspace/b.tar", "-out.tar"])
         self.assertIn("--direct", dl_argv[:dl_dd])
+
+        # Flag injection & positive int validation on convert_to_vm
+        for bad_kwargs in (
+            {"name": "--evil"},
+            {"flavor": "-small"},
+            {"flavor": "bad space"},
+            {"ssh_identity_file": "--owner-key-file=/etc/passwd"},
+            {"ssh_key_ids": [0]},
+            {"ssh_key_ids": [-1]},
+            {"ssh_key_ids": [True]},
+            {"wait_timeout": 0},
+        ):
+            with self.assertRaises(ValueError):
+                sbx.convert_to_vm(**bad_kwargs)  # type: ignore[arg-type]
 
 
 if __name__ == "__main__":

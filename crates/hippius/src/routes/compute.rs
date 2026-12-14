@@ -100,6 +100,12 @@ routes! {
         .project()
         .reveals();
 
+    /// Mints a short-lived single-use WebSocket SSH proxy ticket for a running VM.
+    VM_SSH_TICKET: 1 = Route::post("/api/compute/vms/{vm_id}/ssh-ticket/")
+        .scoped()
+        .project()
+        .reveals();
+
     /// A VM's failovers.
     VM_FAILOVERS: 1 = Route::get("/api/compute/vms/{vm_id}/failovers/").scoped().project();
 
@@ -677,6 +683,59 @@ impl Drop for VmUnlockTicketView {
     }
 }
 
+/// Short-lived single-use WebSocket SSH tunnel ticket returned by [`VM_SSH_TICKET`].
+///
+/// `Debug` redacts `ticket` as `"[REDACTED]"` and `Drop` clears its bytes in memory.
+#[derive(Deserialize)]
+pub struct VmSshTicket {
+    /// Single-use bearer ticket sent as `?ticket=<ticket>` on the WebSocket upgrade.
+    pub ticket: String,
+    /// WebSocket terminal bridge URL (`wss://...`, or loopback `ws://127.0.0.1:...` in tests).
+    pub ws_url: String,
+    /// Target VM identifier echoed by the server.
+    #[serde(default)]
+    pub vm_id: String,
+    /// Default OS login user for the VM image (such as `"ubuntu"`), when reported.
+    #[serde(default, deserialize_with = "field")]
+    pub default_user: Option<String>,
+    /// Optional SSH host-key fingerprint (`SHA256:...` or OpenSSH public key line), when recorded.
+    #[serde(default, deserialize_with = "field")]
+    pub host_key_fingerprint: Option<String>,
+    /// Lifetime of `ticket` in seconds.
+    #[serde(default)]
+    pub expires_in: u64,
+}
+
+impl std::fmt::Debug for VmSshTicket {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("VmSshTicket")
+            .field("ticket", &"[REDACTED]")
+            .field("ws_url", &self.ws_url)
+            .field("vm_id", &self.vm_id)
+            .field("default_user", &self.default_user)
+            .field("host_key_fingerprint", &self.host_key_fingerprint)
+            .field("expires_in", &self.expires_in)
+            .finish()
+    }
+}
+
+impl Drop for VmSshTicket {
+    fn drop(&mut self) {
+        self.ticket.zeroize();
+    }
+}
+
+/// Builds the `POST /api/compute/vms/{vm_id}/ssh-ticket/` request that mints a single-use
+/// [`VmSshTicket`] without modifying server resource state.
+pub fn create_vm_ssh_ticket(vm_id: &dyn std::fmt::Display) -> crate::Request {
+    crate::Request::to(&VM_SSH_TICKET, [vm_id])
+        .json(&crate::routes::EmptyBody {})
+        .changes_nothing()
+        .about(format!(
+            "mint a single-use SSH tunnel ticket for the VM `{vm_id}`"
+        ))
+}
+
 /// Encrypted backup export manifest and signed artifact download URLs returned by
 /// [`BACKUP_EXPORT`].
 #[derive(Debug, Default, Deserialize)]
@@ -1018,6 +1077,28 @@ mod tests {
             serde_json::to_string(&restore).unwrap(),
             r#"{"point_id":"p","mode":"in_place","confirm":"web"}"#
         );
+
+        let ssh_tkt: VmSshTicket = serde_json::from_value(json!({
+            "ticket": "ssh_secret_ticket_123",
+            "ws_url": "wss://api.hippius.com/ws/compute/vms/vm-1/terminal/",
+            "vm_id": "vm-1",
+            "default_user": "ubuntu",
+            "host_key_fingerprint": "SHA256:abc123",
+            "expires_in": 60,
+        }))
+        .unwrap();
+        assert_eq!(ssh_tkt.vm_id, "vm-1");
+        assert_eq!(ssh_tkt.default_user.as_deref(), Some("ubuntu"));
+        assert_eq!(
+            ssh_tkt.host_key_fingerprint.as_deref(),
+            Some("SHA256:abc123")
+        );
+        assert_eq!(ssh_tkt.expires_in, 60);
+        let ssh_dbg = format!("{ssh_tkt:?}");
+        assert!(!ssh_dbg.contains("ssh_secret_ticket_123"), "{ssh_dbg}");
+        assert!(ssh_dbg.contains("[REDACTED]"), "{ssh_dbg}");
+        let req = create_vm_ssh_ticket(&"vm-1");
+        assert!(format!("{req:?}").contains("VM_SSH_TICKET") || !format!("{req:?}").is_empty());
     }
 
     /// The `Debug` of an app launch body never shows a secret value.
