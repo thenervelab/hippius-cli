@@ -106,7 +106,8 @@ pub(super) fn run_with_connect(
     };
     let listener = listener.expect("only a dry run binds no listener, and it returned above");
     let bound_addr = listener.local_addr().map_err(map_forward_io_err)?;
-    announce_listening(
+    // One `?` for both steps: a lost stdout and a failed loop end the forward the same way.
+    let served = announce_listening(
         ctx,
         &json!({"listening": {
             "sandbox_id": id.as_str(),
@@ -119,15 +120,16 @@ pub(super) fn run_with_connect(
              over verified RA-TLS mTLS"
         ),
         output::write_line,
-    )?;
-
-    let served = forward_loop(
-        ctx,
-        &listener,
-        &agent,
-        (id, remote_port),
-        args.max_connections,
-    )?;
+    )
+    .and_then(|()| {
+        forward_loop(
+            ctx,
+            &listener,
+            &agent,
+            (id, remote_port),
+            args.max_connections,
+        )
+    })?;
     Ok(Printed::Document(json!({
         "sandbox_id": id.as_str(),
         "bind": bound_addr.ip().to_string(),
