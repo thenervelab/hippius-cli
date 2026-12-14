@@ -866,6 +866,35 @@ fn costs_text_mode_shows_amounts_in_credits() {
     assert_eq!(run.stderr(), "");
 }
 
+/// Issue 175: a `--from` after `--to` is refused with `usage` before the token is read or
+/// anything is sent, a dry run included; either end alone, or both on one day, is sent.
+#[test]
+fn issue_175_costs_refuses_a_reversed_range() {
+    let server = Server::start(vec![]);
+    let costs = ["account", "billing-accounts", "costs", BILLING];
+    let reversed = ["--from", "2026-12-10", "--to", "2026-12-01"];
+    for argv in [
+        [&costs[..], &reversed].concat(),
+        [&costs[..], &reversed, &["--dry-run"]].concat(),
+    ] {
+        let error = Hipc::new(&Home::new()).run(&argv).fails(2, "usage");
+        assert_eq!(
+            error["message"],
+            "`--from` `2026-12-10` is after `--to` `2026-12-01`"
+        );
+        assert_eq!(error["hint"], "pass a `--from` on or before `--to`");
+    }
+    for flags in [
+        &["--from", "2026-12-10"][..],
+        &["--to", "2026-12-01"],
+        &["--from", "2026-12-01", "--to", "2026-12-01"],
+    ] {
+        let argv = [&costs[..], flags, &["--dry-run"]].concat();
+        Hipc::new(&Home::new()).run(&argv).ok();
+    }
+    assert!(server.requests().is_empty());
+}
+
 /// A bad billing account or day is usage before anything is sent, and a 404 names the
 /// list of ids.
 #[test]
@@ -883,6 +912,10 @@ fn costs_checks_its_input_and_a_404_names_the_list() {
         &[BILLING, "--to", "2026-13-01"],
         &[BILLING, "--to", "2026-09-32"],
         &[BILLING, "--to", "2026-09-00"],
+        // Issue 175: a day that does not exist in its month.
+        &[BILLING, "--from", "2026-02-30"],
+        &[BILLING, "--to", "2026-02-29"],
+        &[BILLING, "--to", "2026-04-31"],
         &[BILLING, "--group-by", "month"],
     ] {
         let words: Vec<&str> = ["account", "billing-accounts", "costs"]

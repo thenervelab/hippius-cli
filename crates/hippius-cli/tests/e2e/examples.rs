@@ -183,7 +183,7 @@ fn example_home() -> Home {
     );
     home.file(
         "id_ed25519.pub",
-        b"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGV4YW1wbGU ana@laptop\n",
+        b"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8g ana@laptop\n",
     );
     home.file(
         "rules.json",

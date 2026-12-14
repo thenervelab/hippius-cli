@@ -1261,7 +1261,7 @@ with tarfile.open(out, 'w:gz') as tf:
         std::fs::set_permissions(&ssh_priv, Permissions::from_mode(0o600)).unwrap();
         std::fs::write(
             &ssh_pub,
-            b"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGV4YW1wbGU conv@test\n",
+            b"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8g conv@test\n",
         )
         .unwrap();
 
@@ -1501,7 +1501,7 @@ with tarfile.open(out, 'w:gz') as tf:
         std::fs::set_permissions(&ssh_priv, Permissions::from_mode(0o600)).unwrap();
         std::fs::write(
             &ssh_pub,
-            b"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGV4YW1wbGU conv@test\n",
+            b"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8g conv@test\n",
         )
         .unwrap();
 

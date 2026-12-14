@@ -257,7 +257,7 @@ fn a_public_key_link_is_followed_to_a_regular_file_that_is_not_the_config() {
     };
     let public = home.file(
         "id.pub",
-        b"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIA me@laptop\n",
+        b"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8g me@laptop\n",
     );
     let linked = home.path().join("linked.pub");
     std::os::unix::fs::symlink(&public, &linked).unwrap();

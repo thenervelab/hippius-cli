@@ -31,9 +31,10 @@ use hippius::{
 };
 use serde_json::{Value, json};
 
+use crate::cli::time::Day;
 use crate::cli::{
     MonthlyCap, RunnerInstallations, RunnerLimit, RunnerSettings, RunnerSettingsUpdate,
-    RunnerUsage, Runners, UsageDay,
+    RunnerUsage, Runners,
 };
 use crate::commands::spend_cap::{self, InForce, NewCap};
 use crate::commands::{
@@ -116,13 +117,8 @@ fn usage_request(args: &RunnerUsage) -> Result<Request> {
 }
 
 /// Refuses a range that ends before it starts, or spans more than [`MOST_USAGE_DAYS`].
-fn usage_range(from: &UsageDay, to: &UsageDay) -> Result<()> {
-    if from.unix_day > to.unix_day {
-        return Err(Error::usage(
-            format!("`--from` `{}` is after `--to` `{}`", from.text, to.text),
-            "pass a `--from` on or before `--to`",
-        ));
-    }
+fn usage_range(from: &Day, to: &Day) -> Result<()> {
+    Day::refuse_reversed(Some(from), Some(to))?;
     let days = to.unix_day - from.unix_day + 1;
     if days > MOST_USAGE_DAYS {
         return Err(Error::usage(

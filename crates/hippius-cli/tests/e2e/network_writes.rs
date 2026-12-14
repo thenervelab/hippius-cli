@@ -436,6 +436,79 @@ fn a_resource_sends_every_field_given() {
     );
 }
 
+/// Issue 175: an address that can only be an IP address or a CIDR network is held to that
+/// form, and a `host` or `subnet` resource's address must be one, refused with `usage`
+/// before anything is sent, a dry run included. A domain stays the server's to judge.
+#[test]
+fn issue_175_a_resource_address_is_checked_before_anything_is_sent() {
+    let server = Server::start(vec![]);
+    let home = Home::new();
+    let shape = "an address is an IP address, a CIDR subnet, or a domain, one word of up to 253 \
+                 characters";
+    let kind = |kind: &str| {
+        format!(
+            "the `--address` of a `{kind}` resource must be an IP address or a CIDR network, \
+             such as `203.0.113.7` or `203.0.113.0/24`"
+        )
+    };
+    let create = ["network", "vpcs", "resources", "create", "3", "--name", "r"];
+    let update = ["network", "vpcs", "resources", "update", "3", "7"];
+    for (command, flags, message) in [
+        (
+            &create[..],
+            &["--address", "10.0.0.0/33"][..],
+            format!("invalid value `10.0.0.0/33` for `--address <ADDRESS>`: {shape}"),
+        ),
+        (
+            &create,
+            &["--address", "999.1.1.1"],
+            format!("invalid value `999.1.1.1` for `--address <ADDRESS>`: {shape}"),
+        ),
+        (
+            &update,
+            &["--address", "2001:db8::/129"],
+            format!("invalid value `2001:db8::/129` for `--address <ADDRESS>`: {shape}"),
+        ),
+        (
+            &create,
+            &["--address", "not-an-ip", "--kind", "host"],
+            kind("host"),
+        ),
+        (
+            &update,
+            &["--address", "db.internal", "--kind", "subnet"],
+            kind("subnet"),
+        ),
+    ] {
+        for last in ["--yes", "--dry-run"] {
+            let mut argv = command.to_vec();
+            argv.extend_from_slice(flags);
+            argv.push(last);
+            let error = Hipc::against(&home, &server).run(&argv).fails(2, "usage");
+            assert_eq!(error["message"], message, "{argv:?}");
+        }
+    }
+    let error = Hipc::against(&home, &server)
+        .run(&[&create[..], &["--address", "x", "--kind", "host", "--yes"]].concat())
+        .fails(2, "usage");
+    assert_eq!(
+        error["hint"],
+        "pass an IP address or a CIDR network to `--address`, or `--kind domain` for a domain"
+    );
+    for flags in [
+        &["--address", "db.internal", "--kind", "domain"][..],
+        &["--address", "2001:db8::7", "--kind", "host"],
+        &["--address", "10.0.0.0/24"],
+    ] {
+        let mut argv = create.to_vec();
+        argv.extend_from_slice(flags);
+        argv.push("--dry-run");
+        let doc = Hipc::against(&home, &server).run(&argv).ok();
+        assert_eq!(doc["requests"][0]["body"]["address"], flags[1]);
+    }
+    assert!(server.requests().is_empty());
+}
+
 /// A router takes its masquerade and metric.
 #[test]
 fn a_router_sends_every_field_given() {
