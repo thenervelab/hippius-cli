@@ -505,7 +505,9 @@ pause() {
 #
 # A read of a sandbox that has ended may be answered 410, which hipc reports as
 # `validation`; that is the state `gone`, matched on the status alone, and only the read
-# after the spend tier's sandbox delete accepts it.
+# of a sandbox (the first one the account has, or the one the spend tier just deleted)
+# accepts it, so a 410 from any other command is still a failure. The 410 body has not
+# been seen, so it is not matched further.
 error_code() {
   local code
   code="$(jq -er '.error.code' "$1" 2>/dev/null || true)"
@@ -2805,6 +2807,10 @@ scenario_agent() {
 # may hold it. The spend tier's sandbox is bound to the same key, which is removed with the
 # home.
 #
+# Every in-guest dry run names the key because they read it before they decide to send
+# nothing (a bug in itself: dry-run on a machine with no key exits 2 `usage`); a fix on the
+# hipc side would let the key be dropped from the dry runs.
+#
 # The `sandbox` token scope is opt-in. A token without it is answered `token_scope_missing`
 # (see error_code) by the list, which is then a state, not a failure: the dry runs still
 # run, and the spend tier launches nothing.
@@ -3310,6 +3316,12 @@ take_snapshot() {
     args=($argv)
     snapshot_read "$name" "${args[@]}"
     snapshot_put "$out" "$name"
+    # The list returns at most 50 rows with no paging: a full one may hide a ready sandbox,
+    # so the diff cannot vouch for the account, and the run says so instead of passing.
+    if [[ "$name" == sandboxes ]] &&
+      jq -e "$JQ_DEFS"' (rows // []) | length >= 50' "$WORK/snap.out" >/dev/null 2>&1; then
+      record FAIL "snapshot: the ready-sandbox list holds 50 rows, the most it returns; the diff may miss one"
+    fi
     if [[ "$name" == vms ]]; then
       jq -r "$JQ_DEFS"' rows // [] | .[] | objects | select(revoked | not)
         | (.vm_id // .id) // empty | tostring' "$WORK/snap.out" >"$WORK/snap.vms" \

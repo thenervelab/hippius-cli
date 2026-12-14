@@ -1099,6 +1099,26 @@ fn a_sandbox_lost_during_the_launch_is_found_by_the_list_and_destroyed() {
     );
 }
 
+/// The ready-sandbox list returns at most 50 rows with no paging. A snapshot that reads a
+/// full one cannot vouch that no sandbox is hidden, so it fails the run instead of passing.
+#[test]
+fn a_full_sandbox_list_in_the_snapshot_fails_the_run() {
+    let home = Home::new();
+    let rows: Vec<String> = (0..50)
+        .map(|i| format!("{{\"sandbox_id\":\"sbx_{i:024}\",\"status\":\"ready\"}}"))
+        .collect();
+    let full = format!(
+        "printf '%s\\n' '{{\"items\":[{}],\"next_page_token\":null}}'; exit 0",
+        rows.join(",")
+    );
+    let (wrapper, _) = scripted_hipc(&home, "", &[("*\" sandbox list \"*", &full)]);
+    let (_, log) = offline(&home, wrapper.to_str().expect("UTF-8"), &["sandbox"]);
+    assert!(
+        log.contains("the ready-sandbox list holds 50 rows, the most it returns"),
+        "{log}"
+    );
+}
+
 /// When the Drive subscription cannot be read, there is no telling whether a
 /// paid plan exists, so the purchase is not even asked about, and no subscribe is sent.
 #[test]
