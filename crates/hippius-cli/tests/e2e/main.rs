@@ -75,5 +75,6 @@ mod support_attach;
 mod team;
 mod top_up;
 mod transport;
+mod vm_ssh;
 mod voice;
 mod waf;

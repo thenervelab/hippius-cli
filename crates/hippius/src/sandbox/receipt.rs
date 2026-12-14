@@ -298,6 +298,9 @@ pub fn verify_sandbox_exec_receipt_with_roots(
         attestation: None,
         persistent: None,
         paused_at: None,
+        template: None,
+        converted_vm_id: None,
+        converted_at: None,
     };
     let (_spki, product) =
         verify_attestation_block(&view, &att, &receipt.owner_public_key_hex, roots, policy)?;

@@ -372,6 +372,8 @@ scenario compute: prices and capacity, VMs, databases, runners and SSH keys; a l
   [dry-run] hipc --output text compute vms reboot <vm> --yes --dry-run
   [dry-run] hipc --output text compute vms resize <vm> --flavor <flavor> --yes --dry-run
   [dry-run] hipc --output text compute vms power-policy update <vm> --on-guest-poweroff stop --dry-run
+  [dry-run] hipc --output text compute vms ssh <vm> --dry-run
+  [dry-run] hipc --output text compute vms ssh-proxy <vm> --dry-run
   [dry-run] hipc --output text compute firewall update <vm> --rules-file ~/firewall.json --remove-others --yes --dry-run
   [dry-run] hipc --output text compute exposures create <vm> --port 8080 --mode http --yes --dry-run
   [dry-run] hipc --output text compute exposures delete <vm> 999999999 --yes --dry-run
@@ -703,6 +705,7 @@ scenario sandbox: confidential sandboxes: the reads and every dry run; one is la
   [dry-run] hipc --output text sandbox extend <sandbox> --ttl 600 --yes --dry-run
   [dry-run] hipc --output text sandbox stop <sandbox> --yes --dry-run
   [dry-run] hipc --output text sandbox start <sandbox> --yes --dry-run
+  [dry-run] hipc --output text sandbox convert-to-vm <sandbox> --yes --dry-run
   [dry-run] hipc --output text sandbox delete <sandbox> --yes --dry-run
   [dry-run] hipc --output text sandbox verify-receipt --receipt-file ~/receipt.json --dry-run
   [check] no step output holds the owner key
@@ -712,7 +715,7 @@ scenario sandbox: confidential sandboxes: the reads and every dry run; one is la
 
 - Reads: the sandboxes, and the first one (skipped when there is none; one that has ended may answer 410, which the script names `gone`). The `sandbox` token scope is opt-in, so a token from the default sign-in lacks it: the list then answers 403 with the code `insufficient_token_scope`, which the script records as the state `token_scope_missing`, with a note. The dry runs still run, the spend tier launches nothing, and nobody is signed in again.
 - Writes: none below the spend tier. Each is a dry run: a launch, a command and a detached one, the list, state, logs, and kill of a job, a copy in and a copy out, which must write no local file, a directory listing, a file removal, a port forward, a longer lifetime, a delete, and the verification of a receipt, which runs on this machine and sends nothing in any case. The dry run of a command that reaches into the guest shows the two requests `hipc` sends the API, the read of the sandbox and the tunnel ticket; what goes to the guest is not in it.
-- The dry runs of `exec`, `cp`, `ls`, `rm`, `jobs`, and `forward` read no owner key file, so they name none and run on a machine that never launched a sandbox. The launch's dry run and the spend tier name a throwaway owner key, 32 random bytes as hex, written to `~/sandbox-owner.key` in the temporary home with mode 0600; the scenario checks that it is under that home and names it with `--owner-key-file`, so the launch's dry run shows the public half a launch sends. The key is in the log mask from the moment it is made, and the scenario's last check searches every step's raw stdout and stderr for it. It is never a key that owns a sandbox outside the run.
+- The dry runs of `exec`, `cp`, `ls`, `rm`, `jobs`, `forward`, and `convert-to-vm` read no owner key file, so they name none and run on a machine that never launched a sandbox. The launch's dry run and the spend tier name a throwaway owner key, 32 random bytes as hex, written to `~/sandbox-owner.key` in the temporary home with mode 0600; the scenario checks that it is under that home and names it with `--owner-key-file`, so the launch's dry run shows the public half a launch sends. The key is in the log mask from the moment it is made, and the scenario's last check searches every step's raw stdout and stderr for it. It is never a key that owns a sandbox outside the run.
 - In the spend tier, after the launch's dry run, the run asks, launches a sandbox with `--wait` and the throwaway key, and reads it in place of the first one. It copies `~/sandbox-file.txt` to `/workspace/hipc-manual.txt` with `sandbox cp`, lists `/workspace` with `sandbox ls`, reads the file back with `sandbox exec ... -- cat`, and removes it with `sandbox rm --yes`. Then it destroys the sandbox with `sandbox delete --yes` and reads it once more; the read must show it stopped, or answer `not_found` or 410. The dry runs then name the new sandbox (see [The spend tier](#the-spend-tier)).
 - The agent sees the sandboxes and their state, the launch request with the owner key's public half, the read and the tunnel ticket each in-guest command needs, and, in the spend tier, the file in the guest's workspace, the command's output as one JSON document, and the sandbox stopped.
 

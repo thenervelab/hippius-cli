@@ -242,8 +242,9 @@ fn a_malformed_id_names_its_source_and_sends_nothing() {
         .fails(2, "usage");
     assert_eq!(
         error["message"],
-        "`acct_0123456789abcdef0123` from `HIPPIUS_BILLING` is not a billing account id: a \
-         billing account is `default`, or `bill_` and 20 lowercase hex characters"
+        "the value from `HIPPIUS_BILLING` is not a billing account id: a billing account is \
+         `default`, or `bill_` and 20 lowercase hex characters; it is not repeated here, in \
+         case it is a secret"
     );
     assert_eq!(
         error["hint"],

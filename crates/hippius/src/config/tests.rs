@@ -1385,8 +1385,11 @@ fn a_broken_extension_slot_is_refused_with_its_local_logout() {
         assert_eq!(
             error.hint(),
             Some(
-                "run `hipc auth logout --extension drive --local-only --yes` to remove the \
-                 broken token locally"
+                format!(
+                    "run `hipc --profile {profile} auth logout --extension drive --local-only \
+                     --yes` to remove the broken token locally"
+                )
+                .as_str()
             ),
             "{profile}"
         );
@@ -1413,6 +1416,74 @@ fn a_broken_extension_slot_is_refused_with_its_local_logout() {
     assert_eq!(
         hint.hint(),
         Some("run `hipc auth login --extension drive --paste` to store the token again")
+    );
+}
+
+/// The logout a broken token's hint names acts on the profile that holds it: `--profile`
+/// is named unless the profile is the one the file selects with none named, so following
+/// the hint never removes another profile's token (hippius-cli#171).
+#[test]
+fn a_broken_token_hint_names_the_profile_that_holds_it() {
+    let broken = "token = \"a b\"\n[profiles.{p}.extensions.drive]\ntoken = \"c d\"\n";
+    let file = |default_profile: Option<&str>| {
+        let mut text = default_profile.map_or(String::new(), |name| {
+            format!("default_profile = \"{name}\"\n")
+        });
+        for profile in ["default", "work", "-dash"] {
+            text.push_str(&format!("[profiles.\"{profile}\"]\n"));
+            text.push_str(&broken.replace("{p}", &format!("\"{profile}\"")));
+        }
+        ConfigFile::parse(
+            PathBuf::from("c.toml"),
+            Some(Zeroizing::new(text.into_bytes())),
+        )
+        .unwrap()
+    };
+    let hints = |config: &ConfigFile, profile: &str| {
+        let own = config.stored_credential(profile).unwrap_err();
+        let slot = config.extension_token(profile, "drive").unwrap_err();
+        (
+            own.hint().unwrap().to_owned(),
+            slot.hint().unwrap().to_owned(),
+        )
+    };
+    let plain = file(None);
+    assert_eq!(
+        hints(&plain, "default"),
+        (
+            "run `hipc auth logout --local-only --yes` to remove the broken token locally".into(),
+            "run `hipc auth logout --extension drive --local-only --yes` to remove the broken \
+             token locally"
+                .into()
+        )
+    );
+    assert_eq!(
+        hints(&plain, "work"),
+        (
+            "run `hipc --profile work auth logout --local-only --yes` to remove the broken \
+             token locally"
+                .into(),
+            "run `hipc --profile work auth logout --extension drive --local-only --yes` to \
+             remove the broken token locally"
+                .into()
+        )
+    );
+    assert!(
+        hints(&plain, "-dash")
+            .0
+            .starts_with("run `hipc --profile=-dash auth logout")
+    );
+    // With `default_profile` set, a bare `hipc` selects that one, so `default` is named.
+    let work_first = file(Some("work"));
+    assert!(
+        hints(&work_first, "default")
+            .0
+            .starts_with("run `hipc --profile default auth logout")
+    );
+    assert!(
+        hints(&work_first, "work")
+            .1
+            .starts_with("run `hipc auth logout")
     );
 }
 

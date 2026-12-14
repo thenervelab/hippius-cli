@@ -138,6 +138,21 @@ if (sub === "create") {
 } else if (sub === "start") {
   const pos = positionalsAfterDd(tailArgs);
   process.stdout.write(JSON.stringify({ sandbox_id: pos[0], status: "ready", persistent: true, paused_at: null }));
+} else if (sub === "convert-to-vm") {
+  const pos = positionalsAfterDd(tailArgs);
+  const keep = tailArgs.includes("--keep-sandbox");
+  const skip = tailArgs.includes("--skip-files");
+  const sealed = tailArgs.includes("--sealed");
+  process.stdout.write(JSON.stringify({
+    sandbox_id: pos[0],
+    vm_id: "vm-promoted-ts-1",
+    status: "running",
+    key_mode: sealed ? "customer" : "hippius",
+    files_migrated: !skip,
+    archive_sha256: skip ? null : "ab".repeat(32),
+    sandbox_deleted: !keep,
+    ssh_command: "hipc compute vms ssh vm-promoted-ts-1",
+  }));
 } else if (sub === "delete") {
   const pos = positionalsAfterDd(tailArgs);
   process.stdout.write(JSON.stringify({ sandbox_id: pos[0], status: "stopped" }));
@@ -251,6 +266,21 @@ test("Sandbox TypeScript SDK covers lifecycle, jobs, files, receipts, AsyncDispo
     const pSbx = await Sandbox.create({ ...baseOpts, persistent: true, wait: false });
     assert.equal(pSbx.sandboxId, "sbx_ts_1");
     await pSbx.start({ wait: false });
+    const conv = await pSbx.convertToVm({
+      name: "promoted-ts",
+      flavor: "medium",
+      sshKeyIds: [1, 2],
+      sealed: true,
+      sealPassphrase: "ts-seal-passphrase",
+      keepSandbox: true,
+      waitTimeout: 180,
+    });
+    assert.equal(conv.vm_id, "vm-promoted-ts-1");
+    assert.equal(conv.key_mode, "customer");
+    assert.equal(conv.files_migrated, true);
+    assert.equal(conv.sandbox_deleted, false);
+    assert.equal(pSbx.convertedVmId, "vm-promoted-ts-1");
+    assert.equal(pSbx.convertedAt, null);
 
     const listed = await Sandbox.list({ ...baseOpts, status: "ready", limit: 10 });
     assert.equal(listed.length, 1);
@@ -352,6 +382,19 @@ test("Sandbox TypeScript SDK prevents CLI flag injection and rejects invalid san
     const dlArgv = calls[1].argv;
     const dlDd = dlArgv.indexOf("--");
     assert.deepEqual(dlArgv.slice(dlDd + 1), ["sbx_valid-01_OK:/workspace/b.tar", "-out.tar"]);
+
+    for (const badOpts of [
+      { name: "--evil" },
+      { flavor: "-small" },
+      { flavor: "bad space" },
+      { sshIdentityFile: "--owner-key-file=/etc/passwd" },
+      { sshKeyIds: [0] },
+      { sshKeyIds: [-2] },
+      { sshKeyIds: [1.5] },
+      { waitTimeout: 0 },
+    ]) {
+      await assert.rejects(() => sbx.convertToVm(badOpts), TypeError);
+    }
     assert.ok(dlArgv.slice(0, dlDd).includes("--direct"));
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });

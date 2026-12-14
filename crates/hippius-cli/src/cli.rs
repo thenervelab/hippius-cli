@@ -99,7 +99,7 @@ pub(crate) use crate::cli::cdn::{
 };
 pub(crate) use crate::cli::compute::{
     Compute, DedicatedDisk, DiskTier, GuestPoweroff, LaunchFlags, PowerPolicy, PublicIp, SshKeys,
-    VmCreate, VmUnlock, Vms, flavor,
+    VmCreate, VmSsh, VmUnlock, Vms, flavor, ssh_login_user,
 };
 pub(crate) use crate::cli::databases::{
     CREDENTIALS_JSON, DatabaseCreate, DatabaseExposure, DatabaseRestore, Databases, ENV_FILE,
@@ -131,9 +131,10 @@ pub(crate) use crate::cli::s3::{
     TokenKind, TokenList, TokenRotate, TokenStatus, TokenTarget, Tokens, continuation_token,
 };
 pub(crate) use crate::cli::sandbox::{
-    Sandbox, SandboxCp, SandboxCreate, SandboxDelete, SandboxExec, SandboxExtend, SandboxForward,
-    SandboxJobGet, SandboxJobId, SandboxJobLogs, SandboxJobs, SandboxJobsList, SandboxList,
-    SandboxLs, SandboxRm, SandboxStart, SandboxStatusFilter, SandboxStop, SandboxVerifyReceipt,
+    Sandbox, SandboxConvertToVm, SandboxCp, SandboxCreate, SandboxDelete, SandboxExec,
+    SandboxExtend, SandboxForward, SandboxJobGet, SandboxJobId, SandboxJobLogs, SandboxJobs,
+    SandboxJobsList, SandboxList, SandboxLs, SandboxRm, SandboxStart, SandboxStatusFilter,
+    SandboxStop, SandboxVerifyReceipt,
 };
 pub(crate) use crate::cli::seal::{
     Seal, SealAgent, SealBackupCheck, SealDeriveLuksKey, SealInit, SealRestore,

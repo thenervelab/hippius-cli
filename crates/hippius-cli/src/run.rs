@@ -170,7 +170,7 @@ fn secret_in_argv(args: &[OsString]) -> Option<hippius::Error> {
 /// this `hipc` does not know) is left to a command that reads the file itself, and `hipc
 /// version`, `schema`, and `completions` give none.
 fn holds_a_known_token(line: &str) -> bool {
-    if hippius::has_prefixed_token(line) {
+    if hippius::has_full_prefixed_token(line) {
         return true;
     }
     let variable = crate::context::env_os("HIPPIUS_TOKEN")

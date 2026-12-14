@@ -206,13 +206,29 @@ impl Input<'_> {
     /// Opens a regular local file without accepting `-` for stdin, never following a symlink as
     /// the final file name (`O_NOFOLLOW`) while allowing symlinked ancestor directories such as
     /// `/tmp` and `$TMPDIR` (`/var/folders/...`) on macOS, and refusing the hipc config file,
-    /// sandbox owner key file, and AWS CLI files even through a symlinked parent directory or
-    /// concurrent atomic rename.
+    /// sandbox owner key file, VM SSH private key, and AWS CLI files even through a symlinked
+    /// parent directory or concurrent atomic rename.
     pub(crate) fn open_regular_file(&self) -> Result<std::fs::File> {
-        self.open_file(self.path, Dash::File)
+        self.open_file_filtered(self.path, Dash::File, false)
+    }
+
+    /// [`Input::open_regular_file`] for `--identity-file` and `--ssh-identity-file`, permitting
+    /// `~/.config/hippius/vm_ssh/id_ed25519` while still refusing the hipc config file, sandbox
+    /// owner key, seal vault/state files, and AWS CLI files.
+    pub(crate) fn open_regular_file_for_vm_ssh_identity(&self) -> Result<std::fs::File> {
+        self.open_file_filtered(self.path, Dash::File, true)
     }
 
     fn open_file(&self, path: &Path, dash: Dash) -> Result<std::fs::File> {
+        self.open_file_filtered(path, dash, false)
+    }
+
+    fn open_file_filtered(
+        &self,
+        path: &Path,
+        dash: Dash,
+        allow_vm_ssh_key: bool,
+    ) -> Result<std::fs::File> {
         let hint = || match dash {
             Dash::Stdin => format!("pass a regular file to `{}`, or `-` for stdin", self.flag),
             Dash::File => format!("pass a regular file to `{}`", self.flag),
@@ -220,7 +236,10 @@ impl Input<'_> {
         // Snapshot secret-store `(dev, ino)` pairs BEFORE opening `path` so a concurrent atomic
         // config rewrite between `open` and the post-open check cannot let a hard link to the
         // replaced secret-bearing inode slip through.
-        let stores = secret_store_paths();
+        let mut stores = secret_store_paths();
+        if allow_vm_ssh_key {
+            stores.retain(|(_, desc)| *desc != VM_SSH_PRIVATE_KEY_STORE);
+        }
         let pre_inodes = snapshot_store_inodes(&stores);
         let file = hippius::open_regular(path).map_err(|e| match e {
             hippius::OpenRegularError::Symlink => Error::usage(
@@ -355,6 +374,37 @@ impl Input<'_> {
             })
     }
 
+    /// [`Input::read_secret`], with a file held to the config file's checks (tenet 8) on top
+    /// of [`Input::read`]'s: a regular file of the current user with no bits for the group or
+    /// others, in a directory no one else can write. `file` names the file in a refusal and
+    /// `holds` says what it holds. stdin (`-`) is read as [`Input::read_secret`] reads it. A
+    /// path that names no file is refused without being quoted, as there, and the config file
+    /// and the other secret stores are refused by name, as [`Input::read`] refuses them,
+    /// before what was read is used: one of them passes the private checks and may hold a
+    /// secret of one word.
+    pub(crate) fn read_private_secret(
+        &self,
+        file: &'static str,
+        holds: &'static str,
+    ) -> Result<Zeroizing<String>> {
+        if self.path == Path::new("-") {
+            return self.read_secret();
+        }
+        // First, so a path that names no file (missing, under a file, a symlink loop, a name
+        // too long) is refused without being quoted, before a check that quotes the path.
+        self.unquoted_if_missing()?;
+        // A file removed after that look reads as empty, and is refused as such.
+        let mut bytes =
+            hippius::read_private_file(self.path, self.flag, file, holds)?.unwrap_or_default();
+        drop(self.open_file(self.path, Dash::Stdin)?);
+        String::from_utf8(std::mem::take(&mut *bytes))
+            .map(Zeroizing::new)
+            .map_err(|refused| {
+                refused.into_bytes().zeroize();
+                self.not_utf8()
+            })
+    }
+
     /// Refuses a path that names no file, such as one that does not exist, without quoting
     /// it: a secret passed in place of the file that holds it is no file, and a message that
     /// quoted the path would copy the secret into a log or a transcript. stdin (`-`) passes.
@@ -443,9 +493,12 @@ impl Input<'_> {
     }
 }
 
-/// Candidate paths of the hipc config file, the default sandbox Ed25519 owner key file, and the
-/// AWS credentials/config files (both default and environment-overridden), paired with the refusal
-/// phrase for each.
+const VM_SSH_PRIVATE_KEY_STORE: &str =
+    "the hipc VM SSH private key file, which authenticates VM SSH sessions";
+
+/// Candidate paths of the hipc config file, the default sandbox Ed25519 owner key file, the
+/// default VM SSH private key file, and the AWS credentials/config files (both default and
+/// environment-overridden), paired with the refusal phrase for each.
 fn secret_store_paths() -> Vec<(PathBuf, &'static str)> {
     let home = context::env_os("HOME").map(PathBuf::from);
     let config = [
@@ -453,6 +506,9 @@ fn secret_store_paths() -> Vec<(PathBuf, &'static str)> {
         hippius::config_path(None, home.clone()).ok(),
     ];
     let sandbox_owner_key = hippius::sandbox::default_owner_key_path(home.clone()).ok();
+    let vm_ssh_key = home
+        .as_ref()
+        .map(|h| h.join(".config/hippius/vm_ssh/id_ed25519"));
     let seal_vault = hippius::seal::default_vault_path(home.clone()).ok();
     let seal_state = hippius::seal::default_state_path(home.clone()).ok();
     let aws = home.as_ref().map(|home| home.join(".aws"));
@@ -472,6 +528,7 @@ fn secret_store_paths() -> Vec<(PathBuf, &'static str)> {
                 "the hipc sandbox owner key file, which signs sandbox mTLS sessions",
             )
         }))
+        .chain(vm_ssh_key.map(|path| (path, VM_SSH_PRIVATE_KEY_STORE)))
         .chain(seal_vault.map(|path| {
             (
                 path,

@@ -119,7 +119,19 @@ fn decode_byte_at(bytes: &[u8], pos: usize) -> (u8, usize, bool) {
     (bytes[pos], pos + 1, false)
 }
 
-fn match_prefixed_token_at(bytes: &[u8], start: usize, prefix: &[u8]) -> Option<usize> {
+/// The fewest body characters, after the `hipc_pat_` or `hipc_dev_` prefix and with a `%XX`
+/// escape counted as the one character it stands for, that a command line or a token label
+/// must hold before [`has_full_prefixed_token`] takes it for a token. Chosen, not measured: a
+/// token the API issues carries a random body far longer, while a name such as
+/// `hipc_dev_team`, `hipc_pat_token.txt`, or `my-hipc_dev_box` holds a few characters. The
+/// login's own shape check of an issued token (`hipc auth login --web`) asks for 8, so a
+/// token with a body of 8 to 15 characters would pass that check and not this one; none the
+/// API issues is that short.
+const FULL_TOKEN_BODY_CHARS: usize = 16;
+
+/// Where the token that starts at `start` with `prefix` ends, and how many characters its
+/// body holds (a `%XX` escape counts as one), or `None` when `prefix` does not start there.
+fn match_prefixed_token_at(bytes: &[u8], start: usize, prefix: &[u8]) -> Option<(usize, usize)> {
     let mut pos = start;
     for &expected in prefix {
         if pos >= bytes.len() {
@@ -131,7 +143,7 @@ fn match_prefixed_token_at(bytes: &[u8], start: usize, prefix: &[u8]) -> Option<
         }
         pos = next;
     }
-    let body_start = pos;
+    let mut body_chars = 0;
     while pos < bytes.len() {
         let (decoded, next, was_escaped) = decode_byte_at(bytes, pos);
         let in_body = decoded.is_ascii_alphanumeric()
@@ -142,20 +154,24 @@ fn match_prefixed_token_at(bytes: &[u8], start: usize, prefix: &[u8]) -> Option<
             break;
         }
         pos = next;
+        body_chars += 1;
     }
-    (pos > body_start).then_some(pos)
+    Some((pos, body_chars))
 }
 
 /// Every `(start, end)` byte span in `text` that begins with one of [`SECRET_VALUE_PREFIXES`]
-/// (literal or `%XX` percent-encoded) followed by at least one token character.
-fn prefixed_token_spans(text: &str) -> Vec<(usize, usize)> {
+/// (literal or `%XX` percent-encoded) followed by at least `min_body_chars` token characters,
+/// and never fewer than one.
+fn prefixed_token_spans(text: &str, min_body_chars: usize) -> Vec<(usize, usize)> {
+    let min_body_chars = min_body_chars.max(1);
     let bytes = text.as_bytes();
     let mut spans = Vec::new();
     for prefix in SECRET_VALUE_PREFIXES {
         let mut idx = 0;
         while idx < bytes.len() {
             if text.is_char_boundary(idx)
-                && let Some(end) = match_prefixed_token_at(bytes, idx, prefix)
+                && let Some((end, body_chars)) = match_prefixed_token_at(bytes, idx, prefix)
+                && body_chars >= min_body_chars
             {
                 spans.push((idx, end));
                 idx = end;
@@ -167,9 +183,19 @@ fn prefixed_token_spans(text: &str) -> Vec<(usize, usize)> {
     spans
 }
 
-/// Whether `text` contains a `hipc_pat_...` token or `hipc_dev_...` device code.
+/// Whether `text` contains a `hipc_pat_...` token or `hipc_dev_...` device code with a body
+/// of any length. Redaction uses it: hiding a short name that only looks like a token costs
+/// nothing, so it fails closed.
 pub fn has_prefixed_token(text: &str) -> bool {
-    !prefixed_token_spans(text).is_empty()
+    !prefixed_token_spans(text, 1).is_empty()
+}
+
+/// Whether `text` contains a `hipc_pat_...` token or `hipc_dev_...` device code whose body
+/// is as long as an issued one (16 characters or more). A check that refuses its input uses
+/// it, the command line's and the token label's, so a name that holds a prefix, such as
+/// `--profile hipc_dev_team`, is not refused as a token.
+pub fn has_full_prefixed_token(text: &str) -> bool {
+    !prefixed_token_spans(text, FULL_TOKEN_BODY_CHARS).is_empty()
 }
 
 /// `text` with every occurrence of each of `secrets` (and any self-identifying
@@ -185,7 +211,7 @@ pub fn has_prefixed_token(text: &str) -> bool {
 ///
 /// When a secret is empty, which would match between every two characters.
 pub fn redact_all<S: AsRef<str>>(text: String, secrets: &[S]) -> String {
-    let mut spans = prefixed_token_spans(&text);
+    let mut spans = prefixed_token_spans(&text, 1);
     for secret in secrets {
         let secret = secret.as_ref();
         assert!(!secret.is_empty(), "an empty secret cannot be redacted");
@@ -625,6 +651,16 @@ mod tests {
         assert!(!has_prefixed_token("hipc_pat_"));
         assert!(!has_prefixed_token("hipc%5Fpat%5F"));
         assert!(!has_prefixed_token("ordinary text"));
+        // A refusal asks for a body as long as an issued token's, a `%XX` escape counting
+        // as one character (hippius-cli#150).
+        assert!(!has_full_prefixed_token("hipc_dev_team"));
+        assert!(!has_full_prefixed_token("--token-file hipc_pat_token.txt"));
+        assert!(!has_full_prefixed_token("/opt/hipc_dev_tools/bin"));
+        assert!(!has_full_prefixed_token("hipc_pat_"));
+        assert!(!has_full_prefixed_token("hipc_pat_0123456789abcde"));
+        assert!(has_full_prefixed_token("x hipc_pat_0123456789abcdef y"));
+        assert!(has_full_prefixed_token("hipc%5Fdev%5F0123456789abcde%2F"));
+        assert!(!has_full_prefixed_token("hipc%5Fdev%5F0123456789abcd%2F"));
         assert_eq!(
             redact_value_all(
                 json!({"hipc_pat_key123": "echo hipc_dev_code456", "user_code": "WDJB-MJHT"}),

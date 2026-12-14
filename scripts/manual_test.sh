@@ -1656,6 +1656,10 @@ vm_dry_runs() {
     -- hipc --output text compute vms resize "$vm" --flavor "$flavor" --yes --dry-run
   step dry-run ok "Preview a power policy" "see the request" \
     -- hipc --output text compute vms power-policy update "$vm" --on-guest-poweroff stop --dry-run
+  step dry-run ok "Preview an encrypted SSH session" "see the ticket request; ssh is not started" \
+    -- hipc --output text compute vms ssh "$vm" --dry-run
+  step dry-run ok "Preview the SSH WebSocket byte proxy" "see the ticket request; no tunnel is opened" \
+    -- hipc --output text compute vms ssh-proxy "$vm" --dry-run
   step dry-run ok "Preview a firewall change" "see the request; it would close every port" \
     -- hipc --output text compute firewall update "$vm" --rules-file "$H/firewall.json" \
     --remove-others --yes --dry-run
@@ -2793,9 +2797,9 @@ scenario_agent() {
 # Confidential sandboxes, for a coding agent: the reads, and every write as a dry run. A
 # sandbox is a billed VM, so only the spend tier launches one (sandbox_spend).
 #
-# The dry runs of the commands that reach into the guest (exec, cp, ls, rm, jobs, forward)
-# read no owner key file, so they name none: they run on a machine that never launched a
-# sandbox. The launch's dry run and the spend tier name a throwaway key, 32 random bytes as
+# The dry runs of the commands that reach into the guest (exec, cp, ls, rm, jobs, forward,
+# convert-to-vm) read no owner key file, so they name none: they run on a machine that never
+# launched a sandbox. The launch's dry run and the spend tier name a throwaway key, 32 random bytes as
 # hex, written into the temporary home under the script's umask 077 and named with
 # --owner-key-file, so the dry run shows the public half the launch sends. It is in the mask
 # from the moment it is made, and no step's raw output may hold it. The spend tier's sandbox
@@ -2906,6 +2910,8 @@ sandbox_dry_runs() {
     -- hipc --output text sandbox stop "$sandbox" --yes --dry-run
   step dry-run ok "Preview resuming a persistent sandbox" "see the request; nothing is resumed" \
     -- hipc --output text sandbox start "$sandbox" --yes --dry-run
+  step dry-run ok "Preview promoting the sandbox to a VM" "see the requests; nothing is launched" \
+    -- hipc --output text sandbox convert-to-vm "$sandbox" --yes --dry-run
   step dry-run ok "Preview destroying the sandbox" "see the request; nothing is destroyed" \
     -- hipc --output text sandbox delete "$sandbox" --yes --dry-run
   step dry-run ok "Preview verifying a receipt" \

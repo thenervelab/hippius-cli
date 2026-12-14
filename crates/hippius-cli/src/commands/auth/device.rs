@@ -8,9 +8,10 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use hippius::routes;
+use hippius::routes::auth::DEFAULT_SCOPES;
 use hippius::{
     Client, Error, Failure, Given, Request, Result, SecretValue, SideEffects, Slot, Source, Token,
-    TokenMetadata, has_prefixed_token, rfc3339_seconds, view_of,
+    TokenMetadata, has_full_prefixed_token, has_prefixed_token, rfc3339_seconds, view_of,
 };
 use serde_json::{Value, json};
 use zeroize::Zeroizing;
@@ -19,10 +20,6 @@ use super::Login;
 use crate::cli::LoginArgs;
 use crate::commands::{self, Printed, object, poll};
 use crate::context::Context;
-
-/// Default scopes requested when `--scopes` is omitted: every product scope except the opt-in
-/// `account` and `sandbox` scopes.
-const DEFAULT_SCOPES: [&str; 6] = ["billing", "compute", "dns", "read", "registry", "storage"];
 
 /// Maximum number of scope items accepted on `--scopes` or from the server.
 const MAX_SCOPES: usize = 16;
@@ -310,7 +307,7 @@ fn is_valid_server_label(value: &str) -> bool {
     !trimmed.is_empty()
         && value.len() <= 64
         && value.bytes().all(|b| is_label_byte(b) || b == b' ')
-        && !has_prefixed_token(value)
+        && !has_full_prefixed_token(value)
 }
 
 /// Sanitizes raw hostname bytes to `[A-Za-z0-9._-]{1,64}` with leading and trailing
@@ -1036,6 +1033,9 @@ mod tests {
         assert!(!is_valid_server_label(
             "hipc_dev_a1b2c3d4e5f6g7h8i9j0k1l2m3n4o5p6q7r8s9t0u1v"
         ));
+        // A label that only holds a prefix is a name, not a token (hippius-cli#150).
+        assert!(is_valid_server_label("hipc_dev_box"));
+        assert!(is_valid_server_label("my hipc_pat_laptop"));
 
         assert_eq!(sanitize_hostname(b""), "hipc");
         assert_eq!(sanitize_hostname(b"...---___"), "hipc");

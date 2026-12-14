@@ -305,9 +305,10 @@ pub(super) fn of_compute(path: &[&str]) -> Option<Spec> {
         | ["vms", "power-policy", "update"]
         | ["backups", "export"]
         | ["seal", "init" | "restore" | "derive-luks-key"] => Some(UNGATED_WRITE),
-        // `seal agent` polls for sealed VMs awaiting key release and unlocks them; a repeat runs
-        // the watcher again without spending money.
-        ["seal", "agent"] => Some(REPEATS),
+        // `seal agent` polls for sealed VMs awaiting key release and unlocks them, and `vms ssh`
+        // / `vms ssh-proxy` open an encrypted SSH session or byte stream over a single-use ticket;
+        // a repeat runs the session again without spending money.
+        ["seal", "agent"] | ["vms", "ssh" | "ssh-proxy"] => Some(REPEATS),
         ["vms", "create" | "reboot" | "resize"]
         // A repeat restores again once the first is done, losing what was written since.
         | ["backups", "restore"]
@@ -680,9 +681,9 @@ pub(super) fn of_sandbox(path: &[&str]) -> Option<Spec> {
         // adds no extra fee, and a repeat runs the operation again.
         ["exec" | "forward"] => Some(REPEATS),
         // Launching a sandbox starts per-second VM billing (60s minimum), resuming a paused
-        // persistent sandbox resumes per-second VM billing, and extending its TTL adds seconds
-        // to its billed lifetime.
-        ["create" | "extend" | "start"] => Some(SPEND),
+        // persistent sandbox resumes per-second VM billing, promoting a sandbox launches a billed
+        // persistent VM, and extending its TTL adds seconds to its billed lifetime.
+        ["create" | "extend" | "start" | "convert-to-vm"] => Some(SPEND),
         // Pausing a persistent sandbox stops running processes while retaining its disk; a repeat
         // leaves it paused.
         ["stop"] => Some(CONFIRMED_UNGATED),

@@ -292,7 +292,7 @@ fn download(
 
 /// Returns `true` when `/v1/files/read` failed because the guest file exceeds the single-read cap
 /// (`code == "too_large"`, HTTP `413`, or `exceeds max_bytes`).
-fn is_file_too_large_error(err: &Error) -> bool {
+pub(super) fn is_file_too_large_error(err: &Error) -> bool {
     if err.code() != Code::Validation {
         return false;
     }

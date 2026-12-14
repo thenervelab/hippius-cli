@@ -985,6 +985,19 @@ impl ConfigFile {
         })
     }
 
+    /// The `hipc` command that runs `words` (such as `auth logout --yes`) in `profile`, as a
+    /// hint names it: with `--profile` unless `profile` is the one this file selects when no
+    /// flag or variable names one, so the command acts on the profile the hint is about and
+    /// not on another profile's token.
+    pub fn command_in(&self, profile: &str, words: &str) -> String {
+        let selected_bare = self
+            .document
+            .default_profile
+            .as_deref()
+            .unwrap_or(DEFAULT_PROFILE);
+        crate::phrase::hipc_command((profile != selected_bare).then_some(profile), words)
+    }
+
     /// Whether `profile` has a stored token.
     pub fn has_token(&self, profile: &str) -> bool {
         self.stored_token(profile).is_some()
@@ -1016,8 +1029,10 @@ impl ConfigFile {
         if raw.trim().is_empty() {
             return Ok(None);
         }
-        let local_hint =
-            "run `hipc auth logout --local-only --yes` to remove the broken token locally";
+        let local_hint = format!(
+            "run `{}` to remove the broken token locally",
+            self.command_in(profile, "auth logout --local-only --yes")
+        );
         let token = match Token::new(raw, &self.source("token", profile)) {
             Ok(token) => token,
             Err(error) => return Err(error.with_hint(local_hint)),
@@ -1173,8 +1188,11 @@ impl ConfigFile {
             path: self.path.clone(),
         };
         let local_hint = format!(
-            "run `hipc auth logout --extension {extension} --local-only --yes` to remove the \
-             broken token locally"
+            "run `{}` to remove the broken token locally",
+            self.command_in(
+                profile,
+                &format!("auth logout --extension {extension} --local-only --yes")
+            )
         );
         let token = Token::new(raw, &source("token")).map_err(|e| e.with_hint(&local_hint))?;
         let (origin, from) = match (slot.token_origin.as_deref(), stored.api_url.as_deref()) {

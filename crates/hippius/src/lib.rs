@@ -56,7 +56,7 @@ pub use crate::config::{
     ConfigFile, ExtensionToken, HubMarker, Overrides, Settings, StoredToken, Token, TokenMetadata,
     config_path, take_unknown_keys_warning,
 };
-pub use crate::digest::sha256_hex;
+pub use crate::digest::{openssh_sha256_fingerprint, sha256_bytes, sha256_hex, sha256_reader_hex};
 pub use crate::dns::{DnsCredentials, DnsProvider};
 pub use crate::error::{CHECK_FIRST_HINT, Code, Error, Failure, ISSUES_URL, Result, SideEffects};
 pub use crate::ids::new_idempotency_key;
@@ -64,10 +64,10 @@ pub use crate::json::{Next, Page, cursor_page, envelope, envelope_beside, page, 
 pub use crate::kubernetes::{ClusterKey, MatchedKey, SignedOperation};
 pub use crate::method::Method;
 pub use crate::multipart::FileForm;
-pub use crate::private_file::{on_lock_wait, take_split_link_warnings};
+pub use crate::private_file::{on_lock_wait, read_private_file, take_split_link_warnings};
 pub use crate::redact::{
-    has_prefixed_token, holds_secret, insert_unique, redact_all, redact_name, redact_value,
-    redact_value_all, redactions, without_field, without_fields,
+    has_full_prefixed_token, has_prefixed_token, holds_secret, insert_unique, redact_all,
+    redact_name, redact_value, redact_value_all, redactions, without_field, without_fields,
 };
 pub use crate::regular::{OpenRegularError, open_regular};
 pub use crate::routes::RouteFlag;

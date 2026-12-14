@@ -29,9 +29,10 @@ use crate::encode::percent_encode;
 use crate::error::{Code, Error, Failure, Result, SideEffects};
 use crate::method::{Access, Method};
 use crate::multipart::FileForm;
-use crate::phrase::quote;
+use crate::phrase::{quote, refused_value};
 use crate::project;
 use crate::redact::{is_secret_field, token_spellings};
+use crate::routes::auth::DEFAULT_SCOPES;
 use crate::routes::{API_BASE, Endpoint, Guard, Paging, Route, RouteFlag};
 use crate::selector::{BillingId, ProjectId, Selection, Selector};
 use crate::source::{Given, Source};
@@ -1155,10 +1156,12 @@ impl Client {
                 // route lives there, so it is refused, since a path target could not reach
                 // it either. The unauthenticated spec at `/openapi.json` is curl's.
                 Ok(origin) if origin == self.origin && !under_api_base(&rest) => {
+                    let target = without_query_values(&request.target);
+                    let (url, not_repeated) = refused_value(&target, "the URL");
                     return Err(Error::usage(
                         format!(
-                            "{} is not under `{API_BASE}/`, where every API route is",
-                            quote(without_query_values(&request.target))
+                            "{url} is not under `{API_BASE}/`, where every API route \
+                             is{not_repeated}"
                         ),
                         format!(
                             "start the URL's path with `{API_BASE}/`, or pass the path alone, \
@@ -1168,10 +1171,12 @@ impl Client {
                 }
                 Ok(origin) if origin == self.origin => (origin.into_string(), rest),
                 _ => {
+                    let target = without_query_values(&request.target);
+                    let (url, not_repeated) = refused_value(&target, "the URL");
                     return Err(Error::usage(
                         format!(
-                            "{} is not on the API origin `{}`: `hipc` sends only there",
-                            quote(without_query_values(&request.target)),
+                            "{url} is not on the API origin `{}`: `hipc` sends only \
+                             there{not_repeated}",
                             self.origin.as_str()
                         ),
                         "pass a path such as `/compute/vms/`, or use curl for another host",
@@ -1179,10 +1184,12 @@ impl Client {
                 }
             }
         } else {
+            let target = without_query_values(&request.target);
+            let (path, not_repeated) = refused_value(&target, "the path");
             return Err(Error::usage(
                 format!(
-                    "{} is not an API path: a path starts with `/`, or is a full URL",
-                    quote(without_query_values(&request.target))
+                    "{path} is not an API path: a path starts with `/`, or is a full \
+                     URL{not_repeated}"
                 ),
                 "pass a path such as `/compute/vms/`, or a full URL under `/api/` on the API origin",
             ));
@@ -1591,7 +1598,7 @@ fn under_api_base(path: &str) -> bool {
 /// one, which would then act on the caller's own account without the header.
 ///
 /// The message quotes `written`, the target as the caller gave it, not the path with the
-/// `/api` prefix hipc adds.
+/// `/api` prefix hipc adds, when it is short enough to quote ([`refused_value`]).
 fn check_path(path_and_query: &str, written: &str) -> Result<()> {
     let written = written
         .split_once(['?', '#'])
@@ -1620,11 +1627,11 @@ fn check_path(path_and_query: &str, written: &str) -> Result<()> {
         || path.contains(['%', '\\', ';'])
         || !path.is_ascii();
     if ambiguous {
+        let (written, not_repeated) = refused_value(written, "the path");
         return Err(Error::usage(
             format!(
-                "{} has an empty, `.`, or `..` segment, a percent-encoding, a backslash, a \
-                 `;`, or a character outside ASCII",
-                quote(written)
+                "{written} has an empty, `.`, or `..` segment, a percent-encoding, a \
+                 backslash, a `;`, or a character outside ASCII{not_repeated}"
             ),
             "write the path as the API names it, such as `/compute/vms/`",
         ));
@@ -1724,15 +1731,19 @@ const FULL_URL_HINT: &str = "pass a full URL such as `https://api.hippius.com/ap
 /// Splits `scheme://authority/path?query` into the origin and the rest (at least `/`).
 fn split_url(url: &str) -> Result<(String, String)> {
     // The URL may come from the server (a `next` link), so its query values stay out of the
-    // message.
-    let quoted = quote(without_query_values(url));
-    let (scheme, rest) = url
-        .split_once("://")
-        .ok_or_else(|| Error::usage(format!("{quoted} is not a URL"), FULL_URL_HINT))?;
+    // message; one 20 characters or more may be a secret pasted in the wrong place, so it is
+    // described, not repeated (tenet 9).
+    let (quoted, not_repeated) = refused_value(&without_query_values(url), "the URL");
+    let (scheme, rest) = url.split_once("://").ok_or_else(|| {
+        Error::usage(
+            format!("{quoted} is not a URL{not_repeated}"),
+            FULL_URL_HINT,
+        )
+    })?;
     let scheme = scheme.to_ascii_lowercase();
     if scheme != "https" && scheme != "http" {
         return Err(Error::usage(
-            format!("{quoted} is not an `http` or `https` URL"),
+            format!("{quoted} is not an `http` or `https` URL{not_repeated}"),
             FULL_URL_HINT,
         ));
     }
@@ -1742,12 +1753,15 @@ fn split_url(url: &str) -> Result<(String, String)> {
     // origin refused for not being itself.
     if authority.contains('#') {
         return Err(Error::usage(
-            format!("{quoted} has a fragment (`#...`) before its path"),
+            format!("{quoted} has a fragment (`#...`) before its path{not_repeated}"),
             FULL_URL_HINT,
         ));
     }
     if authority.is_empty() {
-        return Err(Error::usage(format!("{quoted} has no host"), FULL_URL_HINT));
+        return Err(Error::usage(
+            format!("{quoted} has no host{not_repeated}"),
+            FULL_URL_HINT,
+        ));
     }
     let tail = if tail.starts_with('/') {
         tail.to_owned()
@@ -2111,43 +2125,55 @@ fn insufficient_scope_hint(
         return None;
     }
     if let Some(sandbox_scope) = sandbox_route_scope(attempt.method, attempt.api_path) {
+        let login = login_for_scope(sandbox_scope);
         return Some(match (sandbox_scope, &attempt.token) {
-            ("sandbox:read", TokenFrom::Variable) => {
+            ("sandbox:read", TokenFrom::Variable) => format!(
                 "set `HIPPIUS_TOKEN` to a token with the `sandbox:read` or `sandbox` scope, or \
-                 unset `HIPPIUS_TOKEN` and run `hipc auth login --web --scopes \
-                 billing,compute,dns,read,registry,storage,sandbox:read`"
-                    .to_owned()
-            }
-            ("sandbox:read", TokenFrom::Stored) => "run `hipc auth login --web --scopes \
-                 billing,compute,dns,read,registry,storage,sandbox:read` (or `...,sandbox` for \
-                 full sandbox access) to sign in with the opt-in `sandbox:read` scope"
-                .to_owned(),
-            (_, TokenFrom::Variable) => {
+                 unset `HIPPIUS_TOKEN` and run `{login}`"
+            ),
+            ("sandbox:read", TokenFrom::Stored) => format!(
+                "run `{login}` (or `...,sandbox` for full sandbox access) to sign in with the \
+                 opt-in `sandbox:read` scope"
+            ),
+            (_, TokenFrom::Variable) => format!(
                 "set `HIPPIUS_TOKEN` to a token with the `sandbox` scope, or unset \
-                 `HIPPIUS_TOKEN` and run `hipc auth login --web --scopes \
-                 billing,compute,dns,read,registry,storage,sandbox`"
-                    .to_owned()
+                 `HIPPIUS_TOKEN` and run `{login}`"
+            ),
+            (_, TokenFrom::Stored) => {
+                format!("run `{login}` to sign in with the opt-in `sandbox` scope")
             }
-            (_, TokenFrom::Stored) => "run `hipc auth login --web --scopes \
-                 billing,compute,dns,read,registry,storage,sandbox` to sign in with the opt-in \
-                 `sandbox` scope"
-                .to_owned(),
         });
     }
     let req = details?
         .get("required_scope")
         .and_then(Value::as_str)
         .and_then(valid_scope_slug)?;
+    let login = login_for_scope(req);
     Some(match attempt.token {
         TokenFrom::Variable => format!(
             "set `HIPPIUS_TOKEN` to a token that includes the `{req}` scope, or unset \
-             `HIPPIUS_TOKEN` and run `hipc auth login --web --scopes {req}`"
+             `HIPPIUS_TOKEN` and run `{login}`"
         ),
-        TokenFrom::Stored => format!(
-            "run `hipc auth login --web --scopes {req}` to sign in with a token that includes \
-             the `{req}` scope"
-        ),
+        TokenFrom::Stored => {
+            format!("run `{login}` to sign in with a token that includes the `{req}` scope")
+        }
     })
+}
+
+/// The browser sign-in that gets a token holding `scope` without losing a scope a default
+/// login has: `--scopes` sets the whole list, so naming `scope` alone would replace the
+/// stored token with a one-scope one. A bare `hipc auth login --web` when the default scopes
+/// hold `scope` (or, for `x:read`, hold `x`); otherwise `--scopes` with the default scopes
+/// and `scope` after them.
+fn login_for_scope(scope: &str) -> String {
+    let default = |name: &str| DEFAULT_SCOPES.contains(&name);
+    if default(scope) || scope.strip_suffix(":read").is_some_and(default) {
+        return "hipc auth login --web".to_owned();
+    }
+    format!(
+        "hipc auth login --web --scopes {},{scope}",
+        DEFAULT_SCOPES.join(",")
+    )
 }
 
 /// Where the token a request carried came from: `HIPPIUS_TOKEN`, which wins over a stored

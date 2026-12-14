@@ -471,7 +471,7 @@ dependencies = [
 
 [[package]]
 name = "hippius"
-version = "0.26.0"
+version = "0.27.0"
 dependencies = [
  "base64ct",
  "bip39",
@@ -497,7 +497,7 @@ dependencies = [
 
 [[package]]
 name = "hippius-cli"
-version = "0.26.0"
+version = "0.27.0"
 dependencies = [
  "base64ct",
  "clap",
