@@ -185,6 +185,13 @@ pub(super) fn run(
             )),
         );
     }
+    // A revoke cannot be taken back, so a file the removal could not write is refused first.
+    if held
+        .iter()
+        .any(|one| matches!(one.step, Step::Revoke { .. }))
+    {
+        ConfigFile::check_writable(&path)?;
+    }
     let retry = revoke_failure_hint(overrides.profile.as_ref(), extension, revoking);
     send(ctx, &mut held, &confirmed, &retry)?;
     clear(ctx, (&path, &config), &profile, &held)?;
@@ -235,11 +242,16 @@ fn plan(
         let step = match in_slot {
             None if local_only && stored(config, profile, Some(&slot)) => Step::Kept,
             None => Step::Remove,
+            // Revoking the slot's copy would end the profile's token too; without `--revoke`
+            // nothing is revoked, so the copy alone is removed.
             Some(token) if own.as_ref().is_some_and(|(own, _)| own == token.token()) => {
-                if let Some(extension) = extension {
-                    return Err(shared_with_profile(config, profile, extension));
+                match extension {
+                    Some(extension) if revoking == Revoking::Every => {
+                        return Err(shared_with_profile(config, profile, extension));
+                    }
+                    Some(_) => Step::Kept,
+                    None => Step::SameAsProfile,
                 }
-                Step::SameAsProfile
             }
             Some(token) if !token.token().is_personal() => Step::Legacy,
             // A slot's token comes from `--token-file` or `--paste`, never the browser sign-in.
@@ -290,8 +302,8 @@ fn signed_in(config: &ConfigFile, profile: &str) -> bool {
     })
 }
 
-/// The refusal of `--extension` for a slot that holds the profile's own token: revoking it
-/// would leave the profile with a dead token.
+/// The refusal of `--extension --revoke` for a slot that holds the profile's own token:
+/// revoking it would leave the profile with a dead token.
 fn shared_with_profile(config: &ConfigFile, profile: &str, extension: &str) -> Error {
     Error::usage(
         format!(
@@ -585,7 +597,7 @@ fn kept_warning(profile: &str, extension: Option<&str>, revoking: Revoking) -> S
     };
     let why = match revoking {
         Revoking::SignedIn => {
-            "did not come from `hipc auth login --web` on this machine, so it may be in use \
+            "has no `token_id`, so `hipc auth login --web` did not store it; it may be in use \
              elsewhere and was removed locally only"
         }
         Revoking::Nothing | Revoking::Every => "was removed locally only",

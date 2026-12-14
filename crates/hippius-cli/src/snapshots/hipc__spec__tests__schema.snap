@@ -360,7 +360,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
         "auth",
         "logout"
       ],
-      "about": "Revoke the token this machine's browser sign-in stored and remove the profile's tokens; needs --yes",
+      "about": "Revoke the stored token the browser sign-in issued (it has a token_id) and remove the profile's tokens; needs --yes",
       "effect": "idempotent",
       "confirmation": true,
       "reveal": false,
@@ -387,7 +387,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "Also revoke on the server a scoped token this machine's browser sign-in did not store, such as one from --token-file or --paste, which may be in use elsewhere"
+          "help": "Also revoke on the server a stored token without a token_id, such as one from --token-file or --paste or an extension slot's, which may be in use elsewhere"
         },
         {
           "name": "--extension",

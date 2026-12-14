@@ -367,7 +367,7 @@ fn issue_181_a_slot_token_removed_locally_is_said_to_stay_valid() {
     assert_eq!(
         text(&["--extension", "drive", "--yes"]),
         format!(
-            "warning: {slot} did not come from `hipc auth login --web` on this machine, so it \
+            "warning: {slot} has no `token_id`, so `hipc auth login --web` did not store it; it \
              may be in use elsewhere and was removed locally only; it {stays}\n"
         )
     );
@@ -609,6 +609,24 @@ fn a_broken_token_hint_names_the_selected_profile() {
     let text = home.config_text();
     assert!(text.contains(PROFILE_PAT), "{text}");
     assert!(!text.contains("two words"), "{text}");
+}
+
+/// Without `--revoke`, `--extension` on a slot that holds the profile's own token removes the
+/// slot's copy alone, sends nothing, and says it stays valid; the profile keeps its token.
+#[test]
+fn logout_with_extension_removes_only_the_copy_of_the_profiles_token() {
+    let server = Server::start(vec![]);
+    let home = Home::new();
+    home.write_config(&config(server.url(), Some(PROFILE_PAT), Some(PROFILE_PAT)));
+    let doc = Hipc::new(&home)
+        .run(&["auth", "logout", "--extension", "drive", "--yes"])
+        .ok();
+    assert_eq!(doc["server_revoked"], false);
+    assert_eq!(doc["warnings"].as_array().unwrap().len(), 1, "{doc}");
+    let text = home.config_text();
+    assert_eq!(text.matches(PROFILE_PAT).count(), 1, "{text}");
+    assert!(!text.contains("extensions"), "{text}");
+    assert!(server.requests().is_empty());
 }
 
 /// A broken slot of an extension `hipc` does not list is refused with a hint `hipc` accepts,

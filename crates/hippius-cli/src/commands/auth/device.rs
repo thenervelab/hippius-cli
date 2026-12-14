@@ -58,9 +58,6 @@ pub(super) fn login_web(ctx: &Context<'_>, args: &LoginArgs) -> Result<Printed> 
             (&label, &scopes, replaces, opens_browser),
         );
     }
-    // The token is minted only once the user approves, so a config that cannot store it is
-    // refused first, before anything is sent, rather than after the browser.
-    ConfigFile::check_writable(&login.path)?;
     ctx.confirm_origin(
         &login.target,
         "sign in through the browser and store the token for",
@@ -69,6 +66,9 @@ pub(super) fn login_web(ctx: &Context<'_>, args: &LoginArgs) -> Result<Printed> 
     if replaces {
         login.confirm_replace(ctx, "a different one")?;
     }
+    // The token is minted only once the user approves, so a config that cannot store it is
+    // refused first, before anything is sent, rather than after the browser.
+    ConfigFile::check_writable(&login.path)?;
     let (start, received) = start_device_flow(ctx, &client, &label, &scopes)?;
     Context::device_notice(&format!(
         "open `{}` in a browser and enter the code `{}`",
@@ -414,7 +414,9 @@ fn run_browser_opener(program: &str, verification_uri: &str, grace: Duration) ->
         return false;
     };
     let (exited, exit) = mpsc::channel();
-    std::thread::spawn(move || {
+    // A thread that cannot be started drops the closure and its sender, so the wait below ends
+    // at once, disconnected, and the opener is taken to have opened the browser.
+    let _reaper = std::thread::Builder::new().spawn(move || {
         // The receiver is gone once `grace` ran out; the opener is reaped all the same.
         let _late = exited.send(child.wait().is_ok_and(|status| status.success()));
     });
@@ -1173,6 +1175,13 @@ mod tests {
         assert!(opened);
         assert!(!done.exists(), "the call returned before the opener ended");
         std::fs::write(&release, "").unwrap();
+        // Waits for the opener to end, so no `sh` is left polling a removed directory.
+        for _ in 0..600 {
+            if done.exists() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
         std::fs::remove_dir_all(dir).unwrap();
     }
 

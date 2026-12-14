@@ -855,13 +855,15 @@ fn issue_151_a_browser_opener_that_blocks_does_not_stop_the_polls() {
     let bin = home.path().join("bin");
     std::fs::create_dir(&bin).unwrap();
     let release = home.path().join("release");
+    let ended = home.path().join("ended");
     for tool in ["xdg-open", "open"] {
         let path = bin.join(tool);
         // Waits until the test releases it, at most 60 seconds: longer than the code lives.
         let script = format!(
             "#!/bin/sh\ni=0\nwhile [ ! -e '{}' ] && [ $i -lt 600 ]; do sleep 0.1; i=$((i+1)); \
-             done\n",
-            release.display()
+             done\necho ended >> '{}'\n",
+            release.display(),
+            ended.display()
         );
         std::fs::write(&path, script).unwrap();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
@@ -906,6 +908,13 @@ fn issue_151_a_browser_opener_that_blocks_does_not_stop_the_polls() {
     let shown = screen.close();
     drop(terminal);
     std::fs::write(&release, "").unwrap();
+    // Waits for the opener to see it, so no `sh` is left polling once the home is removed.
+    for _ in 0..600 {
+        if std::fs::read_to_string(&ended).is_ok_and(|text| text.lines().count() == 1) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
     assert_eq!(status.code(), Some(0), "{shown}");
     assert!(
         !shown.contains("could not open a browser automatically"),
@@ -1177,6 +1186,36 @@ fn logout_revokes_stored_token_and_handles_204_401_and_409_legacy() {
             .contains("warning: the stored token was a legacy account-wide token")
     );
     assert!(!home.config_text().contains("0123456789abcdef"));
+}
+
+/// A config file the removal could not write is refused before the revoke, which cannot be
+/// taken back: the token stays valid and stored, and nothing is sent.
+#[test]
+fn logout_refuses_a_read_only_config_before_it_revokes() {
+    let server = Server::start(vec![route_of(
+        &auth::TOKEN_REVOKE_SELF,
+        [],
+        Reply::json(200, REVOKED),
+    )]);
+    let home = Home::new();
+    home.write_config(&format!(
+        "[profiles.default]\ntoken = \"{PAT_TOKEN}\"\ntoken_id = \"{TOKEN_ID}\"\ntoken_origin = \"{}\"\n",
+        server.url()
+    ));
+    std::fs::set_permissions(home.config(), std::fs::Permissions::from_mode(0o400)).unwrap();
+    let error = Hipc::tokenless(&home, &server)
+        .run(&["auth", "logout", "--yes"])
+        .fails(2, "usage");
+    assert_eq!(error["side_effects"], "none");
+    assert!(
+        error["hint"]
+            .as_str()
+            .unwrap()
+            .starts_with("run `chmod 600 "),
+        "{error}"
+    );
+    assert!(server.requests().is_empty());
+    assert!(home.config_text().contains(PAT_TOKEN));
 }
 
 /// A success of the self-revocation that does not say the token is revoked, such as a `204` or

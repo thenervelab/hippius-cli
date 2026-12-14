@@ -60,8 +60,8 @@ pub(crate) enum Auth {
         "hipc auth status",
     ]))]
     Status,
-    /// Revoke the token this machine's browser sign-in stored and remove the profile's tokens;
-    /// needs --yes
+    /// Revoke the stored token the browser sign-in issued (it has a token_id) and remove the
+    /// profile's tokens; needs --yes
     ///
     /// A token hipc auth login --web stored (its profile holds its token_id) is revoked with
     /// POST /api/auth/tokens/revoke-self/, authenticated strictly with the stored profile token
@@ -83,7 +83,8 @@ pub(crate) enum Auth {
     /// token is removed locally, since it cannot revoke itself. A slot holding the profile's own
     /// token goes with the profile's. A slot's failed revoke stops the logout before anything is
     /// removed. The extensions array says, per slot, whether the server revoked its token. With
-    /// --extension drive, only that slot is emptied.
+    /// --extension drive, only that slot is emptied; a copy of the profile's own token there is
+    /// removed alone, and --revoke is refused for it, since that would end the profile's token.
     #[command(after_help = examples(&[
         "hipc auth logout --yes",
         "hipc auth logout --revoke --yes",
@@ -185,8 +186,8 @@ pub(crate) struct LogoutArgs {
     /// Remove the stored token from the local profile without calling the server to revoke it
     #[arg(long)]
     pub(crate) local_only: bool,
-    /// Also revoke on the server a scoped token this machine's browser sign-in did not store,
-    /// such as one from --token-file or --paste, which may be in use elsewhere
+    /// Also revoke on the server a stored token without a token_id, such as one from
+    /// --token-file or --paste or an extension slot's, which may be in use elsewhere
     #[arg(long, conflicts_with = "local_only")]
     pub(crate) revoke: bool,
     /// Empty only this extension's slot of the profile: drive

@@ -831,9 +831,9 @@ fn issue_153_logout_revokes_only_a_token_the_browser_sign_in_stored() {
     assert_eq!(run.code(), Some(0), "{}", run.stderr());
     assert_eq!(
         run.stderr(),
-        "warning: the stored token did not come from `hipc auth login --web` on this machine, so \
-         it may be in use elsewhere and was removed locally only; it stays valid on the server \
-         until it is revoked or rotated at `https://console.hippius.com/dashboard/settings`\n"
+        "warning: the stored token has no `token_id`, so `hipc auth login --web` did not store \
+         it; it may be in use elsewhere and was removed locally only; it stays valid on the \
+         server until it is revoked or rotated at `https://console.hippius.com/dashboard/settings`\n"
     );
     assert!(server.requests().is_empty());
     assert!(!home.config_text().contains(TOKEN));
