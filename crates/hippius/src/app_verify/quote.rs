@@ -1569,23 +1569,20 @@ impl Run {
                     }
                     self.notes.push(NOTE_SEVERAL_MANIFESTS_BY_MEASUREMENT);
                 }
-                TrustMode::Index => {
-                    let shas: Vec<&str> = matched.iter().map(|m| m.sha256.as_str()).collect();
-                    return fail(
-                        Step::Manifest,
-                        format!(
-                            "{} indexed manifests reproduce this measurement ({}): pin the one you trust",
-                            matched.len(),
-                            shas.join(", ")
-                        ),
-                    );
-                }
-                TrustMode::Pinned => {
+                // A manifest published again for the same image (a higher `min_tcb`, say)
+                // reproduces the same measurement: it is accepted when it names the same
+                // identity, and every matched manifest's floor still applies.
+                TrustMode::Index | TrustMode::Pinned => {
+                    let kind = if mode == TrustMode::Pinned {
+                        "pinned"
+                    } else {
+                        "indexed"
+                    };
                     if let Some(m) = matched.iter().find(|m| identity(m) != identity(chosen)) {
                         return fail(
                             Step::Manifest,
                             format!(
-                                "pinned manifests {} and {} reproduce this measurement but name another source commit / image / bake / guest release",
+                                "{kind} manifests {} and {} reproduce this measurement but name another source commit / image / bake / guest release",
                                 chosen.sha256, m.sha256
                             ),
                         );
@@ -3238,22 +3235,38 @@ mod tests {
                 .notes
                 .contains(&NOTE_SEVERAL_MANIFESTS_BY_MEASUREMENT)
         );
-        assert_eq!(
-            run_with(
-                &good_ev,
-                &mk_ms(same_id.clone(), true),
-                std::slice::from_ref(&fx.ovmf),
-                &fx.amd.roots,
-                &fx.kt,
-                false,
-                ExpectedCompose::Sha256(fx.compose_sha)
-            )
-            .failed_step,
-            Some(Step::Manifest)
+        // issue 145: a hinted index match accepts a second manifest of the same identity, as
+        // a pinned one does, and refuses one that names another.
+        let v_hinted = run_with(
+            &good_ev,
+            &mk_ms(same_id.clone(), true),
+            std::slice::from_ref(&fx.ovmf),
+            &fx.amd.roots,
+            &fx.kt,
+            false,
+            ExpectedCompose::Sha256(fx.compose_sha),
         );
+        assert_ne!(v_hinted.failed_step, Some(Step::Manifest));
+        assert_eq!(v_hinted.facts.matched_manifests.len(), 2);
 
         let mut diff_bake = m1.clone();
         diff_bake.bake_id = "bake-2".to_owned();
+        let v_hinted_other = run_with(
+            &good_ev,
+            &mk_ms(diff_bake.clone(), true),
+            std::slice::from_ref(&fx.ovmf),
+            &fx.amd.roots,
+            &fx.kt,
+            false,
+            ExpectedCompose::Sha256(fx.compose_sha),
+        );
+        assert_eq!(v_hinted_other.failed_step, Some(Step::Manifest));
+        assert!(
+            v_hinted_other
+                .reason
+                .unwrap()
+                .starts_with("indexed manifests")
+        );
         assert_eq!(
             run_with(
                 &unset_ev,

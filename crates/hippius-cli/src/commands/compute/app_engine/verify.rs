@@ -433,7 +433,7 @@ pub(super) fn apps_verify_with(
         super::verdict::require_min_guest_release(
             &verdict,
             vm_id,
-            min_guest_release,
+            &min_guest_release,
             "attestation rejected",
         )?;
     }

@@ -17,7 +17,7 @@ use hippius::{Client, Error, Failure, Result, SideEffects, phrase, sha256_hex, v
 use serde_json::{Value, json};
 
 use super::relay::{
-    RelayConfig, RelayWarm, app_request, head_request, index_request, owner_http_error,
+    GuestFloor, RelayConfig, RelayWarm, app_request, head_request, index_request, owner_http_error,
 };
 use super::verdict::require_channel_bound_app;
 use super::verify::transport_err;
@@ -45,7 +45,7 @@ struct RelayRun<'a> {
     cfg: &'a RelayConfig,
     warm: RelayWarm,
     gate: IpGate,
-    min_guest_release: u64,
+    min_guest_release: GuestFloor,
 }
 
 pub(super) fn push_secrets(ctx: &Context<'_>, args: &AppPushSecrets) -> Result<Printed> {
@@ -346,7 +346,7 @@ impl RelayRun<'_> {
             allow_unknown_kernel: false,
         });
         if let Err(err) =
-            require_channel_bound_app(&verdict, vm_id, &compose.sha256, self.min_guest_release)
+            require_channel_bound_app(&verdict, vm_id, &compose.sha256, &self.min_guest_release)
         {
             drop(session);
             return Err(err);
@@ -454,7 +454,7 @@ impl RelayRun<'_> {
                         &verdict,
                         vm_id,
                         &compose.sha256,
-                        self.min_guest_release,
+                        &self.min_guest_release,
                     )
                     .map_err(|e| e.with_side_effects(SideEffects::Partial))?;
                     if verdict.level == Level::Running {
@@ -857,7 +857,7 @@ mod tests {
                 cfg: &cfg,
                 warm,
                 gate: IpGate::with_timings(cfg.poll_gap, cfg.pre_keep_pause),
-                min_guest_release: 0,
+                min_guest_release: GuestFloor::Given(0),
             };
             let error = run
                 .wait_for_awaiting_secrets("vm-1a2b", &ip, Instant::now())

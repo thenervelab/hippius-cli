@@ -9,8 +9,8 @@ use hippius::app_verify::{
     DEFAULT_EVIDENCE_PORT, Evidence, EvidenceBytes, HeadPolicy, MAX_OVMF_BYTES, MAX_VCEK_BYTES,
     PINNED_RELEASE_KEY_V1_HEX, ReleaseKey, TrustRoots, TrustedManifest, TrustedManifests,
     VerifiedHead, VerifiedIndex, check_and_advance_head_floor, is_unset_hint, kds_vcek_candidates,
-    manifest, parse_report, ratls, unix_now_secs, vcek_validates, verify_index_with_head,
-    verity_root_from_cmdline,
+    manifest, parse_report, ratls, read_cached_blob, unix_now_secs, vcek_validates,
+    verify_index_with_head, verity_root_from_cmdline, write_cached_blob,
 };
 use hippius::routes::compute;
 use hippius::{Client, ConfigFile, Error, Failure, Request, Result, phrase, sha256_hex};
@@ -81,6 +81,29 @@ pub(super) fn head_request() -> Request {
         .about("get the App Engine release index head")
 }
 
+/// The lowest `guest_release` the relay commands accept: the one `--min-guest-release`
+/// gives, or, by default, the newest one the signed index lists for each image, so a release
+/// published for another image does not refuse a VM that has no upgrade to it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum GuestFloor {
+    Given(u64),
+    NewestPerImage(BTreeMap<String, u64>),
+}
+
+impl GuestFloor {
+    /// The floor for a VM attested to run `image`. An image the index does not list (or
+    /// none, when attestation stopped before the manifest) gets the newest release of any.
+    pub(super) fn for_image(&self, image: Option<&str>) -> u64 {
+        match self {
+            Self::Given(min) => *min,
+            Self::NewestPerImage(newest) => match image.and_then(|i| newest.get(i)) {
+                Some(release) => *release,
+                None => newest.values().copied().max().unwrap_or(0),
+            },
+        }
+    }
+}
+
 /// Warmed signed release index and in-memory manifest / OVMF / VCEK caches.
 pub(super) struct RelayWarm {
     pub(super) index: VerifiedIndex,
@@ -88,7 +111,9 @@ pub(super) struct RelayWarm {
     manifests: BTreeMap<String, Vec<u8>>,
     ovmfs: BTreeMap<String, Vec<u8>>,
     vceks: BTreeMap<String, Vec<u8>>,
-    newest_guest_release: Option<u64>,
+    newest_guest_release: Option<BTreeMap<String, u64>>,
+    /// Where manifests are kept by SHA-256 between runs: the head floor's directory.
+    cache_dir: PathBuf,
 }
 
 impl RelayWarm {
@@ -133,26 +158,28 @@ impl RelayWarm {
             ovmfs: BTreeMap::new(),
             vceks: BTreeMap::new(),
             newest_guest_release: None,
+            cache_dir,
         })
     }
 
     /// Resolves the effective minimum `guest_release`: `override_min` when explicitly supplied,
-    /// else the highest `guest_release` across every active (non-revoked) manifest in the verified
-    /// release index, failing closed if any active manifest is missing or invalid.
+    /// else the highest `guest_release` of each image across every active (non-revoked)
+    /// manifest in the verified release index, failing closed if any active manifest is
+    /// missing or invalid: a manifest this build cannot parse needs a newer `hipc` first.
     pub(super) fn resolve_min_guest_release(
         &mut self,
         ctx: &Context<'_>,
         client: &Client,
         override_min: Option<u64>,
-    ) -> Result<u64> {
+    ) -> Result<GuestFloor> {
         if let Some(explicit) = override_min {
-            return Ok(explicit);
+            return Ok(GuestFloor::Given(explicit));
         }
-        if let Some(cached) = self.newest_guest_release {
-            return Ok(cached);
+        if let Some(cached) = &self.newest_guest_release {
+            return Ok(GuestFloor::NewestPerImage(cached.clone()));
         }
         let shas: Vec<String> = self.index.manifests.clone();
-        let mut newest = 0_u64;
+        let mut newest = BTreeMap::new();
         for sha in &shas {
             let Some(bytes) = self.ensure_manifest(ctx, client, sha)? else {
                 return Err(validation_err(format!(
@@ -167,10 +194,11 @@ impl RelayWarm {
                     )));
                 }
             };
-            newest = newest.max(tm.manifest.guest_release);
+            let release = newest.entry(tm.manifest.image).or_insert(0);
+            *release = tm.manifest.guest_release.max(*release);
         }
-        self.newest_guest_release = Some(newest);
-        Ok(newest)
+        self.newest_guest_release = Some(newest.clone());
+        Ok(GuestFloor::NewestPerImage(newest))
     }
 
     /// Pre-warms the newest indexed manifest and its OVMF image before opening `:9443`.
@@ -194,6 +222,12 @@ impl RelayWarm {
             return Ok(Some(existing.clone()));
         }
         let name = format!("{sha}.json");
+        // A manifest is named by its SHA-256, which the read checks, so one fetched by an
+        // earlier run is used as it is.
+        if let Some(cached) = read_cached_blob(&self.cache_dir, "manifests", &name, Some(sha)) {
+            self.manifests.insert(sha.to_owned(), cached.clone());
+            return Ok(Some(cached));
+        }
         let req = Request::to(&compute::APP_ENGINE_MANIFEST, [&name])
             .about(format!("get the App Engine manifest `{name}`"));
         let resp = match ctx.send(client, &req) {
@@ -209,6 +243,7 @@ impl RelayWarm {
                 "relayed manifest {name} does not hash to {sha}"
             )));
         }
+        write_cached_blob(&self.cache_dir, "manifests", &name, &bytes);
         self.manifests.insert(sha.to_owned(), bytes.clone());
         Ok(Some(bytes))
     }
@@ -637,6 +672,7 @@ mod tests {
         // Build a newer manifest (guest_release = 99) alongside fx's manifest (guest_release = 3).
         let mut newer_val: serde_json::Value = serde_json::from_slice(&fx.manifest_bytes).unwrap();
         newer_val["guest_release"] = 99.into();
+        newer_val["image"] = "hippius-app-ubuntu-26.04".into();
         let newer_bytes = serde_json::to_vec(&newer_val).unwrap();
         let newer_sha = sha256_hex(&newer_bytes);
 
@@ -727,18 +763,19 @@ mod tests {
             let client = cfg.load_client(ctx).unwrap();
             phase.store(0, Ordering::Relaxed);
             let mut warm = RelayWarm::fetch_index(ctx, &client, cfg).unwrap();
+            // issue 145: the default floor is the newest release of the VM's own image.
+            let floor = warm.resolve_min_guest_release(ctx, &client, None).unwrap();
+            assert_eq!(floor.for_image(Some("hippius-app-ubuntu-24.04")), 1);
+            assert_eq!(floor.for_image(Some("hippius-app-ubuntu-26.04")), 99);
+            assert_eq!(floor.for_image(None), 99);
             assert_eq!(
                 warm.resolve_min_guest_release(ctx, &client, None).unwrap(),
-                99
-            );
-            assert_eq!(
-                warm.resolve_min_guest_release(ctx, &client, None).unwrap(),
-                99
+                floor
             );
             assert_eq!(
                 warm.resolve_min_guest_release(ctx, &client, Some(1))
                     .unwrap(),
-                1
+                GuestFloor::Given(1)
             );
 
             phase.store(1, Ordering::Relaxed);
@@ -753,7 +790,8 @@ mod tests {
             assert_eq!(
                 warm_k2
                     .resolve_min_guest_release(ctx, &client, None)
-                    .unwrap(),
+                    .unwrap()
+                    .for_image(Some("hippius-app-ubuntu-24.04")),
                 1
             );
 
