@@ -156,7 +156,7 @@ pub(crate) struct AppLiveVerify {
     /// Use the compose and TLS port returned by the control-plane API instead of a local --compose-file
     #[arg(long)]
     pub(crate) trust_api_compose: bool,
-    /// Minimum guest components release number accepted; defaults to the newest indexed release
+    /// Minimum guest components release number accepted; defaults to the newest release the signed index lists for the attested image
     #[arg(long, value_name = "RELEASE")]
     pub(crate) min_guest_release: Option<u64>,
 }
@@ -180,7 +180,7 @@ pub(crate) struct AppLogs {
     /// Return at most the last N log lines, 1 to 10000
     #[arg(long, value_name = "LINES", value_parser = clap::value_parser!(u32).range(1..=10_000))]
     pub(crate) tail: Option<u32>,
-    /// Minimum guest components release number accepted; defaults to the newest indexed release
+    /// Minimum guest components release number accepted; defaults to the newest release the signed index lists for the attested image
     #[arg(long, value_name = "RELEASE")]
     pub(crate) min_guest_release: Option<u64>,
 }
@@ -201,7 +201,7 @@ pub(crate) struct AppPushSecrets {
     /// Return right after POST /secrets succeeds without waiting for the compose to reach running
     #[arg(long)]
     pub(crate) no_wait: bool,
-    /// Minimum guest components release number accepted; defaults to the newest indexed release
+    /// Minimum guest components release number accepted; defaults to the newest release the signed index lists for the attested image
     #[arg(long, value_name = "RELEASE")]
     pub(crate) min_guest_release: Option<u64>,
 }
