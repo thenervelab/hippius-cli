@@ -213,6 +213,8 @@ fn probe_and_pin_sha256_host_key(
         .arg("KbdInteractiveAuthentication=no")
         .arg("-o")
         .arg("GSSAPIAuthentication=no")
+        .arg("-o")
+        .arg("HostbasedAuthentication=no")
         .arg("-l")
         .arg(user)
         .arg("-N")

@@ -79,7 +79,40 @@ const REMOTE_TAR_VERIFY_PY: &str = "\
 import posixpath, sys, tarfile
 has_ws = 0
 has_home = 0
-symlinks = set()
+seen_paths = set()
+symlinks = {}
+sym_roots = []
+hardlink_roots = []
+
+def check_confined(p, root):
+    if p != root and not p.startswith(root + '/'):
+        sys.exit(17)
+    if p == '/home/sandbox/.ssh' or p.startswith('/home/sandbox/.ssh/'):
+        sys.exit(18)
+
+def resolve_through_symlinks(path, root):
+    check_confined(path, root)
+    hops = 0
+    cur = path
+    while True:
+        segs = [s for s in cur.split('/') if s]
+        replaced = False
+        prefix = ''
+        for idx, seg in enumerate(segs):
+            prefix = prefix + '/' + seg
+            if prefix in symlinks:
+                hops += 1
+                if hops > 16:
+                    sys.exit(23)
+                rest = '/'.join(segs[idx + 1:])
+                base = symlinks[prefix]
+                cur = posixpath.normpath(posixpath.join(base, rest)) if rest else base
+                check_confined(cur, root)
+                replaced = True
+                break
+        if not replaced:
+            return cur
+
 with tarfile.open(sys.argv[1], 'r:gz') as tf:
     for m in tf.getmembers():
         raw = m.name
@@ -91,18 +124,19 @@ with tarfile.open(sys.argv[1], 'r:gz') as tf:
         parts = [p for p in segs if p and p != '.']
         if not parts:
             continue
+        full = '/' + '/'.join(parts)
+        if full in seen_paths:
+            sys.exit(22)
+        seen_paths.add(full)
         if parts[0] == 'workspace':
             root = '/workspace'
-            if len(parts) > 1:
-                has_ws = 1
-            else:
-                has_ws = 1
+            has_ws = 1
         elif len(parts) >= 2 and parts[0] == 'home' and parts[1] == 'sandbox':
             root = '/home/sandbox'
             if len(parts) >= 3 and parts[2] == '.ssh':
                 sys.exit(12)
             has_home = 1
-        elif parts == ['home']:
+        elif parts == ['home'] and m.isdir():
             continue
         else:
             sys.exit(13)
@@ -113,27 +147,29 @@ with tarfile.open(sys.argv[1], 'r:gz') as tf:
             cur = cur + '/' + anc
             if cur in symlinks:
                 sys.exit(15)
-        full = '/' + '/'.join(parts)
         if m.issym():
             ln = m.linkname
             if not ln or ln.startswith('/') or '\\\\' in ln or '\\x00' in ln:
                 sys.exit(16)
             target = posixpath.normpath(posixpath.join(posixpath.dirname(full), ln))
-            if target != root and not target.startswith(root + '/'):
-                sys.exit(17)
-            if target == '/home/sandbox/.ssh' or target.startswith('/home/sandbox/.ssh/'):
-                sys.exit(18)
-            symlinks.add(full)
+            check_confined(target, root)
+            symlinks[full] = target
+            sym_roots.append((full, root))
+            resolve_through_symlinks(full, root)
         elif m.islnk():
             ln = m.linkname
             if not ln or ln.startswith('/') or '\\\\' in ln or '\\x00' in ln or '..' in ln.split('/'):
                 sys.exit(19)
             lparts = [p for p in ln.split('/') if p and p != '.']
             lfull = '/' + '/'.join(lparts)
-            if lfull != root and not lfull.startswith(root + '/'):
-                sys.exit(20)
-            if lfull == '/home/sandbox/.ssh' or lfull.startswith('/home/sandbox/.ssh/'):
-                sys.exit(21)
+            check_confined(lfull, root)
+            hardlink_roots.append((lfull, root))
+            resolve_through_symlinks(lfull, root)
+
+for sp, sroot in sym_roots:
+    resolve_through_symlinks(sp, sroot)
+for hp, hroot in hardlink_roots:
+    resolve_through_symlinks(hp, hroot)
 print(f'{has_ws} {has_home}')
 ";
 
@@ -961,6 +997,7 @@ pub(super) fn build_remote_restore_script(expected_sha256: &str, sandbox_templat
          roots=\"$(python3 -I -c {quoted_py} \"$tmp\")\"\n\
          has_ws=\"${{roots%% *}}\"\n\
          has_home=\"${{roots##* }}\"\n\
+         [ ! -L /workspace ]\n\
          sudo install -d -m 0755 -o \"$(id -u)\" -g \"$(id -g)\" /workspace\n\
          [ ! -L /workspace ]\n\
          if [ \"$has_ws\" = \"1\" ]; then\n\
@@ -1079,6 +1116,10 @@ mod tests {
     }
 
     #[test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "exercises all safe and malicious tarball cases against REMOTE_TAR_VERIFY_PY"
+    )]
     fn remote_tar_validator_accepts_safe_archives_and_rejects_traversal_ssh_devices_and_tarslip() {
         let builder_py = "\
 import io, sys, tarfile
@@ -1121,6 +1162,40 @@ with tarfile.open(out, 'w:gz') as tf:
         s.linkname = '.'
         tf.addfile(s)
         add_file('workspace/sub/evil.txt')
+    elif case == 'dup':
+        add_file('workspace/app.py')
+        add_file('workspace/./app.py')
+    elif case == 'chain_sym':
+        s1 = tarfile.TarInfo('home/sandbox/a')
+        s1.type = tarfile.SYMTYPE
+        s1.linkname = 'b/authorized_keys'
+        tf.addfile(s1)
+        s2 = tarfile.TarInfo('home/sandbox/b')
+        s2.type = tarfile.SYMTYPE
+        s2.linkname = '.ssh'
+        tf.addfile(s2)
+    elif case == 'hlink_sym_ssh':
+        s = tarfile.TarInfo('home/sandbox/s')
+        s.type = tarfile.SYMTYPE
+        s.linkname = '.ssh_alias'
+        tf.addfile(s)
+        h = tarfile.TarInfo('home/sandbox/h')
+        h.type = tarfile.LNKTYPE
+        h.linkname = 'home/sandbox/s/authorized_keys'
+        tf.addfile(h)
+        s2 = tarfile.TarInfo('home/sandbox/.ssh_alias')
+        s2.type = tarfile.SYMTYPE
+        s2.linkname = '.ssh'
+        tf.addfile(s2)
+    elif case == 'sym_cycle':
+        s1 = tarfile.TarInfo('workspace/c1')
+        s1.type = tarfile.SYMTYPE
+        s1.linkname = 'c2'
+        tf.addfile(s1)
+        s2 = tarfile.TarInfo('workspace/c2')
+        s2.type = tarfile.SYMTYPE
+        s2.linkname = 'c1'
+        tf.addfile(s2)
 ";
         let dir = std::env::temp_dir().join(format!("hipc-tarval-{}", std::process::id()));
         drop(std::fs::remove_dir_all(&dir));
@@ -1134,6 +1209,10 @@ with tarfile.open(out, 'w:gz') as tf:
             ("sym_escape", false),
             ("sym_ssh", false),
             ("tarslip", false),
+            ("dup", false),
+            ("chain_sym", false),
+            ("hlink_sym_ssh", false),
+            ("sym_cycle", false),
         ] {
             let tgz = dir.join(format!("{case}.tgz"));
             let built = Command::new("python3")
