@@ -53,14 +53,38 @@ else
 fi
 pid=$!
 if [ -r "/proc/$pid/stat" ]; then
-  awk -F') ' 'NR==1 { split($2, a, " "); print a[20] }' "/proc/$pid/stat" >"$dir/starttime" 2>/dev/null || true
+  awk -F') ' 'NR==1 { split($NF, a, " "); print a[20] }' "/proc/$pid/stat" >"$dir/starttime" 2>/dev/null || true
 fi
 printf '%s\n' "$pid" >"$dir/pid"
 printf '%s\n' "$pid"
 "#;
 
+/// The POSIX `sh` function `group_alive`, shared by the scripts that judge whether a job runs:
+/// whether a process of the job's process group `$pid` runs (the launcher starts the job in its
+/// own session, so the runner's pid is the group id), or, when `$own` is `1` (the default), the
+/// runner `$pid` itself, which covers a launch without `setsid`. Zombies do not count. It reads
+/// `/proc`, else falls back to `kill -0`.
+macro_rules! group_alive_sh {
+    () => {
+        r#"
+group_alive() {
+  if [ -r /proc/self/stat ]; then
+    cat /proc/[0-9]*/stat 2>/dev/null | awk -F') ' -v g="$pid" -v own="${own:-1}" '
+      { split($1, p, " "); split($NF, a, " ") }
+      ((own && p[1] == g) || a[3] == g) && a[1] != "Z" { f = 1 }
+      END { exit !f }'
+  else
+    kill -0 "-$pid" 2>/dev/null || { [ "${own:-1}" = 1 ] && kill -0 "$pid" 2>/dev/null; }
+  fi
+}
+"#
+    };
+}
+
 /// POSIX `sh` inspector emitting one tab-delimited line per job in `/tmp/.hippius-jobs/`.
-const JOBS_LIST_SH: &str = r#"
+const JOBS_LIST_SH: &str = concat!(
+    group_alive_sh!(),
+    r#"
 set -eu
 [ -d /tmp/.hippius-jobs ] || exit 0
 for dir in /tmp/.hippius-jobs/job_*; do
@@ -69,10 +93,10 @@ for dir in /tmp/.hippius-jobs/job_*; do
   pid=$(cat "$dir/pid" 2>/dev/null || printf '0')
   ec=$(cat "$dir/exit_code" 2>/dev/null || true)
   alive=0
-  if [ -z "$ec" ] && [ "$pid" -gt 0 ] 2>/dev/null && kill -0 "$pid" 2>/dev/null; then
+  if [ -z "$ec" ] && [ "$pid" -gt 0 ] 2>/dev/null && group_alive; then
     alive=1
     if [ -s "$dir/starttime" ] && [ -r "/proc/$pid/stat" ]; then
-      cur_st=$(awk -F') ' 'NR==1 { split($2, a, " "); print a[20] }' "/proc/$pid/stat" 2>/dev/null || true)
+      cur_st=$(awk -F') ' 'NR==1 { split($NF, a, " "); print a[20] }' "/proc/$pid/stat" 2>/dev/null || true)
       want_st=$(cat "$dir/starttime" 2>/dev/null || true)
       [ -n "$cur_st" ] && [ "$cur_st" != "$want_st" ] && alive=0
     fi
@@ -86,10 +110,13 @@ for dir in /tmp/.hippius-jobs/job_*; do
   printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
     "$jid" "$pid" "$alive" "$ec" "$killed" "$started" "$out_b" "$err_b" "$meta"
 done
-"#;
+"#
+);
 
 /// POSIX `sh` inspector for one `<job_id>` (exits `44` if absent).
-const JOB_GET_SH: &str = r#"
+const JOB_GET_SH: &str = concat!(
+    group_alive_sh!(),
+    r#"
 set -eu
 jid="$1"
 dir="/tmp/.hippius-jobs/$jid"
@@ -97,10 +124,10 @@ dir="/tmp/.hippius-jobs/$jid"
 pid=$(cat "$dir/pid" 2>/dev/null || printf '0')
 ec=$(cat "$dir/exit_code" 2>/dev/null || true)
 alive=0
-if [ -z "$ec" ] && [ "$pid" -gt 0 ] 2>/dev/null && kill -0 "$pid" 2>/dev/null; then
+if [ -z "$ec" ] && [ "$pid" -gt 0 ] 2>/dev/null && group_alive; then
   alive=1
   if [ -s "$dir/starttime" ] && [ -r "/proc/$pid/stat" ]; then
-    cur_st=$(awk -F') ' 'NR==1 { split($2, a, " "); print a[20] }' "/proc/$pid/stat" 2>/dev/null || true)
+    cur_st=$(awk -F') ' 'NR==1 { split($NF, a, " "); print a[20] }' "/proc/$pid/stat" 2>/dev/null || true)
     want_st=$(cat "$dir/starttime" 2>/dev/null || true)
     [ -n "$cur_st" ] && [ "$cur_st" != "$want_st" ] && alive=0
   fi
@@ -113,7 +140,8 @@ err_b=$(wc -c <"$dir/stderr.log" 2>/dev/null | tr -d ' ' || printf '0')
 meta=$(tr -d '\n\r' <"$dir/meta.json" 2>/dev/null || printf '{}')
 printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
   "$jid" "$pid" "$alive" "$ec" "$killed" "$started" "$out_b" "$err_b" "$meta"
-"#;
+"#
+);
 
 /// POSIX `sh` log reader for one `<job_id>` (exits `44` if absent).
 const JOB_LOGS_SH: &str = r#"
@@ -132,37 +160,30 @@ fi
 /// POSIX `sh` (dash, busybox, bash) process-group terminator for one `<job_id>` (exits `44` if
 /// absent). It prints `<pid>\t<outcome>\t<exit_code>\t<killed>`, where the outcome is `0` when it
 /// stopped the job, `1` when nothing of the job was running, and `2` when its process group still
-/// runs after SIGKILL. The launcher starts the job in its own session, so its runner's pid is the
-/// process group id: the group is signalled as `kill -TERM "-$pid"`, the one form dash accepts
+/// runs after SIGKILL. The group is signalled as `kill -TERM "-$pid"`, the one form dash accepts
 /// (it rejects `kill -TERM -- -<pid>`). SIGTERM gets about 3 seconds, then SIGKILL does, so a job
-/// that ignores SIGTERM still stops. A member is any process of the group, or the runner itself
-/// when `setsid` was missing and the job has no group of its own; zombies are not counted. Before
-/// signalling, it compares the runner's `/proc/<pid>/stat` start time with the one recorded at
-/// launch, so a reused pid is never signalled.
-const JOB_KILL_SH: &str = r#"
+/// that ignores SIGTERM still stops. Once the runner recorded an exit code, only the group counts
+/// and is signalled, never the bare pid, which may have been reused. Before signalling, it
+/// compares the runner's `/proc/<pid>/stat` start time with the one recorded at launch, so a
+/// reused pid is never signalled.
+const JOB_KILL_SH: &str = concat!(
+    group_alive_sh!(),
+    r#"
 set -eu
 dir="/tmp/.hippius-jobs/$1"
 [ -d "$dir" ] || exit 44
 pid=$(cat "$dir/pid" 2>/dev/null || printf '0')
 case "$pid" in '' | *[!0-9]*) pid=0 ;; esac
 ec=$(cat "$dir/exit_code" 2>/dev/null || true)
+own=1
+[ -n "$ec" ] && own=0
 killed=0
 [ -f "$dir/killed" ] && killed=1
-alive() {
-  if [ -r /proc/self/stat ]; then
-    cat /proc/[0-9]*/stat 2>/dev/null | awk -F') ' -v g="$pid" '
-      { split($1, p, " "); split($NF, a, " ") }
-      (p[1] == g || a[3] == g) && a[1] != "Z" { f = 1 }
-      END { exit !f }'
-  else
-    kill -0 "-$pid" 2>/dev/null || kill -0 "$pid" 2>/dev/null
-  fi
-}
 report() {
   printf '%s\t%s\t%s\t%s\n' "$pid" "$1" "$ec" "$killed"
   exit 0
 }
-[ "$pid" -gt 0 ] && alive || report 1
+[ "$pid" -gt 0 ] && group_alive || report 1
 if [ -s "$dir/starttime" ] && [ -r "/proc/$pid/stat" ]; then
   cur_st=$(awk -F') ' 'NR==1 { split($NF, a, " "); print a[20] }' "/proc/$pid/stat" 2>/dev/null || true)
   want_st=$(cat "$dir/starttime" 2>/dev/null || true)
@@ -174,16 +195,17 @@ tick=0.1
 tries=30
 sleep "$tick" 2>/dev/null || { tick=1; tries=3; }
 for sig in TERM KILL; do
-  kill "-$sig" "-$pid" 2>/dev/null || kill "-$sig" "$pid" 2>/dev/null || true
+  kill "-$sig" "-$pid" 2>/dev/null || { [ "$own" = 1 ] && kill "-$sig" "$pid" 2>/dev/null; } || true
   i=0
-  while [ "$i" -lt "$tries" ] && alive; do
+  while [ "$i" -lt "$tries" ] && group_alive; do
     sleep "$tick"
     i=$((i + 1))
   done
-  alive || report 0
+  group_alive || report 0
 done
 report 2
-"#;
+"#
+);
 
 pub(super) fn run(ctx: &Context<'_>, sub: &SandboxJobs) -> Result<Printed> {
     let roots = TrustRoots::amd_builtin();
@@ -775,6 +797,10 @@ mod tests {
     /// has no `setsid`, so a job there gets no process group of its own.
     #[cfg(target_os = "linux")]
     #[test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one job root walks every script through launch, list, get, logs, and kill"
+    )]
     fn the_guest_job_scripts_launch_list_read_and_kill_under_a_posix_shell() {
         let sbx = SandboxId::parse("sbx_1").unwrap();
         for (n, shell) in crate::commands::sandbox::posix_shells()
@@ -857,6 +883,26 @@ mod tests {
                     "{shell:?} {job}: the process group survived"
                 );
             }
+            // A job whose runner died while its own process runs still shows `running`, and
+            // `jobs kill` still reaches it through the group.
+            let orphaned = launch("job_d", &["sleep", "300"]);
+            let _orphan_guard = KillGroups(vec![orphaned.clone()]);
+            let runner_killed = std::process::Command::new("kill")
+                .args(["-KILL", orphaned.as_str()])
+                .status()
+                .unwrap();
+            assert!(runner_killed.success());
+            let (_, got_d) = run_script(shell, (JOB_GET_SH, &root), &["job_d"], None);
+            assert_eq!(
+                parse_job_row(got_d.trim(), "sbx_1").unwrap()["status"],
+                json!("running")
+            );
+            assert_eq!(kill("job_d")["status"], json!("killed"));
+            assert!(
+                !group_alive(&orphaned),
+                "{shell:?} job_d: the process group survived"
+            );
+
             let again = kill("job_a");
             assert_eq!(again["already_exited"], json!(true));
             assert_eq!(again["status"], json!("killed"));

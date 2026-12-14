@@ -57,6 +57,10 @@ const FIRST_BYTE_TIMEOUT: Duration = Duration::from_secs(10);
 /// (arbitrary: a loopback client writes one request in one burst).
 const RAW_IDLE_TIMEOUT: Duration = Duration::from_millis(40);
 
+/// How long writing an answer to a local client may block (arbitrary). The answers are written by
+/// the one relaying thread, so a client that stops reading must not hold the others back.
+const CLIENT_WRITE_TIMEOUT: Duration = Duration::from_secs(30);
+
 /// Connections read or waiting to be relayed at once (arbitrary: a browser opens at most six per
 /// host, so this leaves room for several tabs). One more answers `503`.
 const MAX_PENDING_CONNECTIONS: usize = 32;
@@ -66,8 +70,9 @@ const MAX_PENDING_CONNECTIONS: usize = 32;
 /// `/bin/bash` `/dev/tcp`. Its arguments are the port and the framing, `http` or `raw`. An HTTP
 /// request already says `Connection: close`, so its write side stays open until the service
 /// closes (a service may take a half-close for a disconnect); a raw request half-closes the write
-/// side (`SHUT_WR`) so the service sees its end. Only the connect has a timeout; the agent's
-/// `timeout_s` bounds the rest.
+/// side (`SHUT_WR`) so the service sees its end. The python relay takes a raw service that is
+/// silent for 30 seconds as done, since many raw protocols keep the connection open; otherwise
+/// only the connect has a timeout, and the agent's `timeout_s` bounds the rest.
 const FORWARD_GUEST_RELAY_SH: &str = r#"
 set -eu
 port="$1"
@@ -82,8 +87,12 @@ if data:
     s.sendall(data)
 if sys.argv[2] == "raw":
     s.shutdown(socket.SHUT_WR)
+    s.settimeout(30)
 while True:
-    chunk = s.recv(65536)
+    try:
+        chunk = s.recv(65536)
+    except socket.timeout:
+        break
     if not chunk:
         break
     sys.stdout.buffer.write(chunk)
@@ -392,6 +401,9 @@ fn relay_connections(
             Inbound::AcceptFailed(err) => return Err(map_forward_io_err(err)),
         };
         gate.release();
+        // A failure only makes a stalled client's write fail sooner (macOS refuses the timeout on
+        // a socket its peer reset, which then needs none).
+        drop(sock.set_write_timeout(Some(CLIENT_WRITE_TIMEOUT)));
         match request {
             Ok((bytes, true)) if requests_upgrade(&bytes) => write_http_error(
                 &mut sock,
@@ -440,11 +452,13 @@ fn answer(
     target: &str,
 ) {
     let failure = match relayed {
-        Ok(res) if res.timed_out => Some((504, "Gateway Timeout", "did not answer in time")),
+        // What the service wrote is passed on even when the relay ran out of time, as from a
+        // service that answers but keeps its connection open.
         Ok(res) if !res.truncated && !res.stdout.is_empty() => {
             drop(sock.write_all(&res.stdout));
             None
         }
+        Ok(res) if res.timed_out => Some((504, "Gateway Timeout", "did not answer in time")),
         Ok(res) if res.truncated => Some((502, "Bad Gateway", "answered more than 16 MiB")),
         Ok(res) if res.exit_code != Some(0) => {
             Some((502, "Bad Gateway", "did not return a valid response"))
@@ -466,7 +480,9 @@ fn answer(
 }
 
 /// Whether an HTTP/1.x request asks to switch protocols (an `Upgrade` header, as a WebSocket
-/// handshake sends), which one request and one response per connection cannot carry.
+/// handshake sends), which one request and one response per connection cannot carry. An offer of
+/// `h2c` alone is relayed: the request says `Connection: close` and not `Connection: Upgrade`, so
+/// the service answers it in HTTP/1.1.
 fn requests_upgrade(request: &[u8]) -> bool {
     let head_end = request
         .windows(4)
@@ -476,8 +492,10 @@ fn requests_upgrade(request: &[u8]) -> bool {
         .split("\r\n")
         .skip(1)
         .any(|line| {
-            line.split_once(':')
-                .is_some_and(|(key, _)| key.trim().eq_ignore_ascii_case("upgrade"))
+            line.split_once(':').is_some_and(|(key, value)| {
+                key.trim().eq_ignore_ascii_case("upgrade")
+                    && !value.trim().eq_ignore_ascii_case("h2c")
+            })
         })
 }
 
@@ -946,7 +964,11 @@ mod tests {
         let addr = listener.local_addr().unwrap();
         let timed_out = AgentExecResult {
             timed_out: true,
-            ..exec_result(b"HTTP/1.1 200 OK\r\n", None)
+            ..exec_result(b"", None)
+        };
+        let late_answer = AgentExecResult {
+            timed_out: true,
+            ..exec_result(b"HTTP/1.1 200 OK\r\n\r\nlate", None)
         };
         let truncated = AgentExecResult {
             truncated: true,
@@ -960,6 +982,7 @@ mod tests {
             Err(Error::new(Failure::Unavailable, "the tunnel was reset")),
             Err(Error::new(Failure::Timeout, "the ticket took too long")),
             Ok(timed_out),
+            Ok(late_answer),
             Ok(truncated),
             Ok(exec_result(b"", Some(111))),
             Ok(exec_result(b"", Some(0))),
@@ -981,18 +1004,27 @@ mod tests {
                 |path: &str| exchange(addr, format!("GET {path} HTTP/1.1\r\n\r\n").as_bytes());
             assert!(get("/ok").ends_with("\r\n\r\nok"));
             for (path, status, what) in [
-                ("/down", "502 Bad Gateway", "could not be reached\""),
+                ("/down", "502 Bad Gateway", "sbx_1 could not be reached\""),
                 (
                     "/ticket",
                     "504 Gateway Timeout",
-                    "could not be reached in time",
+                    "sbx_1 could not be reached in time",
                 ),
-                ("/slow", "504 Gateway Timeout", "did not answer in time"),
-                ("/huge", "502 Bad Gateway", "answered more than 16 MiB"),
+                (
+                    "/slow",
+                    "504 Gateway Timeout",
+                    "sbx_1 did not answer in time",
+                ),
+                ("/late", "200 OK", "\r\n\r\nlate"),
+                (
+                    "/huge",
+                    "502 Bad Gateway",
+                    "sbx_1 answered more than 16 MiB",
+                ),
                 (
                     "/broken",
                     "502 Bad Gateway",
-                    "did not return a valid response",
+                    "sbx_1 did not return a valid response",
                 ),
             ] {
                 let answer = get(path);
@@ -1000,12 +1032,7 @@ mod tests {
                     answer.starts_with(&format!("HTTP/1.1 {status}\r\n")),
                     "{answer}"
                 );
-                assert!(
-                    answer.contains(&format!(
-                        "the service on 127.0.0.1:8000 inside sandbox sbx_1 {what}"
-                    )),
-                    "{answer}"
-                );
+                assert!(answer.contains(what), "{answer}");
             }
             assert_eq!(get("/empty"), "");
             // A raw TCP request gets no HTTP error; its connection only closes.
@@ -1031,9 +1058,9 @@ mod tests {
         client.join().unwrap();
         assert_eq!(ended.code(), hippius::Code::Auth);
         // The upgrade was answered here and never relayed.
-        assert_eq!(relayed.len(), 9);
+        assert_eq!(relayed.len(), 10);
         assert!(relayed.iter().all(|(request, _)| !request.contains("/ws")));
-        assert_eq!(relayed[7], ("PING".to_owned(), false));
+        assert_eq!(relayed[8], ("PING".to_owned(), false));
         assert!(relayed[0].0.ends_with("Connection: close\r\n\r\n") && relayed[0].1);
     }
 
@@ -1112,7 +1139,10 @@ mod tests {
         assert!(!may_be_http_head(b"PING"));
         assert!(!may_be_http_head(b"SSH-2.0-OpenSSH\r\n"));
         assert!(!may_be_http_head(b""));
-        assert!(requests_upgrade(b"GET / HTTP/1.1\r\nupgrade : h2c\r\n\r\n"));
+        assert!(requests_upgrade(
+            b"GET / HTTP/1.1\r\nupgrade : WebSocket\r\n\r\n"
+        ));
+        assert!(!requests_upgrade(b"GET / HTTP/1.1\r\nUpgrade: h2c\r\n\r\n"));
         assert!(!requests_upgrade(
             b"POST / HTTP/1.1\r\nContent-Length: 12\r\n\r\nUpgrade: no\r\n"
         ));
