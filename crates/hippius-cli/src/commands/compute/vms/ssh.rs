@@ -12,13 +12,16 @@ use std::time::Instant;
 use hippius::app_verify::amd::ct_eq;
 use hippius::routes::compute::{self, VmSshTicket};
 use hippius::sandbox::{WsByteStream, validate_ws_url_for_api};
-use hippius::{Client, Error, Failure, Result, open_regular, openssh_sha256_fingerprint, phrase};
+use hippius::{
+    Client, Error, Failure, Result, new_idempotency_key, open_regular, openssh_sha256_fingerprint,
+    phrase,
+};
 use rustix::fs::{Mode, OFlags};
 
 use crate::cli::{VmId, VmSsh, ssh_login_user};
 use crate::commands::compute::VMS_LIST_COMMAND;
 use crate::commands::compute::ssh_keys::{is_public_key, read_public_key};
-use crate::commands::files::private_dir;
+use crate::commands::files::{self, private_dir};
 use crate::commands::{Input, Printed};
 use crate::context::{self, Context};
 
@@ -38,7 +41,15 @@ pub(in crate::commands) struct VmSshSessionSpec<'a> {
 enum HostKeyPlan {
     Tofu,
     PinnedYes,
-    VerifySha256AfterConnect(String),
+    ProbeSha256BeforeAuth(String),
+}
+
+struct TempKnownHostsCleanup(PathBuf);
+
+impl Drop for TempKnownHostsCleanup {
+    fn drop(&mut self) {
+        drop(std::fs::remove_file(&self.0));
+    }
 }
 
 pub(super) fn ssh_proxy_cmd(ctx: &Context<'_>, client: &Client, vm_id: &VmId) -> Result<Printed> {
@@ -98,21 +109,33 @@ pub(in crate::commands) fn run_vm_ssh_session(
     let exe_buf = std::env::current_exe().ok();
     let exe = resolve_exe_fallback(exe_buf.as_deref());
     let proxy_cmd = build_proxy_command(exe, ctx, spec.vm_id)?;
-    let known_hosts_opt = format_known_hosts_option(&known_hosts)?;
-    let strict_mode = match host_plan {
-        HostKeyPlan::PinnedYes => "yes",
-        HostKeyPlan::Tofu | HostKeyPlan::VerifySha256AfterConnect(_) => "accept-new",
-    };
-
     let ssh_bin = match spec.ssh_bin_override {
         Some(p) => p.to_path_buf(),
         None => resolve_bin_override("HIPPIUS_SSH_BIN", "ssh")?,
     };
+
+    if let HostKeyPlan::ProbeSha256BeforeAuth(expected_sha) = &host_plan {
+        probe_and_pin_sha256_host_key(
+            &ssh_bin,
+            (&proxy_cmd, &user, spec.vm_id.as_str()),
+            (&vm_ssh_dir, &known_hosts),
+            expected_sha,
+        )?;
+    }
+
+    let known_hosts_opt = format_known_hosts_option(&known_hosts)?;
+    let strict_mode = match host_plan {
+        HostKeyPlan::PinnedYes | HostKeyPlan::ProbeSha256BeforeAuth(_) => "yes",
+        HostKeyPlan::Tofu => "accept-new",
+    };
+
     let mut cmd = Command::new(&ssh_bin);
     cmd.arg("-o")
         .arg(format!("ProxyCommand={proxy_cmd}"))
         .arg("-o")
         .arg(known_hosts_opt)
+        .arg("-o")
+        .arg("HashKnownHosts=no")
         .arg("-o")
         .arg(format!("StrictHostKeyChecking={strict_mode}"))
         .arg("-l")
@@ -132,9 +155,6 @@ pub(in crate::commands) fn run_vm_ssh_session(
     }
 
     let status = spawn_status(&mut cmd, &ssh_bin, "OpenSSH client (`ssh`)")?;
-    if let HostKeyPlan::VerifySha256AfterConnect(expected_sha) = &host_plan {
-        verify_recorded_sha256_after_connect(&known_hosts, spec.vm_id.as_str(), expected_sha)?;
-    }
     if status.success() {
         return Ok(());
     }
@@ -150,6 +170,59 @@ pub(in crate::commands) fn run_vm_ssh_session(
         "check that the SSH key is authorized on `{}` and the VM has finished booting",
         spec.vm_id
     )))
+}
+
+/// Runs a zero-auth OpenSSH key-exchange probe (`PubkeyAuthentication=no`,
+/// `PasswordAuthentication=no`, `KbdInteractiveAuthentication=no`, `GSSAPIAuthentication=no`,
+/// `HashKnownHosts=no`, `-N`) into an isolated mode-`0600` temporary `known_hosts` file, verifies
+/// that the server presented at least one host key matching `expected_sha` in constant time, and
+/// pins `<vm_id> <kind> <blob>` into `known_hosts` before any user authentication or stdin data is
+/// ever sent.
+fn probe_and_pin_sha256_host_key(
+    ssh_bin: &Path,
+    (proxy_cmd, user, vm_id): (&str, &str, &str),
+    (vm_ssh_dir, known_hosts): (&Path, &Path),
+    expected_sha: &str,
+) -> Result<()> {
+    let probe_token = new_idempotency_key()?;
+    let probe_kh = vm_ssh_dir.join(format!(".probe_known_hosts.{probe_token}"));
+    let _probe_file = open_regular_write_trunc(&probe_kh)?;
+    let _cleanup = TempKnownHostsCleanup(probe_kh.clone());
+    let probe_kh_opt = format_known_hosts_option(&probe_kh)?;
+
+    let mut probe = Command::new(ssh_bin);
+    probe
+        .arg("-o")
+        .arg(format!("ProxyCommand={proxy_cmd}"))
+        .arg("-o")
+        .arg(probe_kh_opt)
+        .arg("-o")
+        .arg("HashKnownHosts=no")
+        .arg("-o")
+        .arg("StrictHostKeyChecking=accept-new")
+        .arg("-o")
+        .arg("BatchMode=yes")
+        .arg("-o")
+        .arg("PubkeyAuthentication=no")
+        .arg("-o")
+        .arg("PasswordAuthentication=no")
+        .arg("-o")
+        .arg("KbdInteractiveAuthentication=no")
+        .arg("-o")
+        .arg("GSSAPIAuthentication=no")
+        .arg("-l")
+        .arg(user)
+        .arg("-N")
+        .arg("--")
+        .arg(vm_id)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    let _probe_status = spawn_status(&mut probe, ssh_bin, "OpenSSH client (`ssh`)")?;
+    let probed = read_known_host_entries_for_vm(&probe_kh, vm_id)?;
+    verify_sha256_entries(&probed, expected_sha, vm_id, &probe_kh)?;
+    let (kind, blob) = &probed[0];
+    write_filtered_known_hosts(known_hosts, vm_id, Some(&format!("{vm_id} {kind} {blob}")))
 }
 
 fn resolve_exe_fallback(exe: Option<&Path>) -> &Path {
@@ -201,11 +274,10 @@ fn fetch_verified_ssh_ticket(
     let resp = ctx.send(client, tkt_req)?;
     let doc = resp.document()?;
     let Ok(tkt) = serde_json::from_value::<VmSshTicket>(doc) else {
-        return Err(
-            resp.refused("an `ssh-ticket` body missing `ticket`, `ws_url`, or `expires_in`")
-        );
+        return Err(resp
+            .refused("an `ssh-ticket` body missing `ticket`, `ws_url`, `vm_id`, or `expires_in`"));
     };
-    if !tkt.vm_id.is_empty() && tkt.vm_id != vm_id.as_str() {
+    if tkt.vm_id != vm_id.as_str() {
         return Err(Error::new(
             Failure::Validation,
             format!(
@@ -280,7 +352,7 @@ pub(in crate::commands) fn validate_private_identity_file(
         flag,
         what: "SSH private key",
     };
-    let file = input.open_regular_file()?;
+    let file = input.open_regular_file_for_vm_ssh_identity()?;
     let meta = fs_ok(file.metadata(), "stat", path)?;
     let mode = meta.permissions().mode() & 0o777;
     if mode & 0o077 != 0 {
@@ -453,27 +525,38 @@ fn check_file_uid(uid: u32, euid: u32, path: &Path) -> Result<()> {
 }
 
 /// Resolves or auto-generates `~/.config/hippius/vm_ssh/id_ed25519` (`0600`) and `.pub` via
-/// `ssh-keygen -t ed25519 -N ""` (overridable via `HIPPIUS_SSH_KEYGEN_BIN`).
+/// `ssh-keygen` (overridable via `HIPPIUS_SSH_KEYGEN_BIN`), never deleting an existing
+/// `id_ed25519` private key if `id_ed25519.pub` is missing.
 pub(in crate::commands) fn ensure_or_generate_default_vm_ssh_keypair(
     vm_ssh_dir: &Path,
 ) -> Result<(PathBuf, String)> {
+    let keygen_bin = resolve_bin_override("HIPPIUS_SSH_KEYGEN_BIN", "ssh-keygen")?;
+    ensure_or_generate_vm_ssh_keypair_with_bin(vm_ssh_dir, &keygen_bin)
+}
+
+fn ensure_or_generate_vm_ssh_keypair_with_bin(
+    vm_ssh_dir: &Path,
+    keygen_bin: &Path,
+) -> Result<(PathBuf, String)> {
     let priv_path = vm_ssh_dir.join("id_ed25519");
     let pub_path = vm_ssh_dir.join("id_ed25519.pub");
-    if priv_path.exists() && pub_path.exists() {
+    if priv_path.exists() {
         let checked_priv = validate_private_identity_file(&priv_path, "--ssh-identity-file")?;
-        let pub_line = read_public_key(&pub_path, "--ssh-identity-file")?;
-        return Ok((checked_priv, pub_line));
+        if pub_path.exists() {
+            let pub_line = read_public_key(&pub_path, "--ssh-identity-file")?;
+            return Ok((checked_priv, pub_line));
+        }
+        let derived = derive_and_save_missing_pubkey(keygen_bin, &checked_priv, &pub_path)?;
+        return Ok((checked_priv, derived));
     }
-    drop(std::fs::remove_file(&priv_path));
     drop(std::fs::remove_file(&pub_path));
-    let keygen_bin = resolve_bin_override("HIPPIUS_SSH_KEYGEN_BIN", "ssh-keygen")?;
-    let mut cmd = Command::new(&keygen_bin);
+    let mut cmd = Command::new(keygen_bin);
     cmd.args(["-q", "-t", "ed25519", "-N", "", "-C", "hipc-vm-ssh", "-f"])
         .arg(&priv_path)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
-    let status = spawn_status(&mut cmd, &keygen_bin, "OpenSSH (`ssh-keygen`)")?;
+    let status = spawn_status(&mut cmd, keygen_bin, "OpenSSH (`ssh-keygen`)")?;
     if !status.success() {
         return Err(Error::internal(format!(
             "{} failed while generating {}",
@@ -489,6 +572,43 @@ pub(in crate::commands) fn ensure_or_generate_default_vm_ssh_keypair(
     let checked_priv = validate_private_identity_file(&priv_path, "--ssh-identity-file")?;
     let pub_line = read_public_key(&pub_path, "--ssh-identity-file")?;
     Ok((checked_priv, pub_line))
+}
+
+fn derive_and_save_missing_pubkey(
+    keygen_bin: &Path,
+    priv_path: &Path,
+    pub_path: &Path,
+) -> Result<String> {
+    let out_opt = Command::new(keygen_bin)
+        .args(["-y", "-f"])
+        .arg(priv_path)
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .ok();
+    if let Some(out) = out_opt.filter(|o| o.status.success()) {
+        let text = String::from_utf8_lossy(&out.stdout);
+        let trimmed = text.trim();
+        if trimmed.lines().count() == 1 && is_public_key(trimmed) {
+            let formatted = format!("{trimmed}\n");
+            if files::write_new(pub_path, formatted.as_bytes()).is_ok() {
+                return Ok(trimmed.to_owned());
+            }
+        }
+    }
+    Err(Error::new(
+        Failure::Validation,
+        format!(
+            "existing SSH private key {} has no matching {} and its public key could not be \
+             derived automatically",
+            phrase::quote(priv_path.display()),
+            phrase::quote(pub_path.display())
+        ),
+    )
+    .with_hint(format!(
+        "restore {} or pass `--ssh-identity-file <PATH>` / `--ssh-key-id <ID>`",
+        phrase::quote(pub_path.display())
+    )))
 }
 
 fn prepare_host_key_checking(
@@ -512,29 +632,12 @@ fn prepare_host_key_checking(
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/'))
     {
-        let existing = read_known_host_blobs_for_vm(known_hosts, vm_id)?;
+        let existing = read_known_host_entries_for_vm(known_hosts, vm_id)?;
         if existing.is_empty() {
-            return Ok(HostKeyPlan::VerifySha256AfterConnect(trimmed.to_owned()));
+            return Ok(HostKeyPlan::ProbeSha256BeforeAuth(trimmed.to_owned()));
         }
-        let all_match = existing.iter().all(|blob| {
-            openssh_sha256_fingerprint(blob)
-                .is_some_and(|fp| ct_eq(fp.as_bytes(), trimmed.as_bytes()))
-        });
-        if all_match {
-            return Ok(HostKeyPlan::PinnedYes);
-        }
-        return Err(Error::new(
-            Failure::Validation,
-            format!(
-                "stored SSH host key for `{vm_id}` in {} does not match control-plane \
-                 `host_key_fingerprint` `{trimmed}`",
-                phrase::quote(known_hosts.display())
-            ),
-        )
-        .with_hint(format!(
-            "inspect {} before reconnecting if the VM was recreated",
-            phrase::quote(known_hosts.display())
-        )));
+        verify_sha256_entries(&existing, trimmed, vm_id, known_hosts)?;
+        return Ok(HostKeyPlan::PinnedYes);
     }
     Err(Error::new(
         Failure::Validation,
@@ -542,33 +645,48 @@ fn prepare_host_key_checking(
     ))
 }
 
-fn verify_recorded_sha256_after_connect(
-    known_hosts: &Path,
-    vm_id: &str,
+fn verify_sha256_entries(
+    entries: &[(String, String)],
     expected_sha: &str,
+    vm_id: &str,
+    known_hosts: &Path,
 ) -> Result<()> {
-    let blobs = read_known_host_blobs_for_vm(known_hosts, vm_id)?;
-    if blobs.is_empty() {
-        return Ok(());
+    if entries.is_empty() {
+        return Err(Error::new(
+            Failure::Validation,
+            format!(
+                "could not verify SSH host key for `{vm_id}` against control-plane \
+                 `host_key_fingerprint` `{expected_sha}`: no host key was recorded in {}",
+                phrase::quote(known_hosts.display())
+            ),
+        ));
     }
-    let all_match = blobs.iter().all(|blob| {
-        openssh_sha256_fingerprint(blob)
-            .is_some_and(|fp| ct_eq(fp.as_bytes(), expected_sha.as_bytes()))
+    let all_match = entries.iter().all(|(kind, blob)| {
+        is_public_key(&format!("{kind} {blob}"))
+            && openssh_sha256_fingerprint(blob)
+                .is_some_and(|fp| ct_eq(fp.as_bytes(), expected_sha.as_bytes()))
     });
     if all_match {
         return Ok(());
     }
-    write_filtered_known_hosts(known_hosts, vm_id, None)?;
     Err(Error::new(
         Failure::Validation,
         format!(
-            "the VM `{vm_id}` presented an SSH host key that did not match control-plane \
-             `host_key_fingerprint` `{expected_sha}`"
+            "SSH host key for `{vm_id}` in {} does not match control-plane \
+             `host_key_fingerprint` `{expected_sha}`",
+            phrase::quote(known_hosts.display())
         ),
-    ))
+    )
+    .with_hint(format!(
+        "inspect {} before reconnecting if the VM was recreated",
+        phrase::quote(known_hosts.display())
+    )))
 }
 
-fn read_known_host_blobs_for_vm(known_hosts: &Path, vm_id: &str) -> Result<Vec<String>> {
+fn read_known_host_entries_for_vm(
+    known_hosts: &Path,
+    vm_id: &str,
+) -> Result<Vec<(String, String)>> {
     let Ok(mut file) = open_regular(known_hosts) else {
         return Err(Error::usage(
             format!(
@@ -580,7 +698,7 @@ fn read_known_host_blobs_for_vm(known_hosts: &Path, vm_id: &str) -> Result<Vec<S
     };
     let mut text = String::new();
     fs_ok(file.read_to_string(&mut text), "read", known_hosts)?;
-    let mut blobs = Vec::new();
+    let mut entries = Vec::new();
     for line in text.lines() {
         let trimmed = line.trim();
         if trimmed.is_empty() || trimmed.starts_with('#') {
@@ -588,13 +706,13 @@ fn read_known_host_blobs_for_vm(known_hosts: &Path, vm_id: &str) -> Result<Vec<S
         }
         let mut parts = trimmed.split_ascii_whitespace();
         let hosts = parts.next().unwrap_or_default();
-        let _kind = parts.next().unwrap_or_default();
+        let kind = parts.next().unwrap_or_default();
         let Some(blob) = parts.next() else { continue };
         if hosts.split(',').any(|h| h == vm_id) {
-            blobs.push(blob.to_owned());
+            entries.push((kind.to_owned(), blob.to_owned()));
         }
     }
-    Ok(blobs)
+    Ok(entries)
 }
 
 fn write_filtered_known_hosts(
@@ -855,9 +973,9 @@ mod tests {
     #[test]
     #[expect(
         clippy::too_many_lines,
-        reason = "exercises known_hosts pinning, directory safety, and identity validation branches"
+        reason = "exercises pre-auth KEX probe, known_hosts pinning, missing-.pub safety, and identity checks"
     )]
-    fn host_key_pinning_user_resolution_and_known_hosts_helpers_cover_every_branch() {
+    fn host_key_pinning_kex_probe_and_missing_pub_preservation_cover_every_branch() {
         let dir = std::env::temp_dir().join(format!("hipc-vmssh-unit-{}", std::process::id()));
         drop(std::fs::remove_dir_all(&dir));
         std::fs::create_dir_all(&dir).unwrap();
@@ -885,7 +1003,6 @@ mod tests {
         assert!(ensure_dir_step(&vm_ssh_dir, true).is_err());
         std::fs::set_permissions(&vm_ssh_dir, Permissions::from_mode(0o700)).unwrap();
 
-        // Symlink at `known_hosts` itself is rejected by `ensure_private_known_hosts_file`.
         let sym_home = dir.join("sym_home");
         let sym_vm_dir = sym_home.join(".config/hippius/vm_ssh");
         std::fs::create_dir_all(&sym_vm_dir).unwrap();
@@ -900,7 +1017,7 @@ mod tests {
 
         let sym_kh = vm_ssh_dir.join("sym_kh");
         std::os::unix::fs::symlink(&kh, &sym_kh).unwrap();
-        assert!(read_known_host_blobs_for_vm(&sym_kh, "vm-1").is_err());
+        assert!(read_known_host_entries_for_vm(&sym_kh, "vm-1").is_err());
         assert!(open_regular_write_trunc(&sym_kh).is_err());
 
         assert_eq!(
@@ -924,31 +1041,129 @@ mod tests {
         let expected_sha = "SHA256:ungWv48Bz+pBQUDeXa4iI7ADYaOWF3qctBD/YfIAFa0";
         assert_eq!(
             prepare_host_key_checking(&kh, "vm-1", Some(expected_sha)).unwrap(),
-            HostKeyPlan::VerifySha256AfterConnect(expected_sha.to_owned())
+            HostKeyPlan::ProbeSha256BeforeAuth(expected_sha.to_owned())
         );
-        verify_recorded_sha256_after_connect(&kh, "vm-1", expected_sha).unwrap();
+        // Empty entries MUST fail closed!
+        assert!(verify_sha256_entries(&[], expected_sha, "vm-1", &kh).is_err());
 
-        std::fs::write(&kh, "# comment\n\nshortline\nvm-other ssh-ed25519 YWJj\n").unwrap();
-        assert_eq!(
-            prepare_host_key_checking(&kh, "vm-1", Some("ssh-ed25519 YWJj host")).unwrap(),
-            HostKeyPlan::PinnedYes
+        // Pre-auth KEX probe script test: empty probe fails closed, wrong key fails closed,
+        // matching key pins `<vm_id> ssh-ed25519 YWJj` into `known_hosts`!
+        let probe_script = dir.join("mock_probe_ssh.sh");
+        std::fs::write(
+            &probe_script,
+            b"#!/bin/sh\n\
+              kh=\"\"\n\
+              for a in \"$@\"; do\n\
+                case \"$a\" in\n\
+                  UserKnownHostsFile=*) kh=\"${a#UserKnownHostsFile=}\"; kh=\"${kh#\\\"}\"; kh=\"${kh%\\\"}\" ;;\n\
+                esac\n\
+              done\n\
+              if [ -n \"$MOCK_PROBE_LINE\" ] && [ -n \"$kh\" ]; then\n\
+                printf '%s\\n' \"$MOCK_PROBE_LINE\" >> \"$kh\"\n\
+              fi\n\
+              exit 255\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&probe_script, Permissions::from_mode(0o700)).unwrap();
+        // Empty probe (writes nothing) -> fails closed, known_hosts stays empty.
+        assert!(
+            probe_and_pin_sha256_host_key(
+                &probe_script,
+                ("'hipc'", "ubuntu", "vm-1"),
+                (&vm_ssh_dir, &kh),
+                expected_sha,
+            )
+            .is_err()
         );
+        assert_eq!(
+            read_known_host_entries_for_vm(&kh, "vm-1").unwrap(),
+            Vec::<(String, String)>::new()
+        );
+
+        // Write a mock probe that always writes the matching key.
+        std::fs::write(
+            &probe_script,
+            b"#!/bin/sh\n\
+              for a in \"$@\"; do\n\
+                case \"$a\" in\n\
+                  UserKnownHostsFile=*) kh=\"${a#UserKnownHostsFile=}\"; kh=\"${kh#\\\"}\"; kh=\"${kh%\\\"}\" ;;\n\
+                esac\n\
+              done\n\
+              printf 'vm-1 ssh-ed25519 YWJj\\n' >> \"$kh\"\n\
+              exit 255\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&probe_script, Permissions::from_mode(0o700)).unwrap();
+        let wrong_sha = "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+        assert!(
+            probe_and_pin_sha256_host_key(
+                &probe_script,
+                ("'hipc'", "ubuntu", "vm-1"),
+                (&vm_ssh_dir, &kh),
+                wrong_sha,
+            )
+            .is_err()
+        );
+        probe_and_pin_sha256_host_key(
+            &probe_script,
+            ("'hipc'", "ubuntu", "vm-1"),
+            (&vm_ssh_dir, &kh),
+            expected_sha,
+        )
+        .unwrap();
+
+        std::fs::write(
+            &kh,
+            "# comment\n\nshortline\nvm-other ssh-ed25519 YWJj\nvm-1 ssh-ed25519 YWJj\n",
+        )
+        .unwrap();
         assert_eq!(
             prepare_host_key_checking(&kh, "vm-1", Some(expected_sha)).unwrap(),
             HostKeyPlan::PinnedYes
         );
-        let wrong_sha = "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
         assert!(prepare_host_key_checking(&kh, "vm-1", Some(wrong_sha)).is_err());
-        verify_recorded_sha256_after_connect(&kh, "vm-1", expected_sha).unwrap();
-        assert!(verify_recorded_sha256_after_connect(&kh, "vm-1", wrong_sha).is_err());
-        assert!(
-            read_known_host_blobs_for_vm(&kh, "vm-1")
-                .unwrap()
-                .is_empty()
+        assert_eq!(
+            prepare_host_key_checking(&kh, "vm-1", Some("ssh-ed25519 YWJj host")).unwrap(),
+            HostKeyPlan::PinnedYes
+        );
+        write_filtered_known_hosts(&kh, "vm-1", None).unwrap();
+        assert_eq!(
+            read_known_host_entries_for_vm(&kh, "vm-1").unwrap(),
+            Vec::<(String, String)>::new()
         );
 
         assert!(prepare_host_key_checking(&kh, "vm-1", Some("SHA256:short")).is_err());
         assert!(prepare_host_key_checking(&kh, "vm-1", Some("MD5:11:22")).is_err());
+
+        // Missing `.pub` NEVER deletes existing `id_ed25519`!
+        let default_priv = vm_ssh_dir.join("id_ed25519");
+        let default_pub = vm_ssh_dir.join("id_ed25519.pub");
+        std::fs::write(&default_priv, b"precious-existing-private-key").unwrap();
+        std::fs::set_permissions(&default_priv, Permissions::from_mode(0o600)).unwrap();
+        let fail_keygen = dir.join("fail_keygen.sh");
+        std::fs::write(&fail_keygen, b"#!/bin/sh\nexit 1\n").unwrap();
+        std::fs::set_permissions(&fail_keygen, Permissions::from_mode(0o700)).unwrap();
+        assert!(ensure_or_generate_vm_ssh_keypair_with_bin(&vm_ssh_dir, &fail_keygen).is_err());
+        assert_eq!(
+            std::fs::read(&default_priv).unwrap(),
+            b"precious-existing-private-key"
+        );
+        let ok_derive_keygen = dir.join("derive_keygen.sh");
+        std::fs::write(
+            &ok_derive_keygen,
+            b"#!/bin/sh\nprintf 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGV4YW1wbGU derived@hipc\\n'\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&ok_derive_keygen, Permissions::from_mode(0o700)).unwrap();
+        let (kept_priv, derived_pub) =
+            ensure_or_generate_vm_ssh_keypair_with_bin(&vm_ssh_dir, &ok_derive_keygen).unwrap();
+        assert_eq!(kept_priv, default_priv);
+        assert!(derived_pub.contains("derived@hipc"));
+        assert!(default_pub.exists());
+        assert_eq!(
+            std::fs::read(&default_priv).unwrap(),
+            b"precious-existing-private-key"
+        );
 
         assert!(validate_private_identity_file(Path::new("-"), "--identity-file").is_err());
         let open_key = dir.join("open_key");
@@ -961,22 +1176,16 @@ mod tests {
             open_key
         );
         assert!(
-            resolve_session_identity(None, &vm_ssh_dir)
-                .unwrap()
-                .is_none()
-        );
-        assert!(
             resolve_session_identity(Some(&open_key), &vm_ssh_dir)
                 .unwrap()
                 .is_some()
         );
-        let default_priv = vm_ssh_dir.join("id_ed25519");
-        std::fs::write(&default_priv, b"priv").unwrap();
-        std::fs::set_permissions(&default_priv, Permissions::from_mode(0o600)).unwrap();
         assert_eq!(
             resolve_session_identity(None, &vm_ssh_dir).unwrap(),
             Some(default_priv)
         );
+        drop(std::fs::remove_file(vm_ssh_dir.join("id_ed25519")));
+        assert_eq!(resolve_session_identity(None, &vm_ssh_dir).unwrap(), None);
 
         drop(std::fs::remove_dir_all(&dir));
     }

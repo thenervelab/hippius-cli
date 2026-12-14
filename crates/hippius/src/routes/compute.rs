@@ -693,7 +693,6 @@ pub struct VmSshTicket {
     /// WebSocket terminal bridge URL (`wss://...`, or loopback `ws://127.0.0.1:...` in tests).
     pub ws_url: String,
     /// Target VM identifier echoed by the server.
-    #[serde(default)]
     pub vm_id: String,
     /// Default OS login user for the VM image (such as `"ubuntu"`), when reported.
     #[serde(default, deserialize_with = "field")]
@@ -702,7 +701,6 @@ pub struct VmSshTicket {
     #[serde(default, deserialize_with = "field")]
     pub host_key_fingerprint: Option<String>,
     /// Lifetime of `ticket` in seconds.
-    #[serde(default)]
     pub expires_in: u64,
 }
 

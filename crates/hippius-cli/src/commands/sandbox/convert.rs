@@ -48,7 +48,8 @@ use crate::context::{Confirmed, Context, Write, WritePlan};
 const MAX_SSH_KEY_IDS: usize = 20;
 const DEFAULT_VM_WAIT_SECS: u64 = 300;
 const ARCHIVE_EXEC_TIMEOUT_SECS: u64 = 180;
-const GUEST_ARCHIVE_PATH: &str = "/tmp/.hippius_promote.tgz";
+const GUEST_PROMOTE_DIR_PREFIX: &str = "/tmp/.hippius_promote.";
+const GUEST_ARCHIVE_LEAF: &str = "/archive.tgz";
 const VM_ID_STAND_IN: &str = "vm-id-the-conversion-returns";
 const VM_ID_PLACEHOLDER: &str = "<the vm_id convert-to-vm returns>";
 const DRY_RUN_AUTO_PUBKEY_PLACEHOLDER: &str =
@@ -56,16 +57,84 @@ const DRY_RUN_AUTO_PUBKEY_PLACEHOLDER: &str =
 
 const GUEST_EXPORT_ARCHIVE_SH: &str = "\
 set -eu
-rm -f /tmp/.hippius_promote.tgz
+umask 077
+d=\"$(mktemp -d /tmp/.hippius_promote.XXXXXXXX)\"
+arch=\"$d/archive.tgz\"
 set --
 [ -e /workspace ] && set -- \"$@\" workspace
 [ -e /home/sandbox ] && set -- \"$@\" home/sandbox
 if [ \"$#\" -eq 0 ]; then
-  tar -czf /tmp/.hippius_promote.tgz -T /dev/null
+  tar -czf \"$arch\" -T /dev/null
 else
-  tar -czf /tmp/.hippius_promote.tgz --exclude=.hippius_promote.tgz -C / \"$@\"
+  tar -czf \"$arch\" --exclude='home/sandbox/.ssh' --exclude='home/sandbox/.ssh/*' -C / \"$@\"
 fi
-sha256sum /tmp/.hippius_promote.tgz
+sha256sum \"$arch\"
+";
+
+/// Safe `python3 -I` tar inspector run inside the destination VM before unprivileged `tar -xzf`:
+/// rejects absolute paths, `..` traversal, unexpected top-level directories, any `home/sandbox/.ssh`
+/// member, device/FIFO/special nodes, symlinks or hardlinks escaping `/workspace` or
+/// `/home/sandbox` (or targeting `.ssh`), and archive members traversing an earlier symlink.
+const REMOTE_TAR_VERIFY_PY: &str = "\
+import posixpath, sys, tarfile
+has_ws = 0
+has_home = 0
+symlinks = set()
+with tarfile.open(sys.argv[1], 'r:gz') as tf:
+    for m in tf.getmembers():
+        raw = m.name
+        if not raw or raw.startswith('/') or '\\\\' in raw or '\\x00' in raw:
+            sys.exit(10)
+        segs = raw.split('/')
+        if '..' in segs:
+            sys.exit(11)
+        parts = [p for p in segs if p and p != '.']
+        if not parts:
+            continue
+        if parts[0] == 'workspace':
+            root = '/workspace'
+            if len(parts) > 1:
+                has_ws = 1
+            else:
+                has_ws = 1
+        elif len(parts) >= 2 and parts[0] == 'home' and parts[1] == 'sandbox':
+            root = '/home/sandbox'
+            if len(parts) >= 3 and parts[2] == '.ssh':
+                sys.exit(12)
+            has_home = 1
+        elif parts == ['home']:
+            continue
+        else:
+            sys.exit(13)
+        if not (m.isfile() or m.isdir() or m.issym() or m.islnk()):
+            sys.exit(14)
+        cur = ''
+        for anc in parts[:-1]:
+            cur = cur + '/' + anc
+            if cur in symlinks:
+                sys.exit(15)
+        full = '/' + '/'.join(parts)
+        if m.issym():
+            ln = m.linkname
+            if not ln or ln.startswith('/') or '\\\\' in ln or '\\x00' in ln:
+                sys.exit(16)
+            target = posixpath.normpath(posixpath.join(posixpath.dirname(full), ln))
+            if target != root and not target.startswith(root + '/'):
+                sys.exit(17)
+            if target == '/home/sandbox/.ssh' or target.startswith('/home/sandbox/.ssh/'):
+                sys.exit(18)
+            symlinks.add(full)
+        elif m.islnk():
+            ln = m.linkname
+            if not ln or ln.startswith('/') or '\\\\' in ln or '\\x00' in ln or '..' in ln.split('/'):
+                sys.exit(19)
+            lparts = [p for p in ln.split('/') if p and p != '.']
+            lfull = '/' + '/'.join(lparts)
+            if lfull != root and not lfull.startswith(root + '/'):
+                sys.exit(20)
+            if lfull == '/home/sandbox/.ssh' or lfull.startswith('/home/sandbox/.ssh/'):
+                sys.exit(21)
+print(f'{has_ws} {has_home}')
 ";
 
 struct TempArchiveGuard {
@@ -598,10 +667,10 @@ fn export_and_verify_sandbox_archive(
     if let Some(err) = exec_failure(id, &exec_res, &json!({})) {
         return Err(err);
     }
-    let guest_sha = parse_sha256sum_line(&exec_res.stdout)?;
+    let (guest_sha, guest_dir, guest_archive_path) = parse_sha256sum_export_line(&exec_res.stdout)?;
     let guard = create_private_temp_archive_dir(&std::env::temp_dir())?;
-    let dl_res = download_guest_archive(&agent, id, &guard.archive_path);
-    drop(agent.file_delete(GUEST_ARCHIVE_PATH));
+    let dl_res = download_guest_archive(&agent, id, &guest_archive_path, &guard.archive_path);
+    cleanup_guest_archive_dir(&agent, &guest_dir);
     dl_res?;
 
     let local_sha = hash_archive_file(&guard.archive_path)?;
@@ -617,22 +686,55 @@ fn export_and_verify_sandbox_archive(
     Ok((guard, local_sha))
 }
 
-fn parse_sha256sum_line(stdout: &[u8]) -> Result<String> {
+fn cleanup_guest_archive_dir(agent: &SandboxAgentClient<'_>, guest_dir: &str) {
+    let empty_env = BTreeMap::new();
+    let rm_args = ["-rf".to_owned(), "--".to_owned(), guest_dir.to_owned()];
+    drop(agent.exec(
+        &AgentExecRequest {
+            exec_id: None,
+            cmd: "rm",
+            args: &rm_args,
+            cwd: None,
+            env: &empty_env,
+            stdin_b64: None,
+            timeout_s: Some(30),
+            max_output_bytes: Some(4096),
+        },
+        &mut noop_sink,
+        &mut noop_sink,
+    ));
+}
+
+/// Parses `<64-hex>  /tmp/.hippius_promote.<random>/archive.tgz` emitted by `GUEST_EXPORT_ARCHIVE_SH`.
+fn parse_sha256sum_export_line(stdout: &[u8]) -> Result<(String, String, String)> {
     let text = String::from_utf8_lossy(stdout);
-    let first = text.split_ascii_whitespace().next().unwrap_or_default();
-    let lower = first.to_ascii_lowercase();
-    if lower.len() == 64
-        && lower
+    let mut parts = text.split_ascii_whitespace();
+    let hex_raw = parts.next().unwrap_or_default().to_ascii_lowercase();
+    let path_raw = parts.next().unwrap_or_default();
+    let valid_hex = hex_raw.len() == 64
+        && hex_raw
             .bytes()
-            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
-    {
-        Ok(lower)
-    } else {
-        Err(Error::new(
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
+    let rand_seg = path_raw
+        .strip_prefix(GUEST_PROMOTE_DIR_PREFIX)
+        .and_then(|s| s.strip_suffix(GUEST_ARCHIVE_LEAF));
+    let valid_seg = rand_seg.is_some_and(|seg| {
+        (6..=32).contains(&seg.len())
+            && seg
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+    });
+    if !valid_hex || !valid_seg {
+        return Err(Error::new(
             Failure::Validation,
-            "sandbox archive export returned an invalid `sha256sum` digest",
-        ))
+            "sandbox archive export returned an invalid `sha256sum` or temporary archive path",
+        ));
     }
+    let guest_dir = path_raw
+        .strip_suffix(GUEST_ARCHIVE_LEAF)
+        .unwrap_or_default()
+        .to_owned();
+    Ok((hex_raw, guest_dir, path_raw.to_owned()))
 }
 
 fn conv_fs_ok<T>(res: std::io::Result<T>, action: &str, path: &Path) -> Result<T> {
@@ -675,14 +777,15 @@ fn map_archive_write_err(res: std::result::Result<(), files::NewFileError>) -> R
 fn download_guest_archive(
     agent: &SandboxAgentClient<'_>,
     id: &SandboxId,
+    guest_archive_path: &str,
     local_dst: &Path,
 ) -> Result<()> {
-    match agent.file_read(GUEST_ARCHIVE_PATH, None) {
+    match agent.file_read(guest_archive_path, None) {
         Ok(bytes) => map_archive_write_err(files::write_new(local_dst, &bytes)),
         Err(err) if cp::is_file_too_large_error(&err) => {
             let _doc = cp::download_chunked(
                 agent,
-                (id, GUEST_ARCHIVE_PATH),
+                (id, guest_archive_path),
                 local_dst,
                 cp::UPLOAD_CHUNK_BYTES,
             )?;
@@ -801,6 +904,10 @@ fn open_verified_archive(archive_path: &Path) -> Result<std::fs::File> {
     Ok(archive_file)
 }
 
+fn single_quote_posix(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "'\\''"))
+}
+
 fn restore_archive_over_ssh(
     ctx: &Context<'_>,
     client: &Client,
@@ -810,7 +917,10 @@ fn restore_archive_over_ssh(
 ) -> Result<()> {
     let archive_file = open_verified_archive(archive_path)?;
     let script = build_remote_restore_script(expected_sha256, sandbox_template);
-    let remote_cmd = vec!["/bin/sh".to_owned(), "-c".to_owned(), script];
+    // OpenSSH concatenates remote argv elements with spaces and passes the result to the remote
+    // user's login shell, so pass one single-quoted `/bin/sh -c '...'` command string so the
+    // entire restore script runs under `set -eu`.
+    let remote_cmd = vec![format!("/bin/sh -c {}", single_quote_posix(&script))];
     let spec = VmSshSessionSpec {
         vm_id,
         user: None,
@@ -842,6 +952,7 @@ pub(super) fn build_remote_restore_script(expected_sha256: &str, sandbox_templat
         }
         _ => ":",
     };
+    let quoted_py = single_quote_posix(REMOTE_TAR_VERIFY_PY);
     format!(
         "set -eu\n\
          umask 077\n\
@@ -854,20 +965,27 @@ pub(super) fn build_remote_restore_script(expected_sha256: &str, sandbox_templat
            echo \"archive sha256 mismatch: expected {expected_sha256}, got $actual\" >&2\n\
            exit 1\n\
          fi\n\
-         ug=\"$(id -un):$(id -gn)\"\n\
-         sudo mkdir -p /workspace\n\
-         if tar -tzf \"$tmp\" workspace >/dev/null 2>&1; then\n\
-           sudo tar -xzf \"$tmp\" --no-same-owner --no-same-permissions -C / workspace\n\
+         roots=\"$(python3 -I -c {quoted_py} \"$tmp\")\"\n\
+         has_ws=\"${{roots%% *}}\"\n\
+         has_home=\"${{roots##* }}\"\n\
+         sudo install -d -m 0755 -o \"$(id -u)\" -g \"$(id -g)\" /workspace\n\
+         [ ! -L /workspace ]\n\
+         if [ \"$has_ws\" = \"1\" ]; then\n\
+           tar -xzf \"$tmp\" --no-same-owner --no-same-permissions --no-overwrite-dir \
+             --strip-components=1 -C /workspace workspace\n\
          fi\n\
-         sudo chown -R \"$ug\" /workspace\n\
-         if tar -tzf \"$tmp\" home/sandbox >/dev/null 2>&1; then\n\
-           tar -xzf \"$tmp\" --no-same-owner --no-overwrite-dir \
-             --exclude='home/sandbox/.ssh/authorized_keys' --strip-components=2 -C \"$HOME\" \
-             home/sandbox\n\
+         if [ \"$has_home\" = \"1\" ]; then\n\
+           [ ! -L \"$HOME\" ]\n\
+           [ ! -L \"$HOME/.ssh\" ]\n\
+           tar -xzf \"$tmp\" --no-same-owner --no-same-permissions --no-overwrite-dir \
+             --exclude='home/sandbox/.ssh' --exclude='home/sandbox/.ssh/*' \
+             --strip-components=2 -C \"$HOME\" home/sandbox\n\
          fi\n\
          chmod go-w \"$HOME\" 2>/dev/null || true\n\
-         chmod 700 \"$HOME/.ssh\" 2>/dev/null || true\n\
-         chmod 600 \"$HOME/.ssh/authorized_keys\" 2>/dev/null || true\n\
+         if [ -d \"$HOME/.ssh\" ] && [ ! -L \"$HOME/.ssh\" ]; then\n\
+           chmod 700 \"$HOME/.ssh\" 2>/dev/null || true\n\
+           chmod 600 \"$HOME/.ssh/authorized_keys\" 2>/dev/null || true\n\
+         fi\n\
          {runtime_step}\n"
     )
 }
@@ -876,12 +994,15 @@ pub(super) fn build_remote_restore_script(expected_sha256: &str, sandbox_templat
 mod tests {
     use std::fmt::Write as _;
     use std::io::{Read as _, Write as _};
+    use std::process::Command;
 
     use clap::Parser as _;
     use hippius::app_verify::to_b64;
 
     use super::*;
     use crate::cli::{Cli, Command as TopCommand, Sandbox};
+
+    const SAMPLE_GUEST_ARCHIVE: &str = "/tmp/.hippius_promote.Ab12Cd34/archive.tgz";
 
     fn hex_lower(bytes: &[u8]) -> String {
         bytes
@@ -895,23 +1016,38 @@ mod tests {
     #[test]
     fn sha256sum_parser_restore_script_and_low_level_helpers_cover_all_branches() {
         let valid_sha = "ab".repeat(32);
-        assert_eq!(
-            parse_sha256sum_line(
-                format!("{}  /tmp/.hippius_promote.tgz\n", valid_sha.to_uppercase()).as_bytes()
-            )
-            .unwrap(),
-            valid_sha
+        let (sha, gdir, gpath) = parse_sha256sum_export_line(
+            format!("{}  {SAMPLE_GUEST_ARCHIVE}\n", valid_sha.to_uppercase()).as_bytes(),
+        )
+        .unwrap();
+        assert_eq!(sha, valid_sha);
+        assert_eq!(gdir, "/tmp/.hippius_promote.Ab12Cd34");
+        assert_eq!(gpath, SAMPLE_GUEST_ARCHIVE);
+        assert!(parse_sha256sum_export_line(b"too_short  /tmp/x\n").is_err());
+        assert!(
+            parse_sha256sum_export_line(format!("{valid_sha}  /tmp/predictable.tgz\n").as_bytes())
+                .is_err()
         );
-        assert!(parse_sha256sum_line(b"too_short  /tmp/x\n").is_err());
+        assert!(
+            parse_sha256sum_export_line(
+                format!("{valid_sha}  /tmp/.hippius_promote.../archive.tgz\n").as_bytes()
+            )
+            .is_err()
+        );
 
         let py_script = build_remote_restore_script(&valid_sha, "python-3.12");
         assert!(py_script.contains(&valid_sha));
-        assert!(py_script.contains("--exclude='home/sandbox/.ssh/authorized_keys'"));
+        assert!(!py_script.contains("sudo tar"));
+        assert!(!py_script.contains("sudo chown"));
+        assert!(py_script.contains("sudo install -d -m 0755"));
+        assert!(py_script.contains("--exclude='home/sandbox/.ssh'"));
+        assert!(py_script.contains("--exclude='home/sandbox/.ssh/*'"));
         assert!(py_script.contains("python3-venv"));
         let node_script = build_remote_restore_script(&valid_sha, "node-22");
         assert!(node_script.contains("nodejs"));
         let ub_script = build_remote_restore_script(&valid_sha, "ubuntu-24.04");
         assert!(ub_script.ends_with(":\n"));
+        assert_eq!(single_quote_posix("a'b"), "'a'\\''b'");
 
         let guard = create_private_temp_archive_dir(&std::env::temp_dir()).unwrap();
         let dir_copy = guard.dir.clone();
@@ -939,6 +1075,81 @@ mod tests {
             json!({"a": 1})
         );
         assert_eq!(extract_printed_doc(Printed::Raw(vec![1])), Value::Null);
+    }
+
+    #[test]
+    fn remote_tar_validator_accepts_safe_archives_and_rejects_traversal_ssh_devices_and_tarslip() {
+        let builder_py = "\
+import io, sys, tarfile
+case, out = sys.argv[1], sys.argv[2]
+with tarfile.open(out, 'w:gz') as tf:
+    def add_file(name, data=b'ok'):
+        ti = tarfile.TarInfo(name)
+        ti.size = len(data)
+        tf.addfile(ti, io.BytesIO(data))
+    if case == 'valid':
+        add_file('workspace/app.py')
+        add_file('home/sandbox/.bashrc')
+        s = tarfile.TarInfo('workspace/cur')
+        s.type = tarfile.SYMTYPE
+        s.linkname = 'app.py'
+        tf.addfile(s)
+    elif case == 'abs':
+        add_file('/workspace/app.py')
+    elif case == 'dotdot':
+        add_file('workspace/../etc/passwd')
+    elif case == 'dotssh':
+        add_file('home/sandbox/.ssh/authorized_keys')
+    elif case == 'fifo':
+        f = tarfile.TarInfo('workspace/p')
+        f.type = tarfile.FIFOTYPE
+        tf.addfile(f)
+    elif case == 'sym_escape':
+        s = tarfile.TarInfo('workspace/out')
+        s.type = tarfile.SYMTYPE
+        s.linkname = '../../etc/passwd'
+        tf.addfile(s)
+    elif case == 'sym_ssh':
+        s = tarfile.TarInfo('home/sandbox/k')
+        s.type = tarfile.SYMTYPE
+        s.linkname = '.ssh/authorized_keys'
+        tf.addfile(s)
+    elif case == 'tarslip':
+        s = tarfile.TarInfo('workspace/sub')
+        s.type = tarfile.SYMTYPE
+        s.linkname = '.'
+        tf.addfile(s)
+        add_file('workspace/sub/evil.txt')
+";
+        let dir = std::env::temp_dir().join(format!("hipc-tarval-{}", std::process::id()));
+        drop(std::fs::remove_dir_all(&dir));
+        std::fs::create_dir_all(&dir).unwrap();
+        for (case, should_pass) in [
+            ("valid", true),
+            ("abs", false),
+            ("dotdot", false),
+            ("dotssh", false),
+            ("fifo", false),
+            ("sym_escape", false),
+            ("sym_ssh", false),
+            ("tarslip", false),
+        ] {
+            let tgz = dir.join(format!("{case}.tgz"));
+            let built = Command::new("python3")
+                .args(["-I", "-c", builder_py, case, tgz.to_str().unwrap()])
+                .status()
+                .unwrap();
+            assert!(built.success());
+            let checked = Command::new("python3")
+                .args(["-I", "-c", REMOTE_TAR_VERIFY_PY, tgz.to_str().unwrap()])
+                .output()
+                .unwrap();
+            assert_eq!(checked.status.success(), should_pass, "case {case}");
+            if should_pass {
+                assert_eq!(String::from_utf8_lossy(&checked.stdout).trim(), "1 1");
+            }
+        }
+        drop(std::fs::remove_dir_all(&dir));
     }
 
     #[test]
@@ -984,18 +1195,25 @@ mod tests {
                 13,
                 move |first_line, body| {
                     let cur = step_srv.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                    // Calls 0..3: normal export (exec tar+sha256sum, file_read, file_delete)
-                    // Calls 3..8: too_large chunked fallback (exec tar+sha256sum, file_read 413, realpath, stat, dd, file_delete)
+                    // Calls 0..3: normal export (exec tar+sha256sum, file_read, exec rm -rf)
+                    // Calls 3..9: too_large chunked fallback (exec tar, file_read 413, realpath, stat, dd, exec rm -rf)
                     // Call 9: exec_failure (exit_code 1)
-                    // Calls 10..12: SHA-256 mismatch (exec tar+wrong sha, file_read, file_delete)
+                    // Calls 10..13: SHA-256 mismatch (exec tar+wrong sha, file_read, exec rm -rf)
                     if first_line.starts_with("POST /v1/exec HTTP/1.1") {
                         let body_str = String::from_utf8_lossy(body);
+                        if body_str.contains("\"cmd\":\"rm\"") {
+                            let ok_rm = "{\"type\":\"done\",\"exit_code\":0,\"timed_out\":false,\"duration_ms\":1}\n";
+                            return format!(
+                                "HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{ok_rm}",
+                                ok_rm.len()
+                            );
+                        }
                         let (exit_code, out) = if cur == 9 {
                             (1, "tar failed\n".to_owned())
                         } else if cur == 10 {
-                            (0, format!("{}  {GUEST_ARCHIVE_PATH}\n", "00".repeat(32)))
+                            (0, format!("{}  {SAMPLE_GUEST_ARCHIVE}\n", "00".repeat(32)))
                         } else if body_str.contains("\"realpath\"") {
-                            (0, format!("{GUEST_ARCHIVE_PATH}\n"))
+                            (0, format!("{SAMPLE_GUEST_ARCHIVE}\n"))
                         } else if body_str.contains("\"stat\"") {
                             (0, format!("{}:600:regular file\n", archive_bytes.len()))
                         } else if body_str.contains("\"dd\"") {
@@ -1008,7 +1226,7 @@ mod tests {
                                 dd_payload.len()
                             );
                         } else {
-                            (0, format!("{archive_sha_clone}  {GUEST_ARCHIVE_PATH}\n"))
+                            (0, format!("{archive_sha_clone}  {SAMPLE_GUEST_ARCHIVE}\n"))
                         };
                         let payload = format!(
                             "{{\"type\":\"stdout\",\"data_b64\":\"{}\"}}\n{{\"type\":\"done\",\"exit_code\":{exit_code},\"timed_out\":false,\"duration_ms\":1}}\n",
@@ -1018,23 +1236,14 @@ mod tests {
                             "HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}",
                             payload.len()
                         )
-                    } else if first_line.starts_with("POST /v1/files/read HTTP/1.1") {
-                        if cur == 4 {
-                            let err_body = r#"{"code":"too_large","error":"too_large"}"#;
-                            format!(
-                                "HTTP/1.1 413 Payload Too Large\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{err_body}",
-                                err_body.len()
-                            )
-                        } else {
-                            let ok_body =
-                                format!("{{\"content_b64\":\"{}\"}}", to_b64(archive_bytes));
-                            format!(
-                                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{ok_body}",
-                                ok_body.len()
-                            )
-                        }
+                    } else if cur == 4 {
+                        let err_body = r#"{"code":"too_large","error":"too_large"}"#;
+                        format!(
+                            "HTTP/1.1 413 Payload Too Large\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{err_body}",
+                            err_body.len()
+                        )
                     } else {
-                        let ok_body = r#"{"ok":true}"#;
+                        let ok_body = format!("{{\"content_b64\":\"{}\"}}", to_b64(archive_bytes));
                         format!(
                             "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{ok_body}",
                             ok_body.len()
@@ -1085,12 +1294,6 @@ mod tests {
             d
         };
 
-        // Scripted HTTP control-plane responses:
-        // Run 1 (paused -> start -> ready -> convert -> ssh-ticket fail to verify after_write preservation):
-        //   GET paused, POST start -> ready, POST convert-to-vm -> running VM, POST ssh-ticket -> 503
-        // Run 2 (ready + too_large chunked download + convert -> delete fails -> partial_failure)
-        // Run 3 (exec failure on export)
-        // Run 4 (SHA-256 mismatch on export)
         let conv_body = json!({
             "sandbox_id": "sbx_conv99",
             "sandbox_template": "python-3.12",
@@ -1171,21 +1374,17 @@ mod tests {
             crate::spec::Asks::Always,
         );
 
-        // Run 1: paused auto-resume + direct attested RA-TLS tar+file_read + SSH ticket error preserves stdout!
         let err1 = run_with_connect(&ctx, conv_args, &connect).unwrap_err();
         assert!(err1.stdout().is_some());
         assert_eq!(err1.stdout().unwrap()["vm_id"], "vm-new-99");
         assert_eq!(err1.stdout().unwrap()["archive_sha256"], archive_sha);
 
-        // Run 2: 413 too_large triggers chunked dd download fallback!
         let err2 = run_with_connect(&ctx, conv_args, &connect).unwrap_err();
         assert_eq!(err2.stdout().unwrap()["archive_sha256"], archive_sha);
 
-        // Run 3: guest exec failure on archive creation fails before launching VM.
         let err3 = run_with_connect(&ctx, conv_args, &connect).unwrap_err();
         assert!(err3.stdout().is_none());
 
-        // Run 4: SHA-256 mismatch fails closed before launching VM.
         let err4 = run_with_connect(&ctx, conv_args, &connect).unwrap_err();
         assert_eq!(err4.code(), Code::Validation);
         assert!(err4.message().contains("did not match guest"));
@@ -1198,7 +1397,7 @@ mod tests {
     #[test]
     #[expect(
         clippy::too_many_lines,
-        reason = "exercises end-to-end WS L4 tunnel export, SSH stdin restore, and sandbox delete happy path"
+        reason = "exercises end-to-end WS L4 tunnel export, single-quoted SSH stdin restore, and sandbox delete"
     )]
     fn attested_ws_tunnel_convert_runs_full_happy_path_and_non_413_read_error() {
         use crate::commands::compute::app_engine::test_support::AttestedEnv;
@@ -1227,10 +1426,15 @@ mod tests {
         .unwrap();
 
         let captured_tgz = dir.join("captured_stdin.tgz");
+        let captured_argv = dir.join("captured_ssh_argv.txt");
         let mock_ssh = dir.join("mock_ssh.sh");
         std::fs::write(
             &mock_ssh,
-            format!("#!/bin/sh\ncat > '{}'\nexit 0\n", captured_tgz.display()),
+            format!(
+                "#!/bin/sh\nprintf '%s\\n---ARG---\\n' \"$@\" > '{}'\ncat > '{}'\nexit 0\n",
+                captured_argv.display(),
+                captured_tgz.display()
+            ),
         )
         .unwrap();
         std::fs::set_permissions(&mock_ssh, Permissions::from_mode(0o700)).unwrap();
@@ -1242,10 +1446,17 @@ mod tests {
         let n_calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let n_srv = std::sync::Arc::clone(&n_calls);
         let (agent_addr, agent_spki, agent_handle) =
-            hippius::sandbox::test_support::spawn_mock_agent(&agent_key, 6, move |line, _| {
+            hippius::sandbox::test_support::spawn_mock_agent(&agent_key, 6, move |line, body| {
                 let c = n_srv.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 if line.starts_with("POST /v1/exec HTTP/1.1") {
-                    let out = format!("{archive_sha_clone}  {GUEST_ARCHIVE_PATH}\n");
+                    if String::from_utf8_lossy(body).contains("\"cmd\":\"rm\"") {
+                        let rm_ok = "{\"type\":\"done\",\"exit_code\":0,\"timed_out\":false,\"duration_ms\":1}\n";
+                        return format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{rm_ok}",
+                            rm_ok.len()
+                        );
+                    }
+                    let out = format!("{archive_sha_clone}  {SAMPLE_GUEST_ARCHIVE}\n");
                     let payload = format!(
                         "{{\"type\":\"stdout\",\"data_b64\":\"{}\"}}\n{{\"type\":\"done\",\"exit_code\":0,\"timed_out\":false,\"duration_ms\":1}}\n",
                         to_b64(out.as_bytes())
@@ -1254,25 +1465,17 @@ mod tests {
                         "HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}",
                         payload.len()
                     )
-                } else if line.starts_with("POST /v1/files/read HTTP/1.1") {
-                    if c == 4 {
-                        let body = r#"{"error":"disk read failed"}"#;
-                        format!(
-                            "HTTP/1.1 500 Internal Server Error\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                            body.len()
-                        )
-                    } else {
-                        let body = format!("{{\"content_b64\":\"{}\"}}", to_b64(archive_bytes));
-                        format!(
-                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                            body.len()
-                        )
-                    }
-                } else {
-                    let body = r#"{"ok":true}"#;
+                } else if c == 4 {
+                    let err_body = r#"{"error":"disk read failed"}"#;
                     format!(
-                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                        body.len()
+                        "HTTP/1.1 500 Internal Server Error\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{err_body}",
+                        err_body.len()
+                    )
+                } else {
+                    let ok_body = format!("{{\"content_b64\":\"{}\"}}", to_b64(archive_bytes));
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{ok_body}",
+                        ok_body.len()
                     )
                 }
             });
@@ -1337,7 +1540,6 @@ mod tests {
         })
         .to_string();
         let replies: Vec<String> = vec![
-            // Run 1: full happy path (GET sbx, tunnel_tkt 0..2, POST convert, POST ssh-ticket, DELETE sbx)
             ready_doc.to_string(),
             mk_tkt(0),
             mk_tkt(1),
@@ -1345,7 +1547,6 @@ mod tests {
             conv_body,
             ssh_tkt_body,
             json!({"sandbox_id": "sbx_ws_conv", "status": "stopped"}).to_string(),
-            // Run 2: non-413 file_read 500 error (GET sbx, tunnel_tkt 3..5)
             ready_doc.to_string(),
             mk_tkt(3),
             mk_tkt(4),
@@ -1414,6 +1615,10 @@ mod tests {
         assert_eq!(doc["sandbox_deleted"], true);
         assert_eq!(doc["ssh_command"], "hipc compute vms ssh vm-promoted-ws");
         assert_eq!(std::fs::read(&captured_tgz).unwrap(), archive_bytes);
+        let argv_dump = std::fs::read_to_string(&captured_argv).unwrap();
+        assert!(argv_dump.contains("HashKnownHosts=no\n---ARG---\n"));
+        // Verify remote script was passed as ONE single-quoted `/bin/sh -c '...'` argument!
+        assert!(argv_dump.contains("vm-promoted-ws\n---ARG---\n/bin/sh -c 'set -eu\n"));
         open_verified_archive(&captured_tgz).unwrap();
 
         assert!(run_with_connect_and_ssh(&ctx, conv_args, &connect, Some(&mock_ssh)).is_err());
