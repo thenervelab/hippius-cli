@@ -103,7 +103,7 @@ pub(crate) fn launch_wait(ctx: &Context<'_>, launch: &LaunchFlags) -> Option<Dur
 
 /// What ends a VM launch wait.
 #[derive(Debug, Clone, Copy)]
-pub(super) enum Goal {
+pub(in crate::commands) enum Goal {
     /// `status` is `running`.
     Running,
     /// `status` is `running` and `network_ready` is true: a launch with `--public-ip`.
@@ -116,7 +116,7 @@ pub(super) enum Goal {
 /// What a launch launched, which decides when its wait ends, what it prints, and how its
 /// messages name it.
 #[derive(Debug, Clone, Copy)]
-pub(super) enum Kind<'a> {
+pub(in crate::commands) enum Kind<'a> {
     /// A VM, waited on until the [`Goal`].
     Vm(Goal),
     /// An App Engine app, waited on until its status and its boot phase are both `running`
@@ -357,7 +357,7 @@ fn app_state(raw: &Value, owner_secrets: bool) -> Launch {
 /// is not cut short. A run killed during the wait prints nothing on stdout; text mode
 /// names the VM on stderr before the wait, unless `--quiet`, and JSON mode stays silent
 /// (tenet 3).
-pub(super) fn wait(
+pub(in crate::commands) fn wait(
     ctx: &Context<'_>,
     client: &Client,
     launched: Value,

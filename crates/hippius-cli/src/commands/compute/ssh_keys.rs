@@ -61,7 +61,7 @@ pub(super) fn ssh_keys(ctx: &Context<'_>, command: &SshKeys) -> Result<Printed> 
 /// echoes it on stderr. A symlink is followed: dotfile managers link `~/.ssh/*.pub`. Its
 /// target must be a regular file other than the config or an AWS file, and the format check
 /// refuses whatever else a link may point to.
-pub(super) fn read_public_key(path: &Path, flag: &'static str) -> Result<String> {
+pub(in crate::commands) fn read_public_key(path: &Path, flag: &'static str) -> Result<String> {
     let input = Input {
         path,
         flag,
@@ -135,7 +135,7 @@ fn fields_after_type(kind: &str) -> Option<usize> {
 
 /// Whether `line` is an OpenSSH public key: a key type of [`PUBLIC_KEY_TYPES`], then the key
 /// in base64, then an optional comment.
-fn is_public_key(line: &str) -> bool {
+pub(in crate::commands) fn is_public_key(line: &str) -> bool {
     let mut words = line.split_ascii_whitespace();
     let (Some(kind), Some(blob)) = (words.next(), words.next()) else {
         return false;

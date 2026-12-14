@@ -25,7 +25,9 @@ pub use self::receipt::{
     SandboxReceiptInput, SandboxReceiptVerdict, sign_sandbox_exec_receipt,
     verify_sandbox_exec_receipt, verify_sandbox_exec_receipt_with_roots,
 };
-pub use self::ws_tunnel::{WsByteStream, compute_ws_accept, map_tunnel_error_code};
+pub use self::ws_tunnel::{
+    WsByteStream, compute_ws_accept, map_tunnel_error_code, validate_ws_url_for_api,
+};
 
 use base64ct::{Base64, Encoding as _};
 use ed25519_dalek::{Signer as _, SigningKey};

@@ -298,6 +298,31 @@ pub(crate) enum Vms {
         "hipc compute vms unlock vm-1a2b --timeout 180 --passphrase-stdin --ovmf-file ovmf.fd",
     ]))]
     Unlock(VmUnlock),
+    /// Open an encrypted OpenSSH session to a running VM over the private overlay network with zero
+    /// public IPv4 or local network daemon
+    ///
+    /// Preflights POST /api/compute/vms/<vm_id>/ssh-ticket/ to verify the VM is running and read
+    /// its default_user and host_key_fingerprint, prepares ~/.config/hippius/vm_ssh/ (mode 0700)
+    /// and ~/.config/hippius/vm_ssh/known_hosts (mode 0600), and starts system ssh with
+    /// ProxyCommand pointing back to hipc compute vms ssh-proxy <vm_id>. API tokens stay in the
+    /// config file or HIPPIUS_TOKEN environment variable and never appear in argv. Pass remote
+    /// command arguments after -- to run one command and exit.
+    #[command(after_help = examples(&[
+        "hipc compute vms ssh vm-1a2b",
+        "hipc compute vms ssh vm-1a2b --user ubuntu --identity-file id_ed25519",
+        "hipc compute vms ssh vm-1a2b --port-forward 8080:127.0.0.1:8000 -- uname -a",
+    ]))]
+    Ssh(VmSsh),
+    /// Bridge raw OpenSSH bytes over a single-use WebSocket SSH ticket for OpenSSH ProxyCommand
+    ///
+    /// Calls POST /api/compute/vms/<vm_id>/ssh-ticket/, verifies WebSocket scheme and API host
+    /// parity, and pumps bidirectional binary frames between stdin/stdout and the VM's SSH daemon
+    /// over the private overlay network until EOF. Intended to be invoked by OpenSSH ProxyCommand
+    /// as configured by hipc compute vms ssh.
+    #[command(after_help = examples(&[
+        "hipc compute vms ssh-proxy vm-1a2b",
+    ]))]
+    SshProxy(VmTarget),
     /// Power a VM on
     ///
     /// A VM that is already running answers conflict.
@@ -564,6 +589,99 @@ pub(crate) struct VmUnlock {
     /// Local OVMF firmware image file used when recomputing the SEV-SNP launch digest
     #[arg(long, value_name = "PATH")]
     pub(crate) ovmf_file: Option<PathBuf>,
+}
+
+/// Arguments and flags of `hipc compute vms ssh`.
+#[derive(Debug, Args)]
+pub(crate) struct VmSsh {
+    #[command(flatten)]
+    pub(crate) vm: VmTarget,
+    /// Login user on the VM (defaults to the ticket's default_user or ubuntu)
+    #[arg(long, value_name = "LOGIN", value_parser = ssh_login_user)]
+    pub(crate) user: Option<String>,
+    /// Private SSH key file passed to ssh -i (defaults to ~/.config/hippius/vm_ssh/id_ed25519 when
+    /// present)
+    #[arg(long, value_name = "PATH")]
+    pub(crate) identity_file: Option<PathBuf>,
+    /// Local TCP port forward LOCAL:HOST:REMOTE (or BIND_IP:LOCAL:HOST:REMOTE) passed to ssh -L,
+    /// repeatable
+    #[arg(
+        long = "port-forward",
+        value_name = "LOCAL:HOST:REMOTE",
+        value_parser = ssh_port_forward_spec
+    )]
+    pub(crate) port_forwards: Vec<String>,
+    /// Optional remote command and arguments to run over SSH; place after --
+    #[arg(num_args = 0.., trailing_var_arg = true, value_name = "REMOTE_CMD")]
+    pub(crate) remote_cmd: Vec<String>,
+}
+
+/// Validates an SSH login username (`1..=64` ASCII `[A-Za-z0-9_.-]`, never starting with `-`).
+pub(crate) fn ssh_login_user(raw: &str) -> Result<String, String> {
+    if raw.is_empty()
+        || raw.len() > 64
+        || raw.starts_with('-')
+        || !raw
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-'))
+    {
+        return Err(
+            "an SSH login user is 1 to 64 ASCII letters, digits, `_`, `.`, or `-`, and cannot \
+             start with `-`"
+                .to_owned(),
+        );
+    }
+    Ok(raw.to_owned())
+}
+
+/// Validates an OpenSSH `-L` port forward specification `[BIND_IP:]LOCAL_PORT:HOST:REMOTE_PORT`,
+/// strictly refusing leading `-`, whitespace, control characters, and zero/invalid ports.
+pub(crate) fn ssh_port_forward_spec(raw: &str) -> Result<String, String> {
+    let invalid = || {
+        "a port forward is `LOCAL_PORT:HOST:REMOTE_PORT` (or `BIND_IP:LOCAL_PORT:HOST:REMOTE_PORT`), \
+         such as `8080:127.0.0.1:8000`, with ports between `1` and `65535`"
+            .to_owned()
+    };
+    if raw.is_empty()
+        || raw.starts_with('-')
+        || raw.chars().any(|c| c.is_whitespace() || c.is_control())
+    {
+        return Err(invalid());
+    }
+    let rest = if let Some(after_open) = raw.strip_prefix('[') {
+        let Some((ipv6, tail)) = after_open.split_once("]:") else {
+            return Err(invalid());
+        };
+        if ipv6.parse::<std::net::IpAddr>().is_err() {
+            return Err(invalid());
+        }
+        tail
+    } else {
+        raw
+    };
+    let parts: Vec<&str> = rest.split(':').collect();
+    let (bind_opt, local_s, host, remote_s) = match parts.as_slice() {
+        [l, h, r] => (None, *l, *h, *r),
+        [b, l, h, r] if raw.starts_with('[') => return Err(invalid()),
+        [b, l, h, r] => (Some(*b), *l, *h, *r),
+        _ => return Err(invalid()),
+    };
+    if let Some(bind) = bind_opt
+        && bind != "localhost"
+        && bind.parse::<std::net::IpAddr>().is_err()
+    {
+        return Err(invalid());
+    }
+    let valid_port = |s: &str| matches!(s.parse::<u16>(), Ok(p) if p > 0);
+    let valid_host = !host.is_empty()
+        && !host.starts_with('-')
+        && host
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'));
+    if !valid_port(local_s) || !valid_port(remote_s) || !valid_host {
+        return Err(invalid());
+    }
+    Ok(raw.to_owned())
 }
 
 /// The flags the VM launch and the App Engine launch share: where the VM lands, its backups,
@@ -841,6 +959,52 @@ impl UsageRange {
             Self::Day => "24h",
             Self::Week => "7d",
             Self::Month => "30d",
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ssh_login_user_and_port_forward_spec_reject_flag_injection_and_malformed_inputs() {
+        assert_eq!(ssh_login_user("ubuntu").unwrap(), "ubuntu");
+        assert_eq!(ssh_login_user("dev_1.user-2").unwrap(), "dev_1.user-2");
+        for bad in [
+            "",
+            "-oProxyCommand=evil",
+            "has space",
+            "bad@host",
+            &"a".repeat(65),
+        ] {
+            assert!(ssh_login_user(bad).is_err(), "{bad}");
+        }
+
+        for good in [
+            "8080:127.0.0.1:8000",
+            "127.0.0.1:8080:localhost:80",
+            "localhost:5432:db.internal:5432",
+            "[::1]:8080:127.0.0.1:8000",
+        ] {
+            assert_eq!(ssh_port_forward_spec(good).unwrap(), good);
+        }
+        for bad in [
+            "",
+            "-L8080:127.0.0.1:80",
+            "8080:127.0.0.1",
+            "0:127.0.0.1:80",
+            "8080:127.0.0.1:0",
+            "70000:127.0.0.1:80",
+            "8080:-evil:80",
+            "8080:bad host:80",
+            "not-an-ip:8080:127.0.0.1:80",
+            "[unclosed:8080:127.0.0.1:80",
+            "[not-ip]:8080:127.0.0.1:80",
+            "[::1]:extra:8080:127.0.0.1:80",
+            "8080:127.0.0.1:80:extra:part",
+        ] {
+            assert!(ssh_port_forward_spec(bad).is_err(), "{bad}");
         }
     }
 }

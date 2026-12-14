@@ -251,7 +251,28 @@ class ReceiptVerification:
         )
 
 
-def _run_hipc(options: SandboxClientOptions, args: Sequence[str]) -> Any:
+def _validate_non_flag_str(val: object, field_name: str, *, allow_spaces: bool = False) -> str:
+    if not isinstance(val, str) or not val or val.startswith("-"):
+        raise ValueError(f"invalid `{field_name}`: must be a non-empty string not starting with `-`")
+    if any(ch in val for ch in ("\x00", "\r", "\n")) or (
+        not allow_spaces and any(ch.isspace() for ch in val)
+    ):
+        raise ValueError(f"invalid `{field_name}`: contains control or disallowed whitespace characters")
+    return val
+
+
+def _validate_positive_int(val: object, field_name: str) -> int:
+    if isinstance(val, bool) or not isinstance(val, int) or val <= 0:
+        raise ValueError(f"invalid `{field_name}`: expected a positive integer")
+    return val
+
+
+def _run_hipc(
+    options: SandboxClientOptions,
+    args: Sequence[str],
+    *,
+    extra_env: Mapping[str, str] | None = None,
+) -> Any:
     argv: list[str] = [options.hipc_bin, "--output", "json", "--no-input"]
     if options.api_url:
         argv.extend(["--api-url", options.api_url])
@@ -272,6 +293,8 @@ def _run_hipc(options: SandboxClientOptions, args: Sequence[str]) -> Any:
         # redirect the programmatic token to another host.
         child_env["HIPPIUS_TOKEN"] = options.token
         child_env["HIPPIUS_TOKEN_ORIGIN"] = options.api_url or "https://api.hippius.com"
+    if extra_env:
+        child_env.update(extra_env)
 
     proc = subprocess.run(
         argv,
@@ -383,6 +406,16 @@ class Sandbox:
     @property
     def paused_at(self) -> str | None:
         val = self._data.get("paused_at")
+        return str(val) if isinstance(val, str) else None
+
+    @property
+    def converted_vm_id(self) -> str | None:
+        val = self._data.get("converted_vm_id")
+        return str(val) if isinstance(val, str) else None
+
+    @property
+    def converted_at(self) -> str | None:
+        val = self._data.get("converted_at")
         return str(val) if isinstance(val, str) else None
 
     @property
@@ -774,6 +807,65 @@ class Sandbox:
         doc = _run_hipc(self._options, args)
         self._data = {**self._data, **dict(doc), "sandbox_id": self._sandbox_id}
         return self
+
+    def convert_to_vm(
+        self,
+        *,
+        name: str | None = None,
+        flavor: str | None = None,
+        ssh_key_ids: Sequence[int] | None = None,
+        ssh_identity_file: str | os.PathLike[str] | None = None,
+        sealed: bool = False,
+        keep_sandbox: bool = False,
+        skip_files: bool = False,
+        force_new: bool = False,
+        seal_passphrase: str | None = None,
+        wait: bool = True,
+        wait_timeout: int | None = None,
+    ) -> dict[str, Any]:
+        """Promote this sandbox into a full persistent VM via `hipc sandbox convert-to-vm`."""
+        args: list[str] = ["sandbox", "convert-to-vm", "--yes", *self._workload_flags()]
+        if name is not None:
+            checked_name = _validate_non_flag_str(name, "name", allow_spaces=True)
+            args.extend(["--name", checked_name])
+        if flavor is not None:
+            checked_flavor = _validate_non_flag_str(flavor, "flavor", allow_spaces=False)
+            args.extend(["--flavor", checked_flavor])
+        if ssh_key_ids is not None:
+            if isinstance(ssh_key_ids, (str, bytes)):
+                raise ValueError("invalid `ssh_key_ids`: expected a sequence of positive integers")
+            for key_id in ssh_key_ids:
+                checked_id = _validate_positive_int(key_id, "ssh_key_ids")
+                args.extend(["--ssh-key-id", str(checked_id)])
+        if ssh_identity_file is not None:
+            id_str = _validate_non_flag_str(
+                os.fspath(ssh_identity_file), "ssh_identity_file", allow_spaces=True
+            )
+            args.extend(["--ssh-identity-file", id_str])
+        if sealed:
+            args.append("--sealed")
+        if keep_sandbox:
+            args.append("--keep-sandbox")
+        if skip_files:
+            args.append("--skip-files")
+        if force_new:
+            args.append("--force-new")
+        if not wait:
+            args.append("--no-wait")
+        elif wait_timeout is not None:
+            checked_timeout = _validate_positive_int(wait_timeout, "wait_timeout")
+            args.extend(["--wait-timeout", str(checked_timeout)])
+        args.extend(["--", self._sandbox_id])
+        extra_env = (
+            {"HIPPIUS_SEAL_PASSPHRASE": seal_passphrase} if seal_passphrase is not None else None
+        )
+        doc = dict(_run_hipc(self._options, args, extra_env=extra_env))
+        vm_id = doc.get("vm_id")
+        if isinstance(vm_id, str) and vm_id:
+            self._data["converted_vm_id"] = vm_id
+        if doc.get("sandbox_deleted") is True:
+            self._data["status"] = "stopped"
+        return doc
 
     def delete(self, *, idempotency_key: str | None = None) -> dict[str, Any]:
         args = ["sandbox", "delete", "--yes"]

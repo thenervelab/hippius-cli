@@ -545,6 +545,7 @@ const WRITTEN_OUT: &[(&str, &str)] = &[
     ("GET", "/api/compute/vms/{vm_id}/resize/{resize_id}/"),
     ("GET", "/api/compute/vms/{vm_id}/attestation/"),
     ("POST", "/api/compute/vms/{vm_id}/unlock-ticket/"),
+    ("POST", "/api/compute/vms/{vm_id}/ssh-ticket/"),
     ("GET", "/api/compute/vms/{vm_id}/failovers/"),
     ("PUT", "/api/compute/vms/{vm_id}/power-policy/"),
     ("GET", "/api/compute/vms/{vm_id}/public-ip/"),
@@ -783,6 +784,7 @@ const WRITTEN_OUT: &[(&str, &str)] = &[
     ("POST", "/api/compute/sandboxes/{sandbox_id}/stop/"),
     ("POST", "/api/compute/sandboxes/{sandbox_id}/start/"),
     ("POST", "/api/compute/sandboxes/{sandbox_id}/tunnel-ticket/"),
+    ("POST", "/api/compute/sandboxes/{sandbox_id}/convert-to-vm/"),
     // support
     ("GET", "/api/support/tickets/"),
     ("POST", "/api/support/tickets/"),

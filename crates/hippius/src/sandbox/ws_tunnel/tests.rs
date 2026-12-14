@@ -1279,3 +1279,335 @@ fn periodic_server_opcode_pings_do_not_starve_client_text_heartbeats() {
     assert_eq!(out, b"done");
     handle.join().unwrap();
 }
+
+struct InterruptedOnceThenData {
+    interrupted: bool,
+    inner: std::io::Cursor<Vec<u8>>,
+}
+
+impl Read for InterruptedOnceThenData {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if !self.interrupted {
+            self.interrupted = true;
+            return Err(io::Error::new(io::ErrorKind::Interrupted, "eintr"));
+        }
+        self.inner.read(buf)
+    }
+}
+
+struct FailStdin;
+
+impl Read for FailStdin {
+    fn read(&mut self, _buf: &mut [u8]) -> io::Result<usize> {
+        Err(io::Error::other("stdin boom"))
+    }
+}
+
+struct BrokenPipeStdout;
+
+impl Write for BrokenPipeStdout {
+    fn write(&mut self, _buf: &[u8]) -> io::Result<usize> {
+        Err(io::Error::new(io::ErrorKind::BrokenPipe, "epipe"))
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+struct OtherErrStdout;
+
+impl Write for OtherErrStdout {
+    fn write(&mut self, _buf: &[u8]) -> io::Result<usize> {
+        Err(io::Error::other("disk full"))
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+struct BlockingStdin(std::sync::mpsc::Receiver<Vec<u8>>);
+
+impl Read for BlockingStdin {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        match self.0.recv() {
+            Ok(data) => {
+                let n = data.len().min(buf.len());
+                buf[..n].copy_from_slice(&data[..n]);
+                Ok(n)
+            }
+            Err(_) => Ok(0),
+        }
+    }
+}
+
+fn read_client_masked_frame(sock: &mut TcpStream) -> Option<(u8, Vec<u8>)> {
+    let mut hdr = [0_u8; 2];
+    sock.read_exact(&mut hdr).ok()?;
+    let opcode = hdr[0] & 0x0f;
+    let len7 = (hdr[1] & 0x7f) as usize;
+    let len = if len7 <= 125 {
+        len7
+    } else if len7 == 126 {
+        let mut ext = [0_u8; 2];
+        sock.read_exact(&mut ext).ok()?;
+        u16::from_be_bytes(ext) as usize
+    } else {
+        let mut ext = [0_u8; 8];
+        sock.read_exact(&mut ext).ok()?;
+        usize::try_from(u64::from_be_bytes(ext)).unwrap_or(0)
+    };
+    let mut mask = [0_u8; 4];
+    sock.read_exact(&mut mask).ok()?;
+    let mut payload = vec![0_u8; len];
+    sock.read_exact(&mut payload).ok()?;
+    for (i, b) in payload.iter_mut().enumerate() {
+        *b ^= mask[i & 3];
+    }
+    Some((opcode, payload))
+}
+
+fn upgrade_plain_ws(sock: &mut TcpStream) {
+    let mut buf = Vec::new();
+    let mut tmp = [0_u8; 2048];
+    let end = loop {
+        if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+            break pos;
+        }
+        let n = sock.read(&mut tmp).unwrap();
+        assert!(n > 0);
+        buf.extend_from_slice(&tmp[..n]);
+    };
+    let head = std::str::from_utf8(&buf[..end]).unwrap();
+    let key = head
+        .lines()
+        .find_map(|l| l.strip_prefix("Sec-WebSocket-Key: "))
+        .unwrap()
+        .trim();
+    let accept = compute_ws_accept(key);
+    let resp = format!(
+        "HTTP/1.1 101 Switching Protocols\r\n\
+         Upgrade: websocket\r\n\
+         Connection: Upgrade\r\n\
+         Sec-WebSocket-Accept: {accept}\r\n\r\n"
+    );
+    sock.write_all(resp.as_bytes()).unwrap();
+    sock.flush().unwrap();
+}
+
+#[test]
+fn connect_terminal_and_pump_stdio_cover_bidirectional_raw_ssh_and_control_paths() {
+    // 1. Bidirectional raw binary streaming without `{"type":"ready"}` + PING/PONG + empty binary + text ready.
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let handle = std::thread::spawn(move || {
+        let (mut sock, _) = listener.accept().unwrap();
+        upgrade_plain_ws(&mut sock);
+        // Send empty binary, ready text, server PING, and SSH banner right after 101 upgrade.
+        sock.write_all(&encode_server_frame(OPCODE_BINARY, b""))
+            .unwrap();
+        sock.write_all(&encode_server_frame(OPCODE_TEXT, br#"{"type":"ready"}"#))
+            .unwrap();
+        sock.write_all(&encode_server_frame(OPCODE_PING, b"hb"))
+            .unwrap();
+        sock.write_all(&encode_server_frame(OPCODE_PONG, b""))
+            .unwrap();
+        sock.write_all(&encode_server_frame(
+            OPCODE_BINARY,
+            b"SSH-2.0-OpenSSH_9.6\r\n",
+        ))
+        .unwrap();
+        let mut got_client_bytes = Vec::new();
+        while got_client_bytes != b"SSH-2.0-hipc-test\r\n" {
+            let (op, payload) = read_client_masked_frame(&mut sock).unwrap();
+            if op == OPCODE_BINARY {
+                got_client_bytes.extend_from_slice(&payload);
+            } else {
+                assert!(matches!(op, OPCODE_PONG | OPCODE_PING));
+            }
+        }
+        sock.write_all(&encode_server_frame(OPCODE_BINARY, b"ECHO-OK"))
+            .unwrap();
+        sock.write_all(&encode_server_frame(OPCODE_CLOSE, &[0x03, 0xe8]))
+            .unwrap();
+    });
+
+    let mut ws = WsByteStream::connect_terminal_for_api(
+        &format!("ws://127.0.0.1:{port}/ws/compute/vms/vm-1/terminal/"),
+        "tkt_ssh_1",
+        "http://127.0.0.1:8000",
+        Instant::now() + Duration::from_secs(5),
+    )
+    .unwrap();
+    let stdin = Box::new(InterruptedOnceThenData {
+        interrupted: false,
+        inner: std::io::Cursor::new(b"SSH-2.0-hipc-test\r\n".to_vec()),
+    });
+    let mut stdout = Vec::new();
+    ws.pump_stdio(stdin, &mut stdout).unwrap();
+    assert_eq!(stdout, b"SSH-2.0-OpenSSH_9.6\r\nECHO-OK");
+    handle.join().unwrap();
+
+    validate_ws_url_for_api(
+        "wss://api.hippius.com/ws/compute/vms/vm-1/terminal/",
+        "tkt_1",
+        "https://api.hippius.com",
+    )
+    .unwrap();
+    assert!(
+        validate_ws_url_for_api(
+            "ws://api.hippius.com/ws/compute/vms/vm-1/terminal/",
+            "tkt_1",
+            "https://api.hippius.com",
+        )
+        .is_err()
+    );
+}
+
+#[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "covers idle heartbeat, eof drain, broken pipe, stdout error, stdin error, and close/error codes"
+)]
+fn pump_stdio_covers_heartbeat_eof_drain_broken_pipe_and_all_close_and_error_frames() {
+    let cfg = ureq::config::Config::default();
+
+    // A. Idle client heartbeat PING + stdin EOF drain timeout.
+    let l1 = TcpListener::bind("127.0.0.1:0").unwrap();
+    let p1 = l1.local_addr().unwrap().port();
+    let (tx_in, rx_in) = std::sync::mpsc::channel::<Vec<u8>>();
+    let h1 = std::thread::spawn(move || {
+        let (mut sock, _) = l1.accept().unwrap();
+        upgrade_plain_ws(&mut sock);
+        let (op, _) = read_client_masked_frame(&mut sock).unwrap();
+        assert_eq!(op, OPCODE_PING);
+        drop(tx_in);
+        loop {
+            let (next_op, _) = read_client_masked_frame(&mut sock).unwrap();
+            if next_op == OPCODE_CLOSE {
+                break;
+            }
+            assert_eq!(next_op, OPCODE_PING);
+        }
+    });
+    let mut ws1 = WsByteStream::connect_terminal_with_config(
+        (
+            &format!("ws://127.0.0.1:{p1}/ws"),
+            "t1",
+            Some("http://127.0.0.1:8000"),
+        ),
+        Instant::now() + Duration::from_secs(5),
+        &cfg,
+        Duration::from_millis(15),
+    )
+    .unwrap();
+    let mut out1 = Vec::new();
+    ws1.pump_stdio_with_timeouts(
+        Box::new(BlockingStdin(rx_in)),
+        &mut out1,
+        (
+            Duration::from_millis(5),
+            Duration::from_secs(2),
+            Duration::from_millis(25),
+        ),
+    )
+    .unwrap();
+    h1.join().unwrap();
+
+    // B. BrokenPipe on stdout exits Ok(()), OtherErrStdout returns Internal error, FailStdin returns Internal error.
+    for mode in 0..3_u8 {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let p = l.local_addr().unwrap().port();
+        let h = std::thread::spawn(move || {
+            let (mut sock, _) = l.accept().unwrap();
+            upgrade_plain_ws(&mut sock);
+            if mode < 2 {
+                sock.write_all(&encode_server_frame(OPCODE_BINARY, b"bytes"))
+                    .unwrap();
+            }
+            drop(read_client_masked_frame(&mut sock));
+        });
+        let mut ws = WsByteStream::connect_terminal_for_api(
+            &format!("ws://127.0.0.1:{p}/ws"),
+            "t2",
+            "http://127.0.0.1:8000",
+            Instant::now() + Duration::from_secs(5),
+        )
+        .unwrap();
+        let (_hold_tx, hold_rx) = std::sync::mpsc::channel::<Vec<u8>>();
+        let res = match mode {
+            0 => ws.pump_stdio(Box::new(BlockingStdin(hold_rx)), &mut BrokenPipeStdout),
+            1 => ws.pump_stdio(Box::new(BlockingStdin(hold_rx)), &mut OtherErrStdout),
+            _ => ws.pump_stdio(Box::new(FailStdin), &mut Vec::new()),
+        };
+        if mode == 0 {
+            assert!(res.is_ok());
+        } else {
+            assert_eq!(res.unwrap_err().code(), crate::Code::Internal);
+        }
+        drop(ws);
+        h.join().unwrap();
+    }
+
+    // C. Server frames: raw TCP EOF, `{"type":"closed"}`, empty CLOSE, malformed JSON text,
+    // `{"type":"error","message":...}`, `{"type":"error","code":"revoked"}`, unsupported opcode,
+    // and 4xxx close codes (4001, 4003, 4004, 4408, 4409, 4502).
+    let (dropped_tx, dropped_rx) = std::sync::mpsc::sync_channel::<StdinMsg>(1);
+    drop(dropped_rx);
+    forward_stdin_loop(&mut std::io::Cursor::new(b"chunk"), &dropped_tx);
+    assert!(matches!(
+        classify_poll_read_err(io::Error::new(io::ErrorKind::TimedOut, "t")),
+        Ok(PollFrame::Idle)
+    ));
+    assert!(classify_poll_read_err(io::Error::new(io::ErrorKind::ConnectionReset, "r")).is_err());
+
+    let server_frames: Vec<Option<(u8, Vec<u8>)>> = vec![
+        None,
+        Some((OPCODE_TEXT, br#"{"type":"closed"}"#.to_vec())),
+        Some((OPCODE_CLOSE, Vec::new())),
+        Some((OPCODE_TEXT, b"not-json".to_vec())),
+        Some((
+            OPCODE_TEXT,
+            br#"{"type":"error","message":"vm is not ready"}"#.to_vec(),
+        )),
+        Some((
+            OPCODE_TEXT,
+            br#"{"type":"error","code":"revoked"}"#.to_vec(),
+        )),
+        Some((0x03, vec![1])),
+        Some((OPCODE_CLOSE, 4001_u16.to_be_bytes().to_vec())),
+        Some((OPCODE_CLOSE, 4003_u16.to_be_bytes().to_vec())),
+        Some((OPCODE_CLOSE, 4004_u16.to_be_bytes().to_vec())),
+        Some((OPCODE_CLOSE, 4408_u16.to_be_bytes().to_vec())),
+        Some((OPCODE_CLOSE, 4409_u16.to_be_bytes().to_vec())),
+        Some((OPCODE_CLOSE, 4502_u16.to_be_bytes().to_vec())),
+    ];
+    for (idx, frame_opt) in server_frames.into_iter().enumerate() {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let p = l.local_addr().unwrap().port();
+        let h = std::thread::spawn(move || {
+            let (mut sock, _) = l.accept().unwrap();
+            upgrade_plain_ws(&mut sock);
+            if let Some((op, payload)) = frame_opt {
+                sock.write_all(&encode_server_frame(op, &payload)).unwrap();
+            }
+        });
+        let mut ws = WsByteStream::connect_terminal_for_api(
+            &format!("ws://127.0.0.1:{p}/ws"),
+            "t3",
+            "http://127.0.0.1:8000",
+            Instant::now() + Duration::from_secs(5),
+        )
+        .unwrap();
+        let (_hold_tx, hold_rx) = std::sync::mpsc::channel::<Vec<u8>>();
+        let res = ws.pump_stdio(Box::new(BlockingStdin(hold_rx)), &mut Vec::new());
+        if idx <= 2 {
+            assert!(res.is_ok(), "idx {idx}");
+        } else {
+            assert!(res.is_err(), "idx {idx}");
+        }
+        drop(ws);
+        h.join().unwrap();
+    }
+}

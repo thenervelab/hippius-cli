@@ -178,6 +178,10 @@ fn example_home() -> Home {
         format!("{}\n", crate::common::SEED_PHRASES[0]).as_bytes(),
     );
     home.file(
+        "id_ed25519",
+        b"-----BEGIN OPENSSH PRIVATE KEY-----\nexample\n-----END OPENSSH PRIVATE KEY-----\n",
+    );
+    home.file(
         "id_ed25519.pub",
         b"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8g ana@laptop\n",
     );
@@ -576,7 +580,7 @@ fn every_confirmed_command_refuses_without_yes_and_sends_no_write() {
 /// The commands whose real run always sends more than one request, which a dry run lists
 /// (`TENETS.md` tenet 5). A list replace is told by its `reads_first`, and Hub
 /// `--replace` by its `may_cancel_first`.
-const MORE_THAN_ONE_REQUEST: [&str; 31] = [
+const MORE_THAN_ONE_REQUEST: [&str; 32] = [
     "auth status",
     "billing subscriptions",
     "billing auto-reload update",
@@ -611,6 +615,7 @@ const MORE_THAN_ONE_REQUEST: [&str; 31] = [
     // The group list, which shows the network exists, then the topology or the isolation.
     "network topology",
     "network isolation get",
+    "sandbox convert-to-vm",
 ];
 
 /// A dry run that would send requests lists every one in `requests`, the request the

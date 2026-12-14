@@ -4,6 +4,7 @@
 //! verification (via the zero-install WebSocket L4 byte tunnel by default, or directly over
 //! `https://<wt0_ip>:8443` with `--direct`).
 
+mod convert;
 mod cp;
 mod forward;
 mod jobs;
@@ -79,6 +80,7 @@ pub(crate) fn run(ctx: &Context<'_>, command: &Sandbox) -> Result<Printed> {
         Sandbox::Extend(args) => extend(ctx, args),
         Sandbox::Stop(args) => stop_sandbox(ctx, args),
         Sandbox::Start(args) => start_sandbox(ctx, args),
+        Sandbox::ConvertToVm(args) => convert::run(ctx, args),
         Sandbox::Delete(args) => delete(ctx, args),
     }
 }
@@ -138,7 +140,7 @@ impl<'a> AgentConnect<'a> {
     }
 
     #[cfg(test)]
-    fn apply_override(
+    pub(super) fn apply_override(
         &self,
         endpoint: hippius::sandbox::VerifiedSandboxEndpoint,
     ) -> hippius::sandbox::VerifiedSandboxEndpoint {
@@ -159,7 +161,7 @@ pub(super) fn build_tunnel_ticket_request(id: &dyn fmt::Display) -> Request {
         ))
 }
 
-fn mint_and_connect_ws_tunnel(
+pub(super) fn mint_and_connect_ws_tunnel(
     ctx: &Context<'_>,
     client: &Client,
     id: &str,
@@ -478,7 +480,7 @@ fn create_action(args: &SandboxCreate) -> String {
     action
 }
 
-fn wait_for_ready(
+pub(super) fn wait_for_ready(
     ctx: &Context<'_>,
     client: &Client,
     launched: Value,
