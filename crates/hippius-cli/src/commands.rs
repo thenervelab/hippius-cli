@@ -371,9 +371,12 @@ impl Input<'_> {
         if self.path == Path::new("-") {
             return self.read_secret();
         }
-        let Some(mut bytes) = hippius::read_private_file(self.path, self.flag, file, holds)? else {
-            return Err(self.missing(&std::io::Error::from(std::io::ErrorKind::NotFound)));
-        };
+        // First, so a path that names no file (missing, under a file, a symlink loop, a name
+        // too long) is refused without being quoted, before a check that quotes the path.
+        self.unquoted_if_missing()?;
+        // A file removed after that look reads as empty, and is refused as such.
+        let mut bytes =
+            hippius::read_private_file(self.path, self.flag, file, holds)?.unwrap_or_default();
         drop(self.open_file(self.path, Dash::Stdin)?);
         String::from_utf8(std::mem::take(&mut *bytes))
             .map(Zeroizing::new)
@@ -392,26 +395,21 @@ impl Input<'_> {
         }
         match std::fs::symlink_metadata(self.path) {
             Ok(_) => Ok(()),
-            Err(error) => Err(self.missing(&error)),
+            Err(error) => Err(Error::usage(
+                format!(
+                    "cannot read the {} from the file `{}` names: {}; the path is not repeated \
+                     here, in case it is the {} itself",
+                    self.what,
+                    self.flag,
+                    phrase::io_reason(&error),
+                    self.what
+                ),
+                format!(
+                    "pass `{}` the path of a file that holds the {}",
+                    self.flag, self.what
+                ),
+            )),
         }
-    }
-
-    /// The refusal of a path that names no file, for `error`, without the path.
-    fn missing(&self, error: &std::io::Error) -> Error {
-        Error::usage(
-            format!(
-                "cannot read the {} from the file `{}` names: {}; the path is not repeated \
-                 here, in case it is the {} itself",
-                self.what,
-                self.flag,
-                phrase::io_reason(error),
-                self.what
-            ),
-            format!(
-                "pass `{}` the path of a file that holds the {}",
-                self.flag, self.what
-            ),
-        )
     }
 
     /// [`Input::read_secret`] as bytes, at most `limit`, for a document that holds a secret.

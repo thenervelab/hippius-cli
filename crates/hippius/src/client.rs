@@ -1582,7 +1582,7 @@ fn under_api_base(path: &str) -> bool {
 /// one, which would then act on the caller's own account without the header.
 ///
 /// The message quotes `written`, the target as the caller gave it, not the path with the
-/// `/api` prefix hipc adds.
+/// `/api` prefix hipc adds, when it is short enough to quote ([`refused_value`]).
 fn check_path(path_and_query: &str, written: &str) -> Result<()> {
     let written = written
         .split_once(['?', '#'])
@@ -1611,11 +1611,11 @@ fn check_path(path_and_query: &str, written: &str) -> Result<()> {
         || path.contains(['%', '\\', ';'])
         || !path.is_ascii();
     if ambiguous {
+        let (written, not_repeated) = refused_value(written, "the path");
         return Err(Error::usage(
             format!(
-                "{} has an empty, `.`, or `..` segment, a percent-encoding, a backslash, a \
-                 `;`, or a character outside ASCII",
-                quote(written)
+                "{written} has an empty, `.`, or `..` segment, a percent-encoding, a \
+                 backslash, a `;`, or a character outside ASCII{not_repeated}"
             ),
             "write the path as the API names it, such as `/compute/vms/`",
         ));
@@ -1715,15 +1715,19 @@ const FULL_URL_HINT: &str = "pass a full URL such as `https://api.hippius.com/ap
 /// Splits `scheme://authority/path?query` into the origin and the rest (at least `/`).
 fn split_url(url: &str) -> Result<(String, String)> {
     // The URL may come from the server (a `next` link), so its query values stay out of the
-    // message.
-    let quoted = quote(without_query_values(url));
-    let (scheme, rest) = url
-        .split_once("://")
-        .ok_or_else(|| Error::usage(format!("{quoted} is not a URL"), FULL_URL_HINT))?;
+    // message; one 20 characters or more may be a secret pasted in the wrong place, so it is
+    // described, not repeated (tenet 9).
+    let (quoted, not_repeated) = refused_value(&without_query_values(url), "the URL");
+    let (scheme, rest) = url.split_once("://").ok_or_else(|| {
+        Error::usage(
+            format!("{quoted} is not a URL{not_repeated}"),
+            FULL_URL_HINT,
+        )
+    })?;
     let scheme = scheme.to_ascii_lowercase();
     if scheme != "https" && scheme != "http" {
         return Err(Error::usage(
-            format!("{quoted} is not an `http` or `https` URL"),
+            format!("{quoted} is not an `http` or `https` URL{not_repeated}"),
             FULL_URL_HINT,
         ));
     }
@@ -1733,12 +1737,15 @@ fn split_url(url: &str) -> Result<(String, String)> {
     // origin refused for not being itself.
     if authority.contains('#') {
         return Err(Error::usage(
-            format!("{quoted} has a fragment (`#...`) before its path"),
+            format!("{quoted} has a fragment (`#...`) before its path{not_repeated}"),
             FULL_URL_HINT,
         ));
     }
     if authority.is_empty() {
-        return Err(Error::usage(format!("{quoted} has no host"), FULL_URL_HINT));
+        return Err(Error::usage(
+            format!("{quoted} has no host{not_repeated}"),
+            FULL_URL_HINT,
+        ));
     }
     let tail = if tail.starts_with('/') {
         tail.to_owned()

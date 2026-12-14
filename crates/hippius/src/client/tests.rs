@@ -618,8 +618,38 @@ fn issue_115_the_refusal_names_the_target_and_leaves_api_urls_alone() {
     assert_eq!(error.code(), Code::Usage);
     assert_eq!(
         error.message(),
-        "`https://api.hippius.com` has a fragment (`#...`) before its path"
+        "the URL has a fragment (`#...`) before its path; it is not repeated here, in case it \
+         is a secret"
     );
+    // Every other refusal of the target describes one of 20 characters or more, too
+    // (tenet 9, hippius-cli#167), and still quotes a short one.
+    let not_repeated = "; it is not repeated here, in case it is a secret";
+    for (target, start) in [
+        (
+            "ftp://example.com/long/path/",
+            "the URL is not an `http` or `https` URL",
+        ),
+        ("https:///api/compute/vms/long/", "the URL has no host"),
+        (
+            "/compute/vms/../secret-long-path/",
+            "the path has an empty, `.`, or `..` segment",
+        ),
+    ] {
+        let message = c
+            .resolve(&Request::get(target))
+            .unwrap_err()
+            .message()
+            .to_owned();
+        assert!(message.starts_with(start), "{message}");
+        assert!(message.ends_with(not_repeated), "{message}");
+        assert!(!message.contains(target), "{message}");
+    }
+    let message = c
+        .resolve(&Request::get("ftp://e.co/"))
+        .unwrap_err()
+        .message()
+        .to_owned();
+    assert_eq!(message, "`ftp://e.co/` is not an `http` or `https` URL");
     // Another origin keeps its own refusal, whatever its path.
     let error = c
         .resolve(&Request::get("https://evil.example/agentcore/"))

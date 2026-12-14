@@ -367,6 +367,42 @@ fn a_token_file_others_can_read_is_refused() {
     assert!(server.requests().is_empty());
 }
 
+/// A path that names no file, which may be the invite token pasted in its place, is refused
+/// without being quoted before the private file's checks, which quote the path: one under a
+/// regular file, and a name too long for the system (tenet 9).
+#[test]
+fn a_token_file_path_that_names_no_file_is_not_repeated() {
+    let server = Server::start(vec![]);
+    let home = Home::new();
+    let file = token_file(&home);
+    let under_a_file = file.join("inv_pasted_in_place_0123");
+    let too_long = home.path().join("inv_".repeat(80));
+    for path in [under_a_file, too_long] {
+        let path = path.to_str().unwrap();
+        let error = Hipc::against(&home, &server)
+            .run(&[
+                "account",
+                "invites",
+                "accept",
+                "--token-file",
+                path,
+                "--yes",
+            ])
+            .fails(2, "usage");
+        let message = error["message"].as_str().unwrap();
+        assert!(!error.to_string().contains("inv_pasted"), "{error}");
+        assert!(!error.to_string().contains("inv_inv_"), "{error}");
+        assert!(
+            message.starts_with("cannot read the invite token from the file `--token-file` names")
+                && message.ends_with(
+                    "the path is not repeated here, in case it is the invite token itself"
+                ),
+            "{message}"
+        );
+    }
+    assert!(server.requests().is_empty());
+}
+
 /// A dry run shows where the token goes, never the token, and sends nothing.
 #[test]
 fn a_dry_run_shows_a_placeholder_for_the_token() {
