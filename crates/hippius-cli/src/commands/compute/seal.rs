@@ -10,10 +10,10 @@ use hippius::app_verify::amd::ct_eq;
 use hippius::routes::EmptyBody;
 use hippius::routes::compute::{self, BootPhase, Vm, VmStatus, VmUnlockTicketView};
 use hippius::seal::{
-    DEFAULT_PBKDF2_ITERATIONS, GuardianEngineConfig, LocalGuardianEngine, SealStateFile,
-    SealVaultFile, UnlockSessionOutcome, UnlockedSealVault, WsUnlockTarget, default_state_path,
-    default_vault_path, generate_master_seed_and_mnemonic, master_seed_from_mnemonic,
-    run_unlock_ws_session, validate_passphrase_for_seal,
+    DEFAULT_PBKDF2_ITERATIONS, ExpectedBootArtifacts, GuardianEngineConfig, LocalGuardianEngine,
+    SealStateFile, SealVaultFile, UnlockSessionOutcome, UnlockedSealVault, WsUnlockTarget,
+    default_state_path, default_vault_path, generate_master_seed_and_mnemonic,
+    master_seed_from_mnemonic, run_unlock_ws_session, validate_passphrase_for_seal,
 };
 use hippius::{Client, Error, Failure, Request, Result, phrase, view_of};
 use serde_json::{Value, json};
@@ -413,6 +413,10 @@ fn status_cmd(ctx: &Context<'_>) -> Result<Printed> {
                 "unconfirmed_releases": rec.unconfirmed_releases,
                 "reinit_allowed": rec.reinit_allowed,
                 "pending_stamp_target": rec.pending_stamp.as_ref().map(|p| p.target),
+                "kernel_sha256": rec.kernel_sha256,
+                "initrd_sha256": rec.initrd_sha256,
+                "verity_root_hash": rec.verity_root_hash,
+                "userdata_sha256": rec.userdata_sha256,
                 "last_chip_id": rec.last_chip_id,
                 "last_release_unix": rec.last_release_unix,
             })
@@ -624,6 +628,13 @@ fn unlock_single_vm_ws_with_roots(
     }
     ctx.mark_written();
     engine.set_expected_userdata_sha256(tkt.userdata_sha256.clone());
+    if let Some(art) = tkt.measurement_artifacts.as_ref() {
+        engine.set_expected_boot_artifacts(ExpectedBootArtifacts {
+            kernel_sha256: art.kernel_sha256.clone(),
+            initrd_sha256: art.initrd_sha256.clone(),
+            verity_root_hash: art.verity_root_hash.clone(),
+        });
+    }
     let art_sha384 = tkt
         .measurement_artifacts
         .as_ref()
@@ -1167,7 +1178,10 @@ mod tests {
             "guardian_pubkey": pk_hex,
             "expires_in": 60,
             "measurement_artifacts": {
-                "ovmf_static_acpi_sha384": "9c38f21434bc80e9c5c96043d023d4437a0bbfc2e324b857a280aa16f71e81ae4537f4a020c75b55f5a166043506b1e4"
+                "ovmf_static_acpi_sha384": "9c38f21434bc80e9c5c96043d023d4437a0bbfc2e324b857a280aa16f71e81ae4537f4a020c75b55f5a166043506b1e4",
+                "kernel_sha256": "11".repeat(32),
+                "initrd_sha256": "22".repeat(32),
+                "verity_root_hash": "a1".repeat(32)
             }
         })
         .to_string();

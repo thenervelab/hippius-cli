@@ -202,13 +202,52 @@ impl WsByteStream {
         )
     }
 
+    /// Connects to a guardian unlock WebSocket `ws_url`, enforcing scheme and host parity against
+    /// `api_origin_url` while also permitting the dedicated `unlock.<parent>` sibling subdomain
+    /// when `api_origin_url` is `https://api.<parent>` (`<parent>` containing `.`).
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`Failure::Validation`] error if `ws_url` downgrades `https://` to `ws://` or
+    /// points to an untrusted host, or an auth/rate-limit/timeout/unavailable [`Error`] if TLS,
+    /// HTTP upgrade, or server readiness fails.
+    pub fn connect_unlock_for_api(
+        ws_url: &str,
+        ticket: &str,
+        api_origin_url: &str,
+        deadline: Instant,
+    ) -> Result<Self> {
+        let config = ureq::config::Config::default();
+        Self::connect_with_config_inner(
+            (ws_url, ticket, Some(api_origin_url), true),
+            deadline,
+            &config,
+            DEFAULT_WS_HEARTBEAT_INTERVAL,
+        )
+    }
+
     pub(crate) fn connect_with_config(
         (ws_url, ticket, api_origin_url): (&str, &str, Option<&str>),
         deadline: Instant,
         tls_ureq_config: &ureq::config::Config,
         heartbeat_interval: Duration,
     ) -> Result<Self> {
-        let parsed = parse_ws_url_for_api(ws_url, ticket, api_origin_url)?;
+        Self::connect_with_config_inner(
+            (ws_url, ticket, api_origin_url, false),
+            deadline,
+            tls_ureq_config,
+            heartbeat_interval,
+        )
+    }
+
+    fn connect_with_config_inner(
+        (ws_url, ticket, api_origin_url, allow_unlock_sibling): (&str, &str, Option<&str>, bool),
+        deadline: Instant,
+        tls_ureq_config: &ureq::config::Config,
+        heartbeat_interval: Duration,
+    ) -> Result<Self> {
+        let parsed =
+            parse_ws_url_for_api_inner(ws_url, ticket, api_origin_url, allow_unlock_sibling)?;
         let (transport, raw_sock) = connect_outer(&parsed, deadline, tls_ureq_config)?;
         let mut stream = Self {
             transport,
@@ -802,10 +841,40 @@ fn parse_optional_port(rest: &str, default_port: u16, redacted_url: &str) -> Res
     }
 }
 
+fn is_allowed_https_ws_host(
+    ws_bare_host: &str,
+    api_bare_host: &str,
+    allow_unlock_sibling: bool,
+) -> bool {
+    if ws_bare_host.eq_ignore_ascii_case(api_bare_host) {
+        return true;
+    }
+    if allow_unlock_sibling
+        && api_bare_host.len() > 4
+        && api_bare_host.as_bytes()[..4].eq_ignore_ascii_case(b"api.")
+    {
+        let parent = &api_bare_host[4..];
+        if parent.contains('.') && !parent.starts_with('.') && !parent.ends_with('.') {
+            return ws_bare_host.eq_ignore_ascii_case(&format!("unlock.{parent}"));
+        }
+    }
+    false
+}
+
+#[cfg(test)]
 fn parse_ws_url_for_api(
     ws_url: &str,
     ticket: &str,
     api_origin_url: Option<&str>,
+) -> Result<ParsedWsUrl> {
+    parse_ws_url_for_api_inner(ws_url, ticket, api_origin_url, false)
+}
+
+fn parse_ws_url_for_api_inner(
+    ws_url: &str,
+    ticket: &str,
+    api_origin_url: Option<&str>,
+    allow_unlock_sibling: bool,
 ) -> Result<ParsedWsUrl> {
     let parsed = parse_ws_url(ws_url, ticket)?;
     let Some(api_origin) = api_origin_url else {
@@ -831,7 +900,7 @@ fn parse_ws_url_for_api(
                 ),
             ));
         }
-        if !parsed.bare_host.eq_ignore_ascii_case(&api_bare_host) {
+        if !is_allowed_https_ws_host(&parsed.bare_host, &api_bare_host, allow_unlock_sibling) {
             return Err(Error::new(
                 Failure::Validation,
                 format!(

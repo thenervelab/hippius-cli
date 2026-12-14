@@ -717,13 +717,15 @@ fn exercise_stamp_confirm_and_disk_cache(
         &confirm.to_cbor(),
     );
     assert_eq!(st_ack, 200);
-    assert_eq!(
-        ack_ev,
+    assert!(matches!(
+        &ack_ev,
         Some(GuardianEvent::StampConfirmed {
-            vm_id: "vm-1".to_owned(),
+            vm_id,
             volume_stamp: 1,
-        })
-    );
+            share_c_version: 1,
+            ..
+        }) if vm_id == "vm-1"
+    ));
     let verified_ack =
         verify_stamp_ack(&ack_bytes, &fx.vault.guardian_pubkey_bytes(), &confirm).unwrap();
     assert_eq!(verified_ack.target, 1);
@@ -1343,6 +1345,7 @@ fn userdata_sha256_gate_ovmf_url_hint_and_cbor_missing_field_errors_covered() {
         Some("https://mirror.hippius.com/ovmf.fd"),
     );
 
+    eng.set_expected_userdata_sha256(Some(String::new()));
     eng.set_expected_userdata_sha256(Some(ud_bad));
     let n1 = issue_nonce(&mut eng, "vm-ud");
     let rd1 = guardian_report_data(&n1, "vm-ud", &guest_pub, None).unwrap();
@@ -1371,8 +1374,74 @@ fn userdata_sha256_gate_ovmf_url_hint_and_cbor_missing_field_errors_covered() {
         403
     );
 
+    // Fail-closed: omitting `hippius.userdata_sha256` when `expected_userdata_sha256` is set MUST
+    // deny with `Policy`!
+    let cmd_no_ud = golden_cmdline("vm-ud", KeyMode::Customer, &pk_hex);
+    let n_strip = issue_nonce(&mut eng, "vm-ud");
+    let rd_strip = guardian_report_data(&n_strip, "vm-ud", &guest_pub, None).unwrap();
+    let mut req_strip = req1.clone();
+    req_strip.nonce = n_strip;
+    req_strip.launch_recipe.cmdline = cmd_no_ud;
+    req_strip.snp_report = amd.sign_report([0xaa; 48], rd_strip, 0x3_0000, 0);
+    assert!(matches!(
+        eng.handle_request(Some("vm-ud"), GUARDIAN_RELEASE_PATH, &req_strip.to_cbor())
+            .2,
+        Some(GuardianEvent::Denied {
+            reason: GuardianDenyReason::Policy,
+            ..
+        })
+    ));
+
     eng.set_expected_userdata_sha256(Some(ud_good));
-    let n2 = issue_nonce(&mut eng, "vm-ud");
+    exercise_expected_boot_artifacts_gate(&mut eng, &amd, meas, guest_pub, req1);
+    drop(std::fs::remove_dir_all(&dir));
+}
+
+fn exercise_expected_boot_artifacts_gate(
+    eng: &mut LocalGuardianEngine<'_>,
+    amd: &SyntheticAmd,
+    meas: [u8; 48],
+    guest_pub: [u8; 32],
+    req1: GuardianReleaseRequest,
+) {
+    let good_art = ExpectedBootArtifacts {
+        kernel_sha256: Some("11".repeat(32)),
+        initrd_sha256: Some("22".repeat(32)),
+        verity_root_hash: Some(ROOT_HEX.to_owned()),
+    };
+    let wrong_hex = "99".repeat(32);
+    for bad_art in [
+        ExpectedBootArtifacts {
+            kernel_sha256: Some(wrong_hex.clone()),
+            ..good_art.clone()
+        },
+        ExpectedBootArtifacts {
+            initrd_sha256: Some(wrong_hex.clone()),
+            ..good_art.clone()
+        },
+        ExpectedBootArtifacts {
+            verity_root_hash: Some(wrong_hex),
+            ..good_art.clone()
+        },
+    ] {
+        eng.set_expected_boot_artifacts(bad_art);
+        let nb = issue_nonce(eng, "vm-ud");
+        let rdb = guardian_report_data(&nb, "vm-ud", &guest_pub, None).unwrap();
+        let mut rb = req1.clone();
+        rb.nonce = nb;
+        rb.snp_report = amd.sign_report(meas, rdb, 0x3_0000, 0);
+        assert!(matches!(
+            eng.handle_request(Some("vm-ud"), GUARDIAN_RELEASE_PATH, &rb.to_cbor())
+                .2,
+            Some(GuardianEvent::Denied {
+                reason: GuardianDenyReason::ReleaseNotPinned,
+                ..
+            })
+        ));
+    }
+
+    eng.set_expected_boot_artifacts(good_art);
+    let n2 = issue_nonce(eng, "vm-ud");
     let rd2 = guardian_report_data(&n2, "vm-ud", &guest_pub, None).unwrap();
     let mut req2 = req1;
     req2.nonce = n2;
@@ -1382,7 +1451,6 @@ fn userdata_sha256_gate_ovmf_url_hint_and_cbor_missing_field_errors_covered() {
             .0,
         200
     );
-    drop(std::fs::remove_dir_all(&dir));
 }
 
 fn exercise_malformed_ovmf_digest_denial(

@@ -374,6 +374,85 @@ fn parse_ws_url_for_api_rejects_https_downgrades_and_cross_origin_ssrf() {
         .code(),
         Code::Validation
     );
+    verify_unlock_sibling_ws_host_policy();
+}
+
+fn verify_unlock_sibling_ws_host_policy() {
+    // Sandbox tunnel `connect_for_api` rejects `unlock.<parent>` sibling host, while guardian
+    // unlock `connect_unlock_for_api` / `parse_ws_url_for_api_inner(..., true)` accepts ONLY
+    // `wss://unlock.<multi-label-parent>` when API origin is `https://api.<multi-label-parent>`.
+    assert_eq!(
+        WsByteStream::connect_for_api(
+            "wss://unlock.hippius.com/ws/compute/vms/vm-1/unlock/",
+            "tkt",
+            "https://api.hippius.com",
+            Instant::now() + Duration::from_secs(2),
+        )
+        .unwrap_err()
+        .code(),
+        Code::Validation
+    );
+    for (ok_ws, ok_api) in [
+        (
+            "wss://unlock.hippius.com/ws/compute/vms/vm-1/unlock/",
+            "https://api.hippius.com",
+        ),
+        (
+            "wss://UNLOCK.staging.hippius.com/ws/compute/vms/vm-1/unlock/",
+            "https://API.Staging.Hippius.com",
+        ),
+        (
+            "wss://api.hippius.com/ws/compute/vms/vm-1/unlock/",
+            "https://api.hippius.com",
+        ),
+    ] {
+        assert!(
+            parse_ws_url_for_api_inner(ok_ws, "tkt", Some(ok_api), true).is_ok(),
+            "ws={ok_ws}, api={ok_api}"
+        );
+    }
+    for (bad_ws, bad_api) in [
+        (
+            "wss://unlock.com/ws/compute/vms/vm-1/unlock/",
+            "https://api.com",
+        ),
+        (
+            "ws://unlock.hippius.com/ws/compute/vms/vm-1/unlock/",
+            "https://api.hippius.com",
+        ),
+        (
+            "ws://127.0.0.1:9222/ws/compute/vms/vm-1/unlock/",
+            "https://api.hippius.com",
+        ),
+        (
+            "wss://evil.com/ws/compute/vms/vm-1/unlock/",
+            "https://api.hippius.com",
+        ),
+        (
+            "wss://unlock.hippius.com/ws/compute/vms/vm-1/unlock/",
+            "https://console.hippius.com",
+        ),
+    ] {
+        assert_eq!(
+            parse_ws_url_for_api_inner(bad_ws, "tkt", Some(bad_api), true)
+                .err()
+                .unwrap()
+                .code(),
+            Code::Validation,
+            "ws={bad_ws}, api={bad_api}"
+        );
+    }
+    assert_eq!(
+        WsByteStream::connect_unlock_for_api(
+            "wss://evil.com/ws/compute/vms/vm-1/unlock/",
+            "tkt",
+            "https://api.hippius.com",
+            Instant::now() + Duration::from_secs(2),
+        )
+        .unwrap_err()
+        .code(),
+        Code::Validation
+    );
 }
 
 #[test]

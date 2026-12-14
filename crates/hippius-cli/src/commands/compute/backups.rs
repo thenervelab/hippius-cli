@@ -246,7 +246,8 @@ fn export_backup(ctx: &Context<'_>, client: &Client, args: &BackupExport) -> Res
     let mut inc_paths = Vec::new();
     let mut verified_summaries = Vec::with_capacity(parsed.artifacts.len());
     for spec in &parsed.artifacts {
-        let (local_path, summary) = download_and_verify_artifact(spec, &args.out_dir, timeout)?;
+        let (local_path, summary) =
+            download_and_verify_artifact(spec, &args.out_dir, client.origin_str(), timeout)?;
         match spec.kind.as_str() {
             "full.raw" => full_raw_path = Some(local_path),
             "inc.qcow2" => inc_paths.push(local_path),

@@ -217,24 +217,82 @@ pub fn safe_artifact_filename(spec: &ExportArtifactSpec) -> Result<String> {
     Ok(format!("{:04}-{suffix}", spec.seq))
 }
 
-fn is_allowed_artifact_url(url: &str) -> bool {
-    if url.starts_with("https://") {
+fn is_loopback_host(bare_host: &str) -> bool {
+    bare_host == "127.0.0.1" || bare_host == "::1" || bare_host.eq_ignore_ascii_case("localhost")
+}
+
+fn valid_opt_port(port_suffix: &str) -> bool {
+    if port_suffix.is_empty() {
         return true;
     }
-    if let Some(rest) = url.strip_prefix("http://") {
-        let authority = rest.split(['/', '?']).next().unwrap_or_default();
-        return authority.starts_with("127.0.0.1:")
-            || authority == "127.0.0.1"
-            || authority.starts_with("[::1]:")
-            || authority == "[::1]"
-            || authority.starts_with("localhost:")
-            || authority == "localhost";
+    let Some(digits) = port_suffix.strip_prefix(':') else {
+        return false;
+    };
+    matches!(digits.parse::<u16>(), Ok(p) if p > 0)
+}
+
+fn parse_http_origin_host(url: &str) -> Option<(bool, &str)> {
+    if url.is_empty()
+        || url
+            .bytes()
+            .any(|b| b <= b' ' || b >= 0x7f || b == b'#' || b == b'\\')
+    {
+        return None;
     }
-    false
+    let (scheme, rest) = url.split_once("://")?;
+    let is_https = if scheme.eq_ignore_ascii_case("https") {
+        true
+    } else if scheme.eq_ignore_ascii_case("http") {
+        false
+    } else {
+        return None;
+    };
+    let split = rest.find(['/', '?']).unwrap_or(rest.len());
+    let authority = &rest[..split];
+    if authority.is_empty() || authority.contains('@') {
+        return None;
+    }
+    if let Some(after_open) = authority.strip_prefix('[') {
+        let (ipv6_host, port_rest) = after_open.split_once(']')?;
+        if ipv6_host.parse::<std::net::IpAddr>().is_err() || !valid_opt_port(port_rest) {
+            return None;
+        }
+        return Some((is_https, ipv6_host));
+    }
+    let (host, port_ok) = match authority.rsplit_once(':') {
+        Some((h, p)) => (h, matches!(p.parse::<u16>(), Ok(port) if port > 0)),
+        None => (authority, true),
+    };
+    if !port_ok
+        || host.is_empty()
+        || !host
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-')
+    {
+        return None;
+    }
+    Some((is_https, host))
+}
+
+fn is_allowed_artifact_url(url: &str, api_origin_url: &str) -> bool {
+    let Some((url_is_https, url_host)) = parse_http_origin_host(url) else {
+        return false;
+    };
+    let api_parsed = parse_http_origin_host(api_origin_url);
+    if url_is_https {
+        if is_loopback_host(url_host) {
+            return matches!(api_parsed, Some((_, api_host)) if is_loopback_host(api_host));
+        }
+        return true;
+    }
+    is_loopback_host(url_host)
+        && matches!(api_parsed, Some((false, api_host)) if is_loopback_host(api_host))
 }
 
 /// Streams `spec.url` into `out_dir/<safe_filename>` (`0600`) without buffering the artifact in
-/// RAM, verifying exact byte count and constant-time `SHA-256` before atomic placement.
+/// RAM, enforcing `https://` (allowing loopback `http://` only when `api_origin_url` is itself a
+/// loopback `http://` origin) and verifying exact byte count and constant-time `SHA-256` before
+/// atomic placement.
 ///
 /// # Errors
 ///
@@ -243,6 +301,7 @@ fn is_allowed_artifact_url(url: &str) -> bool {
 pub fn download_and_verify_artifact(
     spec: &ExportArtifactSpec,
     out_dir: &Path,
+    api_origin_url: &str,
     timeout: Duration,
 ) -> Result<(PathBuf, VerifiedExportArtifact)> {
     ensure_private_export_dir(out_dir)?;
@@ -259,10 +318,10 @@ pub fn download_and_verify_artifact(
         ));
     }
     let redacted = without_query_values(&spec.url);
-    if !is_allowed_artifact_url(&spec.url) {
+    if !is_allowed_artifact_url(&spec.url, api_origin_url) {
         return Err(Error::new(
             Failure::Validation,
-            format!("refusing non-HTTPS backup export URL `{redacted}`"),
+            format!("refusing untrusted or non-HTTPS backup export URL `{redacted}`"),
         ));
     }
 
@@ -725,8 +784,16 @@ mod tests {
             url: "http://127.0.0.1:9/dead".to_owned(),
             expires_at: None,
         };
+        let local_api = "http://127.0.0.1:8000";
+        let prod_api = "https://api.hippius.com";
         assert!(
-            download_and_verify_artifact(&dead_spec, &out_dir, Duration::from_millis(80)).is_err()
+            download_and_verify_artifact(
+                &dead_spec,
+                &out_dir,
+                local_api,
+                Duration::from_millis(80)
+            )
+            .is_err()
         );
         dead_spec.url.clear();
 
@@ -738,9 +805,10 @@ mod tests {
             filename: Some("manifest.json".to_owned()),
             bytes: 5,
             sha256_hex: good_sha,
-            url: "https://example.com/m.json".to_owned(),
+            url: "https://example.com/m.json?sig=topsecret".to_owned(),
             expires_at: None,
         };
+        assert!(!format!("{spec:?}").contains("topsecret"));
         assert_eq!(safe_artifact_filename(&spec).unwrap(), "0001-manifest.json");
         spec.filename = Some("../evil".to_owned());
         assert_eq!(safe_artifact_filename(&spec).unwrap(), "0001-manifest.json");
@@ -754,16 +822,14 @@ mod tests {
             assert!(safe_artifact_filename(&bad_spec).is_err());
         }
 
-        // URL scheme check (plain http non-loopback refused).
+        // URL scheme, `@` userinfo bypass, and loopback SSRF checks.
         let mut http_remote = spec.clone();
         http_remote.url = "http://203.0.113.10/a".to_owned();
         assert!(
-            download_and_verify_artifact(&http_remote, &out_dir, Duration::from_secs(1)).is_err()
+            download_and_verify_artifact(&http_remote, &out_dir, local_api, Duration::from_secs(1))
+                .is_err()
         );
-        assert!(is_allowed_artifact_url("https://s3.hippius.com/a"));
-        assert!(is_allowed_artifact_url("http://localhost:8000/a"));
-        assert!(is_allowed_artifact_url("http://[::1]:8000/a"));
-        assert!(!is_allowed_artifact_url("ftp://127.0.0.1/a"));
+        assert_artifact_url_policy(local_api, prod_api);
 
         // Download: 1) HTTP 500, 2) oversized body, 3) truncated body, 4) wrong SHA-256, 5) valid!
         let srv = spawn_artifact_srv(vec![
@@ -774,17 +840,72 @@ mod tests {
             ("200 OK", b"hello".to_vec()),
         ]);
         spec.url = format!("{srv}/manifest.json");
+        // Plain `http://127.0.0.1:...` artifact URL MUST be rejected against `https://` API origin!
+        assert!(
+            download_and_verify_artifact(&spec, &out_dir, prod_api, Duration::from_secs(2))
+                .is_err()
+        );
         for _ in 0..4 {
-            assert!(download_and_verify_artifact(&spec, &out_dir, Duration::from_secs(2)).is_err());
+            assert!(
+                download_and_verify_artifact(&spec, &out_dir, local_api, Duration::from_secs(2))
+                    .is_err()
+            );
         }
         let (path, summary) =
-            download_and_verify_artifact(&spec, &out_dir, Duration::from_secs(2)).unwrap();
+            download_and_verify_artifact(&spec, &out_dir, local_api, Duration::from_secs(2))
+                .unwrap();
         assert!(summary.verified);
         assert_eq!(fs::read(&path).unwrap(), b"hello");
         // Duplicate download into non-empty out_dir refused.
-        assert!(download_and_verify_artifact(&spec, &out_dir, Duration::from_secs(2)).is_err());
+        assert!(
+            download_and_verify_artifact(&spec, &out_dir, local_api, Duration::from_secs(2))
+                .is_err()
+        );
 
         drop(fs::remove_dir_all(&root));
+    }
+
+    fn assert_artifact_url_policy(local_api: &str, prod_api: &str) {
+        for (ok_url, ok_api) in [
+            ("https://s3.hippius.com/a", prod_api),
+            ("https://localhost:8443/a", "https://localhost"),
+            ("http://127.0.0.1:8000/a", local_api),
+            ("http://localhost:8000/a", "http://localhost:8000"),
+            ("http://[::1]:8000/a", "http://[::1]"),
+            ("http://[::1]/a", "http://[::1]:8000"),
+        ] {
+            assert!(
+                is_allowed_artifact_url(ok_url, ok_api),
+                "url={ok_url}, api={ok_api}"
+            );
+        }
+        for (bad_url, bad_api) in [
+            ("", prod_api),
+            ("https://s3.hippius.com/a#frag", prod_api),
+            ("https://s3.hippius.com/a b", prod_api),
+            ("not-a-url", prod_api),
+            ("ftp://127.0.0.1/a", local_api),
+            ("https:///a", prod_api),
+            ("https://user@s3.hippius.com/a", prod_api),
+            ("http://127.0.0.1:80@attacker.example/a", local_api),
+            ("https://127.0.0.1@attacker.example/a", prod_api),
+            ("http://127.0.0.1:8000/a", prod_api),
+            ("http://localhost:8000/a", prod_api),
+            ("http://[::1]:8000/a", prod_api),
+            ("https://127.0.0.1:8443/a", prod_api),
+            ("http://203.0.113.10/a", local_api),
+            ("http://[::1/a", local_api),
+            ("http://[not-ip]/a", local_api),
+            ("http://[::1]bad/a", local_api),
+            ("http://[::1]:0/a", local_api),
+            ("http://127.0.0.1:0/a", local_api),
+            ("https://bad_host!/a", prod_api),
+        ] {
+            assert!(
+                !is_allowed_artifact_url(bad_url, bad_api),
+                "url={bad_url}, api={bad_api}"
+            );
+        }
     }
 
     #[test]

@@ -30,20 +30,21 @@ pub use self::hpke::{
     x25519_public_from_secret,
 };
 pub use self::protocol::{
-    DENY_SIG_DOMAIN, GUARDIAN_MAX_REQUEST_BYTES, GUARDIAN_MAX_RESPONSE_BYTES, GUARDIAN_NONCE_PATH,
-    GUARDIAN_RELEASE_PATH, GUARDIAN_REPORT_DOMAIN, GUARDIAN_STAMP_CONFIRM_PATH, GUARDIAN_WIRE_V,
-    GuardianDenial, GuardianEngineConfig, GuardianEvent, GuardianNonceRequest,
-    GuardianNonceResponse, GuardianReleaseRequest, GuardianResponse, GuardianStampAck,
-    GuardianStampConfirm, GuardianWrapped, LaunchRecipe, LocalGuardianEngine, OpenedGuardianReply,
-    PinnedOvmfRelease, RESP_SIG_DOMAIN, SHARE_HPKE_INFO, STAMP_ACK_SIG_DOMAIN,
-    STAMP_TOKEN_HPKE_INFO, SignedGuardianDenial, SignedGuardianEnvelope, SignedGuardianResponse,
-    SignedGuardianStampAck, builtin_pinned_ovmf_releases, guardian_report_data, guest_pub_hash,
-    open_guardian_reply, signing_input, verify_stamp_ack,
+    DENY_SIG_DOMAIN, ExpectedBootArtifacts, GUARDIAN_MAX_REQUEST_BYTES,
+    GUARDIAN_MAX_RESPONSE_BYTES, GUARDIAN_NONCE_PATH, GUARDIAN_RELEASE_PATH,
+    GUARDIAN_REPORT_DOMAIN, GUARDIAN_STAMP_CONFIRM_PATH, GUARDIAN_WIRE_V, GuardianDenial,
+    GuardianEngineConfig, GuardianEvent, GuardianNonceRequest, GuardianNonceResponse,
+    GuardianReleaseRequest, GuardianResponse, GuardianStampAck, GuardianStampConfirm,
+    GuardianWrapped, LaunchRecipe, LocalGuardianEngine, OpenedGuardianReply, PinnedOvmfRelease,
+    RESP_SIG_DOMAIN, SHARE_HPKE_INFO, STAMP_ACK_SIG_DOMAIN, STAMP_TOKEN_HPKE_INFO,
+    SignedGuardianDenial, SignedGuardianEnvelope, SignedGuardianResponse, SignedGuardianStampAck,
+    builtin_pinned_ovmf_releases, guardian_report_data, guest_pub_hash, open_guardian_reply,
+    signing_input, verify_stamp_ack,
 };
 pub use self::state::{
-    GuardianDenyReason, MAX_UNCONFIRMED_RELEASES, ReleaseGrantInput, SEAL_STATE_VERSION,
-    SealStateFile, StampConfirmError, StampConfirmOutcome, StampTicket, StateGrant, VmSealState,
-    default_state_path, stamp_token_hash,
+    GuardianDenyReason, MAX_UNCONFIRMED_RELEASES, ObservedBootDigests, ReleaseGrantInput,
+    SEAL_STATE_VERSION, SealStateFile, StampConfirmError, StampConfirmOutcome, StampTicket,
+    StateGrant, VmSealState, default_state_path, stamp_token_hash,
 };
 pub use self::vault::{
     DEFAULT_PBKDF2_ITERATIONS, GUARDIAN_KEY_INFO, GUARDIAN_KEY_SALT, KEK_CUSTOMER_SALT,

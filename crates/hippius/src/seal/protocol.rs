@@ -26,10 +26,14 @@ use crate::app_verify::fetch::{
 };
 use crate::encode::hex;
 
-use super::grammar::{GuardianBinding, KeyMode, MAX_MEASURED_CMDLINE_LEN, parse_closed_cmdline_v2};
+use super::grammar::{
+    GuardianBinding, KeyMode, MAX_MEASURED_CMDLINE_LEN, ParsedGoldenCmdline,
+    parse_closed_cmdline_v2,
+};
 use super::hpke::{single_shot_open, single_shot_seal};
 use super::state::{
-    GuardianDenyReason, ReleaseGrantInput, SealStateFile, StampConfirmError, stamp_token_hash,
+    GuardianDenyReason, ObservedBootDigests, ReleaseGrantInput, SealStateFile, StampConfirmError,
+    StateGrant, stamp_token_hash,
 };
 use super::vault::{MAX_VM_ID_LEN, UnlockedSealVault};
 
@@ -1174,7 +1178,27 @@ pub enum GuardianEvent {
         vm_id: String,
         /// Confirmed volume stamp `E`.
         volume_stamp: u64,
+        /// Active `share_c_version` recorded for `vm_id`.
+        share_c_version: u32,
+        /// Last attested AMD EPYC product label recorded for `vm_id`, if any.
+        last_product: Option<String>,
+        /// Last attested chip ID recorded for `vm_id`, if any.
+        last_chip_id: Option<String>,
+        /// Last attested 96-hex SEV-SNP launch measurement recorded for `vm_id`, if any.
+        last_measurement: Option<String>,
     },
+}
+
+/// Expected measured boot artifact digests supplied by the control-plane unlock ticket
+/// (`measurement_artifacts`), enforced in Gate 4 before `launch_digest` recomputation.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ExpectedBootArtifacts {
+    /// Expected kernel SHA-256 (`64` lowercase hex), if supplied.
+    pub kernel_sha256: Option<String>,
+    /// Expected initrd SHA-256 (`64` lowercase hex), if supplied.
+    pub initrd_sha256: Option<String>,
+    /// Expected `dm-verity.root` SHA-256 (`64` lowercase hex), if supplied.
+    pub verity_root_hash: Option<String>,
 }
 
 /// Configuration options for [`LocalGuardianEngine`].
@@ -1223,6 +1247,7 @@ pub struct LocalGuardianEngine<'a> {
     vault: &'a UnlockedSealVault,
     cfg: GuardianEngineConfig,
     expected_userdata_sha256: Option<String>,
+    expected_artifacts: ExpectedBootArtifacts,
     nonces: BTreeMap<[u8; 32], (String, Instant)>,
     ovmf_cache_mem: BTreeMap<[u8; 48], Vec<u8>>,
 }
@@ -1237,6 +1262,15 @@ impl fmt::Debug for LocalGuardianEngine<'_> {
     }
 }
 
+fn clean_opt_hex(v: Option<String>) -> Option<String> {
+    let raw = v?;
+    let s = raw.trim();
+    if s.is_empty() {
+        return None;
+    }
+    Some(s.to_ascii_lowercase())
+}
+
 impl<'a> LocalGuardianEngine<'a> {
     /// Creates a new local guardian engine backed by `vault` and `cfg`.
     pub const fn new(vault: &'a UnlockedSealVault, cfg: GuardianEngineConfig) -> Self {
@@ -1244,15 +1278,35 @@ impl<'a> LocalGuardianEngine<'a> {
             vault,
             cfg,
             expected_userdata_sha256: None,
+            expected_artifacts: ExpectedBootArtifacts {
+                kernel_sha256: None,
+                initrd_sha256: None,
+                verity_root_hash: None,
+            },
             nonces: BTreeMap::new(),
             ovmf_cache_mem: BTreeMap::new(),
         }
     }
 
-    /// Sets an expected `userdata_sha256` (`64` lowercase hex) enforced whenever the measured
-    /// grammar v3 cmdline carries `hippius.userdata_sha256=<hex>`.
+    /// Sets an expected `userdata_sha256` (`64` lowercase hex) enforced fail-closed against
+    /// `hippius.userdata_sha256=<hex>` on the measured cmdline.
     pub fn set_expected_userdata_sha256(&mut self, expected: Option<String>) {
-        self.expected_userdata_sha256 = expected.filter(|s| !s.is_empty());
+        self.expected_userdata_sha256 = clean_opt_hex(expected);
+    }
+
+    /// Sets expected measured boot artifact digests (`kernel_sha256`, `initrd_sha256`,
+    /// `verity_root_hash`) supplied by `measurement_artifacts` to enforce in Gate 4.
+    pub fn set_expected_boot_artifacts(&mut self, artifacts: ExpectedBootArtifacts) {
+        let ExpectedBootArtifacts {
+            kernel_sha256,
+            initrd_sha256,
+            verity_root_hash,
+        } = artifacts;
+        self.expected_artifacts = ExpectedBootArtifacts {
+            kernel_sha256: clean_opt_hex(kernel_sha256),
+            initrd_sha256: clean_opt_hex(initrd_sha256),
+            verity_root_hash: clean_opt_hex(verity_root_hash),
+        };
     }
 
     /// Updates the download URL of an already-pinned OVMF SHA-384 entry when the control plane
@@ -1385,21 +1439,37 @@ impl<'a> LocalGuardianEngine<'a> {
         }
 
         // Gates 1..=5: Stateless cryptographic & attestation verification.
-        let (product, chip_id_hex, measurement_hex) = match self.verify_stateless_gates(&req) {
-            Ok(verified) => verified,
-            Err((reason, detail)) => return self.sign_denial_reply(&req, reason, detail),
-        };
+        let (product, chip_id_hex, measurement_hex, parsed_cmd) =
+            match self.verify_stateless_gates(&req) {
+                Ok(verified) => verified,
+                Err((reason, detail)) => return self.sign_denial_reply(&req, reason, detail),
+            };
 
         // Gate 6: Anti-rollback state transaction + share_C derivation + HPKE seal + Ed25519 sign.
         let now_unix = unix_now_secs().unwrap_or(0);
         let vault = self.vault;
         let state_path = self.cfg.state_path.clone();
+        let kernel_hex = hex(&req.launch_recipe.kernel_sha256);
+        let initrd_hex = hex(&req.launch_recipe.initrd_sha256);
+        let verity_hex = hex(&parsed_cmd.verity_root);
+        let api_confirmed_kernel = self.expected_artifacts.kernel_sha256.is_some();
+        let api_confirmed_initrd = self.expected_artifacts.initrd_sha256.is_some();
         let tx_res = SealStateFile::transact(&state_path, |state| {
             let grant = match state.grant_release(ReleaseGrantInput {
                 vm_id: &req.vm_id,
                 key_mode: req.key_mode,
                 requested_share_version: req.share_c_version,
+                product_label: product.label(),
                 chip_id_hex: &chip_id_hex,
+                measurement_hex: &measurement_hex,
+                boot_digests: ObservedBootDigests {
+                    kernel_sha256: &kernel_hex,
+                    initrd_sha256: &initrd_hex,
+                    verity_root_hash: &verity_hex,
+                    userdata_sha256: parsed_cmd.userdata_sha256.as_deref(),
+                    api_confirmed_kernel,
+                    api_confirmed_initrd,
+                },
                 now_unix,
             }) {
                 Ok(g) => g,
@@ -1410,44 +1480,7 @@ impl<'a> LocalGuardianEngine<'a> {
                     )));
                 }
             };
-            let share_c = vault.derive_share_c(&req.vm_id, grant.share_c_version)?;
-            let placeholder = GuardianWrapped {
-                enc: [0_u8; 32],
-                ct: [0_u8; 48],
-            };
-            let mut resp = GuardianResponse {
-                v: GUARDIAN_WIRE_V,
-                vm_id: req.vm_id.clone(),
-                nonce: req.nonce,
-                guest_pub_hash: guest_pub_hash(&req.guest_pub),
-                key_mode: req.key_mode,
-                share_c_version: grant.share_c_version,
-                wrapped_share: placeholder.clone(),
-                expected_volume_stamp: grant.m2_stamp.as_ref().map(|(e, _)| *e),
-                stamp_token_wrapped: grant.m2_stamp.as_ref().map(|_| placeholder),
-            };
-            let aad = resp.wrap_aad();
-            match hpke_wrap_32(&req.guest_pub, SHARE_HPKE_INFO, &share_c, &aad) {
-                Ok(wrapped) => resp.wrapped_share = wrapped,
-                Err(denied) => return Ok(Err(denied)),
-            }
-            if let Some((_, stamp_token)) = &grant.m2_stamp {
-                let wrapped_tok =
-                    hpke_wrap_32(&req.guest_pub, STAMP_TOKEN_HPKE_INFO, stamp_token, &aad)
-                        .expect("guest_pub already passed X25519 agreement for share_c");
-                resp.stamp_token_wrapped = Some(wrapped_tok);
-            }
-            let resp_body = resp.to_cbor();
-            let sig = vault.sign_with_domain(RESP_SIG_DOMAIN, &resp_body);
-            let signed = SignedGuardianEnvelope {
-                body: resp_body,
-                sig,
-            };
-            Ok(Ok((
-                signed.to_cbor(),
-                grant.share_c_version,
-                resp.expected_volume_stamp,
-            )))
+            seal_release_envelope(vault, &req, &grant)
         });
 
         match tx_res {
@@ -1472,11 +1505,17 @@ impl<'a> LocalGuardianEngine<'a> {
     fn verify_stateless_gates(
         &mut self,
         req: &GuardianReleaseRequest,
-    ) -> Result<(Product, String, String), (GuardianDenyReason, String)> {
-        self.verify_cmdline_gate(req)?;
+    ) -> Result<(Product, String, String, ParsedGoldenCmdline), (GuardianDenyReason, String)> {
+        let parsed_cmd = self.verify_cmdline_gate(req)?;
         let (report, product) = self.verify_snp_and_report_data_gates(req)?;
 
-        // Gate 4: Exact SHA-384 `launch_digest` recomputation from pinned/verified OVMF + recipe.
+        // Gate 4: Artifact digest pinning (`kernel_sha256`, `initrd_sha256`, `dm-verity.root`) +
+        // exact SHA-384 `launch_digest` recomputation from pinned/verified OVMF + recipe.
+        self.verify_expected_boot_artifacts(
+            &hex(&req.launch_recipe.kernel_sha256),
+            &hex(&req.launch_recipe.initrd_sha256),
+            &hex(&parsed_cmd.verity_root),
+        )?;
         let ovmf_bytes = self.resolve_verified_ovmf(&req.launch_recipe.ovmf_sha384)?;
         let recomputed = match req.launch_recipe.compute_launch_digest(&ovmf_bytes) {
             Ok(d) => d,
@@ -1495,13 +1534,48 @@ impl<'a> LocalGuardianEngine<'a> {
 
         let chip_id_hex = hex(&report.chip_id[..product.hwid_len()]);
         let measurement_hex = hex(&report.measurement);
-        Ok((product, chip_id_hex, measurement_hex))
+        Ok((product, chip_id_hex, measurement_hex, parsed_cmd))
+    }
+
+    fn verify_expected_boot_artifacts(
+        &self,
+        kernel_hex: &str,
+        initrd_hex: &str,
+        verity_hex: &str,
+    ) -> Result<(), (GuardianDenyReason, String)> {
+        if let Some(want_k) = self.expected_artifacts.kernel_sha256.as_deref()
+            && !ct_eq(kernel_hex.as_bytes(), want_k.as_bytes())
+        {
+            return Err((
+                GuardianDenyReason::ReleaseNotPinned,
+                format!("recipe `kernel_sha256` `{kernel_hex}` does not match expected `{want_k}`"),
+            ));
+        }
+        if let Some(want_i) = self.expected_artifacts.initrd_sha256.as_deref()
+            && !ct_eq(initrd_hex.as_bytes(), want_i.as_bytes())
+        {
+            return Err((
+                GuardianDenyReason::ReleaseNotPinned,
+                format!("recipe `initrd_sha256` `{initrd_hex}` does not match expected `{want_i}`"),
+            ));
+        }
+        if let Some(want_v) = self.expected_artifacts.verity_root_hash.as_deref()
+            && !ct_eq(verity_hex.as_bytes(), want_v.as_bytes())
+        {
+            return Err((
+                GuardianDenyReason::ReleaseNotPinned,
+                format!(
+                    "measured `dm-verity.root` `{verity_hex}` does not match expected `{want_v}`"
+                ),
+            ));
+        }
+        Ok(())
     }
 
     fn verify_cmdline_gate(
         &self,
         req: &GuardianReleaseRequest,
-    ) -> Result<(), (GuardianDenyReason, String)> {
+    ) -> Result<ParsedGoldenCmdline, (GuardianDenyReason, String)> {
         let parsed_cmd = parse_closed_cmdline_v2(&req.launch_recipe.cmdline).map_err(|e| {
             let reason = if e.is_policy_violation() {
                 GuardianDenyReason::Policy
@@ -1525,16 +1599,20 @@ impl<'a> LocalGuardianEngine<'a> {
                 "measured `hippius.vm_id` differs from request `vm_id`".to_owned(),
             ));
         }
-        if let (Some(measured_ud), Some(want_ud)) = (
-            parsed_cmd.userdata_sha256.as_deref(),
-            self.expected_userdata_sha256.as_deref(),
-        ) && !ct_eq(measured_ud.as_bytes(), want_ud.as_bytes())
-        {
-            return Err((
-                GuardianDenyReason::MeasurementMismatch,
-                "measured `hippius.userdata_sha256` differs from expected `userdata_sha256`"
-                    .to_owned(),
-            ));
+        if let Some(want_ud) = self.expected_userdata_sha256.as_deref() {
+            let Some(measured_ud) = parsed_cmd.userdata_sha256.as_deref() else {
+                return Err((
+                    GuardianDenyReason::Policy,
+                    "measured cmdline omits required `hippius.userdata_sha256`".to_owned(),
+                ));
+            };
+            if !ct_eq(measured_ud.as_bytes(), want_ud.as_bytes()) {
+                return Err((
+                    GuardianDenyReason::MeasurementMismatch,
+                    "measured `hippius.userdata_sha256` differs from expected `userdata_sha256`"
+                        .to_owned(),
+                ));
+            }
         }
         if req.launch_recipe.guest_features != ALLOWED_GUEST_FEATURES {
             return Err((
@@ -1545,7 +1623,7 @@ impl<'a> LocalGuardianEngine<'a> {
                 ),
             ));
         }
-        Ok(())
+        Ok(parsed_cmd)
     }
 
     fn verify_snp_and_report_data_gates(
@@ -1749,6 +1827,10 @@ impl<'a> LocalGuardianEngine<'a> {
                     Some(GuardianEvent::StampConfirmed {
                         vm_id: req.vm_id,
                         volume_stamp: outcome.target,
+                        share_c_version: outcome.share_c_version,
+                        last_product: outcome.last_product,
+                        last_chip_id: outcome.last_chip_id,
+                        last_measurement: outcome.last_measurement,
                     }),
                 )
             }
@@ -1757,6 +1839,52 @@ impl<'a> LocalGuardianEngine<'a> {
             Err(_) => (503, b"seal-state-unavailable".to_vec(), None),
         }
     }
+}
+
+type SealedReleaseTx = Result<(Vec<u8>, u32, Option<u64>), (GuardianDenyReason, String)>;
+
+fn seal_release_envelope(
+    vault: &UnlockedSealVault,
+    req: &GuardianReleaseRequest,
+    grant: &StateGrant,
+) -> crate::error::Result<SealedReleaseTx> {
+    let share_c = vault.derive_share_c(&req.vm_id, grant.share_c_version)?;
+    let placeholder = GuardianWrapped {
+        enc: [0_u8; 32],
+        ct: [0_u8; 48],
+    };
+    let mut resp = GuardianResponse {
+        v: GUARDIAN_WIRE_V,
+        vm_id: req.vm_id.clone(),
+        nonce: req.nonce,
+        guest_pub_hash: guest_pub_hash(&req.guest_pub),
+        key_mode: req.key_mode,
+        share_c_version: grant.share_c_version,
+        wrapped_share: placeholder.clone(),
+        expected_volume_stamp: grant.m2_stamp.as_ref().map(|(e, _)| *e),
+        stamp_token_wrapped: grant.m2_stamp.as_ref().map(|_| placeholder),
+    };
+    let aad = resp.wrap_aad();
+    match hpke_wrap_32(&req.guest_pub, SHARE_HPKE_INFO, &share_c, &aad) {
+        Ok(wrapped) => resp.wrapped_share = wrapped,
+        Err(denied) => return Ok(Err(denied)),
+    }
+    if let Some((_, stamp_token)) = &grant.m2_stamp {
+        let wrapped_tok = hpke_wrap_32(&req.guest_pub, STAMP_TOKEN_HPKE_INFO, stamp_token, &aad)
+            .expect("guest_pub already passed X25519 agreement for share_c");
+        resp.stamp_token_wrapped = Some(wrapped_tok);
+    }
+    let resp_body = resp.to_cbor();
+    let sig = vault.sign_with_domain(RESP_SIG_DOMAIN, &resp_body);
+    let signed = SignedGuardianEnvelope {
+        body: resp_body,
+        sig,
+    };
+    Ok(Ok((
+        signed.to_cbor(),
+        grant.share_c_version,
+        resp.expected_volume_stamp,
+    )))
 }
 
 fn hpke_wrap_32(

@@ -180,6 +180,26 @@ pub struct VmSealState {
     /// Lowercase hex chip ID observed on the most recent attested release.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_chip_id: Option<String>,
+    /// Verified AMD EPYC product label (`Milan`, `Genoa`, or `Turin`) observed on the most recent
+    /// attested release.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_product: Option<String>,
+    /// Verified 96-hex SEV-SNP launch measurement observed on the most recent attested release.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_measurement: Option<String>,
+    /// Pinned 64-hex kernel SHA-256 recorded on Boot 1 (cleared by `approve-reinit`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kernel_sha256: Option<String>,
+    /// Pinned 64-hex initrd SHA-256 recorded on Boot 1 (cleared by `approve-reinit`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub initrd_sha256: Option<String>,
+    /// Pinned 64-hex `dm-verity.root` hash recorded on Boot 1 (cleared by `approve-reinit`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verity_root_hash: Option<String>,
+    /// Pinned 64-hex `hippius.userdata_sha256` recorded when measured (cleared by
+    /// `approve-reinit`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub userdata_sha256: Option<String>,
     /// Total releases granted to this VM.
     pub releases_granted: u64,
     /// Unix timestamp of the most recent granted release.
@@ -201,6 +221,12 @@ impl VmSealState {
             pending_stamp: None,
             last_ack: None,
             last_chip_id: None,
+            last_product: None,
+            last_measurement: None,
+            kernel_sha256: None,
+            initrd_sha256: None,
+            verity_root_hash: None,
+            userdata_sha256: None,
             releases_granted: 0,
             last_release_unix: None,
         }
@@ -231,6 +257,24 @@ impl Default for SealStateFile {
     }
 }
 
+/// Attested boot artifact digests observed on a release request, pinned into [`VmSealState`] on
+/// Boot 1 and enforced on subsequent boots.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ObservedBootDigests<'a> {
+    /// 64 lowercase hex `LaunchRecipe.kernel_sha256`.
+    pub kernel_sha256: &'a str,
+    /// 64 lowercase hex `LaunchRecipe.initrd_sha256`.
+    pub initrd_sha256: &'a str,
+    /// 64 lowercase hex `dm-verity.root` from measured cmdline.
+    pub verity_root_hash: &'a str,
+    /// Optional 64 lowercase hex `hippius.userdata_sha256` from measured cmdline.
+    pub userdata_sha256: Option<&'a str>,
+    /// Whether `kernel_sha256` was explicitly confirmed by control-plane `measurement_artifacts`.
+    pub api_confirmed_kernel: bool,
+    /// Whether `initrd_sha256` was explicitly confirmed by control-plane `measurement_artifacts`.
+    pub api_confirmed_initrd: bool,
+}
+
 /// Request parameters for [`SealStateFile::grant_release`].
 #[derive(Clone, Copy, Debug)]
 pub struct ReleaseGrantInput<'a> {
@@ -240,8 +284,14 @@ pub struct ReleaseGrantInput<'a> {
     pub key_mode: KeyMode,
     /// Share version requested by the guest (`None` on blank-disk first boot).
     pub requested_share_version: Option<u32>,
+    /// Verified AMD EPYC product label (`Milan`, `Genoa`, or `Turin`).
+    pub product_label: &'a str,
     /// Verified lowercase hex chip ID.
     pub chip_id_hex: &'a str,
+    /// Verified 96 lowercase hex SEV-SNP launch measurement.
+    pub measurement_hex: &'a str,
+    /// Attested boot artifact digests to pin on Boot 1 and enforce on subsequent boots.
+    pub boot_digests: ObservedBootDigests<'a>,
     /// Current Unix timestamp in seconds.
     pub now_unix: u64,
 }
@@ -261,6 +311,14 @@ pub struct StampConfirmOutcome {
     pub target: u64,
     /// 32-byte `SHA-256(token)` echoed in `GuardianStampAck`.
     pub token_hash: [u8; 32],
+    /// Active `share_c_version` recorded for the VM.
+    pub share_c_version: u32,
+    /// Last attested AMD EPYC product label recorded for the VM, if any.
+    pub last_product: Option<String>,
+    /// Last attested chip ID recorded for the VM, if any.
+    pub last_chip_id: Option<String>,
+    /// Last attested 96-hex SEV-SNP launch measurement recorded for the VM, if any.
+    pub last_measurement: Option<String>,
 }
 
 /// Error returned when an M2 `/v1/guardian/stamp/confirm` CAS fails.
@@ -354,6 +412,10 @@ impl SealStateFile {
         rec.stamp_epoch = rec.stamp_epoch.saturating_add(1);
         rec.pending_stamp = None;
         rec.last_ack = None;
+        rec.kernel_sha256 = None;
+        rec.initrd_sha256 = None;
+        rec.verity_root_hash = None;
+        rec.userdata_sha256 = None;
         Ok(rec)
     }
 
@@ -363,7 +425,8 @@ impl SealStateFile {
     /// # Errors
     ///
     /// Returns a [`GuardianDenyReason`] if `key_mode` mismatches, `unconfirmed_releases >= 8`,
-    /// blank-disk re-init is unauthorized, or `requested_share_version` is unavailable.
+    /// blank-disk re-init is unauthorized, pinned boot digests mismatch, or
+    /// `requested_share_version` is unavailable.
     pub fn grant_release(
         &mut self,
         input: ReleaseGrantInput<'_>,
@@ -380,7 +443,10 @@ impl SealStateFile {
             vm_id,
             key_mode,
             requested_share_version,
+            product_label,
             chip_id_hex,
+            measurement_hex,
+            boot_digests,
             now_unix,
         } = input;
         if let Some(existing) = self.vms.get(vm_id) {
@@ -398,6 +464,7 @@ impl SealStateFile {
             if requested_share_version.is_some_and(|v| v != existing.share_c_version) {
                 return Err(GuardianDenyReason::ShareVersionUnavailable);
             }
+            check_pinned_boot_digests(existing, &boot_digests)?;
         } else if requested_share_version.is_some_and(|v| v != 1) {
             return Err(GuardianDenyReason::ShareVersionUnavailable);
         }
@@ -436,6 +503,16 @@ impl SealStateFile {
         rec.releases_granted = rec.releases_granted.saturating_add(1);
         rec.last_release_unix = Some(now_unix);
         rec.last_chip_id = Some(chip_id_hex.to_owned());
+        rec.last_product = Some(product_label.to_owned());
+        rec.last_measurement = Some(measurement_hex.to_owned());
+        rec.kernel_sha256 = Some(boot_digests.kernel_sha256.to_owned());
+        rec.initrd_sha256 = Some(boot_digests.initrd_sha256.to_owned());
+        rec.verity_root_hash = Some(boot_digests.verity_root_hash.to_owned());
+        if rec.userdata_sha256.is_none()
+            && let Some(ud) = boot_digests.userdata_sha256
+        {
+            rec.userdata_sha256 = Some(ud.to_owned());
+        }
 
         Ok(StateGrant {
             share_c_version: rec.share_c_version,
@@ -473,6 +550,10 @@ impl SealStateFile {
             return Ok(StampConfirmOutcome {
                 target,
                 token_hash: presented_hash,
+                share_c_version: rec.share_c_version,
+                last_product: rec.last_product.clone(),
+                last_chip_id: rec.last_chip_id.clone(),
+                last_measurement: rec.last_measurement.clone(),
             });
         }
         let Some(pending) = rec.pending_stamp.clone() else {
@@ -496,8 +577,44 @@ impl SealStateFile {
         Ok(StampConfirmOutcome {
             target,
             token_hash: presented_hash,
+            share_c_version: rec.share_c_version,
+            last_product: rec.last_product.clone(),
+            last_chip_id: rec.last_chip_id.clone(),
+            last_measurement: rec.last_measurement.clone(),
         })
     }
+}
+
+fn check_pinned_boot_digests(
+    existing: &VmSealState,
+    d: &ObservedBootDigests<'_>,
+) -> std::result::Result<(), GuardianDenyReason> {
+    if let Some(verity) = existing.verity_root_hash.as_deref()
+        && !ct_eq(verity.as_bytes(), d.verity_root_hash.as_bytes())
+    {
+        return Err(GuardianDenyReason::ReleaseNotPinned);
+    }
+    if let Some(kern) = existing.kernel_sha256.as_deref()
+        && !ct_eq(kern.as_bytes(), d.kernel_sha256.as_bytes())
+        && !d.api_confirmed_kernel
+    {
+        return Err(GuardianDenyReason::ReleaseNotPinned);
+    }
+    if let Some(initrd) = existing.initrd_sha256.as_deref()
+        && !ct_eq(initrd.as_bytes(), d.initrd_sha256.as_bytes())
+        && !d.api_confirmed_initrd
+    {
+        return Err(GuardianDenyReason::ReleaseNotPinned);
+    }
+    if let Some(want_ud) = existing.userdata_sha256.as_deref() {
+        let Some(got_ud) = d.userdata_sha256 else {
+            return Err(GuardianDenyReason::Policy);
+        };
+        if !ct_eq(want_ud.as_bytes(), got_ud.as_bytes()) {
+            return Err(GuardianDenyReason::MeasurementMismatch);
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -512,6 +629,15 @@ mod tests {
         assert_eq!(GuardianDenyReason::from_wire("nope"), None);
     }
 
+    const DEFAULT_DIGESTS: ObservedBootDigests<'static> = ObservedBootDigests {
+        kernel_sha256: "1111111111111111111111111111111111111111111111111111111111111111",
+        initrd_sha256: "2222222222222222222222222222222222222222222222222222222222222222",
+        verity_root_hash: "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+        userdata_sha256: None,
+        api_confirmed_kernel: false,
+        api_confirmed_initrd: false,
+    };
+
     fn inp(
         vm_id: &str,
         key_mode: KeyMode,
@@ -522,9 +648,67 @@ mod tests {
             vm_id,
             key_mode,
             requested_share_version,
+            product_label: "Genoa",
             chip_id_hex: "chip1",
+            measurement_hex: "aa",
+            boot_digests: DEFAULT_DIGESTS,
             now_unix,
         }
+    }
+
+    #[test]
+    fn pinned_boot_digests_enforce_kernel_initrd_verity_and_userdata_across_reboots() {
+        const ALT: &str = "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff";
+        let mut st = SealStateFile::default();
+        let ud = "c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3";
+        let mut first = inp("vm-pin", KeyMode::Customer, None, 100);
+        first.boot_digests.userdata_sha256 = Some(ud);
+        st.grant_release(first).unwrap();
+
+        for (mut_fn, expected_err) in [
+            (
+                (|d: &mut ObservedBootDigests<'_>| d.verity_root_hash = ALT)
+                    as fn(&mut ObservedBootDigests<'_>),
+                GuardianDenyReason::ReleaseNotPinned,
+            ),
+            (
+                |d| d.kernel_sha256 = ALT,
+                GuardianDenyReason::ReleaseNotPinned,
+            ),
+            (
+                |d| d.initrd_sha256 = ALT,
+                GuardianDenyReason::ReleaseNotPinned,
+            ),
+            (|d| d.userdata_sha256 = None, GuardianDenyReason::Policy),
+            (
+                |d| d.userdata_sha256 = Some(ALT),
+                GuardianDenyReason::MeasurementMismatch,
+            ),
+        ] {
+            let mut next = inp("vm-pin", KeyMode::Customer, Some(1), 101);
+            next.boot_digests.userdata_sha256 = Some(ud);
+            mut_fn(&mut next.boot_digests);
+            assert_eq!(st.grant_release(next), Err(expected_err));
+        }
+
+        // Legitimate API-confirmed initrd/kernel update is accepted and updates the pin.
+        let mut upgraded = inp("vm-pin", KeyMode::Customer, Some(1), 102);
+        upgraded.boot_digests.userdata_sha256 = Some(ud);
+        upgraded.boot_digests.initrd_sha256 = ALT;
+        upgraded.boot_digests.api_confirmed_initrd = true;
+        upgraded.boot_digests.kernel_sha256 = ALT;
+        upgraded.boot_digests.api_confirmed_kernel = true;
+        assert!(st.grant_release(upgraded).is_ok());
+        assert_eq!(st.vms["vm-pin"].initrd_sha256.as_deref(), Some(ALT));
+        assert_eq!(st.vms["vm-pin"].kernel_sha256.as_deref(), Some(ALT));
+
+        // approve_reinit clears all pinned boot digests for a fresh volume format.
+        st.approve_reinit("vm-pin").unwrap();
+        assert!(st.vms["vm-pin"].verity_root_hash.is_none());
+        assert!(st.vms["vm-pin"].userdata_sha256.is_none());
+        let mut fresh = inp("vm-pin", KeyMode::Customer, None, 103);
+        fresh.boot_digests.verity_root_hash = ALT;
+        assert!(st.grant_release(fresh).is_ok());
     }
 
     #[test]

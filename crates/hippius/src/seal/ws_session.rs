@@ -107,7 +107,7 @@ pub fn run_unlock_ws_session(
     deadline: Instant,
     engine: &mut LocalGuardianEngine<'_>,
 ) -> Result<UnlockSessionOutcome> {
-    let mut ws = WsByteStream::connect_for_api(
+    let mut ws = WsByteStream::connect_unlock_for_api(
         target.ws_url,
         target.ticket,
         target.api_origin_url,
@@ -297,22 +297,57 @@ fn handle_relayed_request(
             });
             Ok(None)
         }
-        Some(GuardianEvent::StampConfirmed { volume_stamp, .. }) => {
-            let rel = released.take().expect(
-                "M2 stamp confirm only succeeds after an M2 release issued a pending token",
-            );
-            Ok(Some(UnlockSessionOutcome {
-                vm_id: vm_id.to_owned(),
-                unlocked: true,
-                key_mode: rel.key_mode,
-                share_c_version: rel.share_c_version,
-                volume_stamp: Some(volume_stamp),
-                product: rel.product.label().to_owned(),
-                chip_id: rel.chip_id_hex,
-                measurement: rel.measurement_hex,
-            }))
-        }
+        Some(GuardianEvent::StampConfirmed {
+            volume_stamp,
+            share_c_version,
+            last_product,
+            last_chip_id,
+            last_measurement,
+            ..
+        }) => Ok(Some(outcome_from_stamp_confirmed(
+            vm_id,
+            volume_stamp,
+            share_c_version,
+            (last_product, last_chip_id, last_measurement),
+            released.take(),
+        ))),
         None => Ok(None),
+    }
+}
+
+fn outcome_from_stamp_confirmed(
+    vm_id: &str,
+    volume_stamp: u64,
+    share_c_version: u32,
+    (last_product, last_chip_id, last_measurement): (
+        Option<String>,
+        Option<String>,
+        Option<String>,
+    ),
+    released: Option<PendingRelease>,
+) -> UnlockSessionOutcome {
+    if let Some(rel) = released {
+        UnlockSessionOutcome {
+            vm_id: vm_id.to_owned(),
+            unlocked: true,
+            key_mode: rel.key_mode,
+            share_c_version: rel.share_c_version,
+            volume_stamp: Some(volume_stamp),
+            product: rel.product.label().to_owned(),
+            chip_id: rel.chip_id_hex,
+            measurement: rel.measurement_hex,
+        }
+    } else {
+        UnlockSessionOutcome {
+            vm_id: vm_id.to_owned(),
+            unlocked: true,
+            key_mode: KeyMode::Customer,
+            share_c_version,
+            volume_stamp: Some(volume_stamp),
+            product: last_product.unwrap_or_default(),
+            chip_id: last_chip_id.unwrap_or_default(),
+            measurement: last_measurement.unwrap_or_default(),
+        }
     }
 }
 
@@ -562,7 +597,7 @@ mod tests {
                 &mut sock,
                 (&amd, &vcek_m2, meas_m2, ovmf_sha384),
                 (&cmd_m2_srv, &bind_m2, &pk_bytes),
-            );
+            )
         });
 
         let mut engine = fx.engine();
@@ -574,17 +609,58 @@ mod tests {
             &mut engine,
         )
         .unwrap();
-        server_thread.join().unwrap();
+        let sc_retry = server_thread.join().unwrap();
         assert!(outcome.unlocked);
         assert_eq!(outcome.volume_stamp, Some(1));
         assert_eq!(outcome.share_c_version, 1);
+
+        // Idempotent `/v1/guardian/stamp/confirm` on a fresh reconnected WebSocket session (where
+        // `released` is `None` because the prior ack was lost in transit) succeeds cleanly without
+        // panicking and returns the persisted outcome metadata.
+        let retry_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let retry_port = retry_listener.local_addr().unwrap().port();
+        let pk_retry = fx.vault.guardian_pubkey_bytes();
+        let retry_thread = std::thread::spawn(move || {
+            let mut sock = accept_ws(&retry_listener);
+            write_server_frame(
+                &mut sock,
+                OPCODE_TEXT,
+                br#"{"type":"ready","vm_id":"vm-m2"}"#,
+            );
+            let f_retry = serde_json::json!({
+                "type": "guardian_request",
+                "req_id": "r-reconn",
+                "path": GUARDIAN_STAMP_CONFIRM_PATH,
+                "body_b64": Base64::encode_string(&sc_retry.to_cbor()),
+            });
+            write_server_frame(
+                &mut sock,
+                OPCODE_TEXT,
+                &serde_json::to_vec(&f_retry).unwrap(),
+            );
+            let r_json: serde_json::Value =
+                serde_json::from_slice(&read_client_frame(&mut sock).1).unwrap();
+            assert_eq!(r_json["status"], 200);
+            let ack_raw = Base64::decode_vec(r_json["body_b64"].as_str().unwrap()).unwrap();
+            verify_stamp_ack(&ack_raw, &pk_retry, &sc_retry).unwrap();
+        });
+        let retry_ws = format!("ws://127.0.0.1:{retry_port}/ws/compute/vms/vm-m2/unlock/");
+        let retry_api = format!("http://127.0.0.1:{retry_port}");
+        let retry_outcome = run_unlock_ws_session(
+            ws_target(&retry_ws, &retry_api, "vm-m2"),
+            Instant::now() + Duration::from_secs(5),
+            &mut engine,
+        )
+        .unwrap();
+        retry_thread.join().unwrap();
+        assert_eq!(retry_outcome, outcome);
     }
 
     fn serve_m2_ws_guest(
         sock: &mut TcpStream,
         (amd, vcek_m2, meas_m2, ovmf_sha384): (&SyntheticAmd, &[u8], [u8; 48], [u8; 48]),
         (cmd_m2_srv, bind_m2, pk_bytes): (&str, &GuardianBinding, &[u8; 32]),
-    ) {
+    ) -> GuardianStampConfirm {
         write_server_frame(sock, OPCODE_TEXT, br#"{"type":"ready","vm_id":"vm-m2"}"#);
         write_server_frame(sock, OPCODE_PING, b"hb");
         let (op_pong, pong) = read_client_frame(sock);
@@ -666,6 +742,7 @@ mod tests {
             serde_json::from_slice(&read_client_frame(sock).1).unwrap();
         let ack_raw = Base64::decode_vec(r3_json["body_b64"].as_str().unwrap()).unwrap();
         verify_stamp_ack(&ack_raw, pk_bytes, &sc).unwrap();
+        sc
     }
 
     fn exercise_ws_split_flow(fx: &WsFixture) {

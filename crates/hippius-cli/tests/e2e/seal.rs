@@ -10,8 +10,8 @@ use std::process::Stdio;
 
 use hippius::routes::compute;
 use hippius::seal::{
-    KeyMode, ReleaseGrantInput, SealStateFile, UnlockedSealVault, default_state_path,
-    default_vault_path,
+    KeyMode, ObservedBootDigests, ReleaseGrantInput, SealStateFile, UnlockedSealVault,
+    default_state_path, default_vault_path,
 };
 use serde_json::{Value, json};
 
@@ -196,12 +196,23 @@ fn verify_restore_status_and_approve_reinit(
     assert_eq!(restored["guardian_pubkey"], pubkey);
 
     let spath = default_state_path(Some(home.path().to_path_buf())).expect("state path");
+    let pinned_verity = "a1".repeat(32);
     SealStateFile::transact(&spath, |st| {
         st.grant_release(ReleaseGrantInput {
             vm_id: "vm-1a2b",
             key_mode: KeyMode::Customer,
             requested_share_version: None,
+            product_label: "Genoa",
             chip_id_hex: "0102",
+            measurement_hex: &"aa".repeat(48),
+            boot_digests: ObservedBootDigests {
+                kernel_sha256: &"11".repeat(32),
+                initrd_sha256: &"22".repeat(32),
+                verity_root_hash: &pinned_verity,
+                userdata_sha256: None,
+                api_confirmed_kernel: false,
+                api_confirmed_initrd: false,
+            },
             now_unix: 1000,
         })
         .expect("grant release");
@@ -214,6 +225,7 @@ fn verify_restore_status_and_approve_reinit(
         .json();
     assert_eq!(status["initialized"], true);
     assert_eq!(status["vms"][0]["vm_id"], "vm-1a2b");
+    assert_eq!(status["vms"][0]["verity_root_hash"], pinned_verity);
 
     Hipc::against(home, srv)
         .run(&["compute", "seal", "approve-reinit", "vm-1a2b"])
