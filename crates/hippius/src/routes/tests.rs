@@ -270,6 +270,7 @@ fn each_builder_method_sets_its_part_of_the_policy() {
     );
     let flagged = Route::<0>::post("/api/a/")
         .own_account()
+        .skips_stored_account()
         .beside_billing()
         .project()
         .billing()
@@ -291,6 +292,7 @@ fn each_builder_method_sets_its_part_of_the_policy() {
     assert!(
         endpoint.undone_on_503 && endpoint.paging().is_some() && endpoint.account_beside_billing
     );
+    assert!(endpoint.skips_stored_account());
     assert_eq!(endpoint.paging(), Some(Paging::Cursor));
     assert_eq!(
         endpoint.guard(),
