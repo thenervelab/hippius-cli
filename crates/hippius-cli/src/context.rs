@@ -496,6 +496,13 @@ impl<'a> Context<'a> {
         self.settings_and_client(config).map(|(_, client)| client)
     }
 
+    /// Reads the config file and builds a client for a public route, which needs no token:
+    /// it sends none, so a token for another origin does not stop the read
+    /// ([`Client::sending_no_token`]).
+    pub(crate) fn load_public_client(&self) -> Result<Client> {
+        self.client(&config()?).map(Client::sending_no_token)
+    }
+
     /// A client for routes that need a token. The token is checked when a request would
     /// be sent, not here, so argv, `--reveal`, and `--dry-run` are checked first (tenet 5).
     pub(crate) fn authed_client(&self, config: &ConfigFile) -> Result<Client> {

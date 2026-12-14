@@ -1019,8 +1019,13 @@ pub(crate) fn keyed_page(mut body: Map<String, Value>, key: &str) -> Option<Resu
 /// `hipc status`: `GET /api/services/status/` (swagger `services_status_list`), the state of
 /// each product, printed as sent. Swagger documents it under the API's bearer security, for
 /// the signed-in user, so it needs a token as every account read does; it is not a public
-/// status page. The route is in no scoped or personal list, so a membership is refused rather
-/// than answered with the caller's own products (tenet 12).
+/// status page. The route is in no scoped or personal list, so a membership given for this
+/// run (`--account`, `HIPPIUS_ACCOUNT`) is refused rather than answered with the caller's own
+/// products (tenet 12). A membership stored by `hipc account use` is skipped instead (the
+/// route's row says so, [`hippius::routes::support::SERVICES_STATUS`]), as a stored project is
+/// on a read that takes none: the read goes out without the header and reports the signed-in
+/// user's own products, as the console's banners do, so checking them does not need the
+/// selection cleared first.
 pub(crate) fn status(ctx: &Context<'_>) -> Result<Printed> {
     let request =
         Request::to(&routes::support::SERVICES_STATUS, []).about("get the state of each product");

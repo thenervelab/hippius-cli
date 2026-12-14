@@ -10,8 +10,8 @@ Read this when the user mentions Hippius Hub, a container registry namespace, or
 | `check NAME` | `hipc hub namespace availability my-models` |
 | `provision NAME` | `hipc hub namespace create my-models --secret-file robot.secret --yes` |
 | `status` | `hipc hub namespace status` |
-| `me` | `hipc hub namespace get`, and `hipc hub namespace robot get` for the login name |
-| `rotate-token` | `hipc hub namespace robot rotate --secret-file robot.secret --yes` |
+| `me` | `hipc hub namespace get` |
+| `rotate-token` | `hipc hub keys create --name ci --role push --secret-file ci.secret --yes`: the API retired the robot login, and a key replaces it |
 | `publicity public` | `hipc hub namespace update --visibility public --public --yes` |
 | `repos` | `hipc hub repositories list` |
 | `artifacts REPO` | `hipc hub artifacts list my-models/app` |

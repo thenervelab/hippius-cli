@@ -4,8 +4,8 @@
 use clap::{Args, Subcommand, ValueEnum};
 
 use crate::cli::{
-    HubEvents, HubKeys, HubModels, Namespace, OneTimeSecret, SUBSCRIPTION_ID, examples, number,
-    reference,
+    HubEvents, HubKeys, HubModels, Namespace, NextCursorArgs, OneTimeSecret, SUBSCRIPTION_ID,
+    examples, number, reference,
 };
 
 #[derive(Debug, Subcommand)]
@@ -78,9 +78,18 @@ pub(crate) enum Hub {
 #[derive(Debug, Subcommand)]
 pub(crate) enum HubRepositories {
     /// The namespace's repositories, with their artifact and pull counts
-    #[command(after_help = examples(&["hipc hub repositories list"]))]
-    List,
+    ///
+    /// GET /api/registry/repositories/, one page at the server's page size; --page-token
+    /// asks for a later page by the cursor next_page_token gave, and --all follows every one.
+    #[command(after_help = examples(&[
+        "hipc hub repositories list",
+        "hipc hub repositories list --all",
+    ]))]
+    List(NextCursorArgs),
     /// One repository, by its name in the list
+    ///
+    /// The API has no read of one repository, so hipc reads the list, page by page, until it
+    /// finds the name.
     #[command(after_help = examples(&["hipc hub repositories get my-team/app"]))]
     Get {
         /// The repository with its namespace, such as my-team/app, from hipc hub repositories list
@@ -285,7 +294,11 @@ pub(crate) enum HubNamespace {
         #[arg(long)]
         public: bool,
     },
-    /// Read the docker robot login, or issue its new secret
+    /// Read the docker robot login, or issue its new secret; retired by the API
+    ///
+    /// The API retired the robot logins: both commands now fail with validation and a hint
+    /// to run hipc hub keys create, whose Hub access key logs in to the registry in their
+    /// place.
     #[command(subcommand)]
     #[command(after_help = examples(&[
         "hipc hub namespace robot get",
@@ -309,6 +322,8 @@ pub(crate) enum HubRobot {
     ///
     /// hipc prints the command and never runs it. The secret is shown only when it is issued:
     /// hipc hub namespace robot rotate --reveal --yes issues a new one and revokes the old.
+    /// The API retired the robot logins, so the read fails with validation, and its hint names
+    /// hipc hub keys create, which issues a Hub access key in their place.
     #[command(after_help = examples(&["hipc hub namespace robot get"]))]
     Get,
     /// Replace the docker robot secret; needs --yes, and --reveal or --secret-file
@@ -316,7 +331,9 @@ pub(crate) enum HubRobot {
     /// The new secret is shown once, so --reveal, which prints it on stdout, or --secret-file,
     /// which writes it only to a new private file, is required before anything is sent. Every
     /// docker login that uses the old secret stops working. hipc prints the docker login command
-    /// and never runs it.
+    /// and never runs it. The API retired the robot logins, so the rotate fails with
+    /// validation, and its hint names hipc hub keys create, which issues a Hub access key in
+    /// their place.
     #[command(after_help = examples(&[
         "hipc hub namespace robot rotate --reveal --yes",
         "hipc hub namespace robot rotate --secret-file robot-new.secret --yes",

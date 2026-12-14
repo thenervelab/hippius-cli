@@ -374,8 +374,11 @@ pub(crate) enum Command {
     /// The state of each product for the signed-in user: Hub, Drive, S3, and compute
     ///
     /// GET /api/services/status/, the read behind the console's banners, printed as sent. It
-    /// needs a token: the API serves it to the signed-in user. A next_charge_unix_day counts
-    /// days since 1970-01-01 UTC; hipc drive subscription get adds the date beside it.
+    /// needs a token: the API serves it to the signed-in user, never another account. An
+    /// account given by --account or HIPPIUS_ACCOUNT is refused; one stored by hipc account
+    /// use is skipped, and the read reports the signed-in user's own products. A
+    /// next_charge_unix_day counts days since 1970-01-01 UTC; hipc drive subscription get adds
+    /// the date beside it.
     #[command(after_help = examples(&[
         "hipc status",
     ]))]
@@ -799,6 +802,38 @@ pub(crate) struct CursorArgs {
     /// Follow every page: one JSON array, or one table in text mode
     #[arg(long)]
     pub(crate) all: bool,
+}
+
+/// `--page-token` and `--all` on a list the server pages by an opaque cursor it answers as
+/// `next_cursor` (tenet 6). The server's page size is fixed, so there is no `--limit`, and
+/// passing one is a usage error.
+#[derive(Debug, Args)]
+pub(crate) struct NextCursorArgs {
+    /// The page to fetch, from a previous answer's next_page_token
+    #[arg(long, value_name = "TOKEN", conflicts_with = "all", value_parser = opaque_cursor)]
+    pub(crate) page_token: Option<String>,
+    /// Follow every page: one JSON array, or one table in text mode
+    #[arg(long)]
+    pub(crate) all: bool,
+}
+
+/// The longest opaque cursor `--page-token` takes. The server's cursor is short; 4 KiB leaves
+/// room for a longer one while keeping a wrong value out of the URL.
+pub(crate) const MAX_CURSOR_BYTES: usize = 4 * 1024;
+
+/// An opaque cursor is the server's, so only what can never be one is refused before sending:
+/// an empty cursor, which would read as the first page, a space or a control character, and
+/// one longer than [`MAX_CURSOR_BYTES`]. The answer's `next_cursor` is held to the same rule,
+/// so every `next_page_token` printed is one this takes.
+pub(crate) fn opaque_cursor(text: &str) -> Result<String, String> {
+    let valid = !text.is_empty()
+        && text.len() <= MAX_CURSOR_BYTES
+        && !text.chars().any(|c| c.is_whitespace() || c.is_control());
+    if valid {
+        Ok(text.to_owned())
+    } else {
+        Err("use a `next_page_token` from an earlier answer: a cursor".to_owned())
+    }
 }
 
 /// `value` when a printed `hipc` command can take it as written: `parse` accepts it, and clap

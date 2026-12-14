@@ -2067,7 +2067,8 @@ mod tests {
     }
 
     /// Every route a command lists is a row of `hippius::routes`, and a command takes the page
-    /// flags exactly when one of its routes is a list the server pages. `hipc api` pages
+    /// flags exactly when one of its routes is a list the server pages, but for a `get` that
+    /// searches a paged list for one row. `hipc api` pages
     /// whatever route it is given, and lists only routes no other command lists.
     #[test]
     fn every_listed_route_is_a_row_that_pages_as_its_command_does() {
@@ -2097,7 +2098,10 @@ mod tests {
                 assert!(listed.iter().all(|route| !curated.contains(route)));
                 continue;
             }
-            let paged = listed.iter().any(|endpoint| endpoint.paging().is_some());
+            // `hipc hub repositories get` reads a paged list for one row, page by page until
+            // it finds the name, so it takes no page flags.
+            let paged = listed.iter().any(|endpoint| endpoint.paging().is_some())
+                && parts != ["hub", "repositories", "get"];
             assert_eq!(pages(leaf(&root, &path)), paged, "{path:?}");
         }
     }

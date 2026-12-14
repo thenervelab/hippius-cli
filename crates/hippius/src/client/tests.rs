@@ -60,6 +60,34 @@ fn a_client_requiring_a_token_refuses_to_send_without_one() {
     }
 }
 
+/// A client for a public route drops whatever token it was built with: a token withheld from
+/// this origin is no refusal, and a usable one is not sent. The selection stays.
+#[test]
+fn a_client_sending_no_token_drops_the_token_and_keeps_the_selection() {
+    let with = |credential: Credential| {
+        let mut settings = settings("http://127.0.0.1:9", member());
+        settings.credential = credential;
+        Client::new(&settings, Duration::from_secs(5))
+            .unwrap()
+            .sending_no_token()
+    };
+    let withheld = with(Credential::VariableWithheld {
+        bound_to: "https://api.hippius.com".into(),
+    });
+    assert!(withheld.check_token().is_ok());
+    // Even after `requiring_token` was asked for first, the public client needs none.
+    let stored = Client::new(
+        &settings("http://127.0.0.1:9", member()),
+        Duration::from_secs(5),
+    )
+    .unwrap()
+    .requiring_token()
+    .sending_no_token();
+    assert!(stored.check_token().is_ok());
+    assert!(stored.credential.token().is_none());
+    assert!(matches!(stored.account, Selection::Member(_)));
+}
+
 #[test]
 fn no_token_names_the_profile_and_file_and_who_signs_in() {
     let mut settings = settings("https://api.hippius.com", Selection::Own);

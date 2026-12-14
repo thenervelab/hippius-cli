@@ -734,23 +734,13 @@ storage_checks() {
   online "hub namespace status" 0 hub namespace status
   hub_project_read "hub namespace get" "no robot secret" \
     '[.. | objects | has("robot_secret")] | any | not' hub namespace get
-  # The API documents no secret in the robot read. hipc drops every key a secret or a
-  # `docker login` command may sit under (the four secret names in any case, any key holding
-  # `password`, and the command keys) and refuses an answer with any other `docker login`
-  # command, so the only one left is `docker_login_command`, which hipc builds and which
-  # reads the secret from stdin. The password-flag scan is a second net under that rule.
-  hub_project_read "hub namespace robot get" "no secret in the robot login" \
-    "$HIPC_SECRET_KEYS$HIPC_DOCKER_LOGIN"'
-      ([.. | objects | secret_keys] | any | not) and
-      ([.. | strings | splits("\\s+") | test("^(-p|--password$|--password=)")] | any | not) and
-      ([del(.docker_login_command) | .. | strings | test("docker\\s+login"; "i")]
-        | any | not) and
-      (.docker_login_command == null or (.docker_login_command | hipc_docker_login))' \
-    hub namespace robot get
+  # The robot read is not run: the API retired the Harbor robot logins (410
+  # `harbor_robots_retired`), and the key list below is the registry login check.
   hub_project_read "hub usage" "hub usage object" 'type == "object"' hub usage
   hub_project_read "hub usage --repositories" "hub usage envelope" \
     'has("items") and .next_page_token == null' hub usage --repositories
-  # A key list holds the same as the robot read, row by row, with `secret: null` (tenet 9).
+  # A key list holds a login per row, with `secret: null` (tenet 9), and no `docker login`
+  # command but the one hipc builds.
   hub_project_read "hub keys list" "no secret in the key list" \
     "$HIPC_SECRET_KEYS$HIPC_DOCKER_LOGIN"'
       has("items") and
@@ -766,7 +756,8 @@ storage_checks() {
   hub_project_read "hub events list" "hub events envelope" \
     'has("items") and .next_page_token == null' hub events list
   hub_project_read "hub repositories list" "hub repositories envelope" \
-    'has("items") and .next_page_token == null' hub repositories list
+    'has("items") and (.next_page_token == null or (.next_page_token | type) == "string")' \
+    hub repositories list
   hub_repository_reads
   hub_model_reads
 }
