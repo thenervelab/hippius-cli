@@ -5,18 +5,20 @@
 use std::collections::BTreeSet;
 use std::ffi::OsStr;
 use std::process::{Command, Stdio};
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use hippius::routes;
 use hippius::routes::auth::DEFAULT_SCOPES;
 use hippius::{
-    Client, Error, Failure, Given, Request, Result, SecretValue, SideEffects, Slot, Source, Token,
-    TokenMetadata, has_full_prefixed_token, has_prefixed_token, rfc3339_seconds, view_of,
+    Client, Code, ConfigFile, Error, Failure, Given, Request, Result, SecretValue, SideEffects,
+    Slot, Source, Token, TokenMetadata, has_full_prefixed_token, has_prefixed_token,
+    rfc3339_seconds, view_of,
 };
 use serde_json::{Value, json};
 use zeroize::Zeroizing;
 
-use super::Login;
+use super::{Login, Waited};
 use crate::cli::LoginArgs;
 use crate::commands::{self, Printed, object, poll};
 use crate::context::Context;
@@ -29,6 +31,12 @@ const VALID_SCOPES_HINT: &str = "pass one or more of `account`, `account:read`, 
     `billing:read`, `compute`, `compute:read`, `dns`, `dns:read`, `read`, `registry`, \
     `registry:read`, `sandbox`, `sandbox:read`, `storage`, or `storage:read` (`s3` and `s3:read` \
     alias `storage` and `storage:read`)";
+
+/// How long the sign-in waits for the browser opener to exit before it polls anyway, so an
+/// opener that fails at once is still noted. Arbitrary: `xdg-open` and `open` hand the address
+/// to a running browser well within it, and one that stays in the foreground (an `xdg-open`
+/// that runs the browser itself) delays the first poll by no more than this.
+const OPENER_GRACE: Duration = Duration::from_secs(2);
 
 /// Hint for an invalid `--label`.
 const VALID_LABEL_HINT: &str = "pass `--label` 1 to 64 characters of `A-Z`, `a-z`, `0-9`, `.`, \
@@ -58,13 +66,16 @@ pub(super) fn login_web(ctx: &Context<'_>, args: &LoginArgs) -> Result<Printed> 
     if replaces {
         login.confirm_replace(ctx, "a different one")?;
     }
+    // The token is minted only once the user approves, so a config that cannot store it is
+    // refused first, before anything is sent, rather than after the browser.
+    ConfigFile::check_writable(&login.path)?;
     let (start, received) = start_device_flow(ctx, &client, &label, &scopes)?;
     Context::device_notice(&format!(
         "open `{}` in a browser and enter the code `{}`",
         start.verification_uri, start.user_code
     ));
     let opener = browser_opener_program(cfg!(target_os = "macos"));
-    maybe_open_browser(&start.verification_uri, opens_browser, opener);
+    maybe_open_browser(&start.verification_uri, opens_browser, opener, OPENER_GRACE);
     let approved = poll_for_token(ctx, &client, &login.target, (&start, received), &scopes)?;
     ctx.mark_written();
     let metadata = TokenMetadata {
@@ -72,13 +83,13 @@ pub(super) fn login_web(ctx: &Context<'_>, args: &LoginArgs) -> Result<Printed> 
         label: Some(approved.label.clone()),
         scopes: Some(approved.scopes.clone()),
     };
-    let mut doc = match login.store_with_metadata(ctx, &approved.token, &metadata) {
+    let mut doc = match login.store_with_metadata(ctx, &approved.token, &metadata, Waited::SignIn) {
         Ok(doc) => doc,
         Err(store_err) => {
             let revoked = revoke_orphaned_pat(ctx, &login.target, approved.token);
             return Err(unstored_pat_error(
                 ctx,
-                &store_err,
+                store_err,
                 &approved.token_id,
                 revoked,
             ));
@@ -162,36 +173,37 @@ fn unread_approval(ctx: &Context<'_>, err: Error) -> Error {
     )
 }
 
-fn unstored_pat_error(
-    ctx: &Context<'_>,
-    store_err: &Error,
-    token_id: &str,
-    revoked: bool,
-) -> Error {
-    let rerun = rerun_web_hint(ctx);
-    if revoked {
-        Error::new(
-            Failure::Conflict,
-            format!(
-                "{}; the newly issued token `{token_id}` was revoked on the server",
-                store_err.message()
-            ),
-        )
-        .with_side_effects(SideEffects::Partial)
-        .with_hint(rerun)
+/// `store_err`, the failure to store the token the sign-in minted, once the token was revoked
+/// or not. The store's code is kept, except `usage`: a token was minted, so the run is not one
+/// that sent nothing (exit 2), and it exits 1 `internal`, as a logout's failed removal after a
+/// revoke does. Its hint is kept too, such as the `chmod` that fixes the config directory, so
+/// running the sign-in again does not fail the same way.
+fn unstored_pat_error(ctx: &Context<'_>, store_err: Error, token_id: &str, revoked: bool) -> Error {
+    let outcome = if revoked {
+        format!("the newly issued token `{token_id}` was revoked on the server")
     } else {
-        Error::new(
-            Failure::Conflict,
-            format!(
-                "{}; could not revoke the newly issued token `{token_id}` on the server",
-                store_err.message()
-            ),
+        format!("could not revoke the newly issued token `{token_id}` on the server")
+    };
+    let message = format!("{}; {outcome}", store_err.message());
+    let rerun = rerun_web_hint(ctx);
+    let fix = match store_err.hint() {
+        Some(hint) if store_err.code() == Code::Usage => format!("{hint}, then {rerun}"),
+        _ => rerun,
+    };
+    let hint = if revoked {
+        fix
+    } else {
+        format!(
+            "revoke `{token_id}` at `https://console.hippius.com/dashboard/settings`, then {fix}"
         )
+    };
+    let error = match store_err.code() {
+        Code::Usage => Error::internal(message),
+        _ => store_err.with_message(message),
+    };
+    error
         .with_side_effects(SideEffects::Partial)
-        .with_hint(format!(
-            "revoke `{token_id}` at `https://console.hippius.com/dashboard/settings`, then {rerun}"
-        ))
-    }
+        .with_hint(hint)
 }
 
 /// Validates, normalizes (`s3` -> `storage`, `s3:read` -> `storage:read`), deduplicates, and
@@ -386,18 +398,33 @@ const fn browser_opener_program(is_macos: bool) -> &'static str {
     if is_macos { "open" } else { "xdg-open" }
 }
 
-fn run_browser_opener(program: &str, verification_uri: &str) -> bool {
-    let status = Command::new(program)
+/// Starts `program` on `verification_uri` and says whether it opened a browser: `false` when it
+/// cannot be started, or exits with a failure within `grace`. One still running after `grace`
+/// is taken to have opened it: an opener may stay in the foreground as long as the browser
+/// does, and the sign-in must poll on schedule meanwhile (hippius-cli#151). A thread waits for
+/// it, so it is reaped whenever it exits, and is left running when `hipc` exits first.
+fn run_browser_opener(program: &str, verification_uri: &str, grace: Duration) -> bool {
+    let spawned = Command::new(program)
         .arg(verification_uri)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .status();
-    matches!(status, Ok(exit) if exit.success())
+        .spawn();
+    let Ok(mut child) = spawned else {
+        return false;
+    };
+    let (exited, exit) = mpsc::channel();
+    // A thread that cannot be started drops the closure and its sender, so the wait below ends
+    // at once, disconnected, and the opener is taken to have opened the browser.
+    let _reaper = std::thread::Builder::new().spawn(move || {
+        // The receiver is gone once `grace` ran out; the opener is reaped all the same.
+        let _late = exited.send(child.wait().is_ok_and(|status| status.success()));
+    });
+    exit.recv_timeout(grace).unwrap_or(true)
 }
 
-fn maybe_open_browser(uri: &str, should_open: bool, program: &str) {
-    if should_open && !run_browser_opener(program, uri) {
+fn maybe_open_browser(uri: &str, should_open: bool, program: &str, grace: Duration) {
+    if should_open && !run_browser_opener(program, uri, grace) {
         Context::device_notice(&format!(
             "could not open a browser automatically; open `{uri}` manually"
         ));
@@ -1098,14 +1125,64 @@ mod tests {
         assert_eq!(browser_opener_program(true), "open");
         assert_eq!(browser_opener_program(false), "xdg-open");
 
-        maybe_open_browser("https://console.hippius.com/auth/device", false, "false");
-        maybe_open_browser("https://console.hippius.com/auth/device", true, "true");
-        maybe_open_browser("https://console.hippius.com/auth/device", true, "false");
+        let uri = "https://console.hippius.com/auth/device";
+        maybe_open_browser(uri, false, "false", OPENER_GRACE);
+        maybe_open_browser(uri, true, "true", OPENER_GRACE);
+        maybe_open_browser(uri, true, "false", OPENER_GRACE);
         maybe_open_browser(
-            "https://console.hippius.com/auth/device",
+            uri,
             true,
             "/nonexistent/hipc-no-such-browser-opener",
+            OPENER_GRACE,
         );
+        assert!(run_browser_opener("true", uri, OPENER_GRACE));
+        assert!(!run_browser_opener("false", uri, OPENER_GRACE));
+        assert!(!run_browser_opener(
+            "/nonexistent/hipc-no-such-browser-opener",
+            uri,
+            OPENER_GRACE
+        ));
+    }
+
+    /// An opener that stays in the foreground does not hold up the sign-in: the call returns
+    /// while it still runs, and says it opened the browser (hippius-cli#151).
+    #[test]
+    fn issue_151_an_opener_that_blocks_is_not_waited_for() {
+        let dir = std::env::temp_dir().join(format!("hipc-opener-{}", std::process::id()));
+        drop(std::fs::remove_dir_all(&dir));
+        std::fs::create_dir(&dir).unwrap();
+        let release = dir.join("release");
+        let done = dir.join("done");
+        let opener = dir.join("opener");
+        // Waits until the test releases it, at most 60 seconds, then says it ran to its end.
+        std::fs::write(
+            &opener,
+            format!(
+                "#!/bin/sh\ni=0\nwhile [ ! -e '{}' ] && [ $i -lt 600 ]; do sleep 0.1; \
+                 i=$((i+1)); done\n: > '{}'\n",
+                release.display(),
+                done.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&opener, std::os::unix::fs::PermissionsExt::from_mode(0o700))
+            .unwrap();
+        let opened = run_browser_opener(
+            opener.to_str().unwrap(),
+            "https://console.hippius.com/auth/device",
+            Duration::from_millis(50),
+        );
+        assert!(opened);
+        assert!(!done.exists(), "the call returned before the opener ended");
+        std::fs::write(&release, "").unwrap();
+        // Waits for the opener to end, so no `sh` is left polling a removed directory.
+        for _ in 0..600 {
+            if done.exists() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

@@ -83,9 +83,7 @@ pub(crate) use crate::cli::account::{
     MarketingConsent, MemberUpdate, Members, Notifications, Projects, Referrals,
 };
 pub(crate) use crate::cli::api::Api;
-#[cfg(test)]
-use crate::cli::auth::LogoutArgs;
-pub(crate) use crate::cli::auth::{Auth, AuthTokens, LoginArgs};
+pub(crate) use crate::cli::auth::{Auth, AuthTokens, LoginArgs, LogoutArgs};
 pub(crate) use crate::cli::backups::{
     BackupExport, BackupPolicy, BackupPolicyUpdate, BackupRestore, Backups, FailoverMode,
     backup_interval,
@@ -1972,9 +1970,14 @@ mod tests {
             logout.command,
             Command::Auth(Auth::Logout(LogoutArgs {
                 local_only: true,
+                revoke: false,
                 extension: None
             }))
         ));
+        // `--revoke` asks for the server's revocation, which `--local-only` rules out.
+        assert!(
+            Cli::try_parse_from(["hipc", "auth", "logout", "--local-only", "--revoke"]).is_err()
+        );
         // Nor a flag that takes a seed phrase: the access-key login is gone, so each of its
         // flags is an unknown argument.
         for flag in [

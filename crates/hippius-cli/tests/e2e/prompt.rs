@@ -834,14 +834,14 @@ fn ci_or_ai_agent_at_a_terminal_launches_without_a_wait() {
     }
 }
 
-/// Runs `hipc --output text auth logout` at a terminal in `home`, runs `meanwhile` once the
+/// Runs `hipc --output text auth logout --revoke` at a terminal in `home`, runs `meanwhile` once the
 /// prompt shows, as another `hipc` would while the person reads it, then answers yes. Returns
 /// the exit code and what the terminal showed.
 fn logout_while_another_run_changes_the_token(
     home: &Home,
     meanwhile: impl FnOnce(),
 ) -> (Option<i32>, String) {
-    while_another_run_changes_the_token(home, &["auth", "logout"], meanwhile)
+    while_another_run_changes_the_token(home, &["auth", "logout", "--revoke"], meanwhile)
 }
 
 /// [`logout_while_another_run_changes_the_token`] for any `hipc --output text <args>`, with
@@ -915,8 +915,8 @@ fn logout_leaves_a_token_stored_while_its_prompt_waited() {
     assert!(
         shown.contains(
             "error: the stored token of the profile `default` changed while the question \
-             waited, so it was left in place\nhint: run `hipc --output text auth logout` to \
-             remove the token stored since\n"
+             waited, so it was left in place\nhint: run `hipc --output text auth logout --revoke` \
+             to remove the token stored since\n"
         ),
         "{shown:?}"
     );
@@ -935,7 +935,8 @@ fn logout_leaves_a_token_stored_while_its_prompt_waited() {
     let home = Home::new();
     login_with_at(&home, server.url(), "token-confirmed-at-the-prompt");
     let (code, shown) = logout_while_another_run_changes_the_token(&home, || {
-        let run = common::Hipc::tokenless(&home, &server).run(&["--yes", "auth", "logout"]);
+        let run =
+            common::Hipc::tokenless(&home, &server).run(&["--yes", "auth", "logout", "--revoke"]);
         assert_eq!(run.code(), Some(0), "{}", run.stderr());
     });
     assert_eq!(code, Some(0), "{shown}");
