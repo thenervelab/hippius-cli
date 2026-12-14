@@ -68,7 +68,11 @@ pub(crate) enum AppEngine {
     /// exits 2 usage when flags or trust sources are missing or invalid. Pass --url to challenge a
     /// live VM with a fresh 32-byte nonce, or --evidence-file with --nonce to verify recorded
     /// evidence offline. Trust comes from pinned manifests (--manifest-file or --pin-file) or a
-    /// signed release index (--trust-index with --release-key).
+    /// signed release index (--trust-index with --release-key). With --trust-index it keeps
+    /// local state: the highest index head seen per release key, in --cache-dir (default
+    /// ~/.hippius/app-engine, beside the config file), rewritten only when a higher head
+    /// arrives; a lower head is refused, recorded evidence included, so check evidence of an
+    /// older index with its own --cache-dir. A cache or floor file it cannot use exits 2 usage.
     #[command(after_help = examples(&[
         "hipc compute app-engine verify --url tls://127.0.0.1:9443 \
          --compose-file owner-compose.yaml --manifest-file manifest.json --ovmf-file ovmf.fd",
@@ -193,7 +197,10 @@ pub(crate) enum AppEngineApps {
     /// OVMF, and AMD VCEK certificates from the API relays (verified under the pinned release key
     /// v1 and embedded AMD roots), then challenges tls://<public_ip>:<tls.port> (or :9443 when
     /// secrets_source is owner, else http://<public_ip>:9080) with a fresh 32-byte nonce. Exits 0
-    /// when level is running and 1 validation otherwise.
+    /// when level is running and 1 validation otherwise. Keeps local state: the highest index
+    /// head seen, in the app-engine directory beside the config file, rewritten only when a
+    /// higher head arrives; a lower head is refused, and a floor file it cannot use exits 2
+    /// usage.
     #[command(after_help = examples(&[
         "hipc compute app-engine apps verify vm-1a2b --compose-file owner-compose.yaml",
         "hipc compute app-engine apps verify vm-1a2b --trust-api-compose",
@@ -204,7 +211,8 @@ pub(crate) enum AppEngineApps {
     /// Verifies SEV-SNP RA-TLS attestation on tls://<public_ip>:9443 (requiring channel_bound
     /// true, exact vm_id, and the local compose SHA-256) before signing HIPPIUS_APP_OWNER_REQ_V1
     /// with --owner-key-file on the same TLS 1.3 session and requesting GET /logs. Control and
-    /// invisible characters in container output are escaped.
+    /// invisible characters in container output are escaped. Keeps the highest index head
+    /// seen, as apps verify does.
     #[command(after_help = examples(&[
         "hipc compute app-engine apps logs vm-1a2b --compose-file owner-compose.yaml \
          --owner-key-file owner.key --service web",
@@ -222,6 +230,8 @@ pub(crate) enum AppEngineApps {
     /// tls://<public_ip>:9443 (requiring channel_bound true, exact vm_id, and exact
     /// compose_sha256) before signing HIPPIUS_APP_OWNER_BODY_REQ_V1 and sending POST /secrets on
     /// that bound session. Waits for the compose to reach running unless --no-wait is passed.
+    /// The secrets body may be up to 384 KiB. Keeps the highest index head seen, as apps
+    /// verify does.
     #[command(after_help = examples(&[
         "hipc compute app-engine apps push-secrets vm-1a2b --compose-file owner-compose.yaml \
          --owner-key-file owner.key --secrets-file secrets.json --yes",

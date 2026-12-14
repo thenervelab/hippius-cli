@@ -129,79 +129,102 @@ pub fn fetch_public_url(url: &str, limit: usize, timeout: Duration) -> Result<Ve
     Ok(bytes)
 }
 
-const HEAD_FLOOR_GUARDED: crate::private_file::Guarded = crate::private_file::Guarded {
-    what: "the App Engine release head floor",
-    holds: "sequence numbers",
-    included: None,
-    named_by: crate::private_file::NamedBy::Variable("HIPPIUS_CONFIG"),
-};
+/// Why [`check_and_advance_head_floor`] refused a release index head.
+#[derive(Debug)]
+pub enum HeadFloorError {
+    /// The floor file, or a directory on its path, cannot be used: a local file problem the
+    /// caller fixes (`usage`, with the `chmod` or the flag or variable that moves it), or an
+    /// I/O failure (`internal`). It says nothing about the index.
+    Local(crate::Error),
+    /// The head is below the floor already recorded: a rolled-back or downgraded index.
+    Rollback(String),
+}
 
 fn parse_head_floor_bytes(raw: &[u8]) -> Result<(u64, u8), String> {
-    let val: serde_json::Value =
-        serde_json::from_slice(raw).map_err(|e| format!("corrupt head floor state: {e}"))?;
+    let val: serde_json::Value = serde_json::from_slice(raw).map_err(|e| e.to_string())?;
     let s = val
         .get("seq")
         .and_then(serde_json::Value::as_u64)
-        .ok_or_else(|| "corrupt head floor state: missing `seq`".to_owned())?;
+        .ok_or_else(|| "missing `seq`".to_owned())?;
     let v = val
         .get("head_version")
         .and_then(serde_json::Value::as_u64)
         .and_then(|n| u8::try_from(n).ok())
-        .ok_or_else(|| "corrupt head floor state: missing `head_version`".to_owned())?;
+        .ok_or_else(|| "missing `head_version`".to_owned())?;
     Ok((s, v))
 }
 
 fn check_and_advance_head_floor_inner(
     path: &Path,
+    guarded: crate::private_file::Guarded,
     seq: u64,
     head_version: u8,
-) -> crate::Result<std::result::Result<(), String>> {
-    let file = crate::private_file::PrivateFile::ensure(path, HEAD_FLOOR_GUARDED)?;
-    let _lock = file.lock()?;
-    let (prev_seq, prev_ver) = match file.read()? {
-        Some(raw) => match parse_head_floor_bytes(&raw) {
-            Ok(pair) => pair,
-            Err(msg) => return Ok(Err(msg)),
-        },
+) -> Result<(), HeadFloorError> {
+    let file =
+        crate::private_file::PrivateFile::ensure(path, guarded).map_err(HeadFloorError::Local)?;
+    let _lock = file.lock().map_err(HeadFloorError::Local)?;
+    let (prev_seq, prev_ver) = match file.read().map_err(HeadFloorError::Local)? {
+        Some(raw) => parse_head_floor_bytes(&raw).map_err(|why| {
+            let shown = crate::phrase::quote_path(path);
+            HeadFloorError::Local(crate::Error::usage(
+                format!("{} {shown} is not valid: {why}", guarded.what),
+                format!("remove {shown} to record the floor again from the next head"),
+            ))
+        })?,
         None => (0, 0),
     };
     if head_version < prev_ver {
-        return Ok(Err(format!(
+        return Err(HeadFloorError::Rollback(format!(
             "index head version {head_version} is below version {prev_ver} already seen: a downgrade"
         )));
     }
     if seq < prev_seq {
-        return Ok(Err(format!(
+        return Err(HeadFloorError::Rollback(format!(
             "index head seq {seq} is below {prev_seq} already seen: a rolled-back index"
         )));
     }
+    // An unchanged floor is left as it is, so a run that sees the same head writes nothing.
+    if (seq, head_version) == (prev_seq, prev_ver) {
+        return Ok(());
+    }
     let json = format!("{{\"seq\":{seq},\"head_version\":{head_version}}}\n");
-    file.write(json.as_bytes())?;
-    Ok(Ok(()))
+    file.write(json.as_bytes()).map_err(HeadFloorError::Local)
 }
 
 /// Verifies that `(seq, head_version)` does not regress below the persisted floor for release
 /// key `key_id` in `cache_dir`, then atomically persists and directory-syncs the updated
-/// monotonic floor (`0600`) under an exclusive per-key file lock.
+/// monotonic floor (`0600`) under an exclusive per-key file lock. A floor that is already
+/// `(seq, head_version)` is not rewritten. `named_by` is the flag (`--cache-dir`) or the
+/// variable (`HIPPIUS_CONFIG`) that moves `cache_dir`, which a local file error's hint names.
 ///
 /// # Errors
 ///
-/// Returns an error if any path component is a symlink or unsafe directory, the per-key lock
-/// cannot be acquired, an existing floor file is malformed, `head_version` or `seq` regresses
-/// below the recorded floor, or the updated floor file cannot be persisted atomically.
+/// Returns [`HeadFloorError::Local`] if any path component is a symlink or unsafe directory,
+/// the directory cannot be created, the per-key lock cannot be acquired, an existing floor
+/// file is malformed, or the updated floor cannot be persisted; and
+/// [`HeadFloorError::Rollback`] if `head_version` or `seq` regresses below the recorded floor.
 pub fn check_and_advance_head_floor(
     cache_dir: &Path,
+    named_by: &'static str,
     key_id: &str,
     seq: u64,
     head_version: u8,
-) -> Result<(), String> {
+) -> Result<(), HeadFloorError> {
     let scope = format!("release-key:{key_id}");
     let key = hex(&Sha256::digest(scope.as_bytes()));
     let path = cache_dir.join("heads").join(format!("{key}.json"));
-    match check_and_advance_head_floor_inner(&path, seq, head_version) {
-        Ok(res) => res,
-        Err(e) => Err(e.to_string()),
-    }
+    let named_by = if named_by.starts_with("--") {
+        crate::private_file::NamedBy::Flag(named_by)
+    } else {
+        crate::private_file::NamedBy::Variable(named_by)
+    };
+    let guarded = crate::private_file::Guarded {
+        what: "the App Engine release head floor",
+        holds: "sequence numbers",
+        included: None,
+        named_by,
+    };
+    check_and_advance_head_floor_inner(&path, guarded, seq, head_version)
 }
 
 /// Reads the persisted `(min_seq, min_head_version)` anti-rollback floor for `scope` in `cache_dir`.
@@ -364,6 +387,8 @@ mod tests {
 
     #[test]
     fn check_and_advance_head_floor_enforces_monotonicity_and_rejects_corruption() {
+        use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
+
         assert!(parse_head_floor_bytes(b"{").is_err());
         assert!(parse_head_floor_bytes(br#"{"head_version":1}"#).is_err());
         assert!(parse_head_floor_bytes(br#"{"seq":1}"#).is_err());
@@ -372,23 +397,39 @@ mod tests {
             parse_head_floor_bytes(br#"{"seq":7,"head_version":2}"#).unwrap(),
             (7, 2)
         );
+        let usage = |r: Result<(), HeadFloorError>, has: &str| {
+            matches!(r, Err(HeadFloorError::Local(e))
+                if e.code() == crate::Code::Usage
+                    && format!("{} {}", e.message(), e.hint().unwrap_or_default()).contains(has))
+        };
+        let rollback = |r: Result<(), HeadFloorError>, has: &str| matches!(r, Err(HeadFloorError::Rollback(why)) if why.contains(has));
 
         let dir = std::env::temp_dir().join(format!("hipc-head-floor-{}", std::process::id()));
         drop(std::fs::remove_dir_all(&dir));
-        check_and_advance_head_floor(&dir, "k1", 4, 2).unwrap();
-        check_and_advance_head_floor(&dir, "k1", 4, 2).unwrap();
-        check_and_advance_head_floor(&dir, "k1", 6, 2).unwrap();
-        assert!(check_and_advance_head_floor(&dir, "k1", 5, 2).is_err());
-        assert!(check_and_advance_head_floor(&dir, "k1", 6, 1).is_err());
+        let check = |seq, ver| check_and_advance_head_floor(&dir, "--cache-dir", "k1", seq, ver);
+        check(4, 2).unwrap();
+        let key_k1 = hex(&Sha256::digest(b"release-key:k1"));
+        let floor = dir.join("heads").join(format!("{key_k1}.json"));
+        let inode = std::fs::metadata(&floor).unwrap().ino();
+        // issue 146: the same head again leaves the file alone; a higher one replaces it.
+        check(4, 2).unwrap();
+        assert_eq!(std::fs::metadata(&floor).unwrap().ino(), inode);
+        check(6, 2).unwrap();
+        assert_ne!(std::fs::metadata(&floor).unwrap().ino(), inode);
+        assert!(rollback(check(5, 2), "rolled-back"));
+        assert!(rollback(check(6, 1), "downgrade"));
 
-        let scope_k1 = "release-key:k1";
-        let key_k1 = hex(&Sha256::digest(scope_k1.as_bytes()));
-        std::fs::write(dir.join("heads").join(format!("{key_k1}.json")), b"{").unwrap();
-        assert!(check_and_advance_head_floor(&dir, "k1", 7, 2).is_err());
+        // issue 146: a corrupt floor or a floor open to others is the caller's file to fix.
+        std::fs::write(&floor, b"garbage").unwrap();
+        assert!(usage(check(7, 2), &floor.to_string_lossy()));
+        std::fs::write(&floor, br#"{"seq":6,"head_version":2}"#).unwrap();
+        std::fs::set_permissions(&floor, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(usage(check(7, 2), "chmod 600"));
 
         let blocker = dir.join("file-not-dir");
         std::fs::write(&blocker, b"x").unwrap();
-        assert!(check_and_advance_head_floor(&blocker, "k1", 1, 1).is_err());
+        let not_dir = check_and_advance_head_floor(&blocker, "HIPPIUS_CONFIG", "k1", 1, 1);
+        assert!(usage(not_dir, "not a directory"));
         drop(std::fs::remove_dir_all(&dir));
     }
 }

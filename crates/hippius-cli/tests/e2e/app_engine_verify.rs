@@ -259,6 +259,32 @@ fn verify_and_verify_quote_enforce_usage_and_return_structured_verdict_details()
     assert_eq!(err["details"]["format"], "hippius.app-verdict.v1");
     assert_eq!(err["details"]["failed_step"], "chain");
 
+    // issue 146: with no `HOME` and no `--cache-dir`, the refusal names `--cache-dir`.
+    let no_home = Hipc::new(&home)
+        .current_dir(home.path())
+        .env_remove("HOME")
+        .run(&[
+            "compute",
+            "app-engine",
+            "verify",
+            "--evidence-file",
+            "evidence.json",
+            "--nonce",
+            &nonce,
+            "--compose-file",
+            "owner-compose.yaml",
+            "--trust-index",
+            "index.json",
+            "--release-key",
+            &fx.release_pub_hex,
+            "--manifests",
+            "manifests",
+            "--ovmf-file",
+            "ovmf.fd",
+        ])
+        .fails(2, "usage");
+    assert!(no_home["hint"].as_str().unwrap().contains("`--cache-dir"));
+
     let q_err = Hipc::new(&home)
         .current_dir(home.path())
         .run(&[

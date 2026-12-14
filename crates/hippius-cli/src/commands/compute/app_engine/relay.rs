@@ -16,7 +16,7 @@ use hippius::routes::compute;
 use hippius::{Client, ConfigFile, Error, Failure, Request, Result, phrase, sha256_hex};
 
 use super::APPS_LIST_COMMAND;
-use super::trust_io::validation_err;
+use super::trust_io::{head_floor_error, validation_err};
 use super::unavailable_hint;
 use crate::context::Context;
 
@@ -118,8 +118,14 @@ impl RelayWarm {
         let (index, head) =
             verify_index_with_head(&idx_bytes, &head_bytes, &cfg.release_keys, policy)
                 .map_err(validation_err)?;
-        check_and_advance_head_floor(&cache_dir, &head.key_id, head.seq, head.head_version)
-            .map_err(validation_err)?;
+        check_and_advance_head_floor(
+            &cache_dir,
+            "HIPPIUS_CONFIG",
+            &head.key_id,
+            head.seq,
+            head.head_version,
+        )
+        .map_err(|e| head_floor_error(e, None))?;
         Ok(Self {
             index,
             head,

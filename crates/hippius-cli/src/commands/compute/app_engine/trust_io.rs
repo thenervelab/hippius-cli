@@ -6,11 +6,11 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use hippius::app_verify::{
-    DEFAULT_KDS_BASE_URL, HeadPolicy, MAX_OVMF_BYTES, MAX_VCEK_BYTES, ReleaseKey, TrustRoots,
-    TrustedManifest, TrustedManifests, VerifiedHead, VerifiedIndex, check_and_advance_head_floor,
-    fetch_public_url, hex32, is_unset_hint, kds_vcek_candidates, load_cached_head_state, manifest,
-    parse_report, read_cached_blob, unix_now_secs, vcek_validates, verify_index_with_head,
-    write_cached_blob,
+    DEFAULT_KDS_BASE_URL, HeadFloorError, HeadPolicy, MAX_OVMF_BYTES, MAX_VCEK_BYTES, ReleaseKey,
+    TrustRoots, TrustedManifest, TrustedManifests, VerifiedHead, VerifiedIndex,
+    check_and_advance_head_floor, fetch_public_url, hex32, is_unset_hint, kds_vcek_candidates,
+    load_cached_head_state, manifest, parse_report, read_cached_blob, unix_now_secs,
+    vcek_validates, verify_index_with_head, write_cached_blob,
 };
 use hippius::{Error, Failure, Result, phrase, sha256_hex};
 
@@ -33,6 +33,23 @@ pub(super) fn validation_err(why: impl AsRef<str>) -> Error {
         ),
     )
 }
+
+/// The error of a refused release head floor: a problem with the local floor file is the
+/// caller's to fix and keeps its own code (`usage`, with the fix), while a rolled-back head is
+/// a trust failure (`validation`), with `rollback_hint` when the caller can do something else.
+pub(super) fn head_floor_error(err: HeadFloorError, rollback_hint: Option<&str>) -> Error {
+    match err {
+        HeadFloorError::Local(local) => local,
+        HeadFloorError::Rollback(why) => match rollback_hint {
+            Some(hint) => validation_err(why).with_hint(hint),
+            None => validation_err(why),
+        },
+    }
+}
+
+/// The hint of a rolled-back head met while checking recorded evidence or a quote: the
+/// floor is shared with live runs, so an older index needs its own cache directory.
+const REPLAY_FLOOR_HINT: &str = "pass `--cache-dir` a separate directory to check recorded evidence against an older release index";
 
 pub(super) fn load_release_key(raw: &str) -> Result<ReleaseKey> {
     let trimmed = raw.trim();
@@ -179,13 +196,15 @@ pub(super) fn effective_cache_dir(flags: &TrustFlags) -> Result<PathBuf> {
     if let Some(explicit) = &flags.cache_dir {
         return Ok(explicit.clone());
     }
-    let cfg = crate::context::config_path()?;
+    let cfg = crate::context::config_path().map_err(|e| {
+        e.with_hint("pass `--cache-dir <dir>`, or set `HIPPIUS_CONFIG` to a file path")
+    })?;
     Ok(cache_dir_from_config(&cfg))
 }
 
 pub(super) fn load_indexed_manifests(
     flags: &TrustFlags,
-    (index_loc, head_loc, keys, _live): (&str, &str, &[ReleaseKey], bool),
+    (index_loc, head_loc, keys, live): (&str, &str, &[ReleaseKey], bool),
     available: &mut Vec<Vec<u8>>,
     hint_sha: Option<&str>,
     timeout: Duration,
@@ -228,26 +247,30 @@ pub(super) fn load_indexed_manifests(
     let (legacy_seq, legacy_ver) = load_cached_head_state(&cache_dir, index_loc);
     let prior_seq = cur_seq.max(legacy_seq);
     let prior_ver = cur_ver.max(legacy_ver);
+    let rollback_hint = (!live).then_some(REPLAY_FLOOR_HINT);
+    let key_id = verified_head.key_id.as_str();
     if legacy_seq > cur_seq || legacy_ver > cur_ver {
-        check_and_advance_head_floor(&cache_dir, &verified_head.key_id, prior_seq, prior_ver)
-            .map_err(validation_err)?;
+        check_and_advance_head_floor(&cache_dir, "--cache-dir", key_id, prior_seq, prior_ver)
+            .map_err(|e| head_floor_error(e, rollback_hint))?;
     }
     if flags.no_index_max_age
         && prior_seq == 0
         && flags.index_min_seq.is_none()
         && !flags.index_tofu
     {
-        return Err(validation_err(
-            "--no-index-max-age with an empty rollback cache requires --index-min-seq or --index-tofu",
+        return Err(Error::usage(
+            "`--no-index-max-age` with an empty rollback cache requires `--index-min-seq` or `--index-tofu`",
+            "pass `--index-min-seq <SEQ>` with the lowest head seq you accept, or `--index-tofu` to trust the first head",
         ));
     }
     check_and_advance_head_floor(
         &cache_dir,
-        &verified_head.key_id,
+        "--cache-dir",
+        key_id,
         verified_head.seq,
         verified_head.head_version,
     )
-    .map_err(validation_err)?;
+    .map_err(|e| head_floor_error(e, rollback_hint))?;
     let manifest_base = flags.manifests.clone().unwrap_or_else(|| {
         index_loc
             .rsplit_once('/')
@@ -588,16 +611,18 @@ mod tests {
             cache_dir: Some(empty_cache),
             allow_unknown_kernel: false,
         };
-        assert!(
-            load_indexed_manifests(
-                &no_age_empty,
-                (u_idx, u_hd, keys, false),
-                &mut Vec::new(),
-                None,
-                timeout,
-            )
-            .is_err()
-        );
+        // issue 146: a flag combination that cannot work is `usage`, not a failed attestation.
+        let refused = load_indexed_manifests(
+            &no_age_empty,
+            (u_idx, u_hd, keys, false),
+            &mut Vec::new(),
+            None,
+            timeout,
+        )
+        .err()
+        .unwrap();
+        assert_eq!(refused.code(), hippius::Code::Usage);
+        assert!(refused.hint().unwrap().contains("--index-tofu"));
         no_age_empty.index_tofu = true;
         drop(
             load_indexed_manifests(
@@ -668,16 +693,32 @@ mod tests {
             cache_dir: Some(legacy_cache),
             allow_unknown_kernel: false,
         };
-        assert!(
-            load_indexed_manifests(
-                &legacy_flags,
-                (u_idx, u_hd, keys, false),
-                &mut Vec::new(),
-                None,
-                timeout,
-            )
-            .is_err()
-        );
+        // issue 146: recorded evidence of an older index is still refused against the floor
+        // live runs keep, and the hint names a separate `--cache-dir`.
+        let rolled_back = load_indexed_manifests(
+            &legacy_flags,
+            (u_idx, u_hd, keys, false),
+            &mut Vec::new(),
+            None,
+            timeout,
+        )
+        .err()
+        .unwrap();
+        assert_eq!(rolled_back.code(), hippius::Code::Validation);
+        assert!(rolled_back.hint().unwrap().contains("`--cache-dir`"));
+        // issue 146: a cache directory that is a file is a local problem, not an attestation.
+        let mut file_cache = legacy_flags;
+        file_cache.cache_dir = Some(fx.dir.write("cache-is-a-file", b"x"));
+        let not_dir = load_indexed_manifests(
+            &file_cache,
+            (u_idx, u_hd, keys, true),
+            &mut Vec::new(),
+            None,
+            timeout,
+        )
+        .err()
+        .unwrap();
+        assert_eq!(not_dir.code(), hippius::Code::Usage);
         let default_cache_flags = TrustFlags {
             manifest_files: Vec::new(),
             pin_file: None,
