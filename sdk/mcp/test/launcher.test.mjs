@@ -274,7 +274,7 @@ test("runMcp delegates to staged private copy of HIPPIUS_BIN mcp and cleans up s
     const okBin = path.join(dir, "hippius");
     writeFileSync(
       okBin,
-      '#!/bin/sh\nif [ "$1" = "--version" ]; then echo "hippius 0.28.0"; exit 0; fi\nif [ "$1" = "mcp" ] && [ "$2" = "--read-only" ]; then exit 0; fi\nexit 3\n',
+      `#!/bin/sh\nif [ "$1" = "--version" ]; then echo "hippius ${MIN_CLI_VERSION}"; exit 0; fi\nif [ "$1" = "mcp" ] && [ "$2" = "--read-only" ]; then exit 0; fi\nexit 3\n`,
       { mode: 0o700 }
     );
     process.env.HIPPIUS_BIN = okBin;
