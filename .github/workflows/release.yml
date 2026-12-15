@@ -136,7 +136,7 @@ jobs:
           cp scripts/install.sh dist/install.sh
           cd dist
           sha256sum hipc-*.tar.gz install.sh > SHA256SUMS
-      - uses: sigstore/cosign-installer@756fe2d284c7292c4e9b62c8a28f1e5629c59532  # v4.1.3
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab  # v4.1.4
         with:
           # The installer's bootstrap version, which it checks against a SHA-256 written in
           # the action itself; any other version is checked by a second signature download.
