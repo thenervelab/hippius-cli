@@ -150,6 +150,9 @@ fn is_valid_id(id: &Value) -> bool {
     matches!(id, Value::Null | Value::String(_) | Value::Number(_))
 }
 
+/// Maximum requests accepted in one JSON-RPC 2.0 batch array.
+const MAX_BATCH_LEN: usize = 64;
+
 fn handle_jsonrpc_message(
     message: Value,
     cfg: &ServerConfig,
@@ -158,11 +161,11 @@ fn handle_jsonrpc_message(
 ) -> Option<Value> {
     match message {
         Value::Array(batch) => {
-            if batch.is_empty() {
+            if batch.is_empty() || batch.len() > MAX_BATCH_LEN {
                 return Some(jsonrpc_error(
                     Value::Null,
                     INVALID_REQUEST,
-                    "JSON-RPC batch array must not be empty",
+                    format!("JSON-RPC batch array length must be between 1 and {MAX_BATCH_LEN}"),
                 ));
             }
             let mut replies = Vec::new();
@@ -205,22 +208,18 @@ fn handle_single_request(
     }
     let reply_id = if has_id { raw_id } else { Value::Null };
     if obj.get("jsonrpc").and_then(Value::as_str) != Some("2.0") {
-        return has_id.then(|| {
-            jsonrpc_error(
-                reply_id,
-                INVALID_REQUEST,
-                "JSON-RPC `jsonrpc` field must be `\"2.0\"`",
-            )
-        });
+        return Some(jsonrpc_error(
+            reply_id,
+            INVALID_REQUEST,
+            "JSON-RPC `jsonrpc` field must be `\"2.0\"`",
+        ));
     }
     let Some(method) = obj.get("method").and_then(Value::as_str).map(str::to_owned) else {
-        return has_id.then(|| {
-            jsonrpc_error(
-                reply_id,
-                INVALID_REQUEST,
-                "JSON-RPC `method` field must be a string",
-            )
-        });
+        return Some(jsonrpc_error(
+            reply_id,
+            INVALID_REQUEST,
+            "JSON-RPC `method` field must be a string",
+        ));
     };
     if !has_id {
         // JSON-RPC 2.0 notifications (`notifications/initialized`, `notifications/cancelled`, ...)
@@ -652,25 +651,24 @@ mod tests {
             )
             .is_none()
         );
-        // Invalid notifications with no `id` still produce no response
-        assert!(
-            handle_jsonrpc_message(
-                json!({"jsonrpc": "1.0", "method": "notifications/cancelled"}),
-                &cfg,
-                &schema_doc,
-                &mut noop_runner,
-            )
-            .is_none()
-        );
-        assert!(
-            handle_jsonrpc_message(
-                json!({"jsonrpc": "2.0", "method": 123}),
-                &cfg,
-                &schema_doc,
-                &mut noop_runner,
-            )
-            .is_none()
-        );
+        // Malformed objects with no `id` (invalid `jsonrpc` or non-string `method`) return -32600 with `id: null`
+        for malformed in [
+            json!({"jsonrpc": "1.0", "method": "notifications/cancelled"}),
+            json!({"jsonrpc": "2.0", "method": 123}),
+        ] {
+            let err_resp =
+                handle_jsonrpc_message(malformed, &cfg, &schema_doc, &mut noop_runner).unwrap();
+            assert_eq!(err_resp["id"], Value::Null);
+            assert_eq!(err_resp["error"]["code"], INVALID_REQUEST);
+        }
+        // Oversized batch (> MAX_BATCH_LEN) returns -32600 Invalid Request
+        let oversized_batch = Value::Array(vec![
+            json!({"jsonrpc": "2.0", "id": 1, "method": "ping"});
+            MAX_BATCH_LEN + 1
+        ]);
+        let batch_err =
+            handle_jsonrpc_message(oversized_batch, &cfg, &schema_doc, &mut noop_runner).unwrap();
+        assert_eq!(batch_err["error"]["code"], INVALID_REQUEST);
 
         let pong = handle_jsonrpc_message(
             json!({"jsonrpc": "2.0", "id": 2, "method": "ping"}),
@@ -1862,5 +1860,40 @@ mod tests {
         )
         .unwrap();
         assert_eq!(spawn_err["result"]["isError"], true);
+
+        // Secret-bearing fallback stdout redaction: if `--secret-file` fails after minting and
+        // child `hipc` prints the minted secret JSON on stdout, MCP redacts `partial_result`.
+        let (secret_redacted, _) = call_with_mock(
+            &cfg,
+            &schema_doc,
+            "hippius_s3_tokens",
+            json!({
+                "action": "create",
+                "kind": "sub",
+                "secret_file": "/tmp/nonexistent/s3.secret",
+                "confirm": true
+            }),
+            RunOutput {
+                exit_code: 1,
+                stdout: r#"{"token_id":"tok-9","secret":"super-secret-value-never-leak"}"#
+                    .to_owned(),
+                stderr: r#"{"error":{"code":"partial_failure","message":"file write failed"}}"#
+                    .to_owned(),
+            },
+        );
+        assert_eq!(secret_redacted["result"]["isError"], true);
+        let redacted_text = secret_redacted["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap();
+        assert!(!redacted_text.contains("super-secret-value-never-leak"));
+        assert!(redacted_text.contains("redacted_secret_fallback"));
+
+        // Bounded child stream reader truncates oversized child stdout and sets exit_code = 1
+        let mut noisy = std::process::Command::new("/bin/sh");
+        noisy.args(["-c", "printf '0123456789abcdef'"]);
+        let bounded = dispatch::run_command_bounded(&mut noisy, 8).unwrap();
+        assert_eq!(bounded.exit_code, 1);
+        assert_eq!(bounded.stdout, "01234567");
+        assert!(bounded.stderr.contains("exceeded MCP capture limit"));
     }
 }

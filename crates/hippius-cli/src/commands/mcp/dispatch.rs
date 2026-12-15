@@ -2,10 +2,13 @@
 //! interactive/daemon command block), and child `hipc` command invocation for `hipc mcp`.
 
 use std::ffi::OsString;
-use std::io;
+use std::io::{self, Read as _};
 use std::process::{Command, Stdio};
 
 use serde_json::{Map, Value, json};
+
+/// Maximum bytes captured per stream (`stdout` / `stderr`) from a child `hipc` process (`8 MiB`).
+pub(super) const MAX_CHILD_STREAM_BYTES: usize = 8 * 1024 * 1024;
 
 /// Inherited global settings from the `hipc mcp` invocation.
 #[derive(Debug, Clone)]
@@ -45,22 +48,61 @@ struct CallGates {
     scopes: ScopeOverrides,
 }
 
-/// Production child runner: invokes `std::env::current_exe()` with `AI_AGENT=1` and closed stdin
-/// so no subcommand can ever touch the MCP server's JSON-RPC stdout pipe.
-pub(super) fn run_current_exe(argv: &[OsString]) -> io::Result<RunOutput> {
-    let exe = std::env::current_exe()?;
-    let output = Command::new(exe)
-        .args(argv)
-        .env("AI_AGENT", "1")
+/// Reads at most `limit` bytes from `reader`, returning `(utf8_string, truncated)`.
+pub(super) fn read_bounded_utf8<R: io::Read>(
+    reader: R,
+    limit: usize,
+) -> io::Result<(String, bool)> {
+    let mut buf = Vec::new();
+    reader.take((limit + 1) as u64).read_to_end(&mut buf)?;
+    let truncated = buf.len() > limit;
+    if truncated {
+        buf.truncate(limit);
+    }
+    Ok((String::from_utf8_lossy(&buf).into_owned(), truncated))
+}
+
+/// Spawns `cmd` with closed `stdin` and captures at most `limit` bytes from each of `stdout` and
+/// `stderr`, terminating the child if either stream exceeds `limit`.
+pub(super) fn run_command_bounded(cmd: &mut Command, limit: usize) -> io::Result<RunOutput> {
+    let mut child = cmd
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        .output()?;
+        .spawn()?;
+    let out_pipe = child.stdout.take().expect("piped stdout");
+    let err_pipe = child.stderr.take().expect("piped stderr");
+    let (out_res, err_res) = std::thread::scope(|s| {
+        let out_t = s.spawn(|| read_bounded_utf8(out_pipe, limit));
+        let err_r = read_bounded_utf8(err_pipe, limit);
+        (out_t.join().expect("stdout reader thread"), err_r)
+    });
+    let (stdout, out_trunc) = out_res?;
+    let (mut stderr, err_trunc) = err_res?;
+    if out_trunc || err_trunc {
+        drop(child.kill());
+        stderr.push_str("\nerror: child command output exceeded MCP capture limit");
+    }
+    let status = child.wait()?;
+    let exit_code = if out_trunc || err_trunc {
+        1
+    } else {
+        status.code().unwrap_or(1)
+    };
     Ok(RunOutput {
-        exit_code: output.status.code().unwrap_or(1),
-        stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
-        stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+        exit_code,
+        stdout,
+        stderr,
     })
+}
+
+/// Production child runner: invokes `std::env::current_exe()` with `AI_AGENT=1`, closed stdin,
+/// and bounded `8 MiB` stream capture so no subcommand can touch MCP stdout or exhaust RAM.
+pub(super) fn run_current_exe(argv: &[OsString]) -> io::Result<RunOutput> {
+    let exe = std::env::current_exe()?;
+    let mut cmd = Command::new(exe);
+    cmd.args(argv).env("AI_AGENT", "1");
+    run_command_bounded(&mut cmd, MAX_CHILD_STREAM_BYTES)
 }
 
 pub(super) fn tool_ok(payload: &Value) -> Value {
@@ -344,10 +386,11 @@ fn execute_validated(
         ));
     }
 
+    let may_hold_secret = row["reveal"].as_bool().unwrap_or(false) && !gates.dry_run;
     let argv = build_child_argv(cfg, command_path, cmd_args, gates, needs_confirm);
     let out = runner(&argv)
         .map_err(|err| tool_err("internal", format!("failed to invoke `hipc`: {err}"), None))?;
-    Ok(format_run_output(&out))
+    Ok(format_run_output(&out, may_hold_secret))
 }
 
 fn build_child_argv(
@@ -388,7 +431,7 @@ fn build_child_argv(
     argv
 }
 
-fn format_run_output(out: &RunOutput) -> Value {
+fn format_run_output(out: &RunOutput, may_hold_secret: bool) -> Value {
     if out.exit_code == 0 {
         let trimmed = out.stdout.trim();
         if trimmed.is_empty() {
@@ -396,10 +439,15 @@ fn format_run_output(out: &RunOutput) -> Value {
         }
         return tool_ok_raw_text(trimmed);
     }
+    // Tenet 9 safety: when a secret-issuing command fails to write `--secret-file` or
+    // `--credentials-dir` after minting, `hipc` falls back to printing the secret on stdout so it
+    // is not lost at a terminal. Never surface that fallback stdout in an MCP transcript.
     let partial = {
         let t = out.stdout.trim();
         if t.is_empty() {
             None
+        } else if may_hold_secret {
+            Some(json!({ "redacted_secret_fallback": true }))
         } else {
             Some(serde_json::from_str::<Value>(t).unwrap_or_else(|_| Value::String(t.to_owned())))
         }

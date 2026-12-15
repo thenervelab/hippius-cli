@@ -477,8 +477,8 @@ export async function bootstrapHipc(opts = {}) {
     } else if (requireCosign) {
       throw new Error("HIPC_INSTALL_REQUIRE_COSIGN=1 requires cosign >= 3.0 on PATH");
     } else if (!pinnedDigest && !skipSignature) {
-      throw new Error(
-        `cannot verify unpinned hipc ${tag} without cosign >= 3.0 on PATH (install cosign, install hipc via 'pip install -U hippius' / 'brew install thenervelab/tap/hipc', or set HIPC_INSTALL_SKIP_SIGNATURE=1 to opt out)`
+      process.stderr.write(
+        `[hippius-mcp] warning: cosign >= 3.0 not found on PATH; verifying ${tag} SHA256SUMS over HTTPS (set HIPC_INSTALL_REQUIRE_COSIGN=1 to require Sigstore)\n`
       );
     }
 
