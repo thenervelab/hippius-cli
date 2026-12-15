@@ -30,6 +30,12 @@ routes! {
     /// The buckets.
     BUCKETS: 0 = Route::get("/api/objectstore/buckets/").scoped().project();
 
+    /// Daily storage usage and cost per bucket.
+    BUCKET_USAGE_DAILY: 0 = Route::get("/api/objectstore/buckets/usage/")
+        .scoped()
+        .project()
+        .paged(Paging::PageToken);
+
     /// Creates a bucket.
     BUCKET_CREATE: 0 = Route::post("/api/objectstore/buckets/").scoped().project();
 

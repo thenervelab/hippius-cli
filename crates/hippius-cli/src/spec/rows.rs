@@ -203,6 +203,7 @@ pub(super) fn of_s3(path: &[&str]) -> Option<Spec> {
     match path {
         ["plans"] | ["subscription", ..] => of_drive(path),
         ["buckets" | "tokens", "list"]
+        | ["buckets", "usage"]
         | ["buckets", "acl", "list" | "get"]
         | ["buckets", "objects", "list"] => Some(READ_ONLY),
         // A presigned URL reads the object, or with --upload replaces it, with no other

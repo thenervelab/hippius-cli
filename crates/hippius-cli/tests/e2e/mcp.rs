@@ -47,6 +47,14 @@ fn stdio_mcp_round_trips_both_framings_executes_real_subcommands_and_keeps_secre
             Reply::json(200, r#"{"balance":"42.50"}"#),
         ),
         route_of(
+            &s3::BUCKET_USAGE_DAILY,
+            [],
+            Reply::json(
+                200,
+                r#"{"from":"2026-12-01","to":"2026-12-15","currency":"credits","items":[{"day":"2026-12-14","bucket_name":"photos","gib_hours":"24.000000","final":true}],"next_page_token":null}"#,
+            ),
+        ),
+        route_of(
             &s3::SUB_TOKEN_CREATE,
             [],
             Reply::json(
@@ -179,12 +187,26 @@ fn stdio_mcp_round_trips_both_framings_executes_real_subcommands_and_keeps_secre
                 }
             }
         }),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 6,
+            "method": "tools/call",
+            "params": {
+                "name": "hippius_s3_buckets",
+                "arguments": {
+                    "action": "usage",
+                    "from": "2026-12-01",
+                    "to": "2026-12-15",
+                    "bucket_name": "photos"
+                }
+            }
+        }),
     ] {
         writeln!(stdin, "{req}").unwrap();
     }
     stdin.flush().unwrap();
 
-    for expected_id in [3, 4, 5] {
+    for expected_id in [3, 4, 5, 6] {
         line.clear();
         stdout.read_line(&mut line).unwrap();
         assert!(
@@ -201,6 +223,14 @@ fn stdio_mcp_round_trips_both_framings_executes_real_subcommands_and_keeps_secre
                     .as_str()
                     .unwrap()
                     .contains("\"nano\"")
+            );
+        }
+        if expected_id == 6 {
+            assert!(
+                resp["result"]["content"][0]["text"]
+                    .as_str()
+                    .unwrap()
+                    .contains("\"gib_hours\"")
             );
         }
     }

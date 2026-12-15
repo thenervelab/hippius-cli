@@ -105,6 +105,29 @@ impl Day {
             (day.unix_day, day.text.as_str())
         })
     }
+
+    /// Refuses a window whose start is after its end, or that spans more than `max_days`
+    /// UTC days, both ends counted, when both ends are given.
+    pub(crate) fn refuse_range(
+        from: Option<&Self>,
+        to: Option<&Self>,
+        max_days: u64,
+    ) -> Result<()> {
+        Self::refuse_reversed(from, to)?;
+        if let (Some(from), Some(to)) = (from, to) {
+            let days = to.unix_day - from.unix_day + 1;
+            if days > max_days {
+                return Err(Error::usage(
+                    format!(
+                        "the range from `{}` to `{}` is {days} days, more than {max_days}",
+                        from.text, to.text
+                    ),
+                    format!("pass a range of at most {max_days} days, both ends counted"),
+                ));
+            }
+        }
+        Ok(())
+    }
 }
 
 impl DateTime {
@@ -204,5 +227,22 @@ mod tests {
             "`--from` `2026-12-10` is after `--to` `2026-12-01`"
         );
         assert!(Day::refuse_reversed(Some(&b), Some(&a)).is_ok());
+
+        let (start, leap_end, over) = (
+            day("2024-01-01").unwrap(),
+            day("2024-12-31").unwrap(),
+            day("2025-01-01").unwrap(),
+        );
+        assert!(Day::refuse_range(Some(&start), Some(&leap_end), 366).is_ok());
+        assert!(Day::refuse_range(Some(&start), None, 366).is_ok());
+        let too_long = Day::refuse_range(Some(&start), Some(&over), 366).unwrap_err();
+        assert_eq!(
+            too_long.message(),
+            "the range from `2024-01-01` to `2025-01-01` is 367 days, more than 366"
+        );
+        assert_eq!(
+            too_long.hint(),
+            Some("pass a range of at most 366 days, both ends counted")
+        );
     }
 }

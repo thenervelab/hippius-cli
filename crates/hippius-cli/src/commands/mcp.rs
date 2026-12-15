@@ -1073,6 +1073,52 @@ mod tests {
                 call_with_mock(&cfg, &schema_doc, "hippius_s3_buckets", args, ok_reply());
             assert_eq!(resp["result"]["isError"], false);
         }
+        let (usage_resp, usage_calls) = call_with_mock(
+            &ro_cfg,
+            &schema_doc,
+            "hippius_s3_buckets",
+            json!({
+                "action": "usage",
+                "from": "2026-12-01",
+                "to": "2026-12-15",
+                "bucket_name": "customer-a-backups",
+                "limit": 50,
+                "page_token": "tok2",
+            }),
+            ok_reply(),
+        );
+        assert_eq!(usage_resp["result"]["isError"], false);
+        assert!(usage_calls[0].ends_with(&[
+            "s3".to_owned(),
+            "buckets".to_owned(),
+            "usage".to_owned(),
+            "--from=2026-12-01".to_owned(),
+            "--to=2026-12-15".to_owned(),
+            "--bucket=customer-a-backups".to_owned(),
+            "--limit".to_owned(),
+            "50".to_owned(),
+            "--page-token".to_owned(),
+            "tok2".to_owned(),
+        ]));
+        let (usage_all_resp, usage_all_calls) = call_with_mock(
+            &ro_cfg,
+            &schema_doc,
+            "hippius_s3_buckets",
+            json!({
+                "action": "usage",
+                "bucket_id": "0f8fad5b-d9cb-469f-a165-70867728950e",
+                "all": true,
+            }),
+            ok_reply(),
+        );
+        assert_eq!(usage_all_resp["result"]["isError"], false);
+        assert!(usage_all_calls[0].ends_with(&[
+            "s3".to_owned(),
+            "buckets".to_owned(),
+            "usage".to_owned(),
+            "--bucket-id=0f8fad5b-d9cb-469f-a165-70867728950e".to_owned(),
+            "--all".to_owned(),
+        ]));
         // Unconfirmed write refused BEFORE spawning `hipc`!
         let (unconf, calls) = call_with_mock(
             &cfg,

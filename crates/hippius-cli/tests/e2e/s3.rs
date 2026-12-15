@@ -6,8 +6,8 @@ use hippius::routes::s3;
 use serde_json::json;
 
 use crate::common::{
-    Hipc, Home, MEMBER, PROJECT, Reply, Server, command, draft, permission_bits_apply, route,
-    route_of,
+    BILLING, Hipc, Home, MEMBER, PROJECT, Reply, Server, command, draft, permission_bits_apply,
+    route, route_of,
 };
 
 /// A secret the server returns once. Tests assert where it may and may not appear.
@@ -1254,6 +1254,7 @@ fn s3_account_routes_need_a_token() {
     let server = Server::start(vec![]);
     for args in [
         &["s3", "buckets", "list"][..],
+        &["s3", "buckets", "usage"],
         &["s3", "tokens", "list"],
         &["s3", "subscription", "get"],
     ] {
@@ -2205,7 +2206,7 @@ fn configure_dry_run_refuses_what_the_real_run_refuses() {
 fn these_s3_commands_have_a_dry_run_that_sends_nothing() {
     let server = Server::start(vec![]);
     let home = Home::new();
-    let cases: [(&[&str], &str, &str); 8] = [
+    let cases: [(&[&str], &str, &str); 9] = [
         (
             &["s3", "subscription", "get"],
             "GET",
@@ -2225,6 +2226,11 @@ fn these_s3_commands_have_a_dry_run_that_sends_nothing() {
             &["s3", "buckets", "list"],
             "GET",
             "/api/objectstore/buckets/",
+        ),
+        (
+            &["s3", "buckets", "usage"],
+            "GET",
+            "/api/objectstore/buckets/usage/?limit=100",
         ),
         (
             &["s3", "buckets", "delete", "logs"],
@@ -2755,4 +2761,293 @@ fn checkout_shows_a_card_checkout_and_sends_the_membership_header() {
         .ok();
     assert_eq!(draft(&dry)["method"], "GET");
     assert_eq!(server.requests().len(), 1);
+}
+
+fn sample_usage_rows() -> (serde_json::Value, serde_json::Value) {
+    let row_one = json!({
+        "day": "2026-12-14",
+        "bucket_id": ID,
+        "gateway_bucket_id": "gw-1",
+        "bucket_name": "customer-a-backups",
+        "project_id": PROJECT,
+        "bucket_deleted": false,
+        "final": true,
+        "byte_seconds": "92771293593600",
+        "mpu_byte_seconds": "0",
+        "total_byte_seconds": "92771293593600",
+        "gib_hours": "24.000000",
+        "avg_bytes": 1_073_741_824_u64,
+        "peak_bytes": 1_073_741_824_u64,
+        "end_bytes": 1_073_741_824_u64,
+        "end_object_count": 42,
+        "plan_code": "pro",
+        "rate_credits_per_tib_month": "6.000000",
+        "cost_at_rate_credits": "0.000192",
+        "billed_usage_allocation_credits": "0.000000",
+    });
+    let row_two = json!({
+        "day": "2026-12-15",
+        "bucket_id": ID,
+        "gateway_bucket_id": null,
+        "bucket_name": "customer-a-backups",
+        "project_id": PROJECT,
+        "bucket_deleted": true,
+        "final": false,
+        "byte_seconds": "46385646796800",
+        "mpu_byte_seconds": "0",
+        "total_byte_seconds": "46385646796800",
+        "gib_hours": "12.000000",
+        "avg_bytes": 1_073_741_824_u64,
+        "peak_bytes": 1_073_741_824_u64,
+        "end_bytes": null,
+        "end_object_count": null,
+        "plan_code": "pro",
+        "rate_credits_per_tib_month": "6.000000",
+        "cost_at_rate_credits": "0.000096",
+        "billed_usage_allocation_credits": null,
+    });
+    (row_one, row_two)
+}
+
+#[test]
+fn buckets_usage_reads_pages_and_follows_all_with_account_and_project_headers() {
+    let (row_one, row_two) = sample_usage_rows();
+    let page_one = json!({
+        "from": "2026-12-14",
+        "to": "2026-12-15",
+        "currency": "credits",
+        "items": [row_one],
+        "next_page_token": "cur_page_2",
+    })
+    .to_string();
+    let page_two = json!({
+        "from": "2026-12-14",
+        "to": "2026-12-15",
+        "currency": "credits",
+        "items": [row_two],
+        "next_page_token": null,
+    })
+    .to_string();
+
+    let server = Server::start(vec![
+        route(
+            "GET",
+            "/api/objectstore/buckets/usage/?from=2026-12-14&to=2026-12-15&bucket=customer-a-backups&limit=1&page_token=cur_page_2",
+            Reply::json(200, &page_two),
+        ),
+        route_of(&s3::BUCKET_USAGE_DAILY, [], Reply::json(200, &page_one)),
+    ]);
+    let home = Home::new();
+
+    let one = Hipc::against(&home, &server)
+        .env("HIPPIUS_ACCOUNT", MEMBER)
+        .env("HIPPIUS_PROJECT", PROJECT)
+        .run(&[
+            "s3",
+            "buckets",
+            "usage",
+            "--from",
+            "2026-12-14",
+            "--to",
+            "2026-12-15",
+            "--bucket",
+            "customer-a-backups",
+            "--limit",
+            "1",
+        ])
+        .ok();
+    assert_eq!(one["from"], "2026-12-14");
+    assert_eq!(one["to"], "2026-12-15");
+    assert_eq!(one["currency"], "credits");
+    assert_eq!(one["next_page_token"], "cur_page_2");
+    assert_eq!(one["items"], json!([row_one]));
+    let first_req = &server.requests()[0];
+    assert_eq!(first_req.header("x-hippius-account"), Some(MEMBER));
+    assert_eq!(first_req.header("x-hippius-project"), Some(PROJECT));
+    assert_eq!(
+        first_req.target,
+        "/api/objectstore/buckets/usage/?from=2026-12-14&to=2026-12-15&bucket=customer-a-backups&limit=1"
+    );
+
+    let all = Hipc::against(&home, &server)
+        .run(&[
+            "s3",
+            "buckets",
+            "usage",
+            "--from",
+            "2026-12-14",
+            "--to",
+            "2026-12-15",
+            "--bucket",
+            "customer-a-backups",
+            "--limit",
+            "1",
+            "--all",
+        ])
+        .ok();
+    assert_eq!(all, json!([row_one, row_two]));
+}
+
+#[test]
+fn buckets_usage_dry_run_and_text_table_render_without_dropping_fields() {
+    let (_, row_two) = sample_usage_rows();
+    let page = json!({
+        "from": "2026-12-14",
+        "to": "2026-12-15",
+        "currency": "credits",
+        "items": [row_two],
+        "next_page_token": null,
+    })
+    .to_string();
+    let server = Server::start(vec![route(
+        "GET",
+        &format!("/api/objectstore/buckets/usage/?bucket_id={ID}&limit=100"),
+        Reply::json(200, &page),
+    )]);
+    let home = Home::new();
+
+    let dry = Hipc::tokenless(&home, &server)
+        .run(&[
+            "--account",
+            MEMBER,
+            "--project",
+            PROJECT,
+            "s3",
+            "buckets",
+            "usage",
+            "--from",
+            "2026-12-14",
+            "--to",
+            "2026-12-15",
+            "--bucket",
+            "customer-a-backups",
+            "--limit",
+            "25",
+            "--dry-run",
+        ])
+        .ok();
+    assert_eq!(draft(&dry)["method"], "GET");
+    assert_eq!(
+        draft(&dry)["url"],
+        format!(
+            "{}/api/objectstore/buckets/usage/?from=2026-12-14&to=2026-12-15&bucket=customer-a-backups&limit=25",
+            server.url()
+        )
+    );
+    assert_eq!(draft(&dry)["account_header"], MEMBER);
+    assert_eq!(draft(&dry)["project_header"], PROJECT);
+    assert_eq!(draft(&dry)["billing_header"], serde_json::Value::Null);
+    assert!(server.requests().is_empty());
+
+    let text_run = Hipc::against(&home, &server).run(&[
+        "--output",
+        "text",
+        "s3",
+        "buckets",
+        "usage",
+        "--bucket-id",
+        ID,
+    ]);
+    assert_eq!(text_run.code(), Some(0), "{}", text_run.stderr());
+    let text = text_run.stdout();
+    for expected in [
+        "day",
+        "bucket_name",
+        "gib_hours",
+        "avg_bytes",
+        "cost_at_rate_credits",
+        "2026-12-15",
+        "customer-a-backups",
+        "12.000000",
+        "from: 2026-12-14",
+        "to: 2026-12-15",
+        "currency: credits",
+    ] {
+        assert!(text.contains(expected), "missing {expected:?} in:\n{text}");
+    }
+}
+
+#[test]
+fn buckets_usage_refuses_bad_dates_reversed_or_long_ranges_billing_and_malformed_pages() {
+    let server = Server::start(vec![]);
+    let home = Home::new();
+
+    // Billing selector is refused on both real runs and dry runs without sending a request.
+    for extra in [&[][..], &["--dry-run"][..]] {
+        let mut args = vec!["--billing", BILLING, "s3", "buckets", "usage"];
+        args.extend_from_slice(extra);
+        Hipc::against(&home, &server)
+            .run(&args)
+            .fails(2, "billing_scope_unsupported");
+    }
+
+    // Invalid dates, reversed window, >366-day window, conflicting bucket selectors, bad UUID/limit/token.
+    for bad in [
+        &["s3", "buckets", "usage", "--from", "2026-02-30"][..],
+        &["s3", "buckets", "usage", "--to", "not-a-day"],
+        &[
+            "s3",
+            "buckets",
+            "usage",
+            "--from",
+            "2026-12-15",
+            "--to",
+            "2026-12-01",
+        ],
+        &[
+            "s3",
+            "buckets",
+            "usage",
+            "--from",
+            "2026-12-15",
+            "--to",
+            "2026-12-01",
+            "--dry-run",
+        ],
+        &[
+            "s3",
+            "buckets",
+            "usage",
+            "--from",
+            "2024-01-01",
+            "--to",
+            "2025-01-01",
+        ],
+        &[
+            "s3",
+            "buckets",
+            "usage",
+            "--bucket",
+            "photos",
+            "--bucket-id",
+            ID,
+        ],
+        &["s3", "buckets", "usage", "--bucket", "Bad_Name"],
+        &["s3", "buckets", "usage", "--bucket-id", "not-a-uuid"],
+        &["s3", "buckets", "usage", "--limit", "0"],
+        &["s3", "buckets", "usage", "--limit", "1001"],
+        &["s3", "buckets", "usage", "--page-token", ""],
+        &["s3", "buckets", "usage", "--page-token", "a b"],
+        &["s3", "buckets", "usage", "--page-token", "tok2", "--all"],
+    ] {
+        Hipc::against(&home, &server).run(bad).fails(2, "usage");
+    }
+    assert!(server.requests().is_empty());
+
+    // Malformed server responses exit 1 `internal` rather than silently truncating.
+    for body in [
+        "[]",
+        r#"{"items":[]}"#,
+        r#"{"items":[],"next_page_token":42}"#,
+        r#"{"items":[],"next_page_token":""}"#,
+    ] {
+        let bad_srv = Server::start(vec![route_of(
+            &s3::BUCKET_USAGE_DAILY,
+            [],
+            Reply::json(200, body),
+        )]);
+        Hipc::against(&home, &bad_srv)
+            .run(&["s3", "buckets", "usage"])
+            .fails(1, "internal");
+    }
 }

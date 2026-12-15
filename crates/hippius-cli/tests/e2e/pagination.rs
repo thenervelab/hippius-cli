@@ -254,6 +254,7 @@ const PAGED: &[(&str, &[&str])] = &[
         "s3 subscription history",
         &["--limit", "--page-token", "--all"],
     ),
+    ("s3 buckets usage", &["--limit", "--page-token", "--all"]),
     (
         "s3 buckets objects list",
         &["--limit", "--page-token", "--all"],

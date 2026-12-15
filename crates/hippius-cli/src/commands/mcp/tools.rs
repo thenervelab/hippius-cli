@@ -119,42 +119,6 @@ fn account_and_storage_tools(ro: bool) -> Vec<Value> {
     );
     add_scope_props(&mut billing_p, false, true);
 
-    let mut s3_buckets_p = Map::new();
-    s3_buckets_p.insert(
-        "action".to_owned(),
-        json!({
-            "type": "string",
-            "enum": ["list", "get", "create", "delete", "objects_list", "plans", "subscription_get"],
-            "description": "S3 bucket or plan action (get reads the bucket policy via s3 buckets acl get).",
-        }),
-    );
-    s3_buckets_p.insert(
-        "bucket_name".to_owned(),
-        json!({"type": "string", "description": "Target S3 bucket name (3..63 chars)."}),
-    );
-    s3_buckets_p.insert(
-        "region".to_owned(),
-        json!({"type": "string", "description": "Optional S3 region on bucket create."}),
-    );
-    s3_buckets_p.insert(
-        "prefix".to_owned(),
-        json!({"type": "string", "description": "Optional object key prefix on objects_list."}),
-    );
-    s3_buckets_p.insert(
-        "delimiter".to_owned(),
-        json!({"type": "string", "description": "Optional folder delimiter (such as /) on objects_list."}),
-    );
-    s3_buckets_p.insert(
-        "limit".to_owned(),
-        json!({"type": "integer", "minimum": 1, "maximum": 1000, "description": "Max keys on objects_list."}),
-    );
-    s3_buckets_p.insert(
-        "page_token".to_owned(),
-        json!({"type": "string", "description": "Continuation token on objects_list."}),
-    );
-    add_write_gate_props(&mut s3_buckets_p);
-    add_scope_props(&mut s3_buckets_p, true, false);
-
     vec![
         tool_obj(
             "hippius_status",
@@ -170,16 +134,71 @@ fn account_and_storage_tools(ro: bool) -> Vec<Value> {
             &["action"],
             annotations(ro, (true, false, true, true)),
         ),
-        tool_obj(
-            "hippius_s3_buckets",
-            "List, inspect policy, create, or delete S3 buckets, list bucket objects, or read S3 plans and subscription.",
-            s3_buckets_p,
-            &["action"],
-            annotations(ro, (false, true, false, true)),
-        ),
+        build_s3_buckets_tool(ro),
         build_s3_tokens_tool(ro),
         build_hub_tool(ro),
     ]
+}
+
+fn build_s3_buckets_tool(ro: bool) -> Value {
+    let mut p = Map::new();
+    p.insert(
+        "action".to_owned(),
+        json!({
+            "type": "string",
+            "enum": ["list", "get", "create", "delete", "objects_list", "usage", "plans", "subscription_get"],
+            "description": "S3 bucket, daily usage, or plan action (get reads the bucket policy via s3 buckets acl get; usage reads daily per-bucket usage and cost via s3 buckets usage).",
+        }),
+    );
+    p.insert(
+        "bucket_name".to_owned(),
+        json!({"type": "string", "description": "Target S3 bucket name (3..63 chars; optional filter on usage)."}),
+    );
+    p.insert(
+        "bucket_id".to_owned(),
+        json!({"type": "string", "description": "Optional bucket UUID filter on usage (including deleted buckets)."}),
+    );
+    p.insert(
+        "from".to_owned(),
+        json!({"type": "string", "description": "Optional first UTC day (YYYY-MM-DD) on usage."}),
+    );
+    p.insert(
+        "to".to_owned(),
+        json!({"type": "string", "description": "Optional last UTC day (YYYY-MM-DD, inclusive) on usage."}),
+    );
+    p.insert(
+        "region".to_owned(),
+        json!({"type": "string", "description": "Optional S3 region on bucket create."}),
+    );
+    p.insert(
+        "prefix".to_owned(),
+        json!({"type": "string", "description": "Optional object key prefix on objects_list."}),
+    );
+    p.insert(
+        "delimiter".to_owned(),
+        json!({"type": "string", "description": "Optional folder delimiter (such as /) on objects_list."}),
+    );
+    p.insert(
+        "limit".to_owned(),
+        json!({"type": "integer", "minimum": 1, "maximum": 1000, "description": "Page size (1..1000) on objects_list or usage."}),
+    );
+    p.insert(
+        "page_token".to_owned(),
+        json!({"type": "string", "description": "Pagination token on objects_list or usage."}),
+    );
+    p.insert(
+        "all".to_owned(),
+        json!({"type": "boolean", "description": "Follow every page and return one JSON array on usage."}),
+    );
+    add_write_gate_props(&mut p);
+    add_scope_props(&mut p, true, false);
+    tool_obj(
+        "hippius_s3_buckets",
+        "List, inspect policy, create, or delete S3 buckets, read daily per-bucket storage usage and cost, list bucket objects, or read S3 plans and subscription.",
+        p,
+        &["action"],
+        annotations(ro, (false, true, false, true)),
+    )
 }
 
 fn build_s3_tokens_tool(ro: bool) -> Value {

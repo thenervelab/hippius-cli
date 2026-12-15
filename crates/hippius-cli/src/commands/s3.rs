@@ -13,17 +13,17 @@ use hippius::{
 };
 use serde_json::{Map, Value, json};
 
-use crate::cli::time::DateTime;
+use crate::cli::time::{DateTime, Day};
 use crate::cli::{
-    AclUpdate, BucketAcl, BucketName, BucketObjects, Buckets, Configure, DOCS_URL, ObjectsList,
-    Presign, S3, S3Subscription, TokenCreate, TokenKind, TokenList, TokenRotate, TokenStatus,
-    TokenTarget, Tokens,
+    AclUpdate, BucketAcl, BucketName, BucketObjects, BucketUsage, Buckets, Configure, DOCS_URL,
+    ObjectsList, Presign, S3, S3Subscription, TokenCreate, TokenKind, TokenList, TokenRotate,
+    TokenStatus, TokenTarget, Tokens,
 };
 use crate::commands::files::{save_secret, shown_once};
 use crate::commands::{
     Input, Printed, list, local_dry_run, object, plan_setting, print_body, print_body_or,
     print_envelope, print_keyed_list, print_with, require_public, require_reveal,
-    require_reveal_or_file, subscribed,
+    require_reveal_or_file, subscribed, with_query,
 };
 use crate::context::{self, Context, Gate, Question};
 use crate::output::Mode;
@@ -117,6 +117,7 @@ fn buckets(ctx: &Context<'_>, command: &Buckets) -> Result<Printed> {
             &Request::to(&s3::BUCKETS, []).about("list the buckets"),
             "buckets",
         ),
+        Buckets::Usage(args) => bucket_usage(ctx, args),
         Buckets::Acl(command) => acl(ctx, command),
         Buckets::Objects(BucketObjects::List(args)) => list_objects(ctx, args),
         Buckets::Objects(BucketObjects::Presign(args)) => presign(ctx, args),
@@ -149,6 +150,27 @@ fn buckets(ctx: &Context<'_>, command: &Buckets) -> Result<Printed> {
             )
         }
     }
+}
+
+/// The most UTC days a bucket usage range may span, both ends counted.
+const MOST_USAGE_DAYS: u64 = 366;
+
+/// `GET /api/objectstore/buckets/usage/`: daily storage usage and cost per bucket, paged by
+/// `limit` and `page_token`, keeping `from`, `to`, and `currency` beside `items` on a single
+/// page and returning one JSON array under `--all`.
+fn bucket_usage(ctx: &Context<'_>, args: &BucketUsage) -> Result<Printed> {
+    Day::refuse_range(args.from.as_ref(), args.to.as_ref(), MOST_USAGE_DAYS)?;
+    let request = Request::to(&s3::BUCKET_USAGE_DAILY, []).about("list daily S3 bucket usage");
+    let request = with_query(
+        request,
+        &[
+            ("from", args.from.as_ref().map(|d| d.text.as_str())),
+            ("to", args.to.as_ref().map(|d| d.text.as_str())),
+            ("bucket", args.bucket.as_ref().map(BucketName::as_str)),
+            ("bucket_id", args.bucket_id.as_deref()),
+        ],
+    );
+    list::run(ctx, &ctx.load_authed_client()?, &request, args)
 }
 
 /// `GET /api/objectstore/buckets/<name>/objects/` (swagger `objectstore_buckets_objects_list`):

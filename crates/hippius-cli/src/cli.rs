@@ -126,9 +126,10 @@ pub(crate) use crate::cli::runners::{
     RunnerUsage, Runners,
 };
 pub(crate) use crate::cli::s3::{
-    AclUpdate, BucketAcl, BucketObjects, Buckets, Configure, Funding, MAX_CONTINUATION_TOKEN_BYTES,
-    ObjectsList, PlanSetting, Presign, S3, S3Subscription, ScopeType, StorageCap, TokenCreate,
-    TokenKind, TokenList, TokenRotate, TokenStatus, TokenTarget, Tokens, continuation_token,
+    AclUpdate, BucketAcl, BucketObjects, BucketUsage, Buckets, Configure, Funding,
+    MAX_CONTINUATION_TOKEN_BYTES, ObjectsList, PlanSetting, Presign, S3, S3Subscription, ScopeType,
+    StorageCap, TokenCreate, TokenKind, TokenList, TokenRotate, TokenStatus, TokenTarget, Tokens,
+    continuation_token,
 };
 pub(crate) use crate::cli::sandbox::{
     Sandbox, SandboxConvertToVm, SandboxCp, SandboxCreate, SandboxDelete, SandboxExec,

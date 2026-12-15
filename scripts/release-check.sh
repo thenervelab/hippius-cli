@@ -688,6 +688,8 @@ storage_checks() {
   expect_code "missing s3 checkout is not_found" not_found
   online "s3 buckets list" 0 s3 buckets list
   expect "buckets envelope" 'has("items") and .next_page_token == null'
+  online "s3 buckets usage" 0 s3 buckets usage --limit 5
+  expect "buckets usage page" 'has("items") and has("next_page_token")'
   local bucket
   bucket="$(field '.items[0].name')"
   # The API documents only a 400 for a bucket the policy read cannot serve, so a missing

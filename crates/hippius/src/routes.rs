@@ -319,6 +319,10 @@ pub enum Paging {
         /// The key that holds the items, such as `repositories`.
         items: &'static str,
     },
+    /// The list envelope itself: `limit` and `page_token`, answered `{items, next_page_token}`
+    /// with `next_page_token` a string, or null on the last page, as daily S3 bucket usage
+    /// answers.
+    PageToken,
     /// S3's `ListObjectsV2`: `max_keys` and `continuation_token`, answered `{Contents,
     /// NextContinuationToken, IsTruncated}`.
     Continuation,
@@ -340,6 +344,7 @@ impl Paging {
             Self::Numbered | Self::Totalled { .. } | Self::UntilShort { .. } => "page",
             Self::Cursor => "before",
             Self::NextCursor { .. } => "cursor",
+            Self::PageToken => "page_token",
             Self::Continuation => "continuation_token",
         }
     }
@@ -349,6 +354,7 @@ impl Paging {
         match self {
             Self::Numbered | Self::Totalled { .. } | Self::UntilShort { .. } => Some("page_size"),
             Self::Cursor | Self::NextCursor { .. } => None,
+            Self::PageToken => Some("limit"),
             Self::Continuation => Some("max_keys"),
         }
     }

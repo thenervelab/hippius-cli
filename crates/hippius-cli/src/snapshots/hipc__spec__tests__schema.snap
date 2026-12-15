@@ -3794,6 +3794,95 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
       "path": [
         "s3",
         "buckets",
+        "usage"
+      ],
+      "about": "Daily storage usage and cost per bucket",
+      "effect": "read_only",
+      "confirmation": false,
+      "reveal": false,
+      "pagination": true,
+      "confirmation_when": null,
+      "reveal_when": null,
+      "refused_when": null,
+      "guards": [],
+      "args": [],
+      "flags": [
+        {
+          "name": "--from",
+          "value_name": "DAY",
+          "required": false,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "The first UTC day, as YYYY-MM-DD"
+        },
+        {
+          "name": "--to",
+          "value_name": "DAY",
+          "required": false,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "The last UTC day, included, on or after --from, as YYYY-MM-DD"
+        },
+        {
+          "name": "--bucket",
+          "value_name": "BUCKET",
+          "required": false,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "Filter to one bucket by name; not with --bucket-id"
+        },
+        {
+          "name": "--bucket-id",
+          "value_name": "UUID",
+          "required": false,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "Filter to one bucket by its UUID, deleted buckets included; not with --bucket"
+        },
+        {
+          "name": "--limit",
+          "value_name": "LIMIT",
+          "required": false,
+          "repeats": false,
+          "possible_values": [],
+          "default": "100",
+          "help": "Rows per page, 1 to 1000"
+        },
+        {
+          "name": "--page-token",
+          "value_name": "TOKEN",
+          "required": false,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "The page to fetch, from a previous answer's next_page_token"
+        },
+        {
+          "name": "--all",
+          "value_name": null,
+          "required": false,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "Follow every page: one JSON array, or one table in text mode"
+        }
+      ],
+      "required_groups": [],
+      "routes": [
+        {
+          "method": "GET",
+          "path": "/api/objectstore/buckets/usage/"
+        }
+      ]
+    },
+    {
+      "path": [
+        "s3",
+        "buckets",
         "acl",
         "list"
       ],

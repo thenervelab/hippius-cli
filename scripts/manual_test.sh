@@ -1237,6 +1237,8 @@ scenario_s3() {
   step read net "Read the S3 subscription" "see the plan in use, or pay as you go" \
     -- hipc --output text s3 subscription get
   step read net "List the buckets" "see the account's buckets" -- hipc --output text s3 buckets list
+  step read net "Read daily bucket usage" "see daily per-bucket storage and cost" \
+    -- hipc --output text s3 buckets usage --limit 10
   step read net "List the buckets as JSON" "take a bucket name to list its objects" \
     -- hipc --json s3 buckets list
   first_bucket="$(pick "<first-bucket>" "$bucket" '.items[0] | row_name')"

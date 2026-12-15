@@ -608,6 +608,28 @@ fn handle_s3_buckets(
             cmd_args.extend(["--".to_owned(), bucket]);
             path_vec(&["s3", "buckets", "objects", "list"])
         }
+        "usage" => {
+            for (key, flag) in [
+                ("from", "--from"),
+                ("to", "--to"),
+                ("bucket_name", "--bucket"),
+                ("bucket_id", "--bucket-id"),
+            ] {
+                if let Some(v) = opt_non_flag_str(args, key)? {
+                    cmd_args.push(format!("{flag}={v}"));
+                }
+            }
+            if let Some(limit) = opt_u64(args, "limit")? {
+                cmd_args.extend(["--limit".to_owned(), limit.to_string()]);
+            }
+            if let Some(token) = opt_non_flag_str(args, "page_token")? {
+                cmd_args.extend(["--page-token".to_owned(), token]);
+            }
+            if opt_bool(args, "all")?.unwrap_or(false) {
+                cmd_args.push("--all".to_owned());
+            }
+            path_vec(&["s3", "buckets", "usage"])
+        }
         _ => {
             return Err(tool_err(
                 "invalid_argument",

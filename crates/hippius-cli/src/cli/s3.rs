@@ -5,10 +5,11 @@ use std::path::PathBuf;
 use clap::{Args, Subcommand, ValueEnum};
 
 use crate::cli::addresses::ip_or_cidr;
-use crate::cli::time::{DateTime, date_time};
-use crate::cli::values::catalog;
+use crate::cli::time::{DateTime, Day, date_time, day};
+use crate::cli::values::{catalog, is_uuid};
 use crate::cli::{
     BucketName, ListArgs, OneTimeSecret, PayFrom, TokenId, examples, history_limit, intent_id,
+    opaque_cursor,
 };
 use crate::units::whole_number;
 
@@ -28,11 +29,12 @@ pub(crate) enum S3 {
         "hipc s3 subscription subscribe --plan pro --yes",
     ]))]
     Subscription(S3Subscription),
-    /// The account's buckets: list, create, and delete them, list and presign their objects, and
-    /// read and replace their policies
+    /// The account's buckets: list, create, and delete them, read their daily usage, list and
+    /// presign their objects, and read and replace their policies
     #[command(subcommand)]
     #[command(after_help = examples(&[
         "hipc s3 buckets list",
+        "hipc s3 buckets usage",
         "hipc s3 buckets create photos --yes",
     ]))]
     Buckets(Buckets),
@@ -228,6 +230,21 @@ pub(crate) enum Buckets {
         "hipc s3 buckets list",
     ]))]
     List,
+    /// Daily storage usage and cost per bucket
+    ///
+    /// GET /api/objectstore/buckets/usage/ reads one row per bucket and UTC day, one page at a
+    /// time, with from, to, and currency beside items. Closed UTC days (final = true) carry frozen
+    /// gib_hours, avg_bytes, cost_at_rate_credits, and billed_usage_allocation_credits, deleted
+    /// buckets included; today (final = false) is live. Without --from or --to the server uses its
+    /// default UTC day window. --project filters to one project's buckets, and --account acts in a
+    /// shared account. Refuses a day that does not exist, --from after --to, a range over 366 UTC
+    /// days, --bucket with --bucket-id, and --billing.
+    #[command(after_help = examples(&[
+        "hipc s3 buckets usage",
+        "hipc s3 buckets usage --from 2026-12-01 --to 2026-12-15 --all",
+        "hipc s3 buckets usage --bucket customer-a-backups",
+    ]))]
+    Usage(BucketUsage),
     /// Read and replace the buckets' S3 bucket policies, and list the sub-token grants
     #[command(subcommand)]
     #[command(after_help = examples(&[
@@ -266,6 +283,53 @@ pub(crate) enum Buckets {
         #[arg(value_parser = BucketName::parse)]
         bucket_name: BucketName,
     },
+}
+
+/// `hipc s3 buckets usage`.
+#[derive(Debug, Args)]
+pub(crate) struct BucketUsage {
+    /// The first UTC day, as YYYY-MM-DD
+    #[arg(long, value_name = "DAY", value_parser = day)]
+    pub(crate) from: Option<Day>,
+    /// The last UTC day, included, on or after --from, as YYYY-MM-DD
+    #[arg(long, value_name = "DAY", value_parser = day)]
+    pub(crate) to: Option<Day>,
+    /// Filter to one bucket by name; not with --bucket-id
+    #[arg(
+        long,
+        value_name = "BUCKET",
+        conflicts_with = "bucket_id",
+        value_parser = BucketName::parse
+    )]
+    pub(crate) bucket: Option<BucketName>,
+    /// Filter to one bucket by its UUID, deleted buckets included; not with --bucket
+    #[arg(
+        long,
+        value_name = "UUID",
+        conflicts_with = "bucket",
+        value_parser = bucket_id
+    )]
+    pub(crate) bucket_id: Option<String>,
+    /// Rows per page, 1 to 1000
+    #[arg(long, default_value_t = 100, value_parser = clap::value_parser!(u32).range(1..=1000))]
+    pub(crate) limit: u32,
+    /// The page to fetch, from a previous answer's next_page_token
+    #[arg(long, value_name = "TOKEN", conflicts_with = "all", value_parser = opaque_cursor)]
+    pub(crate) page_token: Option<String>,
+    /// Follow every page: one JSON array, or one table in text mode
+    #[arg(long)]
+    pub(crate) all: bool,
+}
+
+fn bucket_id(value: &str) -> Result<String, String> {
+    if is_uuid(value) {
+        Ok(value.to_owned())
+    } else {
+        Err(
+            "a bucket id is a UUID, from `hipc s3 buckets list` or `hipc s3 buckets usage`"
+                .to_owned(),
+        )
+    }
 }
 
 /// The longest a presigned URL works: 7 days, the most an S3 SigV4 presigned URL allows.
@@ -665,5 +729,23 @@ fn token_json_file(value: &str) -> Result<PathBuf, String> {
         )
     } else {
         Ok(PathBuf::from(value))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bucket_id_takes_a_uuid_and_refuses_anything_else() {
+        let id = "0f8fad5b-d9cb-469f-a165-70867728950e";
+        assert_eq!(bucket_id(id).unwrap(), id);
+        for bad in ["", "photos", "0f8fad5b-d9cb-469f-a165-70867728950g"] {
+            assert_eq!(
+                bucket_id(bad).unwrap_err(),
+                "a bucket id is a UUID, from `hipc s3 buckets list` or `hipc s3 buckets usage`",
+                "{bad}"
+            );
+        }
     }
 }

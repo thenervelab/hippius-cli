@@ -192,6 +192,7 @@ fn s3(path: &[&str]) -> Vec<&'static Endpoint> {
         ["subscription", "checkout"] => sends![s3::CHECKOUT],
         ["subscription", "history"] => sends![s3::HISTORY],
         ["buckets", "list"] => sends![s3::BUCKETS],
+        ["buckets", "usage"] => sends![s3::BUCKET_USAGE_DAILY],
         ["buckets", "acl", "list"] => sends![s3::ACLS],
         ["buckets", "acl", "get"] => sends![s3::BUCKET_ACL],
         ["buckets", "acl", "update"] => sends![s3::BUCKET_ACL_SET],

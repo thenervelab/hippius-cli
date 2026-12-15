@@ -118,18 +118,7 @@ fn usage_request(args: &RunnerUsage) -> Result<Request> {
 
 /// Refuses a range that ends before it starts, or spans more than [`MOST_USAGE_DAYS`].
 fn usage_range(from: &Day, to: &Day) -> Result<()> {
-    Day::refuse_reversed(Some(from), Some(to))?;
-    let days = to.unix_day - from.unix_day + 1;
-    if days > MOST_USAGE_DAYS {
-        return Err(Error::usage(
-            format!(
-                "the range from `{}` to `{}` is {days} days, more than {MOST_USAGE_DAYS}",
-                from.text, to.text
-            ),
-            format!("pass a range of at most {MOST_USAGE_DAYS} days, both ends counted"),
-        ));
-    }
-    Ok(())
+    Day::refuse_range(Some(from), Some(to), MOST_USAGE_DAYS)
 }
 
 fn read_limit() -> Request {

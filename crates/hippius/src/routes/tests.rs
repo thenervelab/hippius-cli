@@ -358,6 +358,7 @@ fn each_paging_style_names_its_queries() {
             "cursor",
             None,
         ),
+        (Paging::PageToken, false, "page_token", Some("limit")),
         (
             Paging::Continuation,
             false,
@@ -757,6 +758,7 @@ const WRITTEN_OUT: &[(&str, &str)] = &[
     ("GET", "/api/s3/subscription/checkout/{intent_id}/"),
     ("GET", "/api/s3/subscription/history/"),
     ("GET", "/api/objectstore/buckets/"),
+    ("GET", "/api/objectstore/buckets/usage/"),
     ("POST", "/api/objectstore/buckets/"),
     ("DELETE", "/api/objectstore/buckets/{bucket_name}/"),
     ("GET", "/api/objectstore/buckets/{bucket_name}/objects/"),
