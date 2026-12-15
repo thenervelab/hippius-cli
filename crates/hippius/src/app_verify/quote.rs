@@ -1569,23 +1569,20 @@ impl Run {
                     }
                     self.notes.push(NOTE_SEVERAL_MANIFESTS_BY_MEASUREMENT);
                 }
-                TrustMode::Index => {
-                    let shas: Vec<&str> = matched.iter().map(|m| m.sha256.as_str()).collect();
-                    return fail(
-                        Step::Manifest,
-                        format!(
-                            "{} indexed manifests reproduce this measurement ({}): pin the one you trust",
-                            matched.len(),
-                            shas.join(", ")
-                        ),
-                    );
-                }
-                TrustMode::Pinned => {
+                // A manifest published again for the same image (a higher `min_tcb`, say)
+                // reproduces the same measurement: it is accepted when it names the same
+                // identity, and every matched manifest's floor still applies.
+                TrustMode::Index | TrustMode::Pinned => {
+                    let kind = if mode == TrustMode::Pinned {
+                        "pinned"
+                    } else {
+                        "indexed"
+                    };
                     if let Some(m) = matched.iter().find(|m| identity(m) != identity(chosen)) {
                         return fail(
                             Step::Manifest,
                             format!(
-                                "pinned manifests {} and {} reproduce this measurement but name another source commit / image / bake / guest release",
+                                "{kind} manifests {} and {} reproduce this measurement but name another source commit / image / bake / guest release",
                                 chosen.sha256, m.sha256
                             ),
                         );
@@ -1866,7 +1863,7 @@ impl Run {
         }
         let Some(c) = compose else {
             return not(
-                "the compose bytes are needed to compare services (pass --compose)".to_owned(),
+                "the compose bytes are needed to compare services (pass --compose-file)".to_owned(),
             );
         };
         let want: Vec<(&String, Option<[u8; 32]>)> = c
@@ -1893,12 +1890,34 @@ impl Run {
                     "service {name}: the observed image digest is not the compose's"
                 ));
             }
-            if seen.status != "running" {
+            if seen.status != "running" && !completed_one_shot(c, o, name, &seen.status) {
                 return not(format!("service {name} is {:?}, not running", seen.status));
             }
         }
         None
     }
+}
+
+/// Whether `name`, observed with `status`, is a one-shot service that finished as the compose
+/// asks: it has exited, it is never restarted (`restart` unset or `"no"`), and a service the
+/// runner observes `running` depends on it with `service_completed_successfully` and
+/// `required: true`. The engine starts such a dependent only after the one-shot exits with
+/// status 0 (a dependency that is not required starts it anyway), so the dependent running is
+/// the proof of success the observation, which carries no exit code, cannot give.
+fn completed_one_shot(c: &Compose, o: &Observation, name: &str, status: &str) -> bool {
+    let never_restarted = c
+        .services
+        .get(name)
+        .is_some_and(|s| matches!(s.restart.as_deref(), None | Some("no")));
+    let awaited_by_running = c.services.iter().any(|(other, s)| {
+        s.depends_on
+            .get(name)
+            .is_some_and(|d| d.required && d.condition == "service_completed_successfully")
+            && o.services
+                .iter()
+                .any(|seen| seen.name == *other && seen.status == "running")
+    });
+    status == "exited" && never_restarted && awaited_by_running
 }
 
 fn bind_ra_tls(
@@ -3238,22 +3257,38 @@ mod tests {
                 .notes
                 .contains(&NOTE_SEVERAL_MANIFESTS_BY_MEASUREMENT)
         );
-        assert_eq!(
-            run_with(
-                &good_ev,
-                &mk_ms(same_id.clone(), true),
-                std::slice::from_ref(&fx.ovmf),
-                &fx.amd.roots,
-                &fx.kt,
-                false,
-                ExpectedCompose::Sha256(fx.compose_sha)
-            )
-            .failed_step,
-            Some(Step::Manifest)
+        // issue 145: a hinted index match accepts a second manifest of the same identity, as
+        // a pinned one does, and refuses one that names another.
+        let v_hinted = run_with(
+            &good_ev,
+            &mk_ms(same_id.clone(), true),
+            std::slice::from_ref(&fx.ovmf),
+            &fx.amd.roots,
+            &fx.kt,
+            false,
+            ExpectedCompose::Sha256(fx.compose_sha),
         );
+        assert_ne!(v_hinted.failed_step, Some(Step::Manifest));
+        assert_eq!(v_hinted.facts.matched_manifests.len(), 2);
 
         let mut diff_bake = m1.clone();
         diff_bake.bake_id = "bake-2".to_owned();
+        let v_hinted_other = run_with(
+            &good_ev,
+            &mk_ms(diff_bake.clone(), true),
+            std::slice::from_ref(&fx.ovmf),
+            &fx.amd.roots,
+            &fx.kt,
+            false,
+            ExpectedCompose::Sha256(fx.compose_sha),
+        );
+        assert_eq!(v_hinted_other.failed_step, Some(Step::Manifest));
+        assert!(
+            v_hinted_other
+                .reason
+                .unwrap()
+                .starts_with("indexed manifests")
+        );
         assert_eq!(
             run_with(
                 &unset_ev,
@@ -3551,6 +3586,76 @@ mod tests {
                 },
             );
             assert_eq!(v.failed_step, Some(Step::Binding), "{:?}", v.reason);
+        }
+    }
+
+    /// Issue 148: a one-shot service (`restart: "no"`) that a running service waited for with
+    /// `service_completed_successfully` counts once it has exited; any other exited service,
+    /// or one whose dependent is not running, still keeps the verdict at `launched`.
+    #[test]
+    fn issue_148_a_completed_one_shot_service_reaches_running() {
+        let digest = "aa".repeat(32);
+        let compose = |restart: &str, condition: &str, more: &str| {
+            let yaml = format!(
+                "x-hippius:\n  version: 1\nservices:\n  migrate:\n    image: \"ghcr.io/o/m@sha256:{digest}\"\n{restart}  web:\n    image: \"ghcr.io/o/w@sha256:{digest}\"\n    depends_on:\n      migrate:\n        condition: \"{condition}\"\n{more}"
+            );
+            grammar::parse(yaml.as_bytes()).unwrap()
+        };
+        let runner = Runner {
+            version: "hippius-app-runner/0.1.0".to_owned(),
+            compose_grammar: 1,
+            transform: 1,
+            source_commit: "0".repeat(40),
+        };
+        let observed = |migrate: &str, web: &str| Observation {
+            state: "running".to_owned(),
+            runner: runner.version.clone(),
+            transform_v: 1,
+            services: vec![
+                ObservedService {
+                    name: "migrate".to_owned(),
+                    image_digest: [0xaa; 32],
+                    status: migrate.to_owned(),
+                },
+                ObservedService {
+                    name: "web".to_owned(),
+                    image_digest: [0xaa; 32],
+                    status: web.to_owned(),
+                },
+            ],
+            foreign: 0,
+        };
+        let one_shot = compose(
+            "    restart: \"no\"\n",
+            "service_completed_successfully",
+            "",
+        );
+        let default_restart = compose("", "service_completed_successfully", "");
+        let ok = observed("exited", "running");
+        assert_eq!(Run::running(&ok, Some(&one_shot), &runner), None);
+        assert_eq!(Run::running(&ok, Some(&default_restart), &runner), None);
+
+        let always = compose(
+            "    restart: \"always\"\n",
+            "service_completed_successfully",
+            "",
+        );
+        let started_only = compose("    restart: \"no\"\n", "service_started", "");
+        // A dependency that is not required starts the dependent even after a failed exit.
+        let optional = compose(
+            "    restart: \"no\"\n",
+            "service_completed_successfully",
+            "        required: false\n",
+        );
+        for (obs, c) in [
+            (observed("exited", "running"), &optional),
+            (observed("exited", "running"), &always),
+            (observed("exited", "running"), &started_only),
+            (observed("exited", "restarting"), &one_shot),
+            (observed("dead", "running"), &one_shot),
+        ] {
+            let refused = Run::running(&obs, Some(c), &runner).unwrap();
+            assert_eq!(refused.0, Step::Running);
         }
     }
 }

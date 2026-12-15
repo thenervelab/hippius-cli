@@ -4,11 +4,13 @@
 use std::time::Duration;
 
 use hippius::app_verify::{
-    MAX_OVMF_BYTES, ReleaseKey, TrustRoots, TrustedManifest, TrustedManifests, manifest,
-    parse_pin_file,
+    DEFAULT_KDS_BASE_URL, MAX_OVMF_BYTES, ReleaseKey, TrustRoots, TrustedManifest,
+    TrustedManifests, manifest, parse_pin_file,
 };
-use hippius::{Error, Result, sha256_hex};
+use hippius::{Error, Result, phrase, sha256_hex};
+use serde_json::Value;
 
+use super::dry_run::outside;
 use super::trust_io::{
     ReportCerts, derive_index_and_head, effective_cache_dir, fetch_manifest_by_sha,
     load_indexed_manifests, load_missing_ovmfs, load_release_key, resolve_public_vceks,
@@ -16,6 +18,7 @@ use super::trust_io::{
 };
 use crate::cli::TrustFlags;
 use crate::commands::Input;
+use crate::context::Context;
 
 /// Hints extracted from an unverified evidence or quote envelope to pre-warm trust material.
 pub(super) struct TrustHint<'a> {
@@ -69,6 +72,16 @@ impl<'a> PreparedTrust<'a> {
                 )
             })?;
             local_manifests.push(bytes);
+        }
+        if let Some(base) = &flags.manifests
+            && !base.starts_with("https://")
+            && !base.starts_with("http://")
+            && !std::path::Path::new(base).is_dir()
+        {
+            return Err(Error::usage(
+                format!("`--manifests` {} is not a directory", phrase::quote(base)),
+                "pass `--manifests` a directory of `<sha256>.json` manifests, or an http(s) URL",
+            ));
         }
         let mut ovmf_images = Vec::new();
         for path in &flags.ovmf_files {
@@ -130,6 +143,45 @@ impl<'a> PreparedTrust<'a> {
         })
     }
 
+    /// The public reads [`PreparedTrust::load`] may send, in order, for a dry run: the index
+    /// and its head, the manifests, the OVMF images no `--ovmf-file` gives, and the AMD KDS
+    /// VCEK. A file path is read, not sent; a blob already in `--cache-dir` is not read again.
+    pub(super) fn dry_run_reads(&self, ctx: &Context<'_>) -> Vec<Value> {
+        let get = |url: String| outside(ctx, "GET", &url, Value::Null);
+        let is_http = |loc: &str| loc.starts_with("https://") || loc.starts_with("http://");
+        let mut reads = Vec::new();
+        let manifest_base = match &self.mode {
+            PreparedMode::Index {
+                index_loc,
+                head_loc,
+                ..
+            } => {
+                reads.extend(
+                    [index_loc, head_loc]
+                        .into_iter()
+                        .filter(|loc| is_http(loc))
+                        .map(|loc| get(loc.clone())),
+                );
+                let beside_index = index_loc.rsplit_once('/').map_or(".", |(b, _)| b);
+                Some(self.flags.manifests.as_deref().unwrap_or(beside_index))
+            }
+            PreparedMode::Pinned(_) => self.flags.manifests.as_deref(),
+        };
+        if let Some(base) = manifest_base.filter(|b| is_http(b)) {
+            let base = base.trim_end_matches('/');
+            reads.push(get(format!(
+                "{base}/<each trusted manifest's SHA-256>.json"
+            )));
+        }
+        if self.ovmf_images.is_empty() {
+            reads.push(get("<the OVMF `url` of the matching manifest>".to_owned()));
+        }
+        reads.push(get(format!(
+            "{DEFAULT_KDS_BASE_URL}/vcek/v1/<the chip's product, id and TCB, when the evidence carries no VCEK>"
+        )));
+        reads
+    }
+
     /// Resolves manifests, OVMF images, and VCEK certificates for a specific evidence/quote blob.
     pub(super) fn load(
         self,
@@ -166,13 +218,8 @@ impl<'a> PreparedTrust<'a> {
             )?,
         };
         let mut ovmf_images = self.ovmf_images;
-        load_missing_ovmfs(
-            &manifests,
-            (hint.verity_root, hint.manifest_sha),
-            self.flags,
-            &mut ovmf_images,
-            timeout,
-        );
+        let wanted = (hint.verity_root, hint.manifest_sha);
+        load_missing_ovmfs(&manifests, wanted, self.flags, &mut ovmf_images, timeout);
         let fetched_vceks = match &hint.certs {
             Some(certs) => resolve_public_vceks(certs, roots, cache_dir.as_deref(), timeout),
             None => Vec::new(),
@@ -254,6 +301,17 @@ mod tests {
                 .load(timeout, &hint, &fx.roots)
                 .is_err()
         );
+
+        // issue 147: a `--manifests` directory that does not exist is `usage`.
+        let mut f_no_dir = empty_flags();
+        f_no_dir.manifest_files = vec![fx.manifest_path.clone()];
+        f_no_dir.manifests = Some(fx.dir.path().join("nowhere").to_string_lossy().into_owned());
+        let no_dir = PreparedTrust::prepare(&f_no_dir, false).unwrap_err();
+        assert_eq!(no_dir.code(), hippius::Code::Usage);
+        f_no_dir.manifests = Some("https://example.invalid/manifests".to_owned());
+        assert!(PreparedTrust::prepare(&f_no_dir, false).is_ok());
+        f_no_dir.manifests = Some("http://example.invalid/manifests".to_owned());
+        assert!(PreparedTrust::prepare(&f_no_dir, false).is_ok());
 
         let mut f_missing_pin = empty_flags();
         f_missing_pin.pin_file = Some(pins_file);

@@ -3,28 +3,42 @@
 use std::time::Instant;
 
 use hippius::app_verify::{
-    CertExtension, Channel, Evidence, ExpectedCompose, IO_TIMED_OUT, Level, NonceSource,
-    RaTlsChannel, SpkiSource, TrustRoots, Verdict, VerifyInput, WorkloadQuote,
+    CertExtension, Channel, EVIDENCE_PATH, Evidence, ExpectedCompose, FetchError, IO_TIMED_OUT,
+    Level, NonceSource, RaTlsChannel, SpkiSource, TrustRoots, Verdict, VerifyInput, WorkloadQuote,
     WorkloadQuoteVerifyInput, builtin_kernel_table, draw_nonce, fetch_http_evidence,
     fetch_ratls_evidence, grammar, parse_http_url, parse_tls_url, quote, verify,
     verify_workload_quote, verity_root_from_cmdline,
 };
 use hippius::routes::compute;
 use hippius::{Error, Failure, Result, phrase, view_of};
+use serde_json::Value;
 
-use super::relay::{RelayConfig, RelayWarm, app_request, head_request, index_request};
+use super::dry_run::{EvidenceAt, OwnerCalls, RelayPlan, outside, relay_dry_run};
+use super::relay::{RelayConfig, RelayWarm, app_request};
 use super::trust::{PreparedTrust, TrustHint};
 use super::trust_io::ReportCerts;
 use super::verdict::render_verdict;
 use super::{APPS_LIST_COMMAND, read_compose, unavailable_hint};
 use crate::cli::{AppLiveVerify, AppVerify, AppVerifyQuote};
-use crate::commands::{Input, Printed, local_dry_run, object};
+use crate::commands::{Input, Printed, object};
 use crate::context::Context;
 
 #[derive(Debug)]
 enum TargetEndpoint {
     Tls { host: String, port: u16 },
     Http { host: String, port: u16 },
+}
+
+impl TargetEndpoint {
+    /// The evidence `GET` a live run sends, for its dry run: over RA-TLS it goes to
+    /// `evidence_port`, after a handshake on the `--url` port when that is another.
+    fn evidence_url(&self, evidence_port: u16) -> String {
+        let (scheme, host, port) = match self {
+            Self::Tls { host, .. } => ("tls", host, evidence_port),
+            Self::Http { host, port } => ("http", host, *port),
+        };
+        format!("{scheme}://{host}:{port}{EVIDENCE_PATH}?nonce=<a fresh 64-hex nonce>")
+    }
 }
 
 fn parse_verify_url(url: &str) -> Result<TargetEndpoint> {
@@ -45,23 +59,33 @@ fn parse_verify_url(url: &str) -> Result<TargetEndpoint> {
     }
 }
 
-pub(super) fn transport_err(action: &str, why: &str) -> Error {
-    // A timeout goes first: every request over a kept session is labelled `over RA-TLS:`,
-    // which the validation test below would otherwise match.
-    let kind = if why.ends_with(IO_TIMED_OUT) {
-        Failure::Timeout
-    } else if why.contains("RA-TLS:")
-        || why.contains("server certificate")
+/// The error of a failed exchange with an app VM, before anything was written to it. A status
+/// the VM answered with takes the code tenet 4's table gives it; a certificate or handshake
+/// the verifier refuses is `validation`; a deadline is `timeout`; any other failure means the
+/// VM could not be reached or read, `unavailable` and retryable.
+pub(super) fn transport_err(action: &str, err: &FetchError) -> Error {
+    let why = err.message.as_str();
+    let message = format!("cannot {action}: {}", phrase::quote(why));
+    if err.status.is_some() {
+        return Error::read_failed(err.status, message);
+    }
+    if why.ends_with(IO_TIMED_OUT)
+        || why.contains("deadline")
+        || why.contains("TimedOut")
+        || why.contains("timed out")
+    {
+        Error::new(Failure::Timeout, message)
+    } else if why.contains(": RA-TLS")
+        || why.contains("certificate")
+        || why.contains("SubjectPublicKeyInfo")
+        || why.contains("DiceConceptualMessageWrapper")
         || why.contains("not TLS 1.3")
         || why.contains("not a full TLS 1.3 handshake")
     {
-        Failure::Validation
-    } else if why.contains("deadline") || why.contains("TimedOut") || why.contains("timed out") {
-        Failure::Timeout
+        Error::new(Failure::Validation, message)
     } else {
-        Failure::Unavailable
-    };
-    Error::new(kind, format!("cannot {action}: {}", phrase::quote(why)))
+        Error::read_failed(None, message)
+    }
 }
 
 pub(super) fn verify_cmd(ctx: &Context<'_>, args: &AppVerify) -> Result<Printed> {
@@ -102,15 +126,24 @@ pub(super) fn verify_cmd(ctx: &Context<'_>, args: &AppVerify) -> Result<Printed>
     };
     let prepared = PreparedTrust::prepare(&args.trust, live_endpoint.is_some())?;
     if ctx.dry_run() {
-        let mode = if live_endpoint.is_some() {
-            "live"
-        } else {
-            "offline"
+        let mut requests = Vec::new();
+        let mode = match &live_endpoint {
+            Some(endpoint) => {
+                requests.push(outside(
+                    ctx,
+                    "GET",
+                    &endpoint.evidence_url(args.evidence_port),
+                    Value::Null,
+                ));
+                "live"
+            }
+            None => "offline",
         };
-        return Ok(Printed::Document(local_dry_run(
-            "verify_app",
-            object([("mode", mode.into())]),
-        )));
+        requests.extend(prepared.dry_run_reads(ctx));
+        let fields = object([("mode", mode.into())]);
+        return Ok(Context::dry_run_described(requests)
+            .with_fields(fields)
+            .into());
     }
     let timeout = ctx.request_timeout();
     let expected = match (&compose, args.compose_sha256) {
@@ -292,10 +325,10 @@ pub(super) fn verify_quote_cmd(ctx: &Context<'_>, args: &AppVerifyQuote) -> Resu
     .read(quote::MAX_WORKLOAD_QUOTE_BYTES as u64)?;
     let prepared = PreparedTrust::prepare(&args.trust, false)?;
     if ctx.dry_run() {
-        return Ok(Printed::Document(local_dry_run(
-            "verify_workload_quote",
-            object([("compose_sha256", compose.sha256.into())]),
-        )));
+        let fields = object([("compose_sha256", compose.sha256.into())]);
+        return Ok(Context::dry_run_described(prepared.dry_run_reads(ctx))
+            .with_fields(fields)
+            .into());
     }
     let roots = TrustRoots::amd_builtin();
     let (kernel_table, kernel_sha) = builtin_kernel_table().map_err(Error::internal)?;
@@ -351,11 +384,12 @@ pub(super) fn apps_verify_with(
     }
     let client = cfg.load_client(ctx)?;
     let vm_id = args.target.vm_id.as_str();
-    let (app_req, idx_req, hd_req) = (app_request(vm_id), index_request(), head_request());
+    let app_req = app_request(vm_id);
+    let parsed_local = local_compose
+        .as_ref()
+        .and_then(|c| grammar::parse(c.text.as_bytes()).ok());
     if ctx.dry_run() {
-        return ctx
-            .dry_run_of(&client, &[&app_req, &idx_req, &hd_req])
-            .map(Printed::from);
+        return apps_verify_dry_run(ctx, &client, cfg, args, parsed_local.as_ref());
     }
     let app_doc = ctx
         .send(&client, &app_req)
@@ -371,9 +405,6 @@ pub(super) fn apps_verify_with(
     };
     let mut warm = RelayWarm::fetch_index(ctx, &client, cfg)?;
     let min_guest_release = warm.resolve_min_guest_release(ctx, &client, args.min_guest_release)?;
-    let parsed_local = local_compose
-        .as_ref()
-        .and_then(|c| grammar::parse(c.text.as_bytes()).ok());
     let tls_port = parsed_local
         .as_ref()
         .and_then(|g| g.x_hippius.tls.as_ref().map(|t| t.port))
@@ -384,6 +415,11 @@ pub(super) fn apps_verify_with(
         || app.secrets_source.as_deref() == Some("owner");
     let expected = match (&local_compose, args.compose_sha256, app.compose.as_deref()) {
         (Some(c), _, _) => ExpectedCompose::Bytes(c.text.as_bytes()),
+        // The API's compose is used only when it has the digest given, so the services can
+        // be compared and the run can reach `running`; any other compose leaves the digest.
+        (None, Some(sha), Some(stored)) if hippius::sha256_bytes(stored.as_bytes()) == sha => {
+            ExpectedCompose::Bytes(stored.as_bytes())
+        }
         (None, Some(sha), _) => ExpectedCompose::Sha256(sha),
         (None, None, Some(stored)) => ExpectedCompose::Bytes(stored.as_bytes()),
         (None, None, None) => {
@@ -421,11 +457,40 @@ pub(super) fn apps_verify_with(
         super::verdict::require_min_guest_release(
             &verdict,
             vm_id,
-            min_guest_release,
+            &min_guest_release,
             "attestation rejected",
         )?;
     }
     render_verdict(ctx, &verdict)
+}
+
+/// The `--dry-run` document of `apps verify`. The local compose decides RA-TLS when it
+/// names a TLS port or owner secrets; otherwise the app's settings, which a dry run does not
+/// read, decide.
+fn apps_verify_dry_run(
+    ctx: &Context<'_>,
+    client: &hippius::Client,
+    cfg: &RelayConfig,
+    args: &AppLiveVerify,
+    parsed_local: Option<&grammar::Compose>,
+) -> Result<Printed> {
+    let tls = parsed_local.is_some_and(|g| {
+        g.x_hippius.tls.is_some()
+            || g.x_hippius.effective_secrets_source() == grammar::SecretsSource::Owner
+    });
+    let plan = RelayPlan {
+        vm_id: args.target.vm_id.as_str(),
+        index_first: false,
+        reads_floor: args.min_guest_release.is_none(),
+        warms_latest: false,
+        evidence_at: if tls {
+            EvidenceAt::Tls
+        } else {
+            EvidenceAt::TlsOrHttp
+        },
+        owner: OwnerCalls::None,
+    };
+    relay_dry_run(ctx, client, cfg, &plan).map(Printed::from)
 }
 
 fn fetch_and_verify_relayed(
@@ -533,12 +598,42 @@ mod tests {
     }
 
     #[test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one fixture covers transport errors, dry runs, and the offline and live paths"
+    )]
     fn verify_cmd_and_verify_quote_cover_transport_offline_live_tls_and_dry_run() {
-        assert_eq!(transport_err("x", "RA-TLS: bad").code(), Code::Validation);
+        let failed = |status, why: &str| {
+            let err = transport_err(
+                "x",
+                &FetchError {
+                    status,
+                    message: why.to_owned(),
+                },
+            );
+            (err.code(), err.http_status(), err.is_retryable())
+        };
+        // issue 147: a plain I/O failure on a kept session is not a failed attestation, and
+        // the VM's own status keeps its code and is reported.
+        let reset = (Code::Unavailable, None, true);
+        assert_eq!(failed(None, "GET /e over RA-TLS: connection reset"), reset);
         let stalled = format!("GET /e over RA-TLS: {IO_TIMED_OUT}");
-        assert_eq!(transport_err("x", &stalled).code(), Code::Timeout);
-        assert_eq!(transport_err("x", "deadline hit").code(), Code::Timeout);
-        assert_eq!(transport_err("x", "reset").code(), Code::Unavailable);
+        assert_eq!(failed(None, &stalled).0, Code::Timeout);
+        assert_eq!(failed(None, "deadline hit").0, Code::Timeout);
+        // A certificate or handshake the RA-TLS verifier refuses is not worth a retry.
+        for refused in [
+            "server certificate is a CA",
+            "TLS to 10.0.0.1:9443: RA-TLS: TLS 1.2 is refused",
+            "TLS to 10.0.0.1:9443: missing peer certificate",
+            "TLS to 10.0.0.1:9443: server SubjectPublicKeyInfo rejected by webpki",
+            "TLS to 10.0.0.1:9443: DiceConceptualMessageWrapper: truncated",
+        ] {
+            assert_eq!(failed(None, refused).0, Code::Validation, "{refused}");
+        }
+        let busy = (Code::RateLimited, Some(429), true);
+        assert_eq!(failed(Some(429), "GET /e over RA-TLS: HTTP 429"), busy);
+        let broken = (Code::Internal, Some(500), false);
+        assert_eq!(failed(Some(500), "GET /e: HTTP 500"), broken);
         assert!(parse_verify_url("tls://bad").is_err());
         assert!(parse_verify_url("http://:0").is_err());
 
@@ -581,7 +676,45 @@ mod tests {
                 evidence_port: 9443,
                 trust: trust_flags(&fx),
             };
-            assert!(verify_cmd(ctx, &live_dry).is_ok());
+            // Issue 144: the dry run is the standard document of the requests: the evidence
+            // read and the public trust reads, and the `mode`.
+            let urls = |doc: &Value| -> Vec<String> {
+                let requests = doc["requests"].as_array().unwrap();
+                requests.iter().map(|r| r["url"].to_string()).collect()
+            };
+            let kds = "\"https://kdsintf.amd.com/vcek/v1/<the chip's product, id and TCB, when the evidence carries no VCEK>\"";
+            let tls_doc = verify_cmd(ctx, &live_dry).unwrap();
+            let tls_want = [
+                "\"tls://127.0.0.1:9443/.well-known/hippius/app-evidence?nonce=<a fresh 64-hex nonce>\"",
+                kds,
+            ];
+            assert!(
+                matches!(&tls_doc, Printed::Document(d) if urls(d) == tls_want && d["mode"] == "live" && d.get("action").is_none())
+            );
+            let mut http_dry = AppVerify {
+                url: Some("http://127.0.0.1:9080".to_owned()),
+                evidence_file: None,
+                nonce: None,
+                compose_file: None,
+                compose_sha256: Some([0x11; 32]),
+                compose_from_evidence: false,
+                evidence_port: 9443,
+                trust: trust_flags(&fx),
+            };
+            http_dry.trust.manifest_files = Vec::new();
+            http_dry.trust.ovmf_files = Vec::new();
+            http_dry.trust.trust_index = Some("https://rel.example/m/index.json".to_owned());
+            http_dry.trust.release_keys = vec![fx.release_pub_hex.clone()];
+            let http_doc = verify_cmd(ctx, &http_dry).unwrap();
+            let http_want = [
+                "\"http://127.0.0.1:9080/.well-known/hippius/app-evidence?nonce=<a fresh 64-hex nonce>\"",
+                "\"https://rel.example/m/index.json\"",
+                "\"https://rel.example/m/index-head.json\"",
+                "\"https://rel.example/m/<each trusted manifest's SHA-256>.json\"",
+                "\"<the OVMF `url` of the matching manifest>\"",
+                kds,
+            ];
+            assert!(matches!(&http_doc, Printed::Document(d) if urls(d) == http_want));
             live_dry.url = None;
             live_dry.evidence_file = Some(ev_path.clone());
             live_dry.nonce = Some([5; 32]);
@@ -709,6 +842,10 @@ mod tests {
     }
 
     #[test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one relay fixture serves the HTTP, RA-TLS, and API-compose cases"
+    )]
     fn apps_verify_with_verifies_relayed_http_and_ratls_and_detects_vm_mismatch() {
         let fx = Arc::new(AttestedEnv::new("apps-verify"));
         let cli = parse_cli(&["hipc", "--request-timeout", "120", "version"]);
@@ -724,6 +861,14 @@ mod tests {
             )
         }));
         let http_port = ev_http.port();
+        let fx_quiet = Arc::clone(&fx);
+        let ev_quiet = ApiMock::start(Arc::new(move |_, target| {
+            let nonce = extract_nonce(target);
+            let mut ev: serde_json::Value =
+                serde_json::from_slice(&fx_quiet.http_evidence(&nonce, "running", true)).unwrap();
+            ev.as_object_mut().unwrap().shift_remove("compose_b64");
+            (200, "application/json", serde_json::to_vec(&ev).unwrap())
+        }));
 
         let fx_tls1 = Arc::clone(&fx);
         let tls1 = TlsMock::start(
@@ -789,11 +934,73 @@ mod tests {
                 Code::Usage
             );
             assert!(apps_verify_with(ctx, &args_bare, &cfg_http, None).is_ok());
+            // Issue 144: an owner compose decides RA-TLS, and with `--min-guest-release` the
+            // manifest the evidence names is read after it.
+            let owner_pinned = live_args(
+                "vm-1a2b",
+                Some(fx.compose_path.clone()),
+                None,
+                false,
+                Some(1),
+            );
+            let doc = apps_verify_with(ctx, &owner_pinned, &cfg_http, None).unwrap();
+            let evidence_then_manifest = |d: &Value| {
+                d["requests"][3]["url"]
+                    .as_str()
+                    .unwrap()
+                    .starts_with("tls://")
+                    && d["requests"][4]["url"]
+                        .as_str()
+                        .unwrap()
+                        .contains("<the evidence's manifest SHA-256>")
+            };
+            assert!(matches!(&doc, Printed::Document(d) if evidence_then_manifest(d)));
         });
         assert_relayed_http_and_tls_cases(
             (&cli.global, &fx, &api, &cfg_http, &mode_slot),
             (&args_bare, &args_sha, http_port, tls2.port()),
         );
+        assert_digest_uses_the_api_compose(
+            &cli.global,
+            &fx,
+            &cfg_http,
+            &mode_slot,
+            ev_quiet.port(),
+        );
+    }
+
+    /// Issue 143: with a VM that does not publish its compose, the right digest uses the
+    /// API's compose and reaches `running`; with no compose from the API, it stops at
+    /// `launched`, and the reason names `--compose-file`.
+    fn assert_digest_uses_the_api_compose(
+        global: &crate::cli::Global,
+        fx: &AttestedEnv,
+        cfg_http: &RelayConfig,
+        mode_slot: &AtomicUsize,
+        quiet_port: u16,
+    ) {
+        let args = AppLiveVerify {
+            target: AppTarget {
+                vm_id: VmId::parse("vm-1a2b").unwrap(),
+            },
+            compose_file: None,
+            compose_sha256: Some(fx.compose_sha_bytes),
+            trust_api_compose: false,
+            min_guest_release: None,
+        };
+        with_ctx(global, Mode::Json, Asks::Never, |ctx| {
+            mode_slot.store(0, Ordering::Relaxed);
+            assert!(apps_verify_with(ctx, &args, cfg_http, Some(quiet_port)).is_ok());
+            mode_slot.store(1, Ordering::Relaxed);
+            let launched = apps_verify_with(ctx, &args, cfg_http, Some(quiet_port)).unwrap_err();
+            mode_slot.store(0, Ordering::Relaxed);
+            assert_eq!(launched.code(), Code::Validation);
+            assert!(launched.message().contains("not `running`"), "{launched}");
+            assert!(
+                launched.message().contains("(pass --compose-file)"),
+                "{launched}"
+            );
+        });
     }
 
     fn assert_relayed_http_and_tls_cases(

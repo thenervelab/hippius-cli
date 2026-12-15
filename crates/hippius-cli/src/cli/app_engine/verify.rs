@@ -78,7 +78,7 @@ pub(crate) struct AppVerify {
         conflicts_with_all = ["compose_sha256", "compose_from_evidence"]
     )]
     pub(crate) compose_file: Option<PathBuf>,
-    /// Expected 64-hex SHA-256 digest of the measured compose when --compose-file is not given
+    /// Expected 64-hex SHA-256 digest of the measured compose; with no compose bytes to compare services against, the verdict stops at launched unless the VM publishes its compose
     #[arg(long, value_name = "HEX", value_parser = sha256_hex_arg, conflicts_with = "compose_from_evidence")]
     pub(crate) compose_sha256: Option<[u8; 32]>,
     /// Accept whatever compose YAML the VM publishes in its evidence instead of verifying an expected compose
@@ -150,13 +150,13 @@ pub(crate) struct AppLiveVerify {
         conflicts_with_all = ["compose_sha256", "trust_api_compose"]
     )]
     pub(crate) compose_file: Option<PathBuf>,
-    /// Expected 64-hex SHA-256 digest of the measured compose when --compose-file is not given
+    /// Expected 64-hex SHA-256 digest of the measured compose; the API's compose is compared against the services when it has this digest, else the verdict stops at launched
     #[arg(long, value_name = "HEX", value_parser = sha256_hex_arg, conflicts_with = "trust_api_compose")]
     pub(crate) compose_sha256: Option<[u8; 32]>,
     /// Use the compose and TLS port returned by the control-plane API instead of a local --compose-file
     #[arg(long)]
     pub(crate) trust_api_compose: bool,
-    /// Minimum guest components release number accepted; defaults to the newest indexed release
+    /// Minimum guest components release number accepted; defaults to the newest release the signed index lists for the attested image
     #[arg(long, value_name = "RELEASE")]
     pub(crate) min_guest_release: Option<u64>,
 }
@@ -180,7 +180,7 @@ pub(crate) struct AppLogs {
     /// Return at most the last N log lines, 1 to 10000
     #[arg(long, value_name = "LINES", value_parser = clap::value_parser!(u32).range(1..=10_000))]
     pub(crate) tail: Option<u32>,
-    /// Minimum guest components release number accepted; defaults to the newest indexed release
+    /// Minimum guest components release number accepted; defaults to the newest release the signed index lists for the attested image
     #[arg(long, value_name = "RELEASE")]
     pub(crate) min_guest_release: Option<u64>,
 }
@@ -201,7 +201,7 @@ pub(crate) struct AppPushSecrets {
     /// Return right after POST /secrets succeeds without waiting for the compose to reach running
     #[arg(long)]
     pub(crate) no_wait: bool,
-    /// Minimum guest components release number accepted; defaults to the newest indexed release
+    /// Minimum guest components release number accepted; defaults to the newest release the signed index lists for the attested image
     #[arg(long, value_name = "RELEASE")]
     pub(crate) min_guest_release: Option<u64>,
 }

@@ -16,8 +16,9 @@ use hippius::routes::compute::{self, Vm, VmStatus};
 use hippius::{Client, Error, Failure, Result, SideEffects, phrase, sha256_hex, view_of};
 use serde_json::{Value, json};
 
+use super::dry_run::{EvidenceAt, OwnerCalls, RelayPlan, relay_dry_run};
 use super::relay::{
-    RelayConfig, RelayWarm, app_request, head_request, index_request, owner_http_error,
+    GuestFloor, RelayConfig, RelayWarm, app_request, head_request, index_request, owner_http_error,
 };
 use super::verdict::require_channel_bound_app;
 use super::verify::transport_err;
@@ -45,7 +46,7 @@ struct RelayRun<'a> {
     cfg: &'a RelayConfig,
     warm: RelayWarm,
     gate: IpGate,
-    min_guest_release: u64,
+    min_guest_release: GuestFloor,
 }
 
 pub(super) fn push_secrets(ctx: &Context<'_>, args: &AppPushSecrets) -> Result<Printed> {
@@ -146,7 +147,20 @@ pub(super) fn push_secrets_with(
         &client,
         &WritePlan::new(&[&app_req, &idx_req], &hd_write_draft),
     )? {
-        Write::DryRun(doc) => return Ok(doc.into()),
+        // The checks above are the real run's; the document lists every request it sends.
+        Write::DryRun(_) => {
+            let plan = RelayPlan {
+                vm_id,
+                index_first: true,
+                reads_floor: args.min_guest_release.is_none(),
+                warms_latest: true,
+                evidence_at: EvidenceAt::Tls,
+                owner: OwnerCalls::PushSecrets {
+                    waits: !args.no_wait,
+                },
+            };
+            return relay_dry_run(ctx, &client, cfg, &plan).map(Printed::from);
+        }
         Write::Checked(checked) => checked,
     };
     let _confirmed = ctx.confirm_write(checked, &action, Some(consequence))?;
@@ -271,13 +285,13 @@ impl RelayRun<'_> {
                     }
                 }
                 Err(why) => {
-                    if Instant::now() >= deadline || why.contains("overall deadline") {
+                    if Instant::now() >= deadline || why.message.contains("overall deadline") {
                         return Err(Error::new(
                             Failure::Timeout,
                             format!(
                                 "timed out waiting for `{vm_id}` at `{ip}:{}` to reach `awaiting-secrets`: {}",
                                 self.cfg.evidence_port,
-                                phrase::quote(&why)
+                                phrase::quote(&why.message)
                             ),
                         ));
                     }
@@ -346,7 +360,7 @@ impl RelayRun<'_> {
             allow_unknown_kernel: false,
         });
         if let Err(err) =
-            require_channel_bound_app(&verdict, vm_id, &compose.sha256, self.min_guest_release)
+            require_channel_bound_app(&verdict, vm_id, &compose.sha256, &self.min_guest_release)
         {
             drop(session);
             return Err(err);
@@ -454,7 +468,7 @@ impl RelayRun<'_> {
                         &verdict,
                         vm_id,
                         &compose.sha256,
-                        self.min_guest_release,
+                        &self.min_guest_release,
                     )
                     .map_err(|e| e.with_side_effects(SideEffects::Partial))?;
                     if verdict.level == Level::Running {
@@ -466,7 +480,9 @@ impl RelayRun<'_> {
                         return Ok(Printed::Document(pushed_doc));
                     }
                 }
-                Err(why) if Instant::now() >= deadline || why.contains("overall deadline") => {
+                Err(why)
+                    if Instant::now() >= deadline || why.message.contains("overall deadline") =>
+                {
                     if let Value::Object(map) = &mut pushed_doc {
                         map.insert("status".to_owned(), "secrets-pushed".into());
                     }
@@ -474,7 +490,7 @@ impl RelayRun<'_> {
                         Failure::Timeout,
                         format!(
                             "secrets were pushed to `{vm_id}`, and it did not reach `running` before the timeout: {}",
-                            phrase::quote(&why)
+                            phrase::quote(&why.message)
                         ),
                     )
                     .after_write(pushed_doc));
@@ -855,7 +871,7 @@ mod tests {
                 cfg: &cfg,
                 warm,
                 gate: IpGate::with_timings(cfg.poll_gap, cfg.pre_keep_pause),
-                min_guest_release: 0,
+                min_guest_release: GuestFloor::Given(0),
             };
             let error = run
                 .wait_for_awaiting_secrets("vm-1a2b", &ip, Instant::now())
@@ -920,6 +936,119 @@ mod tests {
             assert_eq!(e_post.code(), Code::Timeout, "{}", e_post.message());
             assert!(matches!(e_post.side_effects(), SideEffects::Partial));
         });
+    }
+
+    /// Issue 144: the dry run lists the requests a real run sends, in the order it first sends
+    /// each, the reads of the trust material and the requests to the VM included. The runtime
+    /// read, sent only after a failed evidence poll, is the one a real run here skips.
+    #[test]
+    fn push_secrets_dry_run_lists_what_a_real_run_sends() {
+        use std::sync::Mutex;
+
+        use super::super::test_support::ApiMock;
+
+        let fx = Arc::new(AttestedEnv::new("push-plan"));
+        let sent: Arc<Mutex<Vec<String>>> = Arc::default();
+        let (fx_api, sent_api) = (Arc::clone(&fx), Arc::clone(&sent));
+        let api = ApiMock::start(Arc::new(move |method, target| {
+            sent_api.lock().unwrap().push(format!("{method} {target}"));
+            match target {
+                t if t.ends_with("/index.json") => {
+                    (200, "application/json", fx_api.index_bytes.clone())
+                }
+                t if t.ends_with("/index-head.json") => {
+                    (200, "application/json", fx_api.head_bytes.clone())
+                }
+                t if t.ends_with(&format!("/{}.json", fx_api.manifest_sha)) => {
+                    (200, "application/json", fx_api.manifest_bytes.clone())
+                }
+                t if t.ends_with(&format!("/artefacts/{}", fx_api.ovmf_sha)) => {
+                    (200, "application/octet-stream", fx_api.ovmf.clone())
+                }
+                t if t.contains("/kds/") => {
+                    (200, "application/octet-stream", fx_api.vcek_der.clone())
+                }
+                _ => (
+                    200,
+                    "application/json",
+                    br#"{"vm_id":"vm-1a2b","status":"running","public_ip":"127.0.0.1"}"#.to_vec(),
+                ),
+            }
+        }));
+        let (fx_tls, sent_tls) = (Arc::clone(&fx), Arc::clone(&sent));
+        let pushed = Arc::new(AtomicUsize::new(0));
+        let tls = TlsMock::start(
+            &fx.ratls_cert_pem,
+            &fx.ratls_key_pem,
+            Arc::new(move |_, method, target, _| {
+                sent_tls.lock().unwrap().push(format!("{method} {target}"));
+                if target.ends_with("/nonce") {
+                    let nonce = json!({"nonce": "55".repeat(32)});
+                    return Some((200, serde_json::to_vec(&nonce).unwrap()));
+                }
+                if method == "POST" {
+                    pushed.store(1, Ordering::Relaxed);
+                    return Some((200, br#"{"ok":true}"#.to_vec()));
+                }
+                let state = ["awaiting-secrets", "running"][pushed.load(Ordering::Relaxed)];
+                let ev = fx_tls.ratls_evidence(&extract_nonce(target), state, false);
+                Some((200, ev))
+            }),
+        );
+        let cfg = fx.relay_cfg(&api.url(), tls.port());
+        let args = make_args(&fx, "vm-1a2b", &fx.compose_path, false);
+
+        let yes_cli = parse_cli(&["hipc", "--yes", "version"]);
+        with_ctx(&yes_cli.global, Mode::Json, Asks::Always, |ctx| {
+            push_secrets_with(ctx, &args, &cfg, Duration::from_secs(20)).unwrap();
+        });
+        let dry_cli = parse_cli(&["hipc", "--dry-run", "version"]);
+        let printed = with_ctx(&dry_cli.global, Mode::Json, Asks::Always, |ctx| {
+            push_secrets_with(ctx, &args, &cfg, Duration::from_secs(20)).unwrap()
+        });
+
+        // Each request named by what it reads, the first time it is sent.
+        let kind = |line: &str| {
+            [
+                ("/index.json", "index"),
+                ("/index-head.json", "head"),
+                ("/artefacts/", "ovmf"),
+                ("/manifests/", "manifest"),
+                ("/kds/", "kds"),
+                ("/runtime/", "runtime"),
+                ("app-evidence", "evidence"),
+                ("/secrets/nonce", "secrets nonce"),
+                ("POST /secrets", "secrets"),
+                ("/apps/vm-1a2b/", "app"),
+            ]
+            .into_iter()
+            .find(|(part, _)| line.contains(part))
+            .map_or("other", |(_, name)| name)
+        };
+        let firsts = |lines: Vec<String>| {
+            let mut kinds: Vec<&str> = Vec::new();
+            for k in lines.iter().map(|l| kind(l)) {
+                if !kinds.contains(&k) {
+                    kinds.push(k);
+                }
+            }
+            kinds
+        };
+        let real = firsts(sent.lock().unwrap().clone());
+        let dry = |doc: &Value| {
+            let lines = doc["requests"].as_array().unwrap().iter().map(|r| {
+                // The path, as the mocks record it: what follows the scheme, host and port.
+                let url = r["url"].as_str().unwrap();
+                let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
+                let path = rest.find('/').map_or(rest, |at| &rest[at..]);
+                format!("{} {path}", r["method"].as_str().unwrap())
+            });
+            let mut kinds = firsts(lines.collect());
+            kinds.retain(|k| *k != "runtime");
+            kinds
+        };
+        assert!(matches!(&printed, Printed::Document(doc) if dry(doc) == real));
+        assert_eq!(real.last(), Some(&"secrets"));
     }
 
     #[test]

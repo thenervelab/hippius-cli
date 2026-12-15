@@ -6,11 +6,11 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use hippius::app_verify::{
-    DEFAULT_KDS_BASE_URL, HeadPolicy, MAX_OVMF_BYTES, MAX_VCEK_BYTES, ReleaseKey, TrustRoots,
-    TrustedManifest, TrustedManifests, VerifiedHead, VerifiedIndex, check_and_advance_head_floor,
-    fetch_public_url, hex32, is_unset_hint, kds_vcek_candidates, load_cached_head_state, manifest,
-    parse_report, read_cached_blob, unix_now_secs, vcek_validates, verify_index_with_head,
-    write_cached_blob,
+    DEFAULT_KDS_BASE_URL, FetchError, HeadFloorError, HeadPolicy, MAX_OVMF_BYTES, MAX_VCEK_BYTES,
+    ReleaseKey, TrustRoots, TrustedManifest, TrustedManifests, VerifiedHead, VerifiedIndex,
+    check_and_advance_head_floor, fetch_public_url, hex32, is_unset_hint, kds_vcek_candidates,
+    load_cached_head_state, manifest, parse_report, read_cached_blob, unix_now_secs,
+    vcek_validates, verify_index_with_head, write_cached_blob,
 };
 use hippius::{Error, Failure, Result, phrase, sha256_hex};
 
@@ -33,6 +33,23 @@ pub(super) fn validation_err(why: impl AsRef<str>) -> Error {
         ),
     )
 }
+
+/// The error of a refused release head floor: a problem with the local floor file is the
+/// caller's to fix and keeps its own code (`usage`, with the fix), while a rolled-back head is
+/// a trust failure (`validation`), with `rollback_hint` when the caller can do something else.
+pub(super) fn head_floor_error(err: HeadFloorError, rollback_hint: Option<&str>) -> Error {
+    match err {
+        HeadFloorError::Local(local) => local,
+        HeadFloorError::Rollback(why) => match rollback_hint {
+            Some(hint) => validation_err(why).with_hint(hint),
+            None => validation_err(why),
+        },
+    }
+}
+
+/// The hint of a rolled-back head met while checking recorded evidence or a quote: the
+/// floor is shared with live runs, so an older index needs its own cache directory.
+const REPLAY_FLOOR_HINT: &str = "pass `--cache-dir` a separate directory to check recorded evidence against an older release index";
 
 pub(super) fn load_release_key(raw: &str) -> Result<ReleaseKey> {
     let trimmed = raw.trim();
@@ -107,12 +124,7 @@ fn read_loc(
     timeout: Duration,
 ) -> Result<Vec<u8>> {
     if is_http(loc) {
-        fetch_public_url(loc, limit, timeout).map_err(|why| {
-            Error::new(
-                Failure::Unavailable,
-                format!("cannot fetch {what}: {}", phrase::quote(&why)),
-            )
-        })
+        fetch_public_url(loc, limit, timeout).map_err(|why| fetch_err(what, &why))
     } else {
         Input {
             path: Path::new(loc),
@@ -121,6 +133,13 @@ fn read_loc(
         }
         .read_file(limit as u64)
     }
+}
+
+/// The error of a public trust-material fetch that failed: the code of the status it was
+/// answered with, or `unavailable` (retryable) when it got no answer.
+fn fetch_err(what: &str, why: &FetchError) -> Error {
+    let message = format!("cannot fetch {what}: {}", phrase::quote(&why.message));
+    Error::read_failed(why.status, message)
 }
 
 pub(super) fn fetch_manifest_by_sha(
@@ -140,10 +159,14 @@ pub(super) fn fetch_manifest_by_sha(
     }
     let bytes = if is_http(base) {
         let url = format!("{}/{fname}", base.trim_end_matches('/'));
-        let Ok(b) = fetch_public_url(&url, manifest::MAX_MANIFEST_BYTES, timeout) else {
-            return Ok(None);
-        };
-        b
+        // A 404, or the 403 an object store answers for a missing object, means the manifest
+        // is not there; any other failure leaves the search undone, so it is reported rather
+        // than read as a missing manifest.
+        match fetch_public_url(&url, manifest::MAX_MANIFEST_BYTES, timeout) {
+            Ok(b) => b,
+            Err(why) if matches!(why.status, Some(403 | 404)) => return Ok(None),
+            Err(why) => return Err(fetch_err(&format!("the manifest `{fname}`"), &why)),
+        }
     } else {
         let path = Path::new(base).join(&fname);
         if !path.exists() {
@@ -179,13 +202,15 @@ pub(super) fn effective_cache_dir(flags: &TrustFlags) -> Result<PathBuf> {
     if let Some(explicit) = &flags.cache_dir {
         return Ok(explicit.clone());
     }
-    let cfg = crate::context::config_path()?;
+    let cfg = crate::context::config_path().map_err(|e| {
+        e.with_hint("pass `--cache-dir <dir>`, or set `HIPPIUS_CONFIG` to a file path")
+    })?;
     Ok(cache_dir_from_config(&cfg))
 }
 
 pub(super) fn load_indexed_manifests(
     flags: &TrustFlags,
-    (index_loc, head_loc, keys, _live): (&str, &str, &[ReleaseKey], bool),
+    (index_loc, head_loc, keys, live): (&str, &str, &[ReleaseKey], bool),
     available: &mut Vec<Vec<u8>>,
     hint_sha: Option<&str>,
     timeout: Duration,
@@ -228,26 +253,30 @@ pub(super) fn load_indexed_manifests(
     let (legacy_seq, legacy_ver) = load_cached_head_state(&cache_dir, index_loc);
     let prior_seq = cur_seq.max(legacy_seq);
     let prior_ver = cur_ver.max(legacy_ver);
+    let rollback_hint = (!live).then_some(REPLAY_FLOOR_HINT);
+    let key_id = verified_head.key_id.as_str();
     if legacy_seq > cur_seq || legacy_ver > cur_ver {
-        check_and_advance_head_floor(&cache_dir, &verified_head.key_id, prior_seq, prior_ver)
-            .map_err(validation_err)?;
+        check_and_advance_head_floor(&cache_dir, "--cache-dir", key_id, prior_seq, prior_ver)
+            .map_err(|e| head_floor_error(e, rollback_hint))?;
     }
     if flags.no_index_max_age
         && prior_seq == 0
         && flags.index_min_seq.is_none()
         && !flags.index_tofu
     {
-        return Err(validation_err(
-            "--no-index-max-age with an empty rollback cache requires --index-min-seq or --index-tofu",
+        return Err(Error::usage(
+            "`--no-index-max-age` with an empty rollback cache requires `--index-min-seq` or `--index-tofu`",
+            "pass `--index-min-seq <SEQ>` with the lowest head seq you accept, or `--index-tofu` to trust the first head",
         ));
     }
     check_and_advance_head_floor(
         &cache_dir,
-        &verified_head.key_id,
+        "--cache-dir",
+        key_id,
         verified_head.seq,
         verified_head.head_version,
     )
-    .map_err(validation_err)?;
+    .map_err(|e| head_floor_error(e, rollback_hint))?;
     let manifest_base = flags.manifests.clone().unwrap_or_else(|| {
         index_loc
             .rsplit_once('/')
@@ -282,6 +311,9 @@ pub(super) fn load_indexed_manifests(
         .map_err(validation_err)
 }
 
+/// Adds the OVMF images the manifests name and `ovmf_images` lacks, from the cache or their
+/// URL. A failed read is skipped: an image another candidate needs may be unreachable, and
+/// only the image the verdict needs decides it, so a missing one fails the measurement step.
 pub(super) fn load_missing_ovmfs(
     manifests: &TrustedManifests,
     (verity_root, hint_sha): (Option<&str>, Option<&str>),
@@ -330,6 +362,9 @@ pub(super) fn resolve_public_vceks(
     resolve_vceks_from(DEFAULT_KDS_BASE_URL, certs, roots, cache_dir, timeout)
 }
 
+/// The VCEK certificates the AMD KDS at `kds_base_url` gives for the report. Best effort: a
+/// failed lookup leaves the list empty and verification stops at `chain`, since the KDS
+/// answers 404 or 429 for a chip it does not know as well as for an outage.
 pub(super) fn resolve_vceks_from(
     kds_base_url: &str,
     certs: &ReportCerts<'_>,
@@ -376,10 +411,16 @@ pub(super) fn resolve_vceks_from(
 mod tests {
     use std::sync::Arc;
 
+    use hippius::Code;
+
     use super::super::test_support::{ApiMock, AttestedEnv, sign_index_docs, tlv};
     use super::*;
 
     #[test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one fixture covers every manifest source and how each read fails"
+    )]
     fn release_keys_index_derivation_and_manifest_fetching_cover_all_sources() {
         assert_eq!(tlv(0x04, &[0_u8; 130]).len(), 133);
         let fx = AttestedEnv::new("trust-io-1");
@@ -452,13 +493,25 @@ mod tests {
 
         let m_bytes = fx.manifest_bytes.clone();
         let m_sha = fx.manifest_sha.clone();
+        let broken_sha = "cd".repeat(32);
+        let broken = broken_sha.clone();
         let api = ApiMock::start(Arc::new(move |_, target| {
             if target.ends_with(&format!("{m_sha}.json")) {
                 (200, "application/json", m_bytes.clone())
+            } else if target.ends_with(&format!("{broken}.json")) {
+                (503, "text/plain", b"busy".to_vec())
             } else {
                 (404, "text/plain", b"missing".to_vec())
             }
         }));
+        // issue 147: only a 404 is a missing manifest; a failed fetch keeps its code.
+        let busy = fetch_manifest_by_sha(&api.url(), &broken_sha, None, timeout).unwrap_err();
+        assert_eq!(
+            (busy.code(), busy.http_status()),
+            (Code::Unavailable, Some(503))
+        );
+        let dead = fetch_manifest_by_sha("http://127.0.0.1:9", &broken_sha, None, timeout);
+        assert_eq!(dead.unwrap_err().code(), Code::Unavailable);
         let cache = fx.dir.path().join("cache");
         assert!(
             fetch_manifest_by_sha(&api.url(), &"dd".repeat(32), Some(&cache), timeout)
@@ -588,16 +641,18 @@ mod tests {
             cache_dir: Some(empty_cache),
             allow_unknown_kernel: false,
         };
-        assert!(
-            load_indexed_manifests(
-                &no_age_empty,
-                (u_idx, u_hd, keys, false),
-                &mut Vec::new(),
-                None,
-                timeout,
-            )
-            .is_err()
-        );
+        // issue 146: a flag combination that cannot work is `usage`, not a failed attestation.
+        let refused = load_indexed_manifests(
+            &no_age_empty,
+            (u_idx, u_hd, keys, false),
+            &mut Vec::new(),
+            None,
+            timeout,
+        )
+        .err()
+        .unwrap();
+        assert_eq!(refused.code(), hippius::Code::Usage);
+        assert!(refused.hint().unwrap().contains("--index-tofu"));
         no_age_empty.index_tofu = true;
         drop(
             load_indexed_manifests(
@@ -668,16 +723,32 @@ mod tests {
             cache_dir: Some(legacy_cache),
             allow_unknown_kernel: false,
         };
-        assert!(
-            load_indexed_manifests(
-                &legacy_flags,
-                (u_idx, u_hd, keys, false),
-                &mut Vec::new(),
-                None,
-                timeout,
-            )
-            .is_err()
-        );
+        // issue 146: recorded evidence of an older index is still refused against the floor
+        // live runs keep, and the hint names a separate `--cache-dir`.
+        let rolled_back = load_indexed_manifests(
+            &legacy_flags,
+            (u_idx, u_hd, keys, false),
+            &mut Vec::new(),
+            None,
+            timeout,
+        )
+        .err()
+        .unwrap();
+        assert_eq!(rolled_back.code(), hippius::Code::Validation);
+        assert!(rolled_back.hint().unwrap().contains("`--cache-dir`"));
+        // issue 146: a cache directory that is a file is a local problem, not an attestation.
+        let mut file_cache = legacy_flags;
+        file_cache.cache_dir = Some(fx.dir.write("cache-is-a-file", b"x"));
+        let not_dir = load_indexed_manifests(
+            &file_cache,
+            (u_idx, u_hd, keys, true),
+            &mut Vec::new(),
+            None,
+            timeout,
+        )
+        .err()
+        .unwrap();
+        assert_eq!(not_dir.code(), hippius::Code::Usage);
         let default_cache_flags = TrustFlags {
             manifest_files: Vec::new(),
             pin_file: None,
@@ -727,13 +798,11 @@ mod tests {
             cache_dir: None,
             allow_unknown_kernel: false,
         };
-        load_missing_ovmfs(
-            &tm_dead,
-            (None, None),
-            &no_cache_flags,
-            &mut Vec::new(),
-            timeout,
-        );
+        // An unreachable image is skipped: only the one the verdict needs decides it.
+        let mut none_found = Vec::new();
+        let dead = (None, None);
+        load_missing_ovmfs(&tm_dead, dead, &no_cache_flags, &mut none_found, timeout);
+        assert_eq!(none_found, Vec::<Vec<u8>>::new());
 
         let mut ovmfs = Vec::new();
         load_missing_ovmfs(tm, (None, None), flags, &mut ovmfs, timeout);

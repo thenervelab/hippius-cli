@@ -666,7 +666,10 @@ fn assert_one_dry_run_shape(doc: &Value, example: &str, path: &str, confirmation
             | "sandbox forward"
     ) || (path == "sandbox create" && example.contains("--env")))
         && !example.contains("--direct");
+    // A live App Engine verify challenges the VM, then may read the VCEK.
+    let challenges_the_vm = path == "compute app-engine verify" && example.contains("--url");
     let several = MORE_THAN_ONE_REQUEST.contains(&path)
+        || challenges_the_vm
         || signs_in
         || mints_tunnel_ticket
         || reads_the_intervals

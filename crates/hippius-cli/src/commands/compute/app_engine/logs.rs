@@ -12,9 +12,8 @@ use hippius::routes::compute;
 use hippius::{Error, Failure, Result, phrase, sha256_hex, view_of};
 use serde_json::json;
 
-use super::relay::{
-    RelayConfig, RelayWarm, app_request, head_request, index_request, owner_http_error,
-};
+use super::dry_run::{EvidenceAt, OwnerCalls, RelayPlan, relay_dry_run};
+use super::relay::{RelayConfig, RelayWarm, app_request, owner_http_error};
 use super::verdict::require_channel_bound_app;
 use super::verify::transport_err;
 use super::{APPS_LIST_COMMAND, Compose, read_compose, unavailable_hint};
@@ -29,6 +28,8 @@ struct PreparedLogs {
     compose: Compose,
     owner_key: OwnerKey,
     query: LogsQuery,
+    /// The `GET` target of the query, for the dry run.
+    target: String,
 }
 
 pub(super) fn logs(ctx: &Context<'_>, args: &AppLogs) -> Result<Printed> {
@@ -44,7 +45,7 @@ fn prepare_logs_inputs(ctx: &Context<'_>, args: &AppLogs) -> Result<PreparedLogs
         since: args.since,
         tail: args.tail,
     };
-    query.target().map_err(|why| {
+    let target = query.target().map_err(|why| {
         Error::usage(
             format!("invalid log query: {}", phrase::quote(&why)),
             "pass `--service` a valid compose service name and `--tail` in `1..=10000`",
@@ -100,6 +101,7 @@ fn prepare_logs_inputs(ctx: &Context<'_>, args: &AppLogs) -> Result<PreparedLogs
         compose,
         owner_key,
         query,
+        target,
     })
 }
 
@@ -108,15 +110,22 @@ pub(super) fn logs_with(ctx: &Context<'_>, args: &AppLogs, cfg: &RelayConfig) ->
         compose,
         owner_key,
         query,
+        target,
     } = prepare_logs_inputs(ctx, args)?;
 
     let client = cfg.load_client(ctx)?;
     let vm_id = args.target.vm_id.as_str();
-    let (app_req, idx_req, hd_req) = (app_request(vm_id), index_request(), head_request());
+    let app_req = app_request(vm_id);
     if ctx.dry_run() {
-        return ctx
-            .dry_run_of(&client, &[&app_req, &idx_req, &hd_req])
-            .map(Printed::from);
+        let plan = RelayPlan {
+            vm_id,
+            index_first: false,
+            reads_floor: args.min_guest_release.is_none(),
+            warms_latest: true,
+            evidence_at: EvidenceAt::Tls,
+            owner: OwnerCalls::Logs(&target),
+        };
+        return relay_dry_run(ctx, &client, cfg, &plan).map(Printed::from);
     }
 
     let app_doc = ctx
@@ -177,7 +186,8 @@ pub(super) fn logs_with(ctx: &Context<'_>, args: &AppLogs, cfg: &RelayConfig) ->
         kernel_table_sha256: &kernel_sha,
         allow_unknown_kernel: false,
     });
-    if let Err(err) = require_channel_bound_app(&verdict, vm_id, &compose.sha256, min_guest_release)
+    if let Err(err) =
+        require_channel_bound_app(&verdict, vm_id, &compose.sha256, &min_guest_release)
     {
         drop(session);
         return Err(err);
@@ -301,8 +311,18 @@ mod tests {
         );
         let cfg = fx.relay_cfg(&api.url(), tls.port());
         let args = mk_logs(&fx, "vm-1a2b", Some(10), Some(50));
+        let pinned = AppLogs {
+            min_guest_release: Some(1),
+            ..mk_logs(&fx, "vm-1a2b", Some(10), Some(50))
+        };
         with_ctx(&dry_cli.global, Mode::Json, Asks::Never, |ctx| {
             assert!(logs_with(ctx, &args, &cfg).is_ok());
+            // Issue 144: with `--min-guest-release`, only the newest manifest is read first.
+            let newest = "<the newest indexed manifest's SHA-256>";
+            let doc = logs_with(ctx, &pinned, &cfg).unwrap();
+            assert!(
+                matches!(&doc, Printed::Document(d) if d["requests"][3]["url"].as_str().unwrap().contains(newest))
+            );
         });
         with_ctx(&cli.global, Mode::Json, Asks::Never, |ctx| {
             assert!(logs_with(ctx, &args, &fx.relay_cfg(&api.url(), 9)).is_err());

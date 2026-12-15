@@ -330,6 +330,29 @@ pub enum Failure {
     BillingRequired,
 }
 
+impl Failure {
+    /// The failure tenet 4's table gives an HTTP error `status` with no account code: a 403
+    /// that carries one is the caller's to read first.
+    pub(crate) fn of_status(status: u16) -> Self {
+        match status {
+            401 => Self::Auth,
+            402 => Self::PaymentRequired,
+            403 => Self::Permission,
+            404 => Self::NotFound,
+            // A 412 answers an `If-Match` that no longer holds: another client changed the
+            // resource first, which is what a 409 says too.
+            409 | 412 => Self::Conflict,
+            429 => Self::RateLimited,
+            // A redirect is not followed, so it is a failure of the request as built.
+            // 501 and the 5xx the contract does not name are not a passing outage.
+            300..=399 | 500 | 501 | 505..=599 => Self::Internal,
+            425 | 502..=504 => Self::Unavailable,
+            // 400, 422, and every other status the contract does not name.
+            _ => Self::Validation,
+        }
+    }
+}
+
 impl From<Failure> for Code {
     fn from(failure: Failure) -> Self {
         match failure {
@@ -461,6 +484,27 @@ impl Error {
             stdout_is_list: false,
             retry_after_over_limit: false,
         }))
+    }
+
+    /// A read that a server other than the API (an app VM, a public manifest host) refused
+    /// with HTTP `status`, or, with `None`, that got no answer: the code tenet 4's table gives
+    /// the status (`unavailable` with no answer), `http_status` set, and retryable when the
+    /// code is `rate_limited` or `unavailable`, since a read changed nothing. A 401, 402, or
+    /// 403 is `validation`: `auth`, `payment_required`, and `permission` name the API token
+    /// and account, which that server does not check.
+    pub fn read_failed(status: Option<u16>, message: impl Into<String>) -> Self {
+        let error = match status {
+            Some(status @ 401..=403) => {
+                Self::new(Failure::Validation, message).with_http(status, None)
+            }
+            Some(status) => Self::new(Failure::of_status(status), message).with_http(status, None),
+            None => Self::new(Failure::Unavailable, message),
+        };
+        if matches!(error.code(), Code::Unavailable | Code::RateLimited) {
+            error.retryable(None)
+        } else {
+            error
+        }
     }
 
     /// The invocation is wrong (`usage`, exit 2). `hint` is the one change that fixes it:
@@ -971,6 +1015,38 @@ mod tests {
             .filter(|code| code.exit_code() == 1)
             .collect();
         assert_eq!(codes, exit_1);
+    }
+
+    /// Issue 147: a refusal by a server other than the API takes the code tenet 4's table
+    /// gives its status, carries the status, and is retryable when a later try may pass.
+    #[test]
+    fn the_api_statuses_of_the_token_and_account_keep_their_codes() {
+        let got = [401, 402, 403].map(Failure::of_status);
+        let want = [Failure::Auth, Failure::PaymentRequired, Failure::Permission];
+        assert_eq!(got, want);
+    }
+
+    #[test]
+    fn a_read_another_server_refused_takes_the_code_of_its_status() {
+        for (status, code, retryable) in [
+            (None, Code::Unavailable, true),
+            (Some(302), Code::Internal, false),
+            (Some(400), Code::Validation, false),
+            (Some(401), Code::Validation, false),
+            (Some(402), Code::Validation, false),
+            (Some(403), Code::Validation, false),
+            (Some(404), Code::NotFound, false),
+            (Some(412), Code::Conflict, false),
+            (Some(418), Code::Validation, false),
+            (Some(425), Code::Unavailable, true),
+            (Some(429), Code::RateLimited, true),
+            (Some(500), Code::Internal, false),
+            (Some(503), Code::Unavailable, true),
+        ] {
+            let error = Error::read_failed(status, "cannot read");
+            let got = (error.code(), error.http_status(), error.is_retryable());
+            assert_eq!(got, (code, status, retryable));
+        }
     }
 
     #[test]

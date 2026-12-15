@@ -5,6 +5,7 @@ use hippius::app_verify::{Level, Verdict};
 use hippius::{Error, Failure, Result, phrase};
 use serde_json::Value;
 
+use super::relay::GuestFloor;
 use crate::commands::Printed;
 use crate::context::Context;
 use crate::output::Mode;
@@ -86,13 +87,15 @@ fn format_verdict_text(verdict: &Verdict) -> String {
     out
 }
 
-/// Enforces that `verdict` reports an attested `guest_release` at or above `min_guest_release`.
+/// Enforces that `verdict` reports an attested `guest_release` at or above `floor`'s release
+/// for the attested image.
 pub(super) fn require_min_guest_release(
     verdict: &Verdict,
     vm_id: &str,
-    min_guest_release: u64,
+    floor: &GuestFloor,
     action_prefix: &str,
 ) -> Result<()> {
+    let min_guest_release = floor.for_image(verdict.facts.image.as_deref());
     let got_opt = verdict.facts.guest_release;
     if got_opt.is_some_and(|got| got >= min_guest_release) {
         return Ok(());
@@ -118,12 +121,12 @@ pub(super) fn require_min_guest_release(
 /// Hard cryptographic gate before signing `HIPPIUS_APP_OWNER_REQ_V1` or
 /// `HIPPIUS_APP_OWNER_BODY_REQ_V1`: requires SEV-SNP launch attestation (`Launched` or `Running`),
 /// live RA-TLS handshake channel binding (`channel_bound == Some(true)`), exact `vm_id`, exact
-/// local `compose_sha256`, and `guest_release >= min_guest_release`.
+/// local `compose_sha256`, and a `guest_release` at or above `floor` for the attested image.
 pub(super) fn require_channel_bound_app(
     verdict: &Verdict,
     expected_vm_id: &str,
     expected_compose_sha256: &str,
-    min_guest_release: u64,
+    floor: &GuestFloor,
 ) -> Result<()> {
     let details = || serde_json::to_value(verdict).expect("Verdict serializes to a JSON Value");
     if !matches!(verdict.level, Level::Launched | Level::Running) {
@@ -179,7 +182,7 @@ pub(super) fn require_channel_bound_app(
     require_min_guest_release(
         verdict,
         expected_vm_id,
-        min_guest_release,
+        floor,
         "refusing to sign owner request",
     )?;
     let Some(obs) = verdict.facts.observation.as_ref() else {
@@ -262,6 +265,10 @@ mod tests {
     }
 
     #[test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one verdict fixture walks every refusal of the channel-bound gate"
+    )]
     fn renders_running_and_failed_verdicts_and_enforces_channel_bound_gate() {
         let cli = crate::cli::Cli::try_parse_from(["hipc", "version"]).unwrap();
         let terminal = crate::output::Terminal::detect();
@@ -316,23 +323,38 @@ mod tests {
         assert!(format_verdict_text(&cb_false).contains("channel_bound       false\n"));
 
         let sha = "AA".repeat(32);
-        require_channel_bound_app(&running, "vm-1a2b", &sha, 3).unwrap();
-        assert!(require_channel_bound_app(&running, "vm-1a2b", &sha, 4).is_err());
-        assert!(require_channel_bound_app(&running, "other-vm", &sha, 3).is_err());
-        assert!(require_channel_bound_app(&running, "vm-1a2b", &"dd".repeat(32), 3).is_err());
+        require_channel_bound_app(&running, "vm-1a2b", &sha, &GuestFloor::Given(3)).unwrap();
+        assert!(
+            require_channel_bound_app(&running, "vm-1a2b", &sha, &GuestFloor::Given(4)).is_err()
+        );
+        assert!(
+            require_channel_bound_app(&running, "other-vm", &sha, &GuestFloor::Given(3)).is_err()
+        );
+        assert!(
+            require_channel_bound_app(&running, "vm-1a2b", &"dd".repeat(32), &GuestFloor::Given(3))
+                .is_err()
+        );
 
         let mut unbound = running.clone();
         unbound.facts.channel_bound = Some(false);
-        assert!(require_channel_bound_app(&unbound, "vm-1a2b", &sha, 3).is_err());
+        assert!(
+            require_channel_bound_app(&unbound, "vm-1a2b", &sha, &GuestFloor::Given(3)).is_err()
+        );
 
         let mut foreign_obs = running.clone();
         foreign_obs.facts.observation.as_mut().unwrap().foreign = 1;
-        assert!(require_channel_bound_app(&foreign_obs, "vm-1a2b", &sha, 3).is_err());
+        assert!(
+            require_channel_bound_app(&foreign_obs, "vm-1a2b", &sha, &GuestFloor::Given(3))
+                .is_err()
+        );
 
         let mut wrong_runner = running.clone();
         wrong_runner.facts.observation.as_mut().unwrap().runner =
             "hippius-app-runner/0.0.1".to_owned();
-        assert!(require_channel_bound_app(&wrong_runner, "vm-1a2b", &sha, 3).is_err());
+        assert!(
+            require_channel_bound_app(&wrong_runner, "vm-1a2b", &sha, &GuestFloor::Given(3))
+                .is_err()
+        );
 
         let mut wrong_transform = running.clone();
         wrong_transform
@@ -341,16 +363,23 @@ mod tests {
             .as_mut()
             .unwrap()
             .transform_v = 99;
-        assert!(require_channel_bound_app(&wrong_transform, "vm-1a2b", &sha, 3).is_err());
+        assert!(
+            require_channel_bound_app(&wrong_transform, "vm-1a2b", &sha, &GuestFloor::Given(3))
+                .is_err()
+        );
 
         let mut no_obs = running.clone();
         no_obs.facts.observation = None;
-        assert!(require_channel_bound_app(&no_obs, "vm-1a2b", &sha, 3).is_err());
+        assert!(
+            require_channel_bound_app(&no_obs, "vm-1a2b", &sha, &GuestFloor::Given(3)).is_err()
+        );
 
         let mut launched = running.clone();
         launched.level = Level::Launched;
         launched.facts.guest_release = None;
-        assert!(require_channel_bound_app(&launched, "vm-1a2b", &sha, 1).is_err());
+        assert!(
+            require_channel_bound_app(&launched, "vm-1a2b", &sha, &GuestFloor::Given(1)).is_err()
+        );
         launched.failed_step = Some(Step::Running);
         launched.reason = Some("runner is awaiting-secrets".to_owned());
         let err = render_verdict(&json_ctx, &launched).unwrap_err();
@@ -362,10 +391,14 @@ mod tests {
         failed.failed_step = None;
         failed.reason = None;
         assert!(render_verdict(&json_ctx, &failed).is_err());
-        assert!(require_channel_bound_app(&failed, "vm-1a2b", &sha, 0).is_err());
+        assert!(
+            require_channel_bound_app(&failed, "vm-1a2b", &sha, &GuestFloor::Given(0)).is_err()
+        );
         failed.failed_step = Some(Step::Chain);
         failed.reason = Some("invalid VCEK signature".to_owned());
         assert!(render_verdict(&json_ctx, &failed).is_err());
-        assert!(require_channel_bound_app(&failed, "vm-1a2b", &sha, 0).is_err());
+        assert!(
+            require_channel_bound_app(&failed, "vm-1a2b", &sha, &GuestFloor::Given(0)).is_err()
+        );
     }
 }

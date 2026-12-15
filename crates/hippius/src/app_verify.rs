@@ -23,8 +23,8 @@ pub use self::amd::{
 };
 pub use self::digest::MAX_OVMF_BYTES;
 pub use self::fetch::{
-    DEFAULT_KDS_BASE_URL, PINNED_RELEASE_KEY_V1_HEX, check_and_advance_head_floor, draw_nonce,
-    fetch_public_url, load_cached_head_state, parse_pin_file, read_cached_blob,
+    DEFAULT_KDS_BASE_URL, HeadFloorError, PINNED_RELEASE_KEY_V1_HEX, check_and_advance_head_floor,
+    draw_nonce, fetch_public_url, load_cached_head_state, parse_pin_file, read_cached_blob,
     store_cached_head_state, unix_now_secs, verity_root_from_cmdline, write_cached_blob,
 };
 pub use self::manifest::{
@@ -34,7 +34,8 @@ pub use self::manifest::{
     hex32, is_unset_hint, verify_index_with_head,
 };
 pub use self::owner::{
-    LogsQuery, OwnerKey, build_secrets_payload, is_valid_owner_public_key, load_secrets_payload,
+    LogsQuery, OWNER_NONCE_PATH, OWNER_SECRETS_NONCE_PATH, OWNER_SECRETS_PATH, OwnerKey,
+    build_secrets_payload, is_valid_owner_public_key, load_secrets_payload,
     owner_body_request_message, owner_request_message, parse_owner_public_key, sanitize_logs,
     validate_master_seed_hex,
 };
@@ -47,9 +48,9 @@ pub use self::quote::{
     verify_workload_quote,
 };
 pub use self::ratls::{
-    DEFAULT_EVIDENCE_PORT, DEFAULT_HTTP_PORT, EVIDENCE_ALPN, EVIDENCE_PATH, IO_TIMED_OUT, IpGate,
-    KeptSession, OwnerHttpError, RaTlsEvidenceFetch, RaTlsVerifier, VerifiedLeaf,
-    app_client_config, connect_ra_tls, decode_cmw_extension, encode_cmw_extension,
+    DEFAULT_EVIDENCE_PORT, DEFAULT_HTTP_PORT, EVIDENCE_ALPN, EVIDENCE_PATH, FetchError,
+    IO_TIMED_OUT, IpGate, KeptSession, OwnerHttpError, RaTlsEvidenceFetch, RaTlsVerifier,
+    VerifiedLeaf, app_client_config, connect_ra_tls, decode_cmw_extension, encode_cmw_extension,
     evidence_client_config, evidence_request_target, fetch_http_evidence, fetch_ratls_evidence,
     fetch_ratls_evidence_gated, http_get, inspect_leaf, parse_http_url, parse_tls_url, spki_sha256,
 };
