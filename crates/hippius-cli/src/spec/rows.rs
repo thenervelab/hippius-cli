@@ -72,8 +72,8 @@ pub(super) fn of_auth(path: &[&str]) -> Option<Spec> {
         }),
         ["wallet"] => Some(Spec {
             confirmation: Asks::When(
-                "the API origin is not `https://api.hippius.com`, or the profile stores a \
-                 different token",
+                "the API origin is not `https://api.hippius.com`, the profile stores a different \
+                 token, or `--generate` would overwrite an existing non-empty `--phrase-file`",
             ),
             ..REPEATS
         }),

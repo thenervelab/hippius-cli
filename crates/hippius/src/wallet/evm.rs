@@ -1,19 +1,20 @@
 //! Pure-Rust BIP-32/BIP-44 (`m/44'/60'/0'/0/0`), Keccak-256, EIP-55 address checksumming, and
-//! RFC 6979 deterministic `secp256k1` recoverable ECDSA (`v = 27 + recid`, EIP-2 low-`s`) over
-//! EIP-191 (`"\x19Ethereum Signed Message:\n" + len + message`) for headless wallet sign-in.
+//! constant-time RFC 6979 deterministic `secp256k1` recoverable ECDSA (`v = 27 + recid`, EIP-2
+//! low-`s`) over EIP-191 (`"\x19Ethereum Signed Message:\n" + len + message`) for headless wallet
+//! sign-in.
 
-use std::cmp::Ordering;
 use std::fmt;
+use std::hint::black_box;
 
 use sha2::{Digest as _, Sha256, Sha512};
-use zeroize::{Zeroize as _, Zeroizing};
+use zeroize::{Zeroize, Zeroizing};
 
 use crate::encode::hex;
 
 /// Four 64-bit limbs in little-endian limb order (`limbs[0]` is least significant).
 type U256 = [u64; 4];
 
-/// `secp256k1` field prime `2^256 - 2^32 - 977`.
+/// `secp256k1` field prime `P = 2^256 - 2^32 - 977`.
 const P: U256 = [
     0xffff_fffe_ffff_fc2f,
     0xffff_ffff_ffff_ffff,
@@ -21,13 +22,19 @@ const P: U256 = [
     0xffff_ffff_ffff_ffff,
 ];
 
-/// `P - 2`, exponent for Fermat field inversion.
+/// `2^256 - P = 2^32 + 977 = 0x1_0000_03d1`, for constant-time `F_p` reduction.
+const SECP_P_C: u64 = 0x0000_0001_0000_03d1;
+
+/// `P - 2`, exponent for constant-time Fermat field inversion.
 const P_MINUS_2: U256 = [
     0xffff_fffe_ffff_fc2d,
     0xffff_ffff_ffff_ffff,
     0xffff_ffff_ffff_ffff,
     0xffff_ffff_ffff_ffff,
 ];
+
+/// `3 * b = 21` for `secp256k1` (`y^2 = x^3 + 7`), parameter of Renes-Costello-Batina Algorithm 7.
+const B3: U256 = [21, 0, 0, 0];
 
 /// `secp256k1` group order `n`.
 const N: U256 = [
@@ -37,7 +44,7 @@ const N: U256 = [
     0xffff_ffff_ffff_ffff,
 ];
 
-/// `n - 2`, exponent for Fermat scalar inversion.
+/// `n - 2`, exponent for constant-time Fermat scalar inversion.
 const N_MINUS_2: U256 = [
     0xbfd2_5e8c_d036_413f,
     0xbaae_dce6_af48_a03b,
@@ -130,17 +137,21 @@ impl EvmKey {
             &mut seed[..],
         );
         let master = hmac_sha512(b"Bitcoin seed", &seed[..]);
-        let mut secret = Zeroizing::new(reduce_mod_n(&from_be_slice(&master[..32])));
+        let mut master_key = Zeroizing::new(from_be_slice(&master[..32]));
+        let mut secret = Zeroizing::new(reduce_mod_n(&master_key));
+        master_key.zeroize();
         let mut chain_code = Zeroizing::new([0_u8; 32]);
         chain_code.copy_from_slice(&master[32..]);
 
         for index in BIP44_ETH_PATH {
             let (next_secret, next_chain) = ckd_priv(&secret, &chain_code, index);
-            *secret = next_secret;
-            *chain_code = next_chain;
+            *secret = *next_secret;
+            *chain_code = *next_chain;
         }
-        let (px, py) = affine_g_mul(&secret);
+        let (mut px, mut py) = affine_g_mul(&secret);
         let address = eip55_address(&px, &py);
+        px.zeroize();
+        py.zeroize();
         Self { secret, address }
     }
 
@@ -160,21 +171,32 @@ impl EvmKey {
     }
 }
 
-fn ckd_priv(secret: &U256, chain_code: &[u8; 32], index: u32) -> (U256, [u8; 32]) {
+fn ckd_priv(
+    secret: &U256,
+    chain_code: &[u8; 32],
+    index: u32,
+) -> (Zeroizing<U256>, Zeroizing<[u8; 32]>) {
     let mut data = Zeroizing::new([0_u8; 37]);
     if (index & 0x8000_0000) != 0 {
         data[0] = 0x00;
-        data[1..33].copy_from_slice(&to_be_bytes(secret));
+        let secret_bytes = Zeroizing::new(to_be_bytes(secret));
+        data[1..33].copy_from_slice(&secret_bytes[..]);
     } else {
-        let (px, py) = affine_g_mul(secret);
-        data[0] = if (py[0] & 1) == 1 { 0x03 } else { 0x02 };
-        data[1..33].copy_from_slice(&to_be_bytes(&px));
+        let (mut px, mut py) = affine_g_mul(secret);
+        let odd_bit = u8::try_from(py[0] & 1).expect("0 or 1");
+        data[0] = 0x02 + odd_bit;
+        let px_bytes = Zeroizing::new(to_be_bytes(&px));
+        data[1..33].copy_from_slice(&px_bytes[..]);
+        px.zeroize();
+        py.zeroize();
     }
     data[33..37].copy_from_slice(&index.to_be_bytes());
     let out = hmac_sha512(chain_code, &data[..]);
-    let tweak = reduce_mod_n(&from_be_slice(&out[..32]));
-    let child_secret = add_mod(&tweak, secret, &N);
-    let mut child_chain = [0_u8; 32];
+    let mut raw_tweak = Zeroizing::new(from_be_slice(&out[..32]));
+    let tweak = Zeroizing::new(reduce_mod_n(&raw_tweak));
+    raw_tweak.zeroize();
+    let child_secret = Zeroizing::new(add_mod(&tweak, secret, &N));
+    let mut child_chain = Zeroizing::new([0_u8; 32]);
     child_chain.copy_from_slice(&out[32..]);
     (child_secret, child_chain)
 }
@@ -188,10 +210,10 @@ pub(crate) fn eip191_hash(message: &[u8]) -> [u8; 32] {
 }
 
 fn eip55_address(px: &U256, py: &U256) -> String {
-    let mut uncompressed = [0_u8; 64];
+    let mut uncompressed = Zeroizing::new([0_u8; 64]);
     uncompressed[..32].copy_from_slice(&to_be_bytes(px));
     uncompressed[32..].copy_from_slice(&to_be_bytes(py));
-    let digest = keccak256(&uncompressed);
+    let digest = keccak256(&uncompressed[..]);
     let lower = hex(&digest[12..32]);
     let mask = hex(&keccak256(lower.as_bytes()));
     let mut out = String::with_capacity(42);
@@ -302,7 +324,7 @@ fn hmac_sha512(key: &[u8], data: &[u8]) -> Zeroizing<[u8; 64]> {
     out
 }
 
-fn hmac_sha256(key: &[u8; 32], parts: &[&[u8]]) -> [u8; 32] {
+fn hmac_sha256(key: &[u8; 32], parts: &[&[u8]]) -> Zeroizing<[u8; 32]> {
     let mut ipad = Zeroizing::new([0x36_u8; 64]);
     let mut opad = Zeroizing::new([0x5c_u8; 64]);
     for i in 0..32 {
@@ -319,7 +341,7 @@ fn hmac_sha256(key: &[u8; 32], parts: &[&[u8]]) -> [u8; 32] {
         .chain_update(&opad[..])
         .chain_update(&inner_out[..])
         .finalize();
-    let mut out = [0_u8; 32];
+    let mut out = Zeroizing::new([0_u8; 32]);
     out.copy_from_slice(&outer);
     out
 }
@@ -336,179 +358,188 @@ fn sign_recoverable_digest(
     let mut v_mac = Zeroizing::new([0x01_u8; 32]);
     let mut k_mac = Zeroizing::new([0x00_u8; 32]);
 
-    *k_mac = hmac_sha256(&k_mac, &[&v_mac[..], &[0x00], &x_octets[..], &h1_bytes]);
-    *v_mac = hmac_sha256(&k_mac, &[&v_mac[..]]);
-    *k_mac = hmac_sha256(&k_mac, &[&v_mac[..], &[0x01], &x_octets[..], &h1_bytes]);
-    *v_mac = hmac_sha256(&k_mac, &[&v_mac[..]]);
+    *k_mac = *hmac_sha256(&k_mac, &[&v_mac[..], &[0x00], &x_octets[..], &h1_bytes]);
+    *v_mac = *hmac_sha256(&k_mac, &[&v_mac[..]]);
+    *k_mac = *hmac_sha256(&k_mac, &[&v_mac[..], &[0x01], &x_octets[..], &h1_bytes]);
+    *v_mac = *hmac_sha256(&k_mac, &[&v_mac[..]]);
 
     loop {
-        *v_mac = hmac_sha256(&k_mac, &[&v_mac[..]]);
-        let mut nonce_k = from_be_slice(&v_mac[..]);
+        *v_mac = *hmac_sha256(&k_mac, &[&v_mac[..]]);
+        let nonce_k = Zeroizing::new(from_be_slice(&v_mac[..]));
         let candidate = if skip_first {
             skip_first = false;
             None
         } else {
             try_ecdsa_sign(secret, &z_hash, &nonce_k)
         };
-        nonce_k.zeroize();
+        drop(nonce_k);
         if let Some(sig) = candidate {
             return sig;
         }
-        *k_mac = hmac_sha256(&k_mac, &[&v_mac[..], &[0x00]]);
-        *v_mac = hmac_sha256(&k_mac, &[&v_mac[..]]);
+        *k_mac = *hmac_sha256(&k_mac, &[&v_mac[..], &[0x00]]);
+        *v_mac = *hmac_sha256(&k_mac, &[&v_mac[..]]);
     }
 }
 
 fn try_ecdsa_sign(secret: &U256, z_hash: &U256, nonce_k: &U256) -> Option<(U256, U256, u8)> {
-    if is_zero(nonce_k) || cmp(nonce_k, &N) != Ordering::Less {
+    let invalid_nonce = ct_is_zero(nonce_k) | (ct_lt(nonce_k, &N) ^ 1);
+    if invalid_nonce != 0 {
         return None;
     }
-    let (rx, ry) = affine_g_mul(nonce_k);
-    let x_overflow = u8::from(cmp(&rx, &N) != Ordering::Less);
+    let (mut rx, mut ry) = affine_g_mul(nonce_k);
+    let x_overflow = u8::try_from(ct_lt(&rx, &N) ^ 1).expect("0 or 1");
+    let y_parity = u8::try_from(ry[0] & 1).expect("0 or 1");
     let sig_r = reduce_mod_n(&rx);
-    let k_inv = pow_mod(nonce_k, &N_MINUS_2, &N);
-    let rd = mul_mod(&sig_r, secret, &N);
-    let sum = add_mod(z_hash, &rd, &N);
-    let mut sig_s = mul_mod(&k_inv, &sum, &N);
-    if is_zero(&sig_r) || is_zero(&sig_s) {
+    rx.zeroize();
+    ry.zeroize();
+    let k_inv = Zeroizing::new(pow_mod_n(nonce_k, &N_MINUS_2));
+    let rd = Zeroizing::new(mul_mod_n(&sig_r, secret));
+    let sum = Zeroizing::new(add_mod(z_hash, &rd, &N));
+    let raw_s = mul_mod_n(&k_inv, &sum);
+    if (ct_is_zero(&sig_r) | ct_is_zero(&raw_s)) != 0 {
         return None;
     }
-    let mut recid = (x_overflow << 1) | u8::try_from(ry[0] & 1).expect("0 or 1");
-    if cmp(&sig_s, &HALF_N) == Ordering::Greater {
-        sig_s = sub_raw(&N, &sig_s);
-        recid ^= 1;
-    }
+    let high_s = ct_lt(&HALF_N, &raw_s);
+    let neg_s = sub_with_borrow(&N, &raw_s).0;
+    let sig_s = ct_select(&raw_s, &neg_s, high_s);
+    let recid = ((x_overflow << 1) | y_parity) ^ u8::try_from(high_s).expect("0 or 1");
     Some((sig_r, sig_s, recid))
 }
 
+/// Homogeneous projective point `(X : Y : Z)` on `Y^2 * Z = X^3 + 7 * Z^3`; infinity is `(0 : 1 : 0)`.
 #[derive(Clone, Copy)]
 struct Point {
     x: U256,
     y: U256,
     z: U256,
-    infinity: bool,
+}
+
+impl Zeroize for Point {
+    fn zeroize(&mut self) {
+        self.x.zeroize();
+        self.y.zeroize();
+        self.z.zeroize();
+    }
 }
 
 impl Point {
     const INFINITY: Self = Self {
         x: ZERO,
-        y: ZERO,
+        y: ONE,
         z: ZERO,
-        infinity: true,
     };
 
     const GENERATOR: Self = Self {
         x: GX,
         y: GY,
         z: ONE,
-        infinity: false,
     };
 }
 
 fn affine_g_mul(scalar: &U256) -> (U256, U256) {
-    to_affine(&point_mul(&Point::GENERATOR, scalar))
+    let mut pt = point_mul(&Point::GENERATOR, scalar);
+    let out = to_affine(&pt);
+    pt.zeroize();
+    out
 }
 
 fn to_affine(pt: &Point) -> (U256, U256) {
-    let z_inv = pow_mod(&pt.z, &P_MINUS_2, &P);
-    let z2 = mul_mod(&z_inv, &z_inv, &P);
-    let z3 = mul_mod(&z2, &z_inv, &P);
-    (mul_mod(&pt.x, &z2, &P), mul_mod(&pt.y, &z3, &P))
+    let z_inv = Zeroizing::new(pow_fp(&pt.z, &P_MINUS_2));
+    (mul_fp(&pt.x, &z_inv), mul_fp(&pt.y, &z_inv))
 }
 
+/// Constant-time 256-step double-and-always-add scalar multiplication using complete addition and
+/// branchless bitwise point selection.
 fn point_mul(base: &Point, scalar: &U256) -> Point {
     let mut acc = Point::INFINITY;
     for i in (0..256).rev() {
-        acc = point_double(&acc);
-        if ((scalar[i / 64] >> (i % 64)) & 1) == 1 {
-            acc = point_add(&acc, base);
-        }
+        let mut doubled = point_add(&acc, &acc);
+        let mut added = point_add(&doubled, base);
+        let bit = (scalar[i / 64] >> (i % 64)) & 1;
+        acc = ct_select_point(&doubled, &added, bit);
+        doubled.zeroize();
+        added.zeroize();
     }
     acc
 }
 
-fn point_double(pt: &Point) -> Point {
-    if pt.infinity || is_zero(&pt.y) {
-        return Point::INFINITY;
-    }
-    let xx = mul_mod(&pt.x, &pt.x, &P);
-    let yy = mul_mod(&pt.y, &pt.y, &P);
-    let yyyy = mul_mod(&yy, &yy, &P);
-    let x_plus_yy = add_mod(&pt.x, &yy, &P);
-    let sq = mul_mod(&x_plus_yy, &x_plus_yy, &P);
-    let d_half = sub_mod(&sub_mod(&sq, &xx, &P), &yyyy, &P);
-    let s_term = add_mod(&d_half, &d_half, &P);
-    let m_slope = add_mod(&add_mod(&xx, &xx, &P), &xx, &P);
-    let m_sq = mul_mod(&m_slope, &m_slope, &P);
-    let two_s = add_mod(&s_term, &s_term, &P);
-    let x3 = sub_mod(&m_sq, &two_s, &P);
-    let two_yyyy = add_mod(&yyyy, &yyyy, &P);
-    let four_yyyy = add_mod(&two_yyyy, &two_yyyy, &P);
-    let eight_yyyy = add_mod(&four_yyyy, &four_yyyy, &P);
-    let y3 = sub_mod(
-        &mul_mod(&m_slope, &sub_mod(&s_term, &x3, &P), &P),
-        &eight_yyyy,
-        &P,
-    );
-    let yz = mul_mod(&pt.y, &pt.z, &P);
-    let z3 = add_mod(&yz, &yz, &P);
+/// Complete prime-order `a = 0` homogeneous projective addition (Renes-Costello-Batina 2015,
+/// Algorithm 7 specialized to `secp256k1` `b = 7`, `3b = 21`). Branchless and unified across
+/// `P + Q`, `P + P`, `P + O`, `O + Q`, `O + O`, and `P + (-P)`.
+fn point_add(lhs: &Point, rhs: &Point) -> Point {
+    let mut t0 = mul_fp(&lhs.x, &rhs.x);
+    let mut t1 = mul_fp(&lhs.y, &rhs.y);
+    let mut t2 = mul_fp(&lhs.z, &rhs.z);
+    let mut t3 = add_mod(&lhs.x, &lhs.y, &P);
+    let mut t4 = add_mod(&rhs.x, &rhs.y, &P);
+    t3 = mul_fp(&t3, &t4);
+    t4 = add_mod(&t0, &t1, &P);
+    t3 = sub_mod(&t3, &t4, &P);
+    t4 = add_mod(&lhs.y, &lhs.z, &P);
+    let mut x3 = add_mod(&rhs.y, &rhs.z, &P);
+    t4 = mul_fp(&t4, &x3);
+    x3 = add_mod(&t1, &t2, &P);
+    t4 = sub_mod(&t4, &x3, &P);
+    x3 = add_mod(&lhs.x, &lhs.z, &P);
+    let mut y3 = add_mod(&rhs.x, &rhs.z, &P);
+    x3 = mul_fp(&x3, &y3);
+    y3 = add_mod(&t0, &t2, &P);
+    y3 = sub_mod(&x3, &y3, &P);
+    x3 = add_mod(&t0, &t0, &P);
+    t0 = add_mod(&x3, &t0, &P);
+    t2 = mul_fp(&B3, &t2);
+    let mut z3 = add_mod(&t1, &t2, &P);
+    t1 = sub_mod(&t1, &t2, &P);
+    y3 = mul_fp(&B3, &y3);
+    x3 = mul_fp(&t4, &y3);
+    t2 = mul_fp(&t3, &t1);
+    x3 = sub_mod(&t2, &x3, &P);
+    y3 = mul_fp(&y3, &t0);
+    t1 = mul_fp(&t1, &z3);
+    y3 = add_mod(&t1, &y3, &P);
+    t0 = mul_fp(&t0, &t3);
+    z3 = mul_fp(&z3, &t4);
+    z3 = add_mod(&z3, &t0, &P);
     Point {
         x: x3,
         y: y3,
         z: z3,
-        infinity: false,
     }
 }
 
-fn point_add(lhs: &Point, rhs: &Point) -> Point {
-    if lhs.infinity {
-        return *rhs;
-    }
-    if rhs.infinity {
-        return *lhs;
-    }
-    let z1z1 = mul_mod(&lhs.z, &lhs.z, &P);
-    let z2z2 = mul_mod(&rhs.z, &rhs.z, &P);
-    let u1 = mul_mod(&lhs.x, &z2z2, &P);
-    let u2 = mul_mod(&rhs.x, &z1z1, &P);
-    let s1 = mul_mod(&lhs.y, &mul_mod(&rhs.z, &z2z2, &P), &P);
-    let s2 = mul_mod(&rhs.y, &mul_mod(&lhs.z, &z1z1, &P), &P);
-    if u1 == u2 {
-        return if s1 == s2 {
-            point_double(lhs)
-        } else {
-            Point::INFINITY
-        };
-    }
-    let h_diff = sub_mod(&u2, &u1, &P);
-    let two_h = add_mod(&h_diff, &h_diff, &P);
-    let i_term = mul_mod(&two_h, &two_h, &P);
-    let j_term = mul_mod(&h_diff, &i_term, &P);
-    let s_diff = sub_mod(&s2, &s1, &P);
-    let r_slope = add_mod(&s_diff, &s_diff, &P);
-    let v_term = mul_mod(&u1, &i_term, &P);
-    let two_v = add_mod(&v_term, &v_term, &P);
-    let x3 = sub_mod(
-        &sub_mod(&mul_mod(&r_slope, &r_slope, &P), &j_term, &P),
-        &two_v,
-        &P,
-    );
-    let s1_j = mul_mod(&s1, &j_term, &P);
-    let two_s1_j = add_mod(&s1_j, &s1_j, &P);
-    let y3 = sub_mod(
-        &mul_mod(&r_slope, &sub_mod(&v_term, &x3, &P), &P),
-        &two_s1_j,
-        &P,
-    );
-    let z_sum = add_mod(&lhs.z, &rhs.z, &P);
-    let z_sq = sub_mod(&sub_mod(&mul_mod(&z_sum, &z_sum, &P), &z1z1, &P), &z2z2, &P);
-    let z3 = mul_mod(&z_sq, &h_diff, &P);
+/// Branchless all-zeros (`bit == 0`) or all-ones (`bit == 1`) mask with an optimization barrier.
+fn ct_mask(bit: u64) -> u64 {
+    black_box(0_u64.wrapping_sub(black_box(bit & 1)))
+}
+
+/// Branchless constant-time selection: returns `if_zero` when `bit == 0`, `if_one` when `bit == 1`.
+fn ct_select(if_zero: &U256, if_one: &U256, bit: u64) -> U256 {
+    let mask = ct_mask(bit);
+    [
+        if_zero[0] ^ (mask & (if_zero[0] ^ if_one[0])),
+        if_zero[1] ^ (mask & (if_zero[1] ^ if_one[1])),
+        if_zero[2] ^ (mask & (if_zero[2] ^ if_one[2])),
+        if_zero[3] ^ (mask & (if_zero[3] ^ if_one[3])),
+    ]
+}
+
+fn ct_select_point(if_zero: &Point, if_one: &Point, bit: u64) -> Point {
     Point {
-        x: x3,
-        y: y3,
-        z: z3,
-        infinity: false,
+        x: ct_select(&if_zero.x, &if_one.x, bit),
+        y: ct_select(&if_zero.y, &if_one.y, bit),
+        z: ct_select(&if_zero.z, &if_one.z, bit),
     }
+}
+
+/// Returns `1` iff `val == 0`, else `0` (branchless).
+fn ct_is_zero(val: &U256) -> u64 {
+    let any = black_box(val[0] | val[1] | val[2] | val[3]);
+    ((any | any.wrapping_neg()) >> 63) ^ 1
+}
+
+/// Returns `1` iff `lhs < rhs`, else `0` (branchless).
+fn ct_lt(lhs: &U256, rhs: &U256) -> u64 {
+    sub_with_borrow(lhs, rhs).1
 }
 
 fn from_be_slice(bytes: &[u8]) -> U256 {
@@ -531,97 +562,112 @@ fn to_be_bytes(val: &U256) -> [u8; 32] {
     out
 }
 
-const fn is_zero(val: &U256) -> bool {
-    (val[0] | val[1] | val[2] | val[3]) == 0
+fn add_with_carry(lhs: &U256, rhs: &U256) -> (U256, u64) {
+    let mut out = ZERO;
+    let mut carry = 0_u64;
+    for i in 0..4 {
+        let (s1, c1) = lhs[i].overflowing_add(rhs[i]);
+        let (s2, c2) = s1.overflowing_add(carry);
+        out[i] = s2;
+        carry = u64::from(c1) | u64::from(c2);
+    }
+    (out, carry)
 }
 
-fn cmp(lhs: &U256, rhs: &U256) -> Ordering {
-    for i in (0..4).rev() {
-        match lhs[i].cmp(&rhs[i]) {
-            Ordering::Equal => {}
-            other => return other,
-        }
+fn sub_with_borrow(lhs: &U256, rhs: &U256) -> (U256, u64) {
+    let mut out = ZERO;
+    let mut borrow = 0_u64;
+    for i in 0..4 {
+        let (d1, b1) = lhs[i].overflowing_sub(rhs[i]);
+        let (d2, b2) = d1.overflowing_sub(borrow);
+        out[i] = d2;
+        borrow = u64::from(b1) | u64::from(b2);
     }
-    Ordering::Equal
+    (out, borrow)
 }
 
 fn reduce_mod_n(val: &U256) -> U256 {
-    if cmp(val, &N) == Ordering::Less {
-        *val
-    } else {
-        sub_raw(val, &N)
-    }
+    let (reduced, borrow) = sub_with_borrow(val, &N);
+    ct_select(&reduced, val, borrow)
 }
 
 fn add_mod(lhs: &U256, rhs: &U256, modulus: &U256) -> U256 {
-    let mut out = ZERO;
-    let mut carry = 0_u128;
-    for i in 0..4 {
-        let sum = u128::from(lhs[i]) + u128::from(rhs[i]) + carry;
-        out[i] = u64::try_from(sum & 0xffff_ffff_ffff_ffff).expect("masked to 64 bits");
-        carry = sum >> 64;
-    }
-    if carry != 0 || cmp(&out, modulus) != Ordering::Less {
-        sub_raw(&out, modulus)
-    } else {
-        out
-    }
+    let (sum, carry) = add_with_carry(lhs, rhs);
+    let (reduced, borrow) = sub_with_borrow(&sum, modulus);
+    ct_select(&sum, &reduced, carry | (borrow ^ 1))
 }
 
 fn sub_mod(lhs: &U256, rhs: &U256, modulus: &U256) -> U256 {
-    if cmp(lhs, rhs) == Ordering::Less {
-        sub_raw(&add_raw(lhs, modulus), rhs)
-    } else {
-        sub_raw(lhs, rhs)
-    }
+    let (diff, borrow) = sub_with_borrow(lhs, rhs);
+    let (wrapped, _) = add_with_carry(&diff, modulus);
+    ct_select(&diff, &wrapped, borrow)
 }
 
-fn add_raw(lhs: &U256, rhs: &U256) -> U256 {
-    let mut out = ZERO;
-    let mut carry = 0_u128;
+/// Constant-time `F_p` multiplication using 4x4 limb `u128` multiplication and two-pass
+/// `2^256 ≡ 2^32 + 977 (mod P)` reduction (`mid + hi * C < 2 * P`, followed by one branchless
+/// conditional subtraction of `P`).
+fn mul_fp(lhs: &U256, rhs: &U256) -> U256 {
+    let mut prod = [0_u64; 8];
     for i in 0..4 {
-        let sum = u128::from(lhs[i]) + u128::from(rhs[i]) + carry;
-        out[i] = u64::try_from(sum & 0xffff_ffff_ffff_ffff).expect("masked to 64 bits");
-        carry = sum >> 64;
-    }
-    out
-}
-
-fn sub_raw(lhs: &U256, rhs: &U256) -> U256 {
-    let mut out = ZERO;
-    let mut borrow = 0_u128;
-    for i in 0..4 {
-        let left = u128::from(lhs[i]);
-        let right = u128::from(rhs[i]) + borrow;
-        if left >= right {
-            out[i] = u64::try_from(left - right).expect("fits u64");
-            borrow = 0;
-        } else {
-            out[i] = u64::try_from((1_u128 << 64) + left - right).expect("fits u64");
-            borrow = 1;
+        let mut carry = 0_u128;
+        for j in 0..4 {
+            let acc = u128::from(prod[i + j]) + u128::from(lhs[i]) * u128::from(rhs[j]) + carry;
+            prod[i + j] = u64::try_from(acc & 0xffff_ffff_ffff_ffff).expect("masked");
+            carry = acc >> 64;
         }
+        prod[i + 4] = u64::try_from(carry).expect("fits u64");
     }
-    out
+    let mut acc = 0_u128;
+    let mut mid = ZERO;
+    for i in 0..4 {
+        acc += u128::from(prod[i]) + u128::from(prod[i + 4]) * u128::from(SECP_P_C);
+        mid[i] = u64::try_from(acc & 0xffff_ffff_ffff_ffff).expect("masked");
+        acc >>= 64;
+    }
+    let mut carry = acc * u128::from(SECP_P_C);
+    let mut out = ZERO;
+    for i in 0..4 {
+        carry += u128::from(mid[i]);
+        out[i] = u64::try_from(carry & 0xffff_ffff_ffff_ffff).expect("masked");
+        carry >>= 64;
+    }
+    let top_carry = u64::try_from(carry).expect("0 or 1");
+    let (reduced, borrow) = sub_with_borrow(&out, &P);
+    ct_select(&out, &reduced, top_carry | (borrow ^ 1))
 }
 
-fn mul_mod(lhs: &U256, rhs: &U256, modulus: &U256) -> U256 {
-    let mut acc = ZERO;
+/// Constant-time 256-step branchless exponentiation modulo `P`.
+fn pow_fp(base: &U256, exp: &U256) -> U256 {
+    let mut acc = ONE;
     for i in (0..256).rev() {
-        acc = add_mod(&acc, &acc, modulus);
-        if ((rhs[i / 64] >> (i % 64)) & 1) == 1 {
-            acc = add_mod(&acc, lhs, modulus);
-        }
+        let sq = mul_fp(&acc, &acc);
+        let prod = mul_fp(&sq, base);
+        let bit = (exp[i / 64] >> (i % 64)) & 1;
+        acc = ct_select(&sq, &prod, bit);
     }
     acc
 }
 
-fn pow_mod(base: &U256, exp: &U256, modulus: &U256) -> U256 {
+/// Constant-time 256-step branchless multiplication modulo `N`.
+fn mul_mod_n(lhs: &U256, rhs: &U256) -> U256 {
+    let mut acc = ZERO;
+    for i in (0..256).rev() {
+        let doubled = add_mod(&acc, &acc, &N);
+        let added = add_mod(&doubled, lhs, &N);
+        let bit = (rhs[i / 64] >> (i % 64)) & 1;
+        acc = ct_select(&doubled, &added, bit);
+    }
+    acc
+}
+
+/// Constant-time 256-step branchless exponentiation modulo `N`.
+fn pow_mod_n(base: &U256, exp: &U256) -> U256 {
     let mut acc = ONE;
     for i in (0..256).rev() {
-        acc = mul_mod(&acc, &acc, modulus);
-        if ((exp[i / 64] >> (i % 64)) & 1) == 1 {
-            acc = mul_mod(&acc, base, modulus);
-        }
+        let sq = mul_mod_n(&acc, &acc);
+        let prod = mul_mod_n(&sq, base);
+        let bit = (exp[i / 64] >> (i % 64)) & 1;
+        acc = ct_select(&sq, &prod, bit);
     }
     acc
 }
@@ -642,12 +688,12 @@ mod tests {
             .collect();
         let sig_r = from_be_slice(&bytes[0..32]);
         let sig_s = from_be_slice(&bytes[32..64]);
-        assert!(cmp(&sig_s, &HALF_N) != Ordering::Greater, "EIP-2 low-s");
+        assert_eq!(ct_lt(&HALF_N, &sig_s), 0, "EIP-2 low-s");
         let sig_v = bytes[64];
         assert!(matches!(sig_v, 27 | 28));
         let recid = sig_v - 27;
         let rx = sig_r;
-        let rx3 = mul_mod(&mul_mod(&rx, &rx, &P), &rx, &P);
+        let rx3 = mul_fp(&mul_fp(&rx, &rx), &rx);
         let rhs = add_mod(&rx3, &[7, 0, 0, 0], &P);
         // (P + 1) / 4 for P = 2^256 - 2^32 - 977:
         let sqrt_exp: U256 = [
@@ -656,23 +702,22 @@ mod tests {
             0xffff_ffff_ffff_ffff,
             0x3fff_ffff_ffff_ffff,
         ];
-        let mut ry = pow_mod(&rhs, &sqrt_exp, &P);
-        assert_eq!(mul_mod(&ry, &ry, &P), rhs);
+        let mut ry = pow_fp(&rhs, &sqrt_exp);
+        assert_eq!(mul_fp(&ry, &ry), rhs);
         if u8::try_from(ry[0] & 1).unwrap() != (recid & 1) {
-            ry = sub_raw(&P, &ry);
+            ry = sub_with_borrow(&P, &ry).0;
         }
         let r_pt = Point {
             x: rx,
             y: ry,
             z: ONE,
-            infinity: false,
         };
         let z_hash = reduce_mod_n(&from_be_slice(&eip191_hash(message)));
-        let neg_z = sub_raw(&N, &z_hash);
+        let neg_z = sub_with_borrow(&N, &z_hash).0;
         let sr = point_mul(&r_pt, &sig_s);
         let neg_zg = point_mul(&Point::GENERATOR, &neg_z);
         let sum = point_add(&sr, &neg_zg);
-        let r_inv = pow_mod(&sig_r, &N_MINUS_2, &N);
+        let r_inv = pow_mod_n(&sig_r, &N_MINUS_2);
         let recovered = point_mul(&sum, &r_inv);
         let (qx, qy) = to_affine(&recovered);
         eip55_address(&qx, &qy)
@@ -688,7 +733,6 @@ mod tests {
             hex(&keccak256(b"abc")),
             "4e03657aea45a94fc7d47ba826c8d667c0d1e6e33a64a036ec44f58fa12d6c45"
         );
-        // Multi-block (>= 136 bytes) absorption and 135-byte boundary.
         let b135 = vec![b'a'; 135];
         let b200 = vec![b'b'; 200];
         assert_ne!(keccak256(&b135), keccak256(&b200));
@@ -696,7 +740,6 @@ mod tests {
 
     #[test]
     fn bip44_derivation_and_eip191_ecrecover_match_canonical_vectors() {
-        // Canonical BIP-39 / BIP-44 Ethereum vector (`m/44'/60'/0'/0/0`).
         let abandon = EvmKey::from_normalized_mnemonic(
             "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon \
              abandon about",
@@ -708,7 +751,6 @@ mod tests {
         assert!(!format!("{abandon:?}").contains("secret"));
         assert!(format!("{abandon:?}").contains("0x9858EfFD232B4033E47d90003D41EC34EcaEda94"));
 
-        // Foundry / Hardhat / Anvil default mnemonic Account #0 (`m/44'/60'/0'/0/0`).
         let anvil = EvmKey::from_normalized_mnemonic(
             "test test test test test test test test test test test junk",
         );
@@ -717,8 +759,6 @@ mod tests {
             "0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266"
         );
 
-        // Verify EIP-191 personal_sign + full public-key ecrecover across multiple messages
-        // (covering both `s <= n/2` and `s > n/2` low-s normalization branches).
         for (idx, key) in [0_u32, 1_u32].into_iter().zip([&abandon, &anvil]) {
             for nonce in 0..6_u32 {
                 let msg = format!(
@@ -730,7 +770,6 @@ mod tests {
             }
         }
 
-        // Exercise RFC 6979 candidate rejection + reseed iteration and invalid nonce bounds.
         let reseed_msg = b"rfc6979-reseed-check";
         let reseed_digest = eip191_hash(reseed_msg);
         let (reseed_r, reseed_s, reseed_v) =
@@ -744,37 +783,40 @@ mod tests {
         assert_eq!(ecrecover_eip191(reseed_msg, &reseed_sig), abandon.address());
         assert!(try_ecdsa_sign(&abandon.secret, &ONE, &ZERO).is_none());
         assert!(try_ecdsa_sign(&abandon.secret, &ONE, &N).is_none());
-        // With `secret = N - 1` and `z = 1`, `k = 1` has `r = GX`, so `z + r*d == 0` when `z = N - GX`:
-        let neg_gx = sub_raw(&N, &GX);
+        let neg_gx = sub_with_borrow(&N, &GX).0;
         assert!(try_ecdsa_sign(&ONE, &neg_gx, &ONE).is_none());
     }
 
     #[test]
-    fn point_addition_edge_cases_and_modular_branches_are_covered() {
-        // Covers `P + (-P) == O`, `P + P == 2P`, `O + P == P`, `P + O == P`, `double(O) == O`,
-        // `reduce_mod_n` for `>= N`, and `add_mod` with carry.
+    fn complete_projective_addition_and_constant_time_field_ops_cover_edge_cases() {
         let base_g = Point::GENERATOR;
-        assert!(point_double(&Point::INFINITY).infinity);
+        let inf = Point::INFINITY;
+        let inf_dbl = point_add(&inf, &inf);
+        assert_eq!((inf_dbl.x, inf_dbl.y, inf_dbl.z), (ZERO, ONE, ZERO));
         let neg_g = Point {
             x: base_g.x,
-            y: sub_raw(&P, &base_g.y),
+            y: sub_with_borrow(&P, &base_g.y).0,
             z: ONE,
-            infinity: false,
         };
-        assert!(point_add(&base_g, &neg_g).infinity);
-        let doubled = to_affine(&point_double(&base_g));
-        let added_self = to_affine(&point_add(&base_g, &base_g));
-        assert_eq!(doubled, added_self);
-        assert_eq!(to_affine(&point_add(&Point::INFINITY, &base_g)), (GX, GY));
-        assert_eq!(to_affine(&point_add(&base_g, &Point::INFINITY)), (GX, GY));
+        let sum_neg = point_add(&base_g, &neg_g);
+        assert_eq!((sum_neg.x, sum_neg.z), (ZERO, ZERO));
+        assert_eq!(ct_is_zero(&sum_neg.y), 0);
+        assert_eq!(to_affine(&point_add(&inf, &base_g)), (GX, GY));
+        assert_eq!(to_affine(&point_add(&base_g, &inf)), (GX, GY));
+        let two = [2, 0, 0, 0];
+        assert_eq!(
+            to_affine(&point_add(&base_g, &base_g)),
+            to_affine(&point_mul(&base_g, &two))
+        );
         assert_eq!(reduce_mod_n(&N), ZERO);
         let max_u256 = [u64::MAX; 4];
-        let p_minus_1 = sub_raw(&P, &ONE);
+        let p_minus_1 = sub_with_borrow(&P, &ONE).0;
         assert_eq!(add_mod(&p_minus_1, &ONE, &P), ZERO);
+        assert_eq!(mul_fp(&p_minus_1, &p_minus_1), ONE);
         assert_eq!(
             add_mod(&p_minus_1, &p_minus_1, &P),
-            sub_raw(&P, &[2, 0, 0, 0])
+            sub_with_borrow(&P, &two).0
         );
-        assert_eq!(cmp(&max_u256, &N), Ordering::Greater);
+        assert_eq!(ct_lt(&N, &max_u256), 1);
     }
 }

@@ -98,23 +98,24 @@ pub(crate) enum Auth {
     #[command(subcommand, after_help = examples(&["hipc auth tokens list"]))]
     Tokens(AuthTokens),
     /// Sign in headlessly with a 12-word wallet phrase, or generate a new wallet key; needs --yes
-    /// at another API origin or to replace a stored token
+    /// at another API origin, to replace a stored token, or to overwrite an existing --phrase-file
     ///
     /// Reads the BIP-39 wallet phrase from --phrase-file (- for stdin), derives both its BIP-44
     /// Ethereum key (m/44'/60'/0'/0/0) and its Substrate sr25519 key (matching Console and Drive),
     /// requests a challenge from POST /api/auth/mnemonic/, checks that the challenge message is a
-    /// Hippius wallet sign-in challenge, signs it with EIP-191 personal_sign and raw-bytes
-    /// sr25519, submits both signatures to POST /api/auth/verify/, and stores the issued API token
-    /// in the profile. The first verify for a new Substrate address opens a wallet-only account
-    /// (is_new true).
+    /// Hippius wallet sign-in challenge bound to this wallet, signs it with EIP-191 personal_sign
+    /// and raw-bytes sr25519, submits both signatures to POST /api/auth/verify/, and stores the
+    /// issued API token in the profile. The first verify for a new Substrate address opens a
+    /// wallet-only account (is_new true).
     ///
     /// With --generate, hipc creates a fresh 12-word English BIP-39 phrase from OS CSPRNG and
     /// writes it atomically with mode 0600 to --phrase-file (creating missing parent directories
-    /// with mode 0700, refusing symlinks and unprivate files, and refusing an existing non-empty
-    /// file unless --force is given). Neither the 12 words nor the raw API token are ever printed
-    /// to stdout or stderr; pass --token-file to also write the issued token to a new mode 0600
-    /// file. Needs --yes when the API origin is not https://api.hippius.com or when the profile
-    /// already stores a different token; --dry-run sends nothing and writes no file.
+    /// with mode 0700, refusing symlinks and unprivate files, and asking for confirmation before
+    /// overwriting an existing non-empty file). Neither the 12 words nor the raw API token are
+    /// ever printed to stdout or stderr; pass --token-file to also write the issued token to a new
+    /// mode 0600 file. Needs --yes when the API origin is not https://api.hippius.com, when the
+    /// profile already stores a different token, or when --generate overwrites an existing
+    /// non-empty --phrase-file; --dry-run sends nothing and writes no file.
     #[command(after_help = examples(&[
         "hipc auth wallet --phrase-file recovery-phrase.txt",
         "hipc auth wallet --generate --phrase-file new-wallet.key --yes",
@@ -232,9 +233,6 @@ pub(crate) struct WalletArgs {
     /// before signing in, never printing the words
     #[arg(long)]
     pub(crate) generate: bool,
-    /// Overwrite an existing non-empty --phrase-file when used with --generate
-    #[arg(long, requires = "generate")]
-    pub(crate) force: bool,
     /// Also write the issued API token to a new mode 0600 file at this path, never stdout
     #[arg(long, value_name = "PATH", value_parser = new_wallet_token_file)]
     pub(crate) token_file: Option<PathBuf>,

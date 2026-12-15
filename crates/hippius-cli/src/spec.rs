@@ -1123,8 +1123,9 @@ mod tests {
                 ),
                 (
                     "auth wallet".to_owned(),
-                    "the API origin is not `https://api.hippius.com`, or the profile stores a \
-                     different token"
+                    "the API origin is not `https://api.hippius.com`, the profile stores a \
+                     different token, or `--generate` would overwrite an existing non-empty \
+                     `--phrase-file`"
                 ),
                 (
                     "account notifications update".to_owned(),

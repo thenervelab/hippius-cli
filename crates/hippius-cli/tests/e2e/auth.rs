@@ -1308,17 +1308,131 @@ fn wallet_login_generates_0600_phrase_signs_sr25519_challenge_and_never_leaks_se
         130
     );
 
-    for bad in [wallet_str, "-"] {
-        Hipc::tokenless(&home, &server)
-            .run(&[
-                "auth",
-                "wallet",
-                "--generate",
-                "--phrase-file",
-                bad,
-                "--yes",
-            ])
-            .fails(2, "usage");
+    Hipc::tokenless(&home, &server)
+        .run(&[
+            "auth",
+            "wallet",
+            "--generate",
+            "--phrase-file",
+            "-",
+            "--yes",
+        ])
+        .fails(2, "usage");
+    Hipc::tokenless(&home, &server)
+        .run(&[
+            "auth",
+            "wallet",
+            "--generate",
+            "--force",
+            "--phrase-file",
+            wallet_str,
+        ])
+        .fails(2, "usage");
+}
+
+#[test]
+fn wallet_login_overwrite_confirmation_token_redaction_and_side_effects() {
+    use serde_json::json;
+
+    // 1. Default origin + fresh profile + existing non-empty `--phrase-file` requires `--yes`
+    // (confirm_phrase_overwrite) without sending any network request or touching the file.
+    let fresh_home = Home::new();
+    let existing = fresh_home.file(
+        "keep.key",
+        format!("{}\n", crate::common::SEED_PHRASES[0]).as_bytes(),
+    );
+    let existing_str = existing.to_str().unwrap();
+    let confirm_err = Hipc::without_api_url(&fresh_home)
+        .run(&[
+            "auth",
+            "wallet",
+            "--generate",
+            "--phrase-file",
+            existing_str,
+        ])
+        .fails(2, "confirmation_required");
+    assert!(
+        confirm_err["message"]
+            .as_str()
+            .unwrap()
+            .contains("overwrite the existing wallet phrase"),
+        "{confirm_err}"
+    );
+    assert_eq!(confirm_err["side_effects"], "none");
+    assert_eq!(
+        std::fs::read_to_string(&existing).unwrap().trim(),
+        crate::common::SEED_PHRASES[0]
+    );
+
+    // 2. With `--yes`, `--generate` overwrites `--phrase-file` and immediately marks written, so a
+    // subsequent `/api/auth/mnemonic/` failure reports `side_effects: "partial"` and `retryable: false`.
+    let fail_srv = Server::start(vec![route(
+        "POST",
+        "/api/auth/mnemonic/",
+        Reply::json(503, r#"{"detail":"temporarily unavailable"}"#),
+    )]);
+    let partial_err = Hipc::tokenless(&fresh_home, &fail_srv)
+        .run(&[
+            "auth",
+            "wallet",
+            "--generate",
+            "--phrase-file",
+            existing_str,
+            "--yes",
+        ])
+        .fails(1, "unavailable");
+    assert_eq!(partial_err["side_effects"], "partial");
+    assert_eq!(partial_err["retryable"], false);
+    let overwritten = std::fs::read_to_string(&existing).unwrap();
+    assert_ne!(overwritten.trim(), crate::common::SEED_PHRASES[0]);
+    assert_eq!(overwritten.split_whitespace().count(), 12);
+
+    // 3. Verify response refusals & errors never leak `"token"` in stderr or `error.details`.
+    let nonce = "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789";
+    let msg = format!("Please sign this message to verify your ownership: {nonce}");
+    let ch = Reply::json(
+        200,
+        &json!({"challenge": nonce, "message": msg}).to_string(),
+    );
+    let leak_srv = Server::start(vec![
+        route_each(
+            "POST",
+            "/api/auth/mnemonic/",
+            vec![ch.clone(), ch.clone(), ch.clone(), ch],
+        ),
+        route_each(
+            "POST",
+            "/api/auth/verify/",
+            vec![
+                Reply::json(
+                    200,
+                    r#"{"token":"secret-tok-123","substrate_address":"5GmS1wtCfR4tK5SSgnZbVT4kYw5W8NmxmijcsxCQE6oLW6A8"}"#,
+                ),
+                Reply::json(200, r#"{"token":"secret tok 456"}"#),
+                Reply::json(200, r#"{"token":""}"#),
+                Reply::json(401, r#"{"detail":"bad sig","token":"secret-err-tok-789"}"#),
+            ],
+        ),
+    ]);
+    for expected_code in ["internal", "internal", "internal", "auth"] {
+        let run = Hipc::tokenless(&fresh_home, &leak_srv).run(&[
+            "auth",
+            "wallet",
+            "--phrase-file",
+            existing_str,
+            "--yes",
+        ]);
+        let err = run.fails(1, expected_code);
+        for leaked in ["secret-tok-123", "secret tok 456", "secret-err-tok-789"] {
+            assert!(!run.stderr().contains(leaked), "{}", run.stderr());
+            assert!(!err.to_string().contains(leaked), "{err}");
+        }
+        assert!(err["details"].get("token").is_none(), "{err}");
+        if expected_code == "internal" {
+            assert_eq!(err["side_effects"], "partial");
+        } else {
+            assert_eq!(err["side_effects"], "none");
+        }
     }
 }
 

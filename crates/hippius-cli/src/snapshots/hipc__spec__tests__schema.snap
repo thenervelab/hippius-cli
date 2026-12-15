@@ -460,12 +460,12 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
         "auth",
         "wallet"
       ],
-      "about": "Sign in headlessly with a 12-word wallet phrase, or generate a new wallet key; needs --yes at another API origin or to replace a stored token",
+      "about": "Sign in headlessly with a 12-word wallet phrase, or generate a new wallet key; needs --yes at another API origin, to replace a stored token, or to overwrite an existing --phrase-file",
       "effect": "non_idempotent",
       "confirmation": true,
       "reveal": false,
       "pagination": false,
-      "confirmation_when": "the API origin is not `https://api.hippius.com`, or the profile stores a different token",
+      "confirmation_when": "the API origin is not `https://api.hippius.com`, the profile stores a different token, or `--generate` would overwrite an existing non-empty `--phrase-file`",
       "reveal_when": null,
       "refused_when": null,
       "guards": [],
@@ -488,15 +488,6 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "possible_values": [],
           "default": null,
           "help": "Generate a fresh 12-word BIP-39 phrase from OS CSPRNG and save it mode 0600 to --phrase-file before signing in, never printing the words"
-        },
-        {
-          "name": "--force",
-          "value_name": null,
-          "required": false,
-          "repeats": false,
-          "possible_values": [],
-          "default": null,
-          "help": "Overwrite an existing non-empty --phrase-file when used with --generate"
         },
         {
           "name": "--token-file",
