@@ -48,22 +48,25 @@ struct CallGates {
     scopes: ScopeOverrides,
 }
 
-/// Reads at most `limit` bytes from `reader`, returning `(utf8_string, truncated)`.
+/// Reads at most `limit` bytes from `reader`, immediately killing `child` if `limit` is exceeded
+/// so the sibling stream pipe closes and cannot deadlock waiting for EOF.
 pub(super) fn read_bounded_utf8<R: io::Read>(
     reader: R,
     limit: usize,
+    child: &std::sync::Mutex<std::process::Child>,
 ) -> io::Result<(String, bool)> {
     let mut buf = Vec::new();
     reader.take((limit + 1) as u64).read_to_end(&mut buf)?;
     let truncated = buf.len() > limit;
     if truncated {
         buf.truncate(limit);
+        drop(child.lock().expect("child mutex").kill());
     }
     Ok((String::from_utf8_lossy(&buf).into_owned(), truncated))
 }
 
 /// Spawns `cmd` with closed `stdin` and captures at most `limit` bytes from each of `stdout` and
-/// `stderr`, terminating the child if either stream exceeds `limit`.
+/// `stderr`, terminating the child immediately if either stream exceeds `limit`.
 pub(super) fn run_command_bounded(cmd: &mut Command, limit: usize) -> io::Result<RunOutput> {
     let mut child = cmd
         .stdin(Stdio::null())
@@ -72,18 +75,18 @@ pub(super) fn run_command_bounded(cmd: &mut Command, limit: usize) -> io::Result
         .spawn()?;
     let out_pipe = child.stdout.take().expect("piped stdout");
     let err_pipe = child.stderr.take().expect("piped stderr");
+    let child_mu = std::sync::Mutex::new(child);
     let (out_res, err_res) = std::thread::scope(|s| {
-        let out_t = s.spawn(|| read_bounded_utf8(out_pipe, limit));
-        let err_r = read_bounded_utf8(err_pipe, limit);
+        let out_t = s.spawn(|| read_bounded_utf8(out_pipe, limit, &child_mu));
+        let err_r = read_bounded_utf8(err_pipe, limit, &child_mu);
         (out_t.join().expect("stdout reader thread"), err_r)
     });
     let (stdout, out_trunc) = out_res?;
     let (mut stderr, err_trunc) = err_res?;
     if out_trunc || err_trunc {
-        drop(child.kill());
         stderr.push_str("\nerror: child command output exceeded MCP capture limit");
     }
-    let status = child.wait()?;
+    let status = child_mu.into_inner().expect("child mutex").wait()?;
     let exit_code = if out_trunc || err_trunc {
         1
     } else {

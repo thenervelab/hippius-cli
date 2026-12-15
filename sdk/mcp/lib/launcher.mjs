@@ -30,8 +30,9 @@ export const MAX_METADATA_BYTES = 256 * 1024;
  * Compiled-in SHA-256 digests for `PINNED_HIPC_VERSION` (`v0.28.0`) release tarballs,
  * populated from the Sigstore-verified `v0.28.0` `SHA256SUMS` release artifact.
  * When an entry is non-empty, `bootstrapHipc` enforces it independently of `cosign`;
- * when empty or when `HIPPIUS_MCP_HIPC_VERSION` overrides the version, `cosign >= 3`
- * verification is required unless `HIPC_INSTALL_SKIP_SIGNATURE=1` explicitly opts out.
+ * when `cosign` (>= 3.0) is on `PATH`, `bootstrapHipc` verifies the Sigstore bundle
+ * (and falls back with a stderr warning to HTTPS `SHA256SUMS` only when `cosign` is
+ * absent unless `HIPC_INSTALL_REQUIRE_COSIGN=1` enforces Sigstore).
  * @type {Record<string, string>}
  */
 export const PINNED_TARBALL_SHA256 = {
@@ -441,22 +442,31 @@ export async function bootstrapHipc(opts = {}) {
       );
     }
 
-    let cosignMajor = 0;
+    let hasCosign = false;
     if (!skipSignature) {
       try {
         const cosignOut = execFileSync("cosign", ["version"], {
           encoding: "utf8",
-          stdio: ["ignore", "pipe", "ignore"],
+          stdio: ["ignore", "pipe", "pipe"],
           timeout: 5000,
         });
+        hasCosign = true;
         const cm = /v?([0-9]+)\.[0-9]+\.[0-9]+/.exec(cosignOut);
-        if (cm) cosignMajor = Number(cm[1]);
-      } catch {
-        cosignMajor = 0;
+        if (cm && Number(cm[1]) < 3) {
+          throw new Error(
+            `cosign >= 3.0 is required to verify Sigstore bundles (found ${cm[0]})`
+          );
+        }
+      } catch (err) {
+        if (err && typeof err === "object" && "code" in err && err.code === "ENOENT") {
+          hasCosign = false;
+        } else {
+          throw err;
+        }
       }
     }
 
-    if (!skipSignature && cosignMajor >= 3) {
+    if (!skipSignature && hasCosign) {
       await downloadHttps(`${baseUrl}/SHA256SUMS.sigstore.json`, bundlePath, {
         maxBytes: MAX_METADATA_BYTES,
       });

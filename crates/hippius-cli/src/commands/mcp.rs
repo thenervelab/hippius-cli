@@ -1890,7 +1890,10 @@ mod tests {
 
         // Bounded child stream reader truncates oversized child stdout and sets exit_code = 1
         let mut noisy = std::process::Command::new("/bin/sh");
-        noisy.args(["-c", "printf '0123456789abcdef'"]);
+        noisy.args([
+            "-c",
+            "while :; do printf '0123456789abcdef' || exit 0; done",
+        ]);
         let bounded = dispatch::run_command_bounded(&mut noisy, 8).unwrap();
         assert_eq!(bounded.exit_code, 1);
         assert_eq!(bounded.stdout, "01234567");
