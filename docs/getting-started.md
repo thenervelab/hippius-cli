@@ -10,7 +10,7 @@ macOS (Apple silicon and Intel) and Linux (x86_64 and aarch64). If Homebrew has 
 curl -q --proto '=https' --tlsv1.2 -fsSL https://github.com/thenervelab/hippius-cli/releases/latest/download/install.sh | sh
 ```
 
-- The script installs to `~/.local/bin` (or `$HIPC_INSTALL_DIR`) with no root, verifies the release's `cosign` signature when `cosign` 3.0 or later is on `PATH` (falling back with a `warning:` to `SHA256SUMS` verification over HTTPS when `cosign` is absent unless `HIPC_INSTALL_REQUIRE_COSIGN=1` enforces signature checks, or skipping signature checks when `HIPC_INSTALL_SKIP_SIGNATURE=1` opts out), and checks `SHA256SUMS`. End the pipe with `sh -s -- 0.27.0` to pin a version.
+- The script installs to `~/.local/bin` (or `$HIPC_INSTALL_DIR`) with no root, verifies the release's `cosign` signature when `cosign` 3.0 or later is on `PATH` (falling back with a `warning:` to `SHA256SUMS` verification over HTTPS when `cosign` is absent unless `HIPC_INSTALL_REQUIRE_COSIGN=1` enforces signature checks, or skipping signature checks when `HIPC_INSTALL_SKIP_SIGNATURE=1` opts out), and checks `SHA256SUMS`. End the pipe with `sh -s -- 0.27.1` to pin a version.
 - Homebrew: trust the tap, then install by the full name:
 
   ```sh
@@ -21,7 +21,7 @@ curl -q --proto '=https' --tlsv1.2 -fsSL https://github.com/thenervelab/hippius-
   Homebrew 6.0.0 and later load a formula from a third-party tap only once the tap or the formula is trusted. Installing by the full name trusts that formula, but a command that names it by its short name, such as `brew upgrade hipc`, is refused until then, so the `brew trust` line trusts the whole tap. Homebrew before 6.0.0 does not need it, and one before 5.1.15 answers it with `Unknown command: brew trust`, which is harmless: the install line still runs. Each release updates the formula, and `brew upgrade hipc` installs it.
 - The tap's `hipc` was the IPFS-era tool of that name, version 0.0.x. On a machine that has it, `brew trust thenervelab/tap` and then `brew upgrade hipc` move it onto this one.
 - Python SDK (`hippius-sandbox`, wraps `hipc`): `pip install "git+https://github.com/thenervelab/hippius-cli.git#subdirectory=sdk/python"`.
-- PyPI note: binary CLI wheels (`hippius`, gated on the release workflow's `PYPI_PUBLISH` switch) are not yet published to PyPI (`hippius` on PyPI currently installs the legacy Hippius Python SDK 0.2.77). **Do not run** `pip install hipc`: `hipc` on PyPI is an unrelated third-party package, not Hippius.
+- PyPI (`hippius`, native binary wheels for macOS Apple silicon/Intel and static Linux x86_64/aarch64): `pip install --upgrade hippius`, `uv tool install hippius`, or `pipx install hippius` (installs the `hipc` command, superseding the retired 0.2.x IPFS Python SDK). **Do not run** `pip install hipc`: `hipc` on PyPI is an unrelated third-party package, not Hippius.
 - From source: `cargo install --locked --git https://github.com/thenervelab/hippius-cli hippius-cli`.
 - To uninstall, remove the binary; remove `~/.hippius` too to forget the token.
 
@@ -36,7 +36,7 @@ If you tested a pre-release build, the command was `hip`. Remove `~/.local/bin/h
 Each release has a tarball per target, `hipc-<target>.tar.gz`, and a `SHA256SUMS` signed by the release workflow. The macOS binaries are not notarized: after a browser download, run `xattr -d com.apple.quarantine ./hipc`. Check a download with [cosign](https://docs.sigstore.dev/cosign/system_config/installation/) 3.0 or later (each release's notes print these lines filled in):
 
 ```sh
-version=0.27.0                         # the release you downloaded, without the v
+version=0.27.1                         # the release you downloaded, without the v
 file=hipc-aarch64-apple-darwin.tar.gz  # the tarball you downloaded, or install.sh
 cosign verify-blob SHA256SUMS --bundle SHA256SUMS.sigstore.json \
   --certificate-identity "https://github.com/thenervelab/hippius-cli/.github/workflows/release.yml@refs/tags/v$version" \

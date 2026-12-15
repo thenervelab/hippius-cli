@@ -6,7 +6,11 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the versio
 
 ## [Unreleased]
 
+## [0.27.1] - 2026-12-15
+
 ### Changed
+
+- Binary-only PyPI wheels are now published under `hippius` (`pip install --upgrade hippius`, `uv tool install hippius`, or `pipx install hippius`) for macOS (`arm64` and `x86_64`) and Linux (`x86_64` and `aarch64` static `musl` / `manylinux_2_17` + `musllinux_1_2`), installing the `hipc` command directly on `PATH` and superseding the retired 0.2.x IPFS Python SDK on PyPI.
 
 - `--from` and `--to` of `hipc cdn stats` and `hipc cdn waf analytics` take an RFC 3339 time with `Z` or an offset, as `hipc cdn waf events` does: a bare date (`2026-10-01`) or a time with no zone, which the help never named, is refused with `usage` instead of sent (hippius-cli#175).
 - `hipc sandbox rm` asks before it deletes, as `hipc sandbox jobs kill` and `hipc sandbox delete` do: without `--yes` it exits 2 `confirmation_required` and sends nothing, and `hipc schema` gives it `confirmation: true` (tenet 5). It also refuses the confinement roots themselves (`/workspace`, `/home/sandbox`, `/tmp`) with `usage`; a path inside them is deleted as before ([#165](https://github.com/thenervelab/hippius-cli/issues/165)).
