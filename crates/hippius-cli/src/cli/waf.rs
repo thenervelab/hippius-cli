@@ -83,6 +83,13 @@ pub(crate) struct WafUpdate {
     /// The tier, which sets the price and the limits
     #[arg(long, value_enum)]
     pub(crate) tier: Option<WafTier>,
+    /// What the Managed AOF Shield ruleset does: block stops attacks, log only counts, and off
+    /// disables it
+    #[arg(long, value_enum, value_name = "MODE")]
+    pub(crate) aof_shield: Option<AofShield>,
+    /// Enforce the Managed AOF enumeration rate limit
+    #[arg(long, action = clap::ArgAction::Set, value_name = "BOOL")]
+    pub(crate) aof_enum_rate_limit: Option<bool>,
     /// Keep a sample of the matching requests, which hipc cdn waf events reads
     #[arg(long, value_name = "BOOL")]
     pub(crate) event_sampling: Option<bool>,
@@ -132,6 +139,24 @@ impl WafTier {
         match self {
             Self::Standard => "standard",
             Self::Advanced => "advanced",
+        }
+    }
+}
+
+/// The Managed AOF Shield modes (`aof_shield` of `PATCH .../waf/`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub(crate) enum AofShield {
+    Off,
+    Log,
+    Block,
+}
+
+impl AofShield {
+    pub(crate) fn code(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Log => "log",
+            Self::Block => "block",
         }
     }
 }

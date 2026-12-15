@@ -101,8 +101,8 @@ fn account_and_storage_tools(ro: bool) -> Vec<Value> {
         "action".to_owned(),
         json!({
             "type": "string",
-            "enum": ["balance", "summary", "subscriptions", "public_prices", "compute_prices", "transactions", "invoices"],
-            "description": "Read-only billing or pricing query.",
+            "enum": ["balance", "free_tier", "pro_status", "summary", "subscriptions", "public_prices", "compute_prices", "transactions", "invoices"],
+            "description": "Read-only billing, free-tier allowance, Pro plan, or pricing query.",
         }),
     );
     billing_p.insert(
@@ -129,7 +129,7 @@ fn account_and_storage_tools(ro: bool) -> Vec<Value> {
         ),
         tool_obj(
             "hippius_billing",
-            "Read credit balance, compute burn rate summary, subscriptions, public/account compute prices, transactions, and invoices.",
+            "Read credit balance, free-tier allowances and exposure gate, Hippius Pro plan status, compute burn rate summary, subscriptions, public/account compute prices, transactions, and invoices.",
             billing_p,
             &["action"],
             annotations(ro, (true, false, true, true)),
@@ -290,7 +290,7 @@ fn build_hub_tool(ro: bool) -> Value {
     );
     p.insert(
         "secret_file".to_owned(),
-        json!({"type": "string", "description": "New local file path (mode 0600) required on namespace_create, keys_create, and keys_rotate."}),
+        json!({"type": "string", "description": "New local file path (mode 0600) required on keys_create and keys_rotate (optional on namespace_create)."}),
     );
     add_write_gate_props(&mut p);
     add_scope_props(&mut p, false, false);
@@ -778,18 +778,33 @@ fn build_dns_records_tool(ro: bool) -> Value {
 }
 
 fn build_cdn_tool(ro: bool) -> Value {
+    let mut actions = vec![
+        "zones_list",
+        "zones_get",
+        "zones_create",
+        "hostnames_list",
+        "hostnames_create",
+        "stats",
+        "waf_get",
+        "waf_status",
+        "waf_analytics",
+        "waf_events",
+    ];
+    if !ro {
+        actions.push("waf_update");
+    }
     let mut p = Map::new();
     p.insert(
         "action".to_owned(),
         json!({
             "type": "string",
-            "enum": ["zones_list", "zones_get", "zones_create", "hostnames_list", "hostnames_create", "stats"],
-            "description": "Anycast CDN zone, custom hostname, or traffic stats action.",
+            "enum": actions,
+            "description": "Anycast CDN zone, custom hostname, WAF, or traffic stats action.",
         }),
     );
     p.insert(
         "zone_id".to_owned(),
-        json!({"type": "string", "description": "CDN zone id for zones_get, hostnames_list, hostnames_create, or stats."}),
+        json!({"type": "string", "description": "CDN zone id for zones_get, hostnames_list, hostnames_create, stats, or waf_* actions."}),
     );
     p.insert(
         "name".to_owned(),
@@ -817,29 +832,71 @@ fn build_cdn_tool(ro: bool) -> Value {
     );
     p.insert(
         "from".to_owned(),
-        json!({"type": "string", "description": "Optional RFC 3339 start timestamp on stats."}),
+        json!({"type": "string", "description": "Optional RFC 3339 start timestamp on stats, waf_analytics, or waf_events."}),
     );
     p.insert(
         "to".to_owned(),
-        json!({"type": "string", "description": "Optional RFC 3339 end timestamp on stats."}),
+        json!({"type": "string", "description": "Optional RFC 3339 end timestamp on stats, waf_analytics, or waf_events."}),
     );
     p.insert(
         "step".to_owned(),
-        json!({"type": "string", "enum": ["5m", "1h", "1d"], "description": "Optional series step on stats."}),
+        json!({"type": "string", "enum": ["5m", "1h", "1d"], "description": "Optional series step on stats or waf_analytics."}),
     );
     p.insert(
         "region".to_owned(),
         json!({"type": "string", "description": "Optional serving region filter on stats."}),
     );
+    add_cdn_waf_props(&mut p, ro);
     add_write_gate_props(&mut p);
     add_scope_props(&mut p, true, false);
     tool_obj(
         "hippius_cdn",
-        "Manage Hippius Anycast CDN zones, custom hostnames, and traffic analytics.",
+        "Manage Hippius Anycast CDN zones, custom hostnames, WAF & Managed AOF Shield, and traffic analytics.",
         p,
         &["action"],
         annotations(ro, (false, false, false, true)),
     )
+}
+
+fn add_cdn_waf_props(p: &mut Map<String, Value>, ro: bool) {
+    p.insert(
+        "group_by".to_owned(),
+        json!({"type": "string", "enum": ["rule", "action", "country"], "description": "Optional counter grouping on waf_analytics."}),
+    );
+    p.insert(
+        "rule_id".to_owned(),
+        json!({"type": "string", "description": "Optional rule id filter on waf_events."}),
+    );
+    p.insert(
+        "rule_action".to_owned(),
+        json!({"type": "string", "enum": ["block", "allow", "log"], "description": "Optional matched rule action filter on waf_events."}),
+    );
+    p.insert(
+        "ip".to_owned(),
+        json!({"type": "string", "description": "Optional visitor IPv4/IPv6 filter on waf_events."}),
+    );
+    if !ro {
+        p.insert(
+            "mode".to_owned(),
+            json!({"type": "string", "enum": ["off", "log", "on"], "description": "WAF mode on waf_update."}),
+        );
+        p.insert(
+            "tier".to_owned(),
+            json!({"type": "string", "enum": ["standard", "advanced"], "description": "WAF tier on waf_update."}),
+        );
+        p.insert(
+            "aof_shield".to_owned(),
+            json!({"type": "string", "enum": ["off", "log", "block"], "description": "Managed AOF Shield ruleset mode on waf_update."}),
+        );
+        p.insert(
+            "aof_enum_rate_limit".to_owned(),
+            json!({"type": "boolean", "description": "Enable or disable the Managed AOF enumeration rate limit on waf_update."}),
+        );
+        p.insert(
+            "event_sampling".to_owned(),
+            json!({"type": "boolean", "description": "Enable or disable matched request event sampling on waf_update."}),
+        );
+    }
 }
 
 fn build_cli_search_tool(ro: bool) -> Value {

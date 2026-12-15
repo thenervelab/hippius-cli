@@ -2652,3 +2652,114 @@ fn non_sandbox_insufficient_scope_hints_validate_required_scope_slug() {
     });
     assert!(err.hint().is_none());
 }
+
+#[test]
+fn active_account_and_public_exposure_hints_parse_how_to_activate_and_reject_unsafe_fields() {
+    for status in [402, 403] {
+        let plain_active = answer(
+            true,
+            status,
+            r#"{"code":"active_account_required","detail":"This feature is available to active accounts."}"#,
+        );
+        assert_eq!(
+            plain_active.hint(),
+            Some(
+                "activate the account with a `$1` deposit via x402 USDC, Gamma, TAO, or hAlpha \
+                 (`$5` minimum by card): run `hipc billing top-up --method x402 --amount 1 --yes` \
+                 (see `https://docs.hippius.com/llms.txt`)"
+            )
+        );
+
+        let custom_active = answer(
+            true,
+            status,
+            r#"{"code":"active_account_required","how_to_activate":{"min_usd":2.5,"card_min_usd":"10","docs":"https://docs.hippius.com/free-tier"}}"#,
+        );
+        assert_eq!(
+            custom_active.hint(),
+            Some(
+                "activate the account with a `$2.5` deposit via x402 USDC, Gamma, TAO, or hAlpha \
+                 (`$10` minimum by card): run `hipc billing top-up --method x402 --amount 2.5 \
+                 --yes` (see `https://docs.hippius.com/free-tier`)"
+            )
+        );
+
+        let plain_exposure = answer(true, status, r#"{"error":"public_exposure_locked"}"#);
+        assert_eq!(
+            plain_exposure.hint(),
+            Some(
+                "public buckets, public Hub repos, and custom CDN domains unlock at `$5` in total \
+                 payments, or `7` days after the first `$1` payment: run `hipc billing free-tier` \
+                 or `hipc billing top-up --method x402 --amount 5 --yes` (see \
+                 `https://docs.hippius.com/llms.txt`)"
+            )
+        );
+
+        let custom_exposure = answer(
+            true,
+            status,
+            r#"{"code":"public_exposure_locked","how_to_activate":{"min_usd_immediate":10,"min_usd_aged":2,"min_account_age_days":14,"docs":"https://evil.example/x"}}"#,
+        );
+        assert_eq!(
+            custom_exposure.hint(),
+            Some(
+                "public buckets, public Hub repos, and custom CDN domains unlock at `$10` in \
+                 total payments, or `14` days after the first `$2` payment: run `hipc billing \
+                 free-tier` or `hipc billing top-up --method x402 --amount 10 --yes` (see \
+                 `https://docs.hippius.com/llms.txt`)"
+            )
+        );
+    }
+
+    // Unsafe numbers or non-402/403 status fall back safely.
+    let bad_nums = answer(
+        true,
+        403,
+        r#"{"code":"public_exposure_locked","how_to_activate":{"total_min_usd":"1;rm","min_usd":true,"age_days":"1.234","docs":"https://docs.hippius.com/`bad`"}}"#,
+    );
+    assert!(
+        bad_nums
+            .hint()
+            .unwrap()
+            .contains("at `$5` in total payments, or `7` days after the first `$1` payment")
+    );
+    assert!(
+        bad_nums
+            .hint()
+            .unwrap()
+            .contains("https://docs.hippius.com/llms.txt")
+    );
+    assert!(activation_gate_hint(400, Some(&json!({"code": "active_account_required"}))).is_none());
+    assert!(activation_gate_hint(403, Some(&json!({"code": "other_code"}))).is_none());
+}
+
+#[test]
+fn payment_signature_headers_redact_secret_values_and_validate_header_chars() {
+    let c = client(Selection::Own);
+    let req_v2 = Request::new(Method::Post, "/billing/x402/topup/")
+        .query("amount", "1.00")
+        .payment_signature(
+            PaymentHeader::V2,
+            Zeroizing::new("secret_b64_sig_v2".to_owned()),
+        );
+    assert!(req_v2.has_payment_signature());
+    let dry = c.describe(&req_v2).unwrap();
+    assert_eq!(dry["payment_header"], "PAYMENT-SIGNATURE");
+    assert!(!dry.to_string().contains("secret_b64_sig_v2"));
+    let dbg = format!("{req_v2:?}");
+    assert!(dbg.contains("PAYMENT-SIGNATURE"));
+    assert!(!dbg.contains("secret_b64_sig_v2"));
+
+    let req_v1 = Request::new(Method::Post, "/billing/x402/topup/").payment_signature(
+        PaymentHeader::V1,
+        Zeroizing::new("secret_b64_sig_v1".to_owned()),
+    );
+    assert_eq!(c.describe(&req_v1).unwrap()["payment_header"], "X-PAYMENT");
+    assert!(check_payment_header(&req_v1).is_ok());
+
+    let bad = Request::new(Method::Post, "/billing/x402/topup/")
+        .payment_signature(PaymentHeader::V2, Zeroizing::new("bad\nsig".to_owned()));
+    let err = check_payment_header(&bad).unwrap_err();
+    assert_eq!(err.code(), Code::Usage);
+    assert!(!err.message().contains("bad"));
+}

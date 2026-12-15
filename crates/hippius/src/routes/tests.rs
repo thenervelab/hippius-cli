@@ -436,6 +436,8 @@ const WRITTEN_OUT: &[(&str, &str)] = &[
     ("POST", "/api/auth/device/start/"),
     ("POST", "/api/auth/device/poll/"),
     ("POST", "/api/auth/tokens/revoke-self/"),
+    ("POST", "/api/auth/mnemonic/"),
+    ("POST", "/api/auth/verify/"),
     // billing
     ("GET", "/api/billing/credits/balance/"),
     ("GET", "/api/billing/transactions/"),
@@ -462,6 +464,11 @@ const WRITTEN_OUT: &[(&str, &str)] = &[
     ("POST", "/api/billing/gamma/hotkeys/challenge/"),
     ("POST", "/api/billing/gamma/hotkeys/"),
     ("DELETE", "/api/billing/gamma/hotkeys/{hotkey}/"),
+    ("POST", "/api/billing/x402/topup/"),
+    ("GET", "/api/billing/free-tier/"),
+    ("GET", "/api/billing/pro/"),
+    ("POST", "/api/billing/pro/subscribe/"),
+    ("POST", "/api/billing/pro/cancel/"),
     // cdn
     ("GET", "/api/cdn/prices/"),
     ("GET", "/api/cdn/regions/"),

@@ -1222,27 +1222,44 @@ fn with_robot_hint(ctx: &Context<'_>, error: Error) -> Error {
     }
 }
 
-/// `POST /api/registry/provision/ {"namespace"}`. A fresh namespace returns the docker robot
-/// secret once, so `--reveal` is required before anything is sent (tenet 9).
+/// `POST /api/registry/provision/ {"namespace"}`. Succeeds directly with `--yes` without
+/// requiring `--reveal` or `--secret-file` (redacting any legacy Harbor robot secret from stdout),
+/// while keeping `--secret-file` and `--reveal` backward-compatible when explicitly passed.
 fn provision(
     ctx: &Context<'_>,
     name: &Namespace,
     reveal: bool,
     secret_file: Option<&Path>,
 ) -> Result<Printed> {
-    require_reveal_or_file(ctx, reveal, secret_file.is_some())?;
     let request = Request::to(&hub::NAMESPACE_CREATE, [])
         .json(&hub::NamespaceCreateBody {
             namespace: name.as_str(),
         })
         .about(format!("create the Hub namespace `{name}`"));
-    // Without a file the question says nothing of the secret, as it always has.
     let consequence = secret_file.map(|_| shown_once("its robot secret", secret_file));
     let gate = Gate::Confirm {
         consequence: consequence.as_deref(),
     };
     let client = ctx.load_authed_client()?;
     print_with(ctx, &client, &request, gate, |response| {
+        if !reveal && secret_file.is_none() {
+            let doc = response.document()?;
+            let Some(clean) = without_robot_secrets(doc) else {
+                return Err(Error::internal(
+                    "the Hub namespace create answer holds a `docker login` command, which may \
+                     pass the secret where it could be copied into a shell history, so `hipc` \
+                     printed none of it; the create was sent",
+                )
+                .with_side_effects(SideEffects::Partial));
+            };
+            if let Some(create) = ctx.next_command(CREATE_KEY) {
+                ctx.note(&format!(
+                    "created the Hub namespace `{name}`; run `{create}` to issue a scoped Hub CI \
+                     key"
+                ));
+            }
+            return Ok(clean);
+        }
         let body = issued_robot(
             ctx,
             response.document()?,
@@ -1277,14 +1294,25 @@ fn provision(
         Ok(body)
     })
     .map_err(|error| match error.code() {
-        // The minimum is the server's to set (tenet 11), so the hint names no amount.
-        Code::PaymentRequired => error.with_hint(
-            "a namespace needs a balance even on the Free plan, at a minimum the server sets: \
-             run `hipc billing balance` to see yours, top it up with `hipc billing top-up`, then \
-             run the command again",
+        Code::PaymentRequired if !has_activation_or_exposure_code(&error) => error.with_hint(
+            "activate the account with a `$1` deposit via x402 USDC, Gamma, TAO, or hAlpha (`$5` \
+             minimum by card): run `hipc billing top-up --method x402 --amount 1 --yes` or `hipc \
+             billing free-tier`, then run the command again",
         ),
         _ => error,
     })
+}
+
+fn has_activation_or_exposure_code(error: &Error) -> bool {
+    let code = error
+        .details()
+        .and_then(Value::as_object)
+        .and_then(|obj| obj.get("code").or_else(|| obj.get("error")))
+        .and_then(Value::as_str);
+    matches!(
+        code,
+        Some("active_account_required" | "public_exposure_locked")
+    )
 }
 
 /// What a Hub subscription cancel leaves, for its question and `hipc api`'s. The grace period

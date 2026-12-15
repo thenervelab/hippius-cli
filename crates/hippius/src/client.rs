@@ -73,6 +73,40 @@ fn no_token_hint(profile: &str) -> String {
     )
 }
 
+/// Which x402 payment header [`Request::payment_signature`] sends.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PaymentHeader {
+    /// x402 v2 (`PAYMENT-SIGNATURE`).
+    V2,
+    /// x402 v1 (`X-PAYMENT`).
+    V1,
+}
+
+impl PaymentHeader {
+    /// The wire header name.
+    pub const fn header_name(self) -> &'static str {
+        match self {
+            Self::V2 => "PAYMENT-SIGNATURE",
+            Self::V1 => "X-PAYMENT",
+        }
+    }
+}
+
+/// The outcome of [`Client::send_x402`].
+#[derive(Debug)]
+pub enum X402Outcome {
+    /// HTTP 2xx: the server accepted or settled the payment.
+    Settled(Response),
+    /// HTTP 402 on an unsigned challenge request: the raw v1 JSON body and optional
+    /// base64-encoded `PAYMENT-REQUIRED` v2 header.
+    Challenge {
+        /// The HTTP 402 response body (x402 v1 challenge JSON).
+        body: Vec<u8>,
+        /// The `PAYMENT-REQUIRED` header (base64 x402 v2 challenge JSON), when present.
+        payment_required: Option<String>,
+    },
+}
+
 /// One request: a method, a path under `/api` or a full URL, a query, and a body. `Debug`
 /// shows the path and counts the rest: a query value or a body can be a secret.
 #[derive(Clone)]
@@ -91,6 +125,8 @@ pub struct Request {
     if_match: Option<String>,
     /// [`Request::idempotency_key`].
     idempotency_key: Option<String>,
+    /// [`Request::payment_signature`].
+    payment_header: Option<(PaymentHeader, Zeroizing<String>)>,
     /// Whether the request may change state: from the method, unless
     /// [`Request::changes_nothing`] or [`Request::provisions`] says otherwise.
     access: Access,
@@ -114,6 +150,7 @@ impl Request {
             accept: None,
             if_match: None,
             idempotency_key: None,
+            payment_header: None,
             access: if method.is_read() {
                 Access::Read
             } else {
@@ -200,6 +237,24 @@ impl Request {
     pub fn idempotency_key(mut self, key: impl Into<String>) -> Self {
         self.idempotency_key = Some(key.into());
         self
+    }
+
+    /// Sends `PAYMENT-SIGNATURE: <signature>` (v2) or `X-PAYMENT: <signature>` (v1) on an x402
+    /// payment submission. Only curated commands set it; the signature value is never shown in
+    /// `Debug` or `--dry-run`.
+    #[must_use]
+    pub fn payment_signature(
+        mut self,
+        header: PaymentHeader,
+        signature: Zeroizing<String>,
+    ) -> Self {
+        self.payment_header = Some((header, signature));
+        self
+    }
+
+    /// Whether [`Request::payment_signature`] was attached to this request.
+    pub const fn has_payment_signature(&self) -> bool {
+        self.payment_header.is_some()
     }
 
     /// What the request does: what [`Request::about`] named, else `call` and the method and
@@ -394,6 +449,10 @@ impl fmt::Debug for Request {
             .field("accept", &self.accept)
             .field("if_match", &self.if_match.is_some())
             .field("idempotency_key", &self.idempotency_key.is_some())
+            .field(
+                "payment_header",
+                &self.payment_header.as_ref().map(|(h, _)| h.header_name()),
+            )
             .field("access", &self.access)
             .field("paging", &self.paging)
             .finish()
@@ -1266,6 +1325,9 @@ impl Client {
         if let Some(key) = &request.idempotency_key {
             doc["idempotency_key"] = key.as_str().into();
         }
+        if let Some((header, _)) = &request.payment_header {
+            doc["payment_header"] = header.header_name().into();
+        }
         // Every other body is JSON; a file upload says it is not, and its `body` shows the
         // file in place of its bytes.
         match &request.body {
@@ -1304,6 +1366,9 @@ impl Client {
         if let Some(key) = &request.idempotency_key {
             builder = builder.header("Idempotency-Key", key);
         }
+        if let Some((header, signature)) = &request.payment_header {
+            builder = builder.header(header.header_name(), signature.as_str());
+        }
         if let Some(media_type) = request.accept {
             builder = builder.header("Accept", media_type);
         }
@@ -1318,11 +1383,36 @@ impl Client {
     /// client that requires a token and has none), a transport failure, or the error the
     /// status map gives a non-2xx answer.
     pub fn send(&self, request: &Request) -> Result<Response> {
+        let raw = self.send_raw(request)?;
+        self.finish_raw(request, raw)
+    }
+
+    /// Sends an x402 top-up `request`, returning [`X402Outcome::Challenge`] on an expected
+    /// HTTP `402` challenge when no payment signature header was attached, or
+    /// [`X402Outcome::Settled`] on `2xx`.
+    ///
+    /// # Errors
+    ///
+    /// Local refusals, transport failures, any non-2xx other than an unsigned `402` with a
+    /// readable body, or a `402` rejection when a payment signature header was sent.
+    pub fn send_x402(&self, request: &Request) -> Result<X402Outcome> {
+        let raw = self.send_raw(request)?;
+        if raw.status == 402 && request.payment_header.is_none() && raw.body_unread.is_none() {
+            return Ok(X402Outcome::Challenge {
+                body: raw.body,
+                payment_required: raw.payment_required,
+            });
+        }
+        self.finish_raw(request, raw).map(X402Outcome::Settled)
+    }
+
+    fn send_raw(&self, request: &Request) -> Result<RawHttpAnswer> {
         // The request's own refusals first, so a command fails the same way with a token
         // or without one, and the same way under `--dry-run`.
         let resolved = self.resolve(request)?;
         self.check_token()?;
         check_if_match(request)?;
+        check_payment_header(request)?;
         let builder = self.builder(request, &resolved);
         let write = !request.is_read();
         // A POST, PUT, or PATCH without a body still goes out with `Content-Length: 0`, as
@@ -1386,6 +1476,7 @@ impl Client {
         let request_id = header("x-request-id").filter(|id| id.len() <= MAX_REQUEST_ID_BYTES);
         let location = header("location");
         let date = header("date");
+        let payment_required = header("payment-required");
         self.note_deprecation(request.method, resolved.target.api_path(), &header);
         // The status has arrived, so it decides even when the body cannot be read: a 2xx
         // write was done (`partial`, not retryable), and a 4xx is that status's error.
@@ -1399,32 +1490,76 @@ impl Client {
             }
             Err(error) => (Vec::new(), Some(unread_body(&error))),
         };
+        Ok(RawHttpAnswer {
+            resolved,
+            host,
+            write,
+            status,
+            body,
+            body_unread,
+            retry_after,
+            request_id,
+            location,
+            date,
+            payment_required,
+        })
+    }
+
+    fn finish_raw(&self, request: &Request, mut raw: RawHttpAnswer) -> Result<Response> {
         let mut token_spellings = self.sent_token_spellings();
-        if (200..300).contains(&status) {
+        let attempt = Attempt {
+            action: request.action(),
+            method: request.method,
+            api_path: raw.resolved.target.api_path(),
+            host: raw
+                .host
+                .split_once("://")
+                .map_or(raw.host.as_str(), |(_, h)| h),
+            member: raw.resolved.account_header.is_some(),
+            project: raw.resolved.project_header.is_some(),
+            billing: raw.resolved.billing_header.is_some(),
+            listed_by: request.listed_by.as_deref(),
+            token: self.token_from(),
+        };
+        if (200..300).contains(&raw.status) {
             return Ok(Response {
-                status,
-                body,
-                write,
+                status: raw.status,
+                body: std::mem::take(&mut raw.body),
+                write: raw.write,
                 action: attempt.action,
-                request_id,
-                date,
+                request_id: raw.request_id,
+                date: raw.date,
                 token_spellings: std::mem::take(&mut *token_spellings),
             });
         }
-        let sent_secrets = sent_secret_spellings(request.body.as_ref().and_then(Payload::json));
+        let mut sent_secrets = sent_secret_spellings(request.body.as_ref().and_then(Payload::json));
+        if let Some((_, sig)) = &request.payment_header {
+            for spelling in crate::redact::redactions(std::iter::once(sig.as_str())).iter() {
+                sent_secrets.push(spelling.clone());
+            }
+        }
         let error = status_error(&StatusAnswer {
             attempt: &attempt,
-            write,
-            not_done_on_503: account::not_done_on_503(request.method, resolved.target.api_path()),
-            status,
-            body: &body,
-            body_unread,
-            retry_after: retry_after.as_deref(),
-            request_id,
-            location: location.as_deref(),
+            write: raw.write,
+            not_done_on_503: account::not_done_on_503(
+                request.method,
+                raw.resolved.target.api_path(),
+            ),
+            status: raw.status,
+            body: &raw.body,
+            body_unread: raw.body_unread,
+            retry_after: raw.retry_after.as_deref(),
+            request_id: raw.request_id,
+            location: raw.location.as_deref(),
             token_spellings: &token_spellings,
             sent_secrets: &sent_secrets,
         });
+        let error = if let Some((_, sig)) = &request.payment_header {
+            let sig_spellings = crate::redact::redactions(std::iter::once(sig.as_str()));
+            error.redacted_all(&sig_spellings)
+        } else {
+            error
+        };
         Err(self.without_token(error))
     }
 
@@ -1507,6 +1642,21 @@ impl fmt::Debug for Client {
     }
 }
 
+/// Raw HTTP status, headers, and body read by [`Client::send_raw`].
+struct RawHttpAnswer {
+    resolved: Resolved,
+    host: String,
+    write: bool,
+    status: u16,
+    body: Vec<u8>,
+    body_unread: Option<String>,
+    retry_after: Option<String>,
+    request_id: Option<String>,
+    location: Option<String>,
+    date: Option<String>,
+    payment_required: Option<String>,
+}
+
 /// Refuses an `If-Match` value no header can carry. The version comes from an earlier
 /// answer, so such a value is the server's, not a path the caller wrote: `internal`, not
 /// the `usage` the HTTP library's own refusal would give.
@@ -1521,6 +1671,24 @@ fn check_if_match(request: &Request) -> Result<()> {
         }
         _ => Ok(()),
     }
+}
+
+/// Refuses an x402 payment header value that holds a control character or non-ASCII byte no HTTP
+/// header can carry, without repeating the signed payment payload.
+fn check_payment_header(request: &Request) -> Result<()> {
+    if let Some((header, signature)) = &request.payment_header
+        && (signature.is_empty() || ureq::http::HeaderValue::from_str(signature).is_err())
+    {
+        return Err(Error::usage(
+            format!(
+                "the x402 payment payload for `{}` is empty or holds a character an HTTP header \
+                 cannot carry",
+                header.header_name()
+            ),
+            "pass `--payment-signature-file` a single-line base64-encoded x402 payment payload",
+        ));
+    }
+    Ok(())
 }
 
 /// The proxy variables, in the order the HTTP library reads them (ureq 3.5.0,
@@ -1866,6 +2034,7 @@ fn status_error(answer: &StatusAnswer<'_>) -> Error {
     };
     let code = error.code();
     let scope_hint = insufficient_scope_hint(status, answer.attempt, details.as_ref());
+    let gate_hint = activation_gate_hint(status, details.as_ref());
     let mut error = error.with_http(status, answer.request_id.clone());
     if let Some(details) = details {
         error = error.with_details(details);
@@ -1892,7 +2061,7 @@ fn status_error(answer: &StatusAnswer<'_>) -> Error {
     if maybe_done {
         error = error.with_side_effects(SideEffects::Partial);
     }
-    if let Some(hint) = scope_hint {
+    if let Some(hint) = scope_hint.or(gate_hint) {
         return error.with_hint(hint);
     }
     // The route this `hipc` sends is gone from the API (tenet 15); a newer release sends the
@@ -2146,6 +2315,100 @@ fn insufficient_scope_hint(
             format!("run `{login}` to sign in with a token that includes the `{req}` scope")
         }
     })
+}
+
+const DEFAULT_ACTIVATION_DOCS: &str = "https://docs.hippius.com/llms.txt";
+
+/// Validates a non-negative USD or day number read from `how_to_activate` (`1`..`6` integer digits
+/// and optional `.` + `1`..`2` decimal digits) so server text spliced into a hint is strictly a
+/// safe numeric literal.
+fn safe_activation_number(value: Option<&Value>) -> Option<String> {
+    let raw = match value? {
+        Value::Number(num) => num.to_string(),
+        Value::String(text) => text.clone(),
+        _ => return None,
+    };
+    let valid = match raw.split_once('.') {
+        None => (1..=6).contains(&raw.len()) && raw.bytes().all(|b| b.is_ascii_digit()),
+        Some((whole, frac)) => {
+            (1..=6).contains(&whole.len())
+                && (1..=2).contains(&frac.len())
+                && whole.bytes().all(|b| b.is_ascii_digit())
+                && frac.bytes().all(|b| b.is_ascii_digit())
+        }
+    };
+    valid.then_some(raw)
+}
+
+/// Validates a docs URL read from `how_to_activate`: must stay under `https://docs.hippius.com/`
+/// with visible ASCII characters and no backticks or quotes.
+fn safe_activation_docs(value: Option<&Value>) -> Option<&str> {
+    let raw = value?.as_str()?;
+    let valid = raw.starts_with("https://docs.hippius.com/")
+        && raw.len() <= 256
+        && raw
+            .bytes()
+            .all(|b| b.is_ascii_graphic() && !matches!(b, b'`' | b'\'' | b'"'));
+    valid.then_some(raw)
+}
+
+/// Actionable Free Plan v3 hints for `active_account_required` and `public_exposure_locked` on
+/// HTTP `402` and `403`, reading `min_usd`, `card_min_usd`, `total_min_usd`, `age_days`, and
+/// `docs` dynamically from `how_to_activate` when present.
+fn activation_gate_hint(status: u16, details: Option<&Value>) -> Option<String> {
+    if !matches!(status, 402 | 403) {
+        return None;
+    }
+    let obj = details?.as_object()?;
+    let code = obj
+        .get("code")
+        .and_then(Value::as_str)
+        .or_else(|| obj.get("error").and_then(Value::as_str))?;
+    let how = obj.get("how_to_activate").and_then(Value::as_object);
+    let min_usd = how
+        .and_then(|h| safe_activation_number(h.get("min_usd")))
+        .unwrap_or_else(|| "1".to_owned());
+    let card_min_usd = how
+        .and_then(|h| safe_activation_number(h.get("card_min_usd")))
+        .unwrap_or_else(|| "5".to_owned());
+    let docs = how
+        .and_then(|h| safe_activation_docs(h.get("docs")))
+        .unwrap_or(DEFAULT_ACTIVATION_DOCS);
+    match code {
+        "active_account_required" => Some(format!(
+            "activate the account with a `${min_usd}` deposit via x402 USDC, Gamma, TAO, or \
+             hAlpha (`${card_min_usd}` minimum by card): run `hipc billing top-up --method x402 \
+             --amount {min_usd} --yes` (see `{docs}`)"
+        )),
+        "public_exposure_locked" => {
+            let total_min = how
+                .and_then(|h| {
+                    safe_activation_number(h.get("min_usd_immediate"))
+                        .or_else(|| safe_activation_number(h.get("total_min_usd")))
+                        .or_else(|| safe_activation_number(h.get("exposure_min_usd")))
+                })
+                .unwrap_or_else(|| "5".to_owned());
+            let aged_min = how
+                .and_then(|h| {
+                    safe_activation_number(h.get("min_usd_aged"))
+                        .or_else(|| safe_activation_number(h.get("min_usd")))
+                })
+                .unwrap_or(min_usd);
+            let age_days = how
+                .and_then(|h| {
+                    safe_activation_number(h.get("min_account_age_days"))
+                        .or_else(|| safe_activation_number(h.get("age_days")))
+                })
+                .unwrap_or_else(|| "7".to_owned());
+            Some(format!(
+                "public buckets, public Hub repos, and custom CDN domains unlock at \
+                 `${total_min}` in total payments, or `{age_days}` days after the first \
+                 `${aged_min}` payment: run `hipc billing free-tier` or `hipc billing top-up \
+                 --method x402 --amount {total_min} --yes` (see `{docs}`)"
+            ))
+        }
+        _ => None,
+    }
 }
 
 /// The browser sign-in that gets a token holding `scope` without losing a scope a default

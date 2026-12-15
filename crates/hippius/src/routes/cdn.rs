@@ -336,6 +336,12 @@ pub struct WafUpdateBody<'a> {
     /// The rule set and price tier.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tier: Option<&'a str>,
+    /// What the Managed AOF Shield ruleset does (`"off"`, `"log"`, or `"block"`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub aof_shield: Option<&'a str>,
+    /// Whether the Managed AOF enumeration rate limit applies.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub aof_enum_rate_limit: Option<bool>,
     /// Whether matched requests are sampled as events.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub event_sampling: Option<bool>,

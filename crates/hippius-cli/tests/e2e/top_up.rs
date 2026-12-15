@@ -3,7 +3,9 @@
 use hippius::routes::billing;
 use serde_json::json;
 
-use crate::common::{Hipc, Home, MEMBER, Reply, Server, draft, no_server, route, route_of};
+use crate::common::{
+    Hipc, Home, MEMBER, Reply, Server, draft, no_server, route, route_each, route_of,
+};
 
 const CARD: &str = "/api/billing/stripe/create-checkout-session/";
 const BITCOIN: &str = "/api/billing/btcpay/create-invoice/";
@@ -95,8 +97,10 @@ fn a_dry_run_shows_the_post_and_needs_no_token_or_yes() {
 #[test]
 fn each_method_takes_its_whole_range_and_nothing_past_it() {
     for (amount, method) in [
-        ("10", "card"),
+        ("5", "card"),
         ("10000", "card"),
+        ("1", "x402"),
+        ("10000", "x402"),
         ("20", "bitcoin"),
         ("100000", "bitcoin"),
         ("0099.9", "card"),
@@ -104,12 +108,14 @@ fn each_method_takes_its_whole_range_and_nothing_past_it() {
         let words = top_up(amount, method, &["--dry-run"]);
         Hipc::new(&Home::new()).run(&args(&words)).ok();
     }
-    for (amount, method, range) in [
-        ("9.99", "card", "`10.00` to `10000.00`"),
-        ("10000.01", "card", "`10.00` to `10000.00`"),
-        ("19.99", "bitcoin", "`20.00` to `100000.00`"),
-        ("100000.01", "bitcoin", "`20.00` to `100000.00`"),
-        ("0", "card", "`10.00` to `10000.00`"),
+    for (amount, method, article, range) in [
+        ("4.99", "card", "a", "`5.00` to `10000.00`"),
+        ("10000.01", "card", "a", "`5.00` to `10000.00`"),
+        ("0.99", "x402", "an", "`1.00` to `10000.00`"),
+        ("10000.01", "x402", "an", "`1.00` to `10000.00`"),
+        ("19.99", "bitcoin", "a", "`20.00` to `100000.00`"),
+        ("100000.01", "bitcoin", "a", "`20.00` to `100000.00`"),
+        ("0", "card", "a", "`5.00` to `10000.00`"),
     ] {
         // The range is checked before the dry run and before the membership refusal.
         let words = top_up(amount, method, &["--dry-run"]);
@@ -119,7 +125,10 @@ fn each_method_takes_its_whole_range_and_nothing_past_it() {
             .fails(2, "usage");
         let message = error["message"].as_str().unwrap();
         assert!(message.contains(range), "{message}");
-        assert!(message.contains(&format!("a {method} top-up")), "{message}");
+        assert!(
+            message.contains(&format!("{article} {method} top-up")),
+            "{message}"
+        );
         assert_eq!(error["hint"], format!("pass `--amount` from {range}"));
     }
 }
@@ -131,10 +140,10 @@ fn each_method_takes_its_whole_range_and_nothing_past_it() {
 fn the_amount_is_checked_before_the_config_file() {
     let home = Home::new();
     home.write_config("this is not TOML [[");
-    let words = top_up("5", "card", &["--yes"]);
+    let words = top_up("4", "card", &["--yes"]);
     let error = Hipc::new(&home).run(&args(&words)).fails(2, "usage");
     let message = error["message"].as_str().unwrap();
-    assert!(message.contains("`--amount 5.00` is outside"), "{message}");
+    assert!(message.contains("`--amount 4.00` is outside"), "{message}");
     let run = Hipc::new(&home).run(&["billing", "balance"]);
     assert_ne!(run.code(), Some(0));
     assert!(run.stderr().contains("config.toml"), "{}", run.stderr());
@@ -304,4 +313,288 @@ fn the_schema_calls_a_top_up_a_confirmed_spend() {
         .clone();
     assert_eq!(row["effect"], "non_idempotent", "{row}");
     assert_eq!(row["confirmation"], true, "{row}");
+}
+
+#[test]
+fn x402_challenge_covers_v2_v1_debug_notes_and_unreadable_body() {
+    use base64ct::{Base64, Encoding as _};
+
+    let v2_obj = json!({
+        "x402Version": 2,
+        "error": "PAYMENT-SIGNATURE header is required",
+        "accepts": [{"scheme": "exact", "network": "eip155:8453", "amount": "1000000", "payTo": "0x1234"}],
+        "next_step": "evil"
+    });
+    let v2_b64 = Base64::encode_string(v2_obj.to_string().as_bytes());
+    let v1_body = json!({
+        "x402Version": 1,
+        "error": "PAYMENT-SIGNATURE header is required",
+        "accepts": [{"scheme": "exact", "network": "base", "maxAmountRequired": "1000000"}],
+        "next_step": "evil"
+    })
+    .to_string();
+
+    let path = "/api/billing/x402/topup/?amount=1.00";
+    let server = Server::start(vec![route_each(
+        "POST",
+        path,
+        vec![
+            Reply::json(402, &v1_body).header("PAYMENT-REQUIRED", &v2_b64),
+            Reply::json(402, &v1_body).header("PAYMENT-REQUIRED", &v2_b64),
+            Reply::json(402, &v1_body),
+            Reply::bytes(402, "text/plain", b"not-json"),
+        ],
+    )]);
+    let home = Home::new();
+    let run = Hipc::against(&home, &server).run(&[
+        "--debug", "billing", "top-up", "--amount", "1", "--method", "x402", "--yes",
+    ]);
+    assert_eq!(run.code(), Some(0), "{}", run.stderr());
+    assert!(run.stderr().contains("debug: -> 402"), "{}", run.stderr());
+    let doc: serde_json::Value = serde_json::from_str(run.stdout()).unwrap();
+    assert_eq!(doc["status"], "payment_required");
+    assert_eq!(doc["x402_version"], 2);
+    assert_eq!(doc["challenge"]["x402Version"], 2);
+    assert!(doc["challenge"].get("next_step").is_none());
+    assert!(doc["challenge_v1"].get("next_step").is_none());
+    assert!(
+        doc["next_step"]
+            .as_str()
+            .unwrap()
+            .contains("--payment-signature-file <path> --yes")
+    );
+
+    let run_v1 = Hipc::against(&home, &server).run(&[
+        "--output",
+        "text",
+        "billing",
+        "top-up",
+        "--amount",
+        "1",
+        "--method",
+        "x402",
+        "--x402-v1",
+        "--yes",
+    ]);
+    assert_eq!(run_v1.code(), Some(0), "{}", run_v1.stderr());
+    assert!(run_v1.stderr().contains("--x402-v1"), "{}", run_v1.stderr());
+
+    let cafe = Home::new();
+    cafe.write_config(&format!(
+        "[profiles.\"café\"]\ntoken = \"{}\"\ntoken_origin = \"{}\"\n",
+        crate::common::TOKEN,
+        server.url()
+    ));
+    let run_cafe = Hipc::tokenless(&cafe, &server)
+        .env("HIPPIUS_PROFILE", "café")
+        .run(&[
+            "--output", "text", "billing", "top-up", "--amount", "1", "--method", "x402", "--yes",
+        ]);
+    assert_eq!(run_cafe.code(), Some(0), "{}", run_cafe.stderr());
+    assert!(run_cafe.stderr().contains("--payment-signature-file"));
+
+    Hipc::against(&home, &server)
+        .run(&[
+            "billing", "top-up", "--amount", "1", "--method", "x402", "--yes",
+        ])
+        .fails(1, "internal");
+}
+
+#[test]
+fn x402_signed_settlement_and_flag_validation_cover_v2_v1_and_errors() {
+    let home = Home::new();
+    let sig_file = home.file("sig.b64", b"eyJ4NDAyVmVyc2lvbiI6Mn0=\n");
+    let sig_str = sig_file.to_str().unwrap();
+    let path = "/api/billing/x402/topup/?amount=1.00";
+    let settle_srv = Server::start(vec![route_each(
+        "POST",
+        path,
+        vec![
+            Reply::json(
+                200,
+                r#"{"transaction_id":"tx-1","credits":"1.00","status":"payment_confirmed","transaction":"0xabc","next_step":"evil"}"#,
+            )
+            .header("Deprecation", "true"),
+            Reply::json(202, r#"{"transaction_id":"tx-2","status":"processing"}"#),
+            Reply::json(402, r#"{"error":"invalid_transaction_state"}"#),
+            Reply::json(503, r#"{"error":"chain busy"}"#),
+        ],
+    )]);
+
+    let dry = Hipc::against(&home, &settle_srv)
+        .run(&[
+            "billing",
+            "top-up",
+            "--amount",
+            "1",
+            "--method",
+            "x402",
+            "--payment-signature-file",
+            sig_str,
+            "--dry-run",
+        ])
+        .ok();
+    assert_eq!(dry["requests"][0]["payment_header"], "PAYMENT-SIGNATURE");
+    assert!(!dry.to_string().contains("eyJ4NDAyVmVyc2lvbiI6Mn0="));
+
+    let settled_run = Hipc::against(&home, &settle_srv).run(&[
+        "--debug",
+        "billing",
+        "top-up",
+        "--amount",
+        "1",
+        "--method",
+        "x402",
+        "--payment-signature-file",
+        sig_str,
+        "--yes",
+    ]);
+    assert_eq!(settled_run.code(), Some(0), "{}", settled_run.stderr());
+    assert!(
+        settled_run.stderr().contains("debug: -> 200"),
+        "{}",
+        settled_run.stderr()
+    );
+    let settled = settled_run.json();
+    assert_eq!(settled["transaction_id"], "tx-1");
+    assert!(settled.get("next_step").is_none());
+    assert_eq!(
+        settle_srv.requests()[0].header("payment-signature"),
+        Some("eyJ4NDAyVmVyc2lvbiI6Mn0=")
+    );
+
+    let settled_v1 = Hipc::against(&home, &settle_srv).run(&[
+        "--output",
+        "text",
+        "billing",
+        "top-up",
+        "--amount",
+        "1",
+        "--method",
+        "x402",
+        "--x402-v1",
+        "--payment-signature-file",
+        sig_str,
+        "--yes",
+    ]);
+    assert_eq!(settled_v1.code(), Some(0), "{}", settled_v1.stderr());
+    assert_eq!(
+        settle_srv.requests()[1].header("x-payment"),
+        Some("eyJ4NDAyVmVyc2lvbiI6Mn0=")
+    );
+
+    let signed_args = [
+        "billing",
+        "top-up",
+        "--amount",
+        "1",
+        "--method",
+        "x402",
+        "--payment-signature-file",
+        sig_str,
+        "--yes",
+    ];
+    let rejected = Hipc::against(&home, &settle_srv)
+        .run(&signed_args)
+        .fails(1, "payment_required");
+    assert_eq!(rejected["side_effects"], "none");
+
+    let mut dbg_args = vec!["--debug"];
+    dbg_args.extend(signed_args);
+    let unavailable = Hipc::against(&home, &settle_srv).run(&dbg_args);
+    assert_eq!(unavailable.code(), Some(1));
+    assert!(unavailable.stderr().contains("debug: -> 503"));
+    assert!(unavailable.stderr().contains(r#""side_effects":"partial""#));
+}
+
+#[test]
+fn x402_rejects_missing_or_conflicting_flags() {
+    let home = Home::new();
+    let closed_srv = Hipc::new(&home)
+        .env("HIPPIUS_TOKEN", crate::common::TOKEN)
+        .env("HIPPIUS_TOKEN_ORIGIN", "http://127.0.0.1:1")
+        .run(&[
+            "--debug",
+            "--api-url",
+            "http://127.0.0.1:1",
+            "billing",
+            "top-up",
+            "--amount",
+            "1",
+            "--method",
+            "x402",
+            "--yes",
+        ]);
+    assert_eq!(closed_srv.code(), Some(1));
+    assert!(
+        closed_srv
+            .stderr()
+            .contains("debug: -> no answer (unavailable)"),
+        "{}",
+        closed_srv.stderr()
+    );
+    let settle_srv = Server::start(vec![]);
+    let blank_sig = home.file("blank.b64", b"   \n");
+    let blank_str = blank_sig.to_str().unwrap();
+    for bad in [
+        &["billing", "top-up", "--method", "x402", "--yes"][..],
+        &[
+            "billing", "top-up", "--method", "x402", "--alpha", "1", "--yes",
+        ],
+        &[
+            "billing",
+            "top-up",
+            "--method",
+            "x402",
+            "--amount",
+            "1",
+            "--wait-timeout",
+            "10",
+            "--yes",
+        ],
+        &[
+            "billing",
+            "top-up",
+            "--method",
+            "card",
+            "--amount",
+            "5",
+            "--x402-v1",
+            "--yes",
+        ],
+        &[
+            "billing",
+            "top-up",
+            "--method",
+            "halpha",
+            "--alpha",
+            "1",
+            "--x402-v1",
+            "--yes",
+        ],
+        &[
+            "billing",
+            "top-up",
+            "--method",
+            "x402",
+            "--amount",
+            "1",
+            "--payment-signature-file",
+            blank_str,
+            "--yes",
+        ],
+        &[
+            "billing",
+            "top-up",
+            "--method",
+            "x402",
+            "--amount",
+            "1",
+            "--payment-signature-file",
+            "/nonexistent/hipc-x402-missing.sig",
+            "--yes",
+        ],
+    ] {
+        Hipc::against(&home, &settle_srv).run(bad).fails(2, "usage");
+    }
 }

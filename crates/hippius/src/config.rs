@@ -116,7 +116,9 @@ impl Token {
         (len >= PREVIEW_MIN_CHARS).then(|| self.0[len - 4..].to_owned())
     }
 
-    pub(crate) fn expose(&self) -> &str {
+    /// The raw token text, for persisting exclusively into a mode-`0600` file or sending in an
+    /// `Authorization` header; never printed to `stdout` or `stderr`.
+    pub fn expose(&self) -> &str {
         &self.0
     }
 

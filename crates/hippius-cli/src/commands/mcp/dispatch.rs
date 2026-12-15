@@ -530,6 +530,8 @@ fn handle_billing(
     let mut cmd_args = Vec::new();
     let cmd = match action.as_str() {
         "balance" => path_vec(&["billing", "balance"]),
+        "free_tier" => path_vec(&["billing", "free-tier"]),
+        "pro_status" => path_vec(&["billing", "pro", "status"]),
         "summary" => path_vec(&["billing", "summary"]),
         "subscriptions" => path_vec(&["billing", "subscriptions"]),
         "public_prices" => path_vec(&["compute", "public-prices"]),
@@ -802,8 +804,10 @@ fn handle_hub(
         "namespace_get" => path_vec(&["hub", "namespace", "get"]),
         "namespace_create" => {
             let ns = req_non_flag_str(args, "namespace")?;
-            let secret_file = require_secret_file(args)?;
-            cmd_args.extend([format!("--secret-file={secret_file}"), "--".to_owned(), ns]);
+            if let Some(secret_file) = opt_non_flag_str(args, "secret_file")? {
+                cmd_args.push(format!("--secret-file={secret_file}"));
+            }
+            cmd_args.extend(["--".to_owned(), ns]);
             path_vec(&["hub", "namespace", "create"])
         }
         "keys_list" => path_vec(&["hub", "keys", "list"]),
@@ -1433,6 +1437,9 @@ fn handle_cdn(
             cmd_args.extend(["--".to_owned(), zone_id]);
             path_vec(&["cdn", "stats"])
         }
+        "waf_get" | "waf_status" | "waf_analytics" | "waf_events" | "waf_update" => {
+            build_cdn_waf_args(action.as_str(), args, &mut cmd_args)?
+        }
         _ => {
             return Err(tool_err(
                 "invalid_argument",
@@ -1442,6 +1449,67 @@ fn handle_cdn(
         }
     };
     execute_validated((cfg, schema_doc), runner, &cmd, &cmd_args, &gates)
+}
+
+fn build_cdn_waf_args(
+    action: &str,
+    args: &Map<String, Value>,
+    cmd_args: &mut Vec<String>,
+) -> Result<Vec<String>, Value> {
+    let zone_id = req_non_flag_str(args, "zone_id")?;
+    let leaf = match action {
+        "waf_get" => "get",
+        "waf_status" => "status",
+        "waf_analytics" => {
+            for (key, flag) in [
+                ("from", "--from"),
+                ("to", "--to"),
+                ("step", "--step"),
+                ("group_by", "--group-by"),
+            ] {
+                if let Some(v) = opt_non_flag_str(args, key)? {
+                    cmd_args.push(format!("{flag}={v}"));
+                }
+            }
+            "analytics"
+        }
+        "waf_events" => {
+            for (key, flag) in [
+                ("from", "--from"),
+                ("to", "--to"),
+                ("rule_id", "--rule-id"),
+                ("rule_action", "--action"),
+                ("ip", "--ip"),
+            ] {
+                if let Some(v) = opt_non_flag_str(args, key)? {
+                    cmd_args.push(format!("{flag}={v}"));
+                }
+            }
+            "events"
+        }
+        _ => {
+            for (key, flag) in [
+                ("mode", "--mode"),
+                ("tier", "--tier"),
+                ("aof_shield", "--aof-shield"),
+            ] {
+                if let Some(v) = opt_non_flag_str(args, key)? {
+                    cmd_args.push(format!("{flag}={v}"));
+                }
+            }
+            for (key, flag) in [
+                ("aof_enum_rate_limit", "--aof-enum-rate-limit"),
+                ("event_sampling", "--event-sampling"),
+            ] {
+                if let Some(v) = opt_bool(args, key)? {
+                    cmd_args.push(format!("{flag}={v}"));
+                }
+            }
+            "update"
+        }
+    };
+    cmd_args.extend(["--".to_owned(), zone_id]);
+    Ok(path_vec(&["cdn", "waf", leaf]))
 }
 
 fn handle_cli_search(args: &Map<String, Value>, schema_doc: &Value) -> Result<Value, Value> {

@@ -1,25 +1,24 @@
 # Hub
 
-Read this when the user mentions Hippius Hub, a container registry namespace, or `hippius-hub`.
+Read this when the user mentions Hippius Hub, model weights, or an OCI container registry namespace.
 
-`hipc` manages the Hub namespace, its plan, and its CI keys with the API token. `docker`, `oras`, or `hippius-hub` move the images and models. The names differ from the `hippius-hub registry` commands, so map them here rather than guess:
+`hipc` manages the Hub namespace, its plan, and its scoped CI keys with the API token. Stock `huggingface_hub` (`hf`), `docker`, and `oras` move models and container images; the old `hippius_hub` client is retired.
 
-| `hippius-hub registry` | `hipc` |
+| Task | `hipc` |
 | --- | --- |
-| `plans` | `hipc hub plans` |
-| `check NAME` | `hipc hub namespace availability my-models` |
-| `provision NAME` | `hipc hub namespace create my-models --secret-file robot.secret --yes` |
-| `status` | `hipc hub namespace status` |
-| `me` | `hipc hub namespace get` |
-| `rotate-token` | `hipc hub keys create --name ci --role push --secret-file ci.secret --yes`: the API retired the robot login, and a key replaces it |
-| `publicity public` | `hipc hub namespace update --visibility public --public --yes` |
-| `repos` | `hipc hub repositories list` |
-| `artifacts REPO` | `hipc hub artifacts list my-models/app` |
-| `usage` | `hipc hub usage` |
-| `keys list` | `hipc hub keys list` |
-| `keys create NAME --role push` | `hipc hub keys create --name ci --role push --secret-file ci.secret --yes` |
-| `keys show`, `rotate`, `revoke` | `hipc hub keys get 12`, `hipc hub keys rotate 12 --secret-file new.secret --yes`, `hipc hub keys delete 12 --yes` |
-| `subscribe PLAN` | `hipc hub subscription subscribe --plan Builder --yes` |
-| `subscriptions` | `hipc hub subscription get` |
+| List plans | `hipc hub plans` |
+| Check a namespace name | `hipc hub namespace availability my-models` |
+| Create the namespace | `hipc hub namespace create my-models --yes` |
+| Read provisioning status | `hipc hub namespace status` |
+| Read the active namespace | `hipc hub namespace get` |
+| Set namespace visibility | `hipc hub namespace update --visibility private --yes` |
+| List repositories | `hipc hub repositories list` |
+| List artifacts in a repo | `hipc hub artifacts list my-models/app` |
+| Read storage usage | `hipc hub usage` |
+| List CI keys | `hipc hub keys list` |
+| Create a scoped CI key | `hipc hub keys create --name ci --role push --secret-file ci.secret --yes` |
+| Inspect, rotate, or delete a key | `hipc hub keys get 12`, `hipc hub keys rotate 12 --secret-file new.secret --yes`, `hipc hub keys delete 12 --yes` |
+| Subscribe to a paid plan | `hipc hub subscription subscribe --plan Builder --yes` |
+| Read active subscriptions | `hipc hub subscription get` |
 
-The keys the console calls CI keys are the keys group, as in `hipc hub keys list`. Creating a namespace needs a positive balance, and a new namespace is public: anyone can pull until `hipc hub namespace update --visibility private --yes`. Subscribing while a paid plan is active needs `--replace`, which cancels the active paid plans first. To push images, pass a key's secret file to `docker login --password-stdin`; `hippius-hub` ignores `HIPPIUS_TOKEN` for registry calls.
+The keys the console calls CI keys are the keys group, as in `hipc hub keys list`. Wallet-only accounts activate with a `$1` deposit via `x402` USDC, Gamma, TAO, or hAlpha (`$5` minimum by card) using `hipc billing top-up`; OAuth accounts include private Hub storage in their free allowance. Public Hub repositories and public visibility (`hipc hub namespace update --visibility public --public --yes`) require passing the public exposure gate (`public_exposure_locked`: `$5` in total payments, or `7` days after the first `$1` payment; inspect via `hipc billing free-tier`). Subscribing while a paid plan is active needs `--replace`, which cancels the active paid plans first. Pass a CI key's secret file to `hf` (`HF_TOKEN`) or `docker login --password-stdin`.

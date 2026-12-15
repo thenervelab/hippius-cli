@@ -62,6 +62,7 @@ fn of_auth(path: &[&str]) -> Vec<&'static Endpoint> {
             auth::DEVICE_POLL,
             auth::TOKEN_REVOKE_SELF,
         ],
+        ["wallet"] => sends![auth::WALLET_CHALLENGE, auth::WALLET_VERIFY],
         ["status"] => sends![account::ACCOUNTS, account::USER],
         ["logout"] => sends![auth::TOKEN_REVOKE_SELF],
         _ => Vec::new(),
@@ -160,9 +161,14 @@ fn of_billing(path: &[&str]) -> Vec<&'static Endpoint> {
             billing::NATIVE_BUY,
             billing::NATIVE_QUOTE,
             billing::NATIVE_PURCHASES,
-            billing::BITCOIN_INVOICE
+            billing::BITCOIN_INVOICE,
+            billing::X402_TOPUP
         ],
         ["top-up-status"] => sends![billing::CHECKOUT_STATUS],
+        ["free-tier"] => sends![billing::FREE_TIER],
+        ["pro", "status"] => sends![billing::PRO_STATUS],
+        ["pro", "subscribe"] => sends![billing::PRO_SUBSCRIBE],
+        ["pro", "cancel"] => sends![billing::PRO_CANCEL],
         _ => Vec::new(),
     }
 }

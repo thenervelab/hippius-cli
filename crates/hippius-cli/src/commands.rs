@@ -261,6 +261,15 @@ impl Input<'_> {
         self.open_file_except(self.path, Dash::File, &stores)
     }
 
+    /// Refuses `self.path` when it names or links the `hipc` config file, sandbox/VM private
+    /// keys, seal vault, or AWS CLI files, even before the file exists or is written.
+    pub(crate) fn check_not_secret_store(&self) -> Result<()> {
+        let stores = secret_store_paths();
+        let pre_inodes = snapshot_store_inodes(&stores);
+        let opened = std::fs::symlink_metadata(self.path).ok();
+        self.refuse_secret_store_with(&stores, &pre_inodes, Some(self.path), opened.as_ref())
+    }
+
     fn open_file(&self, path: &Path, dash: Dash) -> Result<std::fs::File> {
         self.open_file_except(path, dash, &secret_store_paths())
     }

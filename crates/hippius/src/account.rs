@@ -147,7 +147,6 @@ const SECRET_ROUTES: &[(Method, &str)] = &[
     (Method::Post, "/api/objectstore/tokens/auth/"),
     (Method::Get, "/api/auth/token/"),
     (Method::Post, "/api/auth/exchange/"),
-    (Method::Post, "/api/auth/verify/"),
     (
         Method::Get,
         "/api/chat/conversations/{conversation_id}/attachments/{attachment_id}/",

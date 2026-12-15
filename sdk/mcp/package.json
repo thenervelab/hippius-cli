@@ -1,6 +1,6 @@
 {
   "name": "@hippius/mcp",
-  "version": "0.28.0",
+  "version": "0.29.0",
   "description": "Official Hippius Model Context Protocol (MCP) server for AI agents (S3 Object Storage, Hub Registry, AMD SEV-SNP Confidential Sandboxes & VMs, Authoritative DNS, CDN, and Billing via hipc)",
   "license": "MIT OR Apache-2.0",
   "type": "module",

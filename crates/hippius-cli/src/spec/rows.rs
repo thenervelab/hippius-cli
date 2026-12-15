@@ -70,6 +70,13 @@ pub(super) fn of_auth(path: &[&str]) -> Option<Spec> {
             ),
             ..REPEATS
         }),
+        ["wallet"] => Some(Spec {
+            confirmation: Asks::When(
+                "the API origin is not `https://api.hippius.com`, or the profile stores a \
+                 different token",
+            ),
+            ..REPEATS
+        }),
         ["logout"] => Some(UNDO),
         _ => None,
     }
@@ -149,8 +156,9 @@ pub(super) fn of_billing(path: &[&str]) -> Option<Spec> {
     match path {
         [
             "balance" | "subscriptions" | "stripe" | "summary" | "usage" | "native-quote"
-            | "top-up-status",
+            | "top-up-status" | "free-tier",
         ]
+        | ["pro", "status"]
         | ["transactions", "list" | "get"]
         | ["invoices", "list"]
         | ["auto-reload", "get" | "history"]
@@ -174,10 +182,11 @@ pub(super) fn of_billing(path: &[&str]) -> Option<Spec> {
         | ["gamma", "hotkeys", "create"] => Some(REPEATS),
         // A conversion burns gamma on chain, which cannot be refunded; a repeat burns again.
         ["gamma", "conversions", "create"]
+        | ["pro", "subscribe"]
         // A repeat starts another checkout.
         | ["top-up"] => Some(SPEND),
         // An unlink leaves the gamma in its deposit; a repeat finds the hotkey unlinked (404).
-        ["gamma", "hotkeys", "delete"] => Some(UNDO),
+        ["gamma", "hotkeys", "delete"] | ["pro", "cancel"] => Some(UNDO),
         // Auto-reload charges the card by itself, so a change that may charge more asks.
         ["auto-reload", "update"] => Some(Spec {
             confirmation: Asks::When(RELOAD_CHARGES_MORE),
@@ -264,7 +273,8 @@ pub(super) fn of_hub(path: &[&str]) -> Option<Spec> {
         // deleted there is gone for good, which the question says; `--yes` is the one
         // confirmation (tenet 5).
         | ["keys" | "repositories" | "artifacts", "delete"] => Some(UNDO),
-        ["keys", "create" | "rotate"] | ["namespace", "create"] | ["namespace", "robot", "rotate"] => {
+        ["namespace", "create"] => Some(SPEND),
+        ["keys", "create" | "rotate"] | ["namespace", "robot", "rotate"] => {
             Some(SPEND_TO_SECRET_FILE)
         }
         _ => None,

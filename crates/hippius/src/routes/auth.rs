@@ -1,4 +1,5 @@
-//! Device-code browser sign-in and self-revocation of console API tokens.
+//! Device-code browser sign-in, Substrate wallet challenge-response sign-in, and
+//! self-revocation of console API tokens.
 
 use std::fmt;
 
@@ -17,6 +18,12 @@ routes! {
 
     /// Revokes the bearer token authenticating this request.
     TOKEN_REVOKE_SELF: 0 = Route::post("/api/auth/tokens/revoke-self/").personal();
+
+    /// Requests a Substrate SR25519 challenge for headless wallet sign-in.
+    WALLET_CHALLENGE: 0 = Route::post("/api/auth/mnemonic/").personal();
+
+    /// Verifies the signed wallet challenge and issues or returns the account's API token.
+    WALLET_VERIFY: 0 = Route::post("/api/auth/verify/").personal().reveals();
 }
 
 /// The scopes `hipc auth login --web` asks for when `--scopes` is not given: every product
@@ -145,6 +152,87 @@ pub struct RevokeSelfError {
     pub code: Option<String>,
 }
 
+/// The body of [`WALLET_CHALLENGE`].
+#[derive(Debug, Serialize)]
+pub struct WalletChallengeBody<'a> {
+    /// The BIP-44 (`m/44'/60'/0'/0/0`) EIP-55 Ethereum address.
+    pub address: &'a str,
+    /// The Substrate SS58 address (prefix 42).
+    pub substrate_address: &'a str,
+}
+
+/// What [`WALLET_CHALLENGE`] answers.
+#[derive(Debug, Default, Deserialize)]
+pub struct WalletChallengeAnswer {
+    /// The one-time challenge nonce.
+    #[serde(default, deserialize_with = "field")]
+    pub challenge: Option<String>,
+    /// The challenge message to sign over raw bytes.
+    #[serde(default, deserialize_with = "field")]
+    pub message: Option<String>,
+    /// Seconds until the challenge expires.
+    #[serde(default, deserialize_with = "field")]
+    pub expires_in: Option<u64>,
+}
+
+/// The body of [`WALLET_VERIFY`]. `Debug` omits the signatures.
+#[derive(Serialize)]
+pub struct WalletVerifyBody<'a> {
+    /// The BIP-44 (`m/44'/60'/0'/0/0`) EIP-55 Ethereum address.
+    pub address: &'a str,
+    /// The Substrate SS58 address (prefix 42).
+    pub substrate_address: &'a str,
+    /// The challenge nonce from [`WALLET_CHALLENGE`].
+    pub challenge: &'a str,
+    /// The EIP-191 recoverable `secp256k1` signature (`0x` + 130 hex digits).
+    pub signature: &'a str,
+    /// The raw-bytes `sr25519` signature (`0x` + 128 hex digits).
+    pub substrate_signature: &'a str,
+}
+
+impl fmt::Debug for WalletVerifyBody<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("WalletVerifyBody")
+            .field("address", &self.address)
+            .field("substrate_address", &self.substrate_address)
+            .field("challenge", &self.challenge)
+            .finish_non_exhaustive()
+    }
+}
+
+/// What [`WALLET_VERIFY`] answers on `200`. `Debug` never prints `token`, which clears its
+/// memory on drop.
+#[derive(Default, Deserialize)]
+pub struct WalletVerifyAnswer {
+    /// The issued API token.
+    #[serde(default, deserialize_with = "secret_field")]
+    pub token: Option<Zeroizing<String>>,
+    /// The numeric account user id.
+    #[serde(default, deserialize_with = "field")]
+    pub user_id: Option<u64>,
+    /// The account username (`user_5...`).
+    #[serde(default, deserialize_with = "field")]
+    pub username: Option<String>,
+    /// The Substrate SS58 address confirmed by the server.
+    #[serde(default, deserialize_with = "field")]
+    pub substrate_address: Option<String>,
+    /// Whether this verification created a brand-new account.
+    #[serde(default, deserialize_with = "field")]
+    pub is_new: Option<bool>,
+}
+
+impl fmt::Debug for WalletVerifyAnswer {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("WalletVerifyAnswer")
+            .field("has_token", &self.token.is_some())
+            .field("user_id", &self.user_id)
+            .field("username", &self.username)
+            .field("substrate_address", &self.substrate_address)
+            .field("is_new", &self.is_new)
+            .finish()
+    }
+}
+
 /// Reads an optional string field directly into [`Zeroizing`] so a secret in a view clears its
 /// memory when dropped.
 fn secret_field<'de, D>(deserializer: D) -> Result<Option<Zeroizing<String>>, D::Error>
@@ -213,5 +301,49 @@ mod tests {
             legacy.error.as_deref(),
             Some("legacy_token_not_self_revocable")
         );
+
+        let challenge_body = WalletChallengeBody {
+            address: "0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266",
+            substrate_address: "5GmS1wtCfR4tK5SSgnZbVT4kYw5W8NmxmijcsxCQE6oLW6A8",
+        };
+        assert_eq!(
+            serde_json::to_value(&challenge_body).unwrap(),
+            json!({
+                "address": "0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266",
+                "substrate_address": "5GmS1wtCfR4tK5SSgnZbVT4kYw5W8NmxmijcsxCQE6oLW6A8",
+            })
+        );
+        let challenge_ans: WalletChallengeAnswer = view_of(&json!({
+            "challenge": "nonce123",
+            "message": "Please sign this message to verify your ownership: nonce123",
+            "expires_in": 300,
+        }));
+        assert_eq!(challenge_ans.challenge.as_deref(), Some("nonce123"));
+        assert_eq!(challenge_ans.expires_in, Some(300));
+
+        let verify_body = WalletVerifyBody {
+            address: "0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266",
+            substrate_address: "5GmS1wtCfR4tK5SSgnZbVT4kYw5W8NmxmijcsxCQE6oLW6A8",
+            challenge: "nonce123",
+            signature: "0xevm_sig_secret_888",
+            substrate_signature: "0xsig_secret_999",
+        };
+        assert!(!format!("{verify_body:?}").contains("0xsig_secret_999"));
+        assert!(!format!("{verify_body:?}").contains("0xevm_sig_secret_888"));
+        assert_eq!(
+            serde_json::to_value(&verify_body).unwrap()["challenge"],
+            "nonce123"
+        );
+
+        let verify_ans: WalletVerifyAnswer = view_of(&json!({
+            "token": "tok_secret_wallet_789",
+            "user_id": 42,
+            "username": "user_5gms",
+            "substrate_address": "5GmS1wtCfR4tK5SSgnZbVT4kYw5W8NmxmijcsxCQE6oLW6A8",
+            "is_new": true,
+        }));
+        assert!(!format!("{verify_ans:?}").contains("tok_secret_wallet_789"));
+        assert_eq!(verify_ans.user_id, Some(42));
+        assert_eq!(verify_ans.is_new, Some(true));
     }
 }

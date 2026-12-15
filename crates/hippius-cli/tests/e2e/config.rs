@@ -719,7 +719,11 @@ const REFUSED_BEFORE_THE_CONFIG: &[(&[&str], &str, &str)] = &[
         "usage",
         "a namespace name is",
     ),
-    (&["hub", "namespace", "create", "ok"], "reveal_required", ""),
+    (
+        &["hub", "namespace", "robot", "rotate"],
+        "reveal_required",
+        "",
+    ),
     (
         &[
             "hub",

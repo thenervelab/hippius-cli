@@ -580,6 +580,10 @@ account_checks() {
   expect "every page as one array" 'type == "array"'
   online "billing balance" 0 billing balance
   expect "balance" 'has("balance")'
+  online "billing free-tier" 0 billing free-tier
+  expect "free-tier document" 'type == "object"'
+  online "billing pro status" 0 billing pro status
+  expect "pro status document" 'type == "object"'
   online "billing balance in text mode" 0 --output text billing balance
   check "text block" "" grep -q '^balance ' "$OUT/$n.out"
   # The hAlpha quote is a read; the buy stays offline below.
@@ -1445,8 +1449,12 @@ confirmation_required|PATCH|proj_0a1b2c3d4e5f60718293|{"limits":{"vms":5,"memory
 -|DELETE|5|null|account project-transfers cancel 5
 -|POST|-|{"name":"hipc-release-check"}|account billing-accounts create --name hipc-release-check
 -|PATCH|bill_9f8e7d6c5b4a39281706|{"name":"hipc-release-check"}|account billing-accounts update bill_9f8e7d6c5b4a39281706 --name hipc-release-check
-confirmation_required|POST|~/create-checkout-session/|{"amount":"50.00"}|billing top-up --amount 50 --method card
+confirmation_required|POST|~/create-checkout-session/|{"amount":"5.00"}|billing top-up --amount 5 --method card
 confirmation_required|POST|~/create-invoice/|{"amount":"20.50"}|billing top-up --amount 20.5 --method bitcoin
+confirmation_required|POST|~/topup/ ?amount=1.00|{}|billing top-up --amount 1 --method x402
+confirmation_required|POST|-|{}|billing pro subscribe
+confirmation_required|POST|-|{}|billing pro cancel
+confirmation_required|POST|~/verify/|{"address":"<the Ethereum address of the wallet key hipc generates>","substrate_address":"<the SS58 address of the wallet key hipc generates>","challenge":"<the challenge the mnemonic endpoint returns>","signature":"<the wallet's EIP-191 secp256k1 signature of the challenge message>","substrate_signature":"<the wallet's sr25519 signature of the challenge message>"}|auth wallet --generate --phrase-file @DIR@/new-wallet.key
 -|POST|~/hotkeys/|{"nonce":"<the challenge's nonce>","signature":"<the hotkey's sr25519 signature of the challenge message>"}|billing gamma hotkeys create --hotkey-file @DIR@/hotkey
 confirmation_required|DELETE|5FHneW46xGXgs5mUiveU4sbTyGBzmstUspZC92UhjJM694ty|null|billing gamma hotkeys delete 5FHneW46xGXgs5mUiveU4sbTyGBzmstUspZC92UhjJM694ty
 confirmation_required|POST|-|{"hotkey":"5FHneW46xGXgs5mUiveU4sbTyGBzmstUspZC92UhjJM694ty","amount":"10"}|billing gamma conversions create --hotkey 5FHneW46xGXgs5mUiveU4sbTyGBzmstUspZC92UhjJM694ty --amount 10
@@ -1474,7 +1482,7 @@ confirmation_required|POST|~sub-tokens/{token_id}/revoke/ @UUID@|null|s3 tokens 
 reveal_required|POST|~master-tokens/{token_id}/rotate/ @UUID@|null|s3 tokens rotate --kind master @UUID@
 confirmation_required|POST|-|{"plan_id":1}|hub subscription subscribe --plan 1
 confirmation_required|DELETE|7|null|hub subscription cancel 7
-reveal_required|POST|-|{"namespace":"hipc-dry-run-check"}|hub namespace create hipc-dry-run-check
+confirmation_required|POST|-|{"namespace":"hipc-dry-run-check"}|hub namespace create hipc-dry-run-check
 public_required|PATCH|-|{"public":true}|hub namespace update --visibility public
 confirmation_required|PATCH|-|{"public":false}|hub namespace update --visibility private
 reveal_required|POST|-|null|hub namespace robot rotate
@@ -2056,8 +2064,10 @@ refusal_checks() {
   offline "invoice to stdout" 2 billing invoices get 1 --output-file -
   expect_code "stdout is not an invoice file" usage
   # A top-up starts a payment, so every row stays offline.
-  offline "top-up below the card minimum" 2 billing top-up --amount 9.99 --method card --yes
+  offline "top-up below the card minimum" 2 billing top-up --amount 4.99 --method card --yes
   expect_code "a card top-up under the range is usage" usage
+  offline "top-up below the x402 minimum" 2 billing top-up --amount 0.99 --method x402 --yes
+  expect_code "an x402 top-up under the range is usage" usage
   offline "top-up past the Bitcoin maximum" 2 \
     billing top-up --amount 100000.01 --method bitcoin --yes
   expect_code "a Bitcoin top-up over the range is usage" usage

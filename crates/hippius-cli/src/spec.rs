@@ -23,7 +23,7 @@ use crate::cli::api::rules::{self, Voice};
 /// The verb shelf of tenet 2: every word a leaf may end in as a verb, in the order tenet 2
 /// lists them. A test holds every leaf to it.
 #[cfg(test)]
-const VERBS: [&str; 63] = [
+const VERBS: [&str; 64] = [
     "list",
     "get",
     "create",
@@ -53,6 +53,7 @@ const VERBS: [&str; 63] = [
     "use",
     "login",
     "logout",
+    "wallet",
     "accept",
     "reply",
     "configure",
@@ -884,7 +885,7 @@ mod tests {
     /// The leaves that end in a noun: each reads the thing it names and changes nothing
     /// (tenet 2), or is one of the top-level commands that are not resources. Two can write,
     /// as tenet 2 says: `api` and `kubeconfig`.
-    const NOUN_LEAVES: [&str; 49] = [
+    const NOUN_LEAVES: [&str; 50] = [
         "api",
         "schema",
         "version",
@@ -906,6 +907,7 @@ mod tests {
         "feasibility",
         "flavors",
         "formats",
+        "free-tier",
         "history",
         "images",
         "jobs",
@@ -1120,6 +1122,11 @@ mod tests {
                      `--extension` its slot, stores a different token"
                 ),
                 (
+                    "auth wallet".to_owned(),
+                    "the API origin is not `https://api.hippius.com`, or the profile stores a \
+                     different token"
+                ),
+                (
                     "account notifications update".to_owned(),
                     "`--email-enabled`, `--low-credit-alerts`, `--zero-balance-alerts`, or \
                      `--file-status-updates` is `false`"
@@ -1197,9 +1204,11 @@ mod tests {
     }
 
     /// The `reveal` bit agrees with the flags each command takes, so a row cannot go stale
-    /// when a flag is added or removed: `--reveal` is what `reveal` asks for. `pagination` is
-    /// read from the flags ([`pages`]): a list pages with `--page-token`, or is `hipc api`,
-    /// which has `--all` and no `--page-token`.
+    /// when a flag is added or removed: `--reveal` is what `reveal` asks for, apart from `hub
+    /// namespace create`, which omits any legacy robot secret from stdout by default and keeps
+    /// `--reveal` as an opt-in without refusing with `reveal_required`. `pagination` is read
+    /// from the flags ([`pages`]): a list pages with `--page-token`, or is `hipc api`, which
+    /// has `--all` and no `--page-token`.
     #[test]
     fn reveal_and_pagination_follow_the_flags_each_command_takes() {
         let root = Cli::command();
@@ -1207,7 +1216,8 @@ mod tests {
             let leaf = leaf(&root, &path);
             let takes = |id: &str| leaf.get_arguments().any(|arg| arg.get_id() == id);
             let row = row(&path).unwrap();
-            assert_eq!(row.reveal.asks(), takes("reveal"), "{path:?}");
+            let asks_reveal = takes("reveal") && path != ["hub", "namespace", "create"];
+            assert_eq!(row.reveal.asks(), asks_reveal, "{path:?}");
             let paged = takes("page_token") || path == ["api"];
             assert_eq!(pages(leaf), paged, "{path:?}");
         }
@@ -1354,7 +1364,6 @@ mod tests {
             "s3 tokens rotate",
             "hub keys create",
             "hub keys rotate",
-            "hub namespace create",
             "hub namespace robot rotate",
         ] {
             expected.push((path.to_owned(), NO_SECRET_FILE));

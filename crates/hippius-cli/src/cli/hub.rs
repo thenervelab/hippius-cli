@@ -246,19 +246,21 @@ pub(crate) enum HubNamespace {
         namespace: Namespace,
     },
     // A new namespace is public by default in the docs (https://docs.hippius.com/registry/push).
-    /// Create the registry namespace; needs --yes, and --reveal or --secret-file
+    /// Create the registry namespace; needs --yes
     ///
-    /// The docker robot secret is shown once, so --reveal, which prints it on stdout, or
-    /// --secret-file, which writes it only to a new private file, is required before anything
-    /// is sent.
+    /// Creates the namespace and omits any legacy robot secret from stdout by default; issue
+    /// scoped Hub CI keys with hipc hub keys create --secret-file <path>. Pass --secret-file or
+    /// --reveal only if a legacy one-time robot secret must be saved or printed.
     ///
-    /// Creating a namespace needs a balance even on the Free plan, a spam check the server
-    /// enforces with 402; the server sets the minimum.
+    /// Wallet-only accounts without a payment first activate with a deposit via x402 USDC, Gamma,
+    /// TAO, hAlpha, or card (hipc billing top-up); OAuth accounts include private Hub storage in
+    /// the free allowance, while public Hub repositories and public visibility require passing the
+    /// public exposure gate (public_exposure_locked; check hipc billing free-tier).
     ///
     /// A new namespace is public: anyone can pull from it. To keep it private, run hipc hub
     /// namespace update --visibility private --yes before the first push.
     #[command(after_help = examples(&[
-        "hipc hub namespace create my-team --reveal --yes",
+        "hipc hub namespace create my-team --yes",
         "hipc hub namespace create my-team --secret-file robot.secret --yes",
     ]))]
     Create {

@@ -2,6 +2,7 @@
 
 mod device;
 mod logout;
+mod wallet;
 
 use std::path::{Path, PathBuf};
 
@@ -41,6 +42,7 @@ pub(crate) fn run(ctx: &Context<'_>, command: &Auth) -> Result<Printed> {
             logout::run(ctx, logout::Revoking::of(args), args.extension.as_deref())
         }
         Auth::Tokens(AuthTokens::List) => tokens_list(ctx),
+        Auth::Wallet(args) => wallet::login_wallet(ctx, args),
     }
 }
 

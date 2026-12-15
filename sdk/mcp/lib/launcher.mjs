@@ -21,7 +21,7 @@ import { Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
 
 export const MIN_HIPC_VERSION = "0.28.0";
-export const PINNED_HIPC_VERSION = "0.28.0";
+export const PINNED_HIPC_VERSION = "0.29.0";
 export const CLI_REPO = "thenervelab/hippius-cli";
 export const MAX_TARBALL_BYTES = 64 * 1024 * 1024;
 export const MAX_METADATA_BYTES = 256 * 1024;

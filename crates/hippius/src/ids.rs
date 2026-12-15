@@ -39,7 +39,7 @@ fn uuid_v4(mut random: [u8; 16]) -> String {
 
 /// `filled`, the outcome of reading random bytes for `purpose`, with the system's refusal as
 /// an `internal` error that names the purpose.
-fn refused_without_random(
+pub(crate) fn refused_without_random(
     filled: std::result::Result<(), getrandom::Error>,
     purpose: &str,
 ) -> Result<()> {

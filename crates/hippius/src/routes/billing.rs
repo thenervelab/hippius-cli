@@ -92,6 +92,29 @@ routes! {
 
     /// Unlinks a hotkey.
     GAMMA_HOTKEY_DELETE: 1 = Route::delete("/api/billing/gamma/hotkeys/{hotkey}/").own_account();
+
+    /// Requests an x402 USDC payment challenge or submits a signed EIP-3009 authorization.
+    X402_TOPUP: 0 = Route::post("/api/billing/x402/topup/").own_account();
+
+    /// The account's free-tier status, monthly allowances, exposure gate, and welcome bonus.
+    FREE_TIER: 0 = Route::get("/api/billing/free-tier/").scoped();
+
+    /// The account's all-inclusive Hippius Pro plan status.
+    PRO_STATUS: 0 = Route::get("/api/billing/pro/").scoped();
+
+    /// Subscribes the account to the Hippius Pro plan.
+    PRO_SUBSCRIBE: 0 = Route::post("/api/billing/pro/subscribe/").scoped();
+
+    /// Cancels the account's Hippius Pro plan at the end of the paid period.
+    PRO_CANCEL: 0 = Route::post("/api/billing/pro/cancel/").scoped();
+}
+
+/// The body of [`PRO_SUBSCRIBE`]: empty by default (`{}`), or naming how renewals are paid.
+#[derive(Debug, Default, Serialize)]
+pub struct ProSubscribeBody<'a> {
+    /// How the plan is paid (`credits` or `card`), when explicitly specified.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub payment: Option<&'a str>,
 }
 
 /// The body of [`CARD_CHECKOUT`] and [`BITCOIN_INVOICE`].
@@ -471,5 +494,17 @@ mod tests {
         let read: AutoReload = view_of(&json!({"state": 1, "monthly_cap": null}));
         assert_eq!(read.state, None);
         assert_eq!(read.monthly_cap, Some(None));
+
+        assert_eq!(
+            serde_json::to_string(&ProSubscribeBody { payment: None }).unwrap(),
+            "{}"
+        );
+        assert_eq!(
+            serde_json::to_string(&ProSubscribeBody {
+                payment: Some("credits")
+            })
+            .unwrap(),
+            r#"{"payment":"credits"}"#
+        );
     }
 }

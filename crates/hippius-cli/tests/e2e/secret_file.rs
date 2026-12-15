@@ -158,18 +158,28 @@ fn each_issuer_writes_the_secret_only_to_the_file() {
         );
         assert!(again.get(issuer.field).is_none(), "{what}: {again}");
 
-        // Without either, nothing is sent: the secret would go to stdout.
+        // Without either, commands that exist solely to issue a secret refuse to send; `hub
+        // namespace create` succeeds without `--reveal` / `--secret-file` and omits any legacy
+        // robot secret from stdout.
         let server = server_for(&issuer, Reply::json(201, &issuer.answer));
         let mut argv = issuer.argv.clone();
         argv.push("--yes");
-        let error = Hipc::against(&home, &server)
-            .run(&argv)
-            .fails(2, "reveal_required");
-        assert!(
-            error["hint"].as_str().expect("a hint").contains("--reveal"),
-            "{what}: {error}"
-        );
-        assert!(server.requests().is_empty(), "{what}");
+        if issuer.path == "/api/registry/provision/" {
+            let run = Hipc::against(&home, &server).run(&argv);
+            let bare_doc = run.ok();
+            no_secret_in(&run, issuer.secret);
+            assert!(bare_doc.get(issuer.field).is_none(), "{what}: {bare_doc}");
+            assert_eq!(server.requests().len(), 1, "{what}");
+        } else {
+            let error = Hipc::against(&home, &server)
+                .run(&argv)
+                .fails(2, "reveal_required");
+            assert!(
+                error["hint"].as_str().expect("a hint").contains("--reveal"),
+                "{what}: {error}"
+            );
+            assert!(server.requests().is_empty(), "{what}");
+        }
     }
 }
 

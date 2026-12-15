@@ -73,9 +73,9 @@ pub(crate) use crate::cli::projects::{
     QuotaLimit, QuotaUpdate,
 };
 pub(crate) use waf::{
-    BlockContentType, BlockStatus, CdnLists, CdnWaf, GroupBy, ListItems, ListKind, RuleAction,
-    TierZones, WafAnalytics, WafEvents, WafMode, WafRateLimits, WafRules, WafTest, WafTier,
-    WafUpdate, WafVersions,
+    AofShield, BlockContentType, BlockStatus, CdnLists, CdnWaf, GroupBy, ListItems, ListKind,
+    RuleAction, TierZones, WafAnalytics, WafEvents, WafMode, WafRateLimits, WafRules, WafTest,
+    WafTier, WafUpdate, WafVersions,
 };
 
 pub(crate) use crate::cli::account::{
@@ -83,14 +83,14 @@ pub(crate) use crate::cli::account::{
     MarketingConsent, MemberUpdate, Members, Notifications, Projects, Referrals,
 };
 pub(crate) use crate::cli::api::Api;
-pub(crate) use crate::cli::auth::{Auth, AuthTokens, LoginArgs, LogoutArgs};
+pub(crate) use crate::cli::auth::{Auth, AuthTokens, LoginArgs, LogoutArgs, WalletArgs};
 pub(crate) use crate::cli::backups::{
     BackupExport, BackupPolicy, BackupPolicyUpdate, BackupRestore, Backups, FailoverMode,
     backup_interval,
 };
 pub(crate) use crate::cli::billing::{
     AutoReload, AutoReloadUpdate, Billing, BillingProfile, CHAIN_MINIMUM, Gamma, GammaConversions,
-    GammaHotkeys, Invoices, ProfileUpdate, ReloadCap, TopUp, TopUpMethod, TransactionList,
+    GammaHotkeys, Invoices, Pro, ProfileUpdate, ReloadCap, TopUp, TopUpMethod, TransactionList,
     Transactions, conversion_id,
 };
 pub(crate) use crate::cli::cdn::{
@@ -479,14 +479,10 @@ pub(crate) enum Command {
     /// Hub plans, the Hub subscription, the registry namespace, its usage, its repositories and
     /// artifacts, and its CI keys (hipc hub keys)
     ///
-    /// Model and image uploads stay in hippius-hub. Two things to know about it: hippius-hub
-    /// ignores HIPPIUS_TOKEN for registry calls, and its login --hippius-token does not allow a
-    /// blob upload until hippius-hub registry rotate-token has stored the docker secret.
-    ///
-    /// For CI, create a scoped key (hipc hub keys create --role push) and log docker in with
-    /// its login and its secret on stdin, as the answer's docker_login_command does. hippius-hub
-    /// registry rotate-token, like hipc hub namespace robot rotate, replaces the namespace's
-    /// docker secret, which every other login uses.
+    /// Model and image transfers use stock huggingface_hub (hf), docker, or oras with a scoped
+    /// Hub CI key from hipc hub keys create --role push --secret-file <path>. Private Hub
+    /// storage is included in the free starter allowance; making a namespace or repository public
+    /// requires passing the public exposure gate (inspected via hipc billing free-tier).
     #[command(subcommand)]
     #[command(after_help = examples_with_guide(HUB_EXAMPLES, "/use/console/hub"))]
     Hub(Hub),

@@ -6,7 +6,7 @@ use clap::{Args, Subcommand, ValueEnum};
 
 use crate::cli::account::email;
 use crate::cli::values::{Spaces, is_uuid, label};
-use crate::cli::{INVOICE_ID, ListArgs, examples, new_file, number};
+use crate::cli::{INVOICE_ID, ListArgs, PayFrom, examples, new_file, number};
 use crate::units::{Decimal, ONE, Planck, Usd, usd};
 
 #[derive(Debug, Subcommand)]
@@ -119,7 +119,7 @@ pub(crate) enum Billing {
         "hipc billing gamma conversions get 6f0b2c1e-7b4d-4e8a-9c01-5d6e7f8a5f60",
     ]))]
     Gamma(Gamma),
-    /// Top up the balance by card, Bitcoin, or hAlpha; needs --yes
+    /// Top up the balance by card, Bitcoin, hAlpha, or x402 USDC; needs --yes
     ///
     /// A card or Bitcoin top-up takes --amount in US dollars and prints its checkout_url.
     /// Nothing is paid until a person pays there; then the balance grows by the amount. hipc
@@ -128,6 +128,12 @@ pub(crate) enum Billing {
     /// only a billing account, from --billing, HIPPIUS_BILLING, or hipc account
     /// billing-accounts use; without one a membership is refused with
     /// account_scope_unsupported.
+    ///
+    /// An x402 USDC top-up (--method x402) takes --amount from 1 to 10000 USD against POST
+    /// /api/billing/x402/topup/?amount=<USD> on the signed-in user's own account. Without
+    /// --payment-signature-file, hipc returns the decoded EIP-3009 payment challenge and
+    /// next_step with exit 0; with --payment-signature-file, hipc sends PAYMENT-SIGNATURE (or
+    /// X-PAYMENT when --x402-v1 is set) and prints the settled top-up receipt.
     ///
     /// A hAlpha top-up takes --alpha, the hAlpha to spend, and converts it into credits on
     /// chain (1 credit = 1 USD). It reads GET /api/billing/native/quote/ and the purchases
@@ -150,10 +156,11 @@ pub(crate) enum Billing {
     /// a new buy. The routes act on the signed-in user's own hAlpha, and the credits go to the
     /// user's own balance: a membership (from a flag, a variable, or the profile) is refused,
     /// and so is a project from anywhere or a billing account from a flag or a variable; a
-    /// billing account stored in the profile is skipped. USDC and TAO top-ups stay in the
-    /// console.
+    /// billing account stored in the profile is skipped. TAO top-ups stay in the console.
     #[command(after_help = examples(&[
-        "hipc billing top-up --amount 50 --method card --yes",
+        "hipc billing top-up --amount 5 --method card --yes",
+        "hipc billing top-up --amount 1 --method x402 --yes",
+        "hipc billing top-up --amount 1 --method x402 --payment-signature-file x402-payment.txt --yes",
         "hipc billing top-up --method halpha --alpha 1.5 --yes",
     ]))]
     TopUp(TopUp),
@@ -165,7 +172,7 @@ pub(crate) enum Billing {
     /// the request acts on, and answers not_found for any other, so run it with the --billing
     /// the top-up had. A member reads only a billing account's top-ups, from --billing,
     /// HIPPIUS_BILLING, or hipc account billing-accounts use; without one a membership is
-    /// refused with account_scope_unsupported. Bitcoin and hAlpha top-ups have no status
+    /// refused with account_scope_unsupported. Bitcoin, x402, and hAlpha top-ups have no status
     /// here: hipc billing transactions list shows them.
     #[command(after_help = examples(&[
         "hipc billing top-up-status 3f1c2b9e-8a1d-4c55-9a51-2f0d6c1e7b42",
@@ -175,6 +182,28 @@ pub(crate) enum Billing {
         #[arg(value_parser = transaction_id)]
         transaction_id: String,
     },
+    /// Inspect the account's free-tier tier, monthly allowances, exposure gate, and welcome bonus
+    ///
+    /// GET /api/billing/free-tier/. Reports the current tier (wallet_unpaid, oauth_unpaid,
+    /// paid_starter, or pro), monthly free allowances across S3, Hub, nano confidential
+    /// sandboxes, DNS zones, and EU CDN, public exposure_gate unlock state, and welcome_bonus
+    /// balance. Sends X-Hippius-Account when a membership is selected.
+    #[command(after_help = examples(&[
+        "hipc billing free-tier",
+    ]))]
+    FreeTier,
+    /// The all-inclusive Hippius Pro plan: status, subscribe, or cancel
+    ///
+    /// Manages the bundled monthly Hippius Pro subscription across GET /api/billing/pro/, POST
+    /// /api/billing/pro/subscribe/, and POST /api/billing/pro/cancel/. Sends X-Hippius-Account
+    /// when a membership is selected.
+    #[command(subcommand)]
+    #[command(after_help = examples(&[
+        "hipc billing pro status",
+        "hipc billing pro subscribe --yes",
+        "hipc billing pro cancel --yes",
+    ]))]
+    Pro(Pro),
 }
 
 #[derive(Debug, Subcommand)]
@@ -388,22 +417,36 @@ fn country(value: &str) -> Result<String, String> {
 
 #[derive(Debug, Args)]
 pub(crate) struct TopUp {
-    /// The amount of a card or Bitcoin top-up in US dollars, to the cent, such as 50 or 12.50
+    /// The amount of a card, Bitcoin, or x402 top-up in US dollars, to the cent, such as 50 or
+    /// 12.50
     ///
-    /// Required with --method card or bitcoin, and refused with halpha. A card top-up takes 10
-    /// to 10000, and a Bitcoin top-up 20 to 100000.
+    /// Required with --method card, bitcoin, or x402, and refused with halpha. A card top-up takes
+    /// 5 to 10000, an x402 top-up 1 to 10000, and a Bitcoin top-up 20 to 100000.
     #[arg(long, value_name = "USD", value_parser = usd)]
     pub(crate) amount: Option<Usd>,
     /// The hAlpha a hAlpha top-up spends, a decimal such as 1.5 or 0.01
     ///
-    /// Required with --method halpha, and refused with card or bitcoin. At least 0.01, the
+    /// Required with --method halpha, and refused with card, bitcoin, or x402. At least 0.01, the
     /// chain's minimum, with at most 18 digits after the point.
     #[arg(long, value_name = "HALPHA", value_parser = alpha)]
     pub(crate) alpha: Option<Planck>,
     /// How the top-up is paid: a Stripe card checkout, a BTCPay Bitcoin invoice (on-chain or
-    /// Lightning), or the account's hAlpha
+    /// Lightning), the account's hAlpha, or programmatic x402 USDC on Base
     #[arg(long, value_enum)]
     pub(crate) method: TopUpMethod,
+    /// Private file holding the base64-encoded signed x402 EIP-3009 payment payload, or - for
+    /// stdin
+    ///
+    /// Only with --method x402. Without it, hipc fetches the 402 payment challenge and prints the
+    /// decoded challenge parameters and next_step; with it, hipc submits PAYMENT-SIGNATURE (or
+    /// X-PAYMENT when --x402-v1 is passed) to settle the payment.
+    #[arg(long, value_name = "PATH")]
+    pub(crate) payment_signature_file: Option<PathBuf>,
+    /// Send X-PAYMENT (x402 v1) instead of PAYMENT-SIGNATURE (x402 v2)
+    ///
+    /// Only with --method x402.
+    #[arg(long)]
+    pub(crate) x402_v1: bool,
     /// The Idempotency-Key of a hAlpha buy to retry, a UUID: the one a run that failed
     /// printed, so the retry is not a second buy
     ///
@@ -489,7 +532,7 @@ fn idempotency_key(text: &str) -> Result<String, String> {
     }
 }
 
-/// How a top-up is paid. USDC and TAO are left to the console.
+/// How a top-up is paid. TAO is left to the console.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub(crate) enum TopUpMethod {
     /// A Stripe card checkout
@@ -498,6 +541,41 @@ pub(crate) enum TopUpMethod {
     Bitcoin,
     /// The account's hAlpha, converted into credits on chain
     Halpha,
+    /// Programmatic USDC on Base over x402 (EIP-3009)
+    X402,
+}
+
+#[derive(Debug, Subcommand)]
+pub(crate) enum Pro {
+    /// Read the account's Hippius Pro plan status and included monthly allowances
+    ///
+    /// GET /api/billing/pro/. Reports whether Pro is active, the current billing period, and the
+    /// bundled storage, Hub, DNS, Drive, and compute allowances.
+    #[command(after_help = examples(&[
+        "hipc billing pro status",
+    ]))]
+    Status,
+    /// Subscribe the account to the Hippius Pro plan; spends money, and needs --yes
+    ///
+    /// POST /api/billing/pro/subscribe/. Paid from the credit balance by default, or pass
+    /// --pay-from card when the server offers a Stripe checkout.
+    #[command(after_help = examples(&[
+        "hipc billing pro subscribe --yes",
+        "hipc billing pro subscribe --pay-from credits --yes",
+    ]))]
+    Subscribe {
+        /// How the subscription is paid when specified: credits or card
+        #[arg(long, value_enum)]
+        pay_from: Option<PayFrom>,
+    },
+    /// Cancel the account's Hippius Pro plan at the end of the paid period; needs --yes
+    ///
+    /// POST /api/billing/pro/cancel/. The plan remains active until the end of the current paid
+    /// billing cycle, and nothing is refunded.
+    #[command(after_help = examples(&[
+        "hipc billing pro cancel --yes",
+    ]))]
+    Cancel,
 }
 
 #[derive(Debug, Subcommand)]
@@ -743,12 +821,14 @@ mod tests {
         for (id, says) in [
             (
                 "amount",
-                "Required with --method card or bitcoin, and refused with halpha",
+                "Required with --method card, bitcoin, or x402, and refused with halpha",
             ),
             (
                 "alpha",
-                "Required with --method halpha, and refused with card or bitcoin",
+                "Required with --method halpha, and refused with card, bitcoin, or x402",
             ),
+            ("payment_signature_file", "Only with --method x402"),
+            ("x402_v1", "Only with --method x402"),
             ("idempotency_key", "Only with --method halpha"),
             (
                 "min_credits",

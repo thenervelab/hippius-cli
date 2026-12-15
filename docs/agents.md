@@ -1,6 +1,6 @@
 # hipc for agents
 
-`hipc` runs the Hippius control plane from a shell: accounts and projects, billing, S3 buckets and tokens, Drive plans, Hub, compute (VMs, App Engine, Kubernetes, databases, runners), confidential sandboxes (`hipc sandbox --help`), CDN, Authoritative DNS (`hipc dns --help`), the private network, and support. Apart from sandbox files (`hipc sandbox cp`) and support attachments, it moves no storage data: S3 objects go through the AWS CLI or rclone with the profile `hipc s3 configure` writes, Hub images go through `docker` or `hippius-hub`, and Drive files through the drive extension, `hipc-drive` ([Drive files](agents/drive.md)).
+`hipc` runs the Hippius control plane from a shell: accounts and projects, billing, S3 buckets and tokens, Drive plans, Hub, compute (VMs, App Engine, Kubernetes, databases, runners), confidential sandboxes (`hipc sandbox --help`), CDN, Authoritative DNS (`hipc dns --help`), the private network, and support. Apart from sandbox files (`hipc sandbox cp`) and support attachments, it moves no storage data: S3 objects go through the AWS CLI or rclone with the profile `hipc s3 configure` writes, Hub models and images go through stock `huggingface_hub` (`hf`), `docker`, or `oras`, and Drive files through the drive extension, `hipc-drive` ([Drive files](agents/drive.md)).
 
 This page is the whole of what an agent needs to read. Everything about a single command (its flags, arguments, effect, confirmation, and examples) comes from the installed binary, which is always the right version. Look it up there; don't recall it from memory or from a web page.
 
@@ -63,7 +63,7 @@ When a failed command still printed a document on stdout, keep it: it is what wa
 
 ## Safety rules
 
-- **The user signs in, not you.** `hipc auth login`, in the user's own terminal, signs in through their browser with a device code, and `hipc auth login --paste` asks for an API token at a hidden prompt. Never ask for the token, a 12-word access key, a seed phrase, or a password in the chat, and never put one on a command line, where it lands in the shell history. `hipc` refuses a seed phrase, and a token it already holds, on its command line; don't rely on that. In CI, the token is the runner's `HIPPIUS_TOKEN` secret.
+- **The user signs in, or an autonomous agent uses its own wallet key.** `hipc auth login`, in the user's own terminal, signs in through their browser with a device code, and `hipc auth login --paste` asks for an API token at a hidden prompt. An autonomous agent with no human generates and stores its own 12-word key in a mode-`0600` file via `hipc auth wallet --generate --phrase-file ~/.config/hippius/wallet.key --yes`. Never ask a user for their token, a 12-word access key, a seed phrase, or a password in the chat, and never put one on a command line, where it lands in the shell history. `hipc` refuses a seed phrase, and a token it already holds, on its command line; don't rely on that. In CI, the token is the runner's `HIPPIUS_TOKEN` secret.
 - **Second flags name a second risk.** `--yes` doesn't imply them:
   - `--reveal` prints a one-time secret;
   - `--public` may make a bucket or a namespace readable by anyone;
@@ -83,7 +83,8 @@ One per service, to show the shape. `--help` on each has more.
 hipc auth status                                       # which token and account a run uses
 hipc account list                                      # the accounts this token can act in
 hipc billing balance
-hipc billing top-up --amount 25 --method card --dry-run
+hipc billing free-tier                                 # tier, monthly free allowances, exposure gate
+hipc billing top-up --amount 1 --method x402 --dry-run
 hipc drive subscription get
 hipc s3 tokens create --kind sub --bucket photos --action read --secret-file s3.secret --yes > token.json
 hipc s3 configure --from-token-file token.json --aws-profile hippius
@@ -102,7 +103,7 @@ hipc support tickets list
 
 - [Accounts, projects, and billing accounts](agents/accounts.md): acting in a shared account or a project, and the `*_scope_unsupported` refusals.
 - [Secrets](agents/secrets.md): S3 and Hub keys, database credentials, and DNS and App Engine secrets.
-- [Hub](agents/hub.md): how `hippius-hub registry` commands map to `hipc` commands.
+- [Hub](agents/hub.md): namespaces, scoped CI keys, stock `huggingface_hub` (`hf`) and `docker` uploads, and the public exposure gate.
 - [Drive files](agents/drive.md): Drive files and keys through the drive extension, `hipc-drive`, which `hipc drive files` runs, and who holds the recovery phrase.
 - [hipc api](agents/api.md): what it sends, what it refuses, and when to use it.
 

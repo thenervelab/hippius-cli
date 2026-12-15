@@ -47,6 +47,11 @@ fn stdio_mcp_round_trips_both_framings_executes_real_subcommands_and_keeps_secre
             Reply::json(200, r#"{"balance":"42.50"}"#),
         ),
         route_of(
+            &billing::FREE_TIER,
+            [],
+            Reply::json(200, r#"{"tier":"paid_starter","welcome_bonus":"5.00"}"#),
+        ),
+        route_of(
             &s3::BUCKET_USAGE_DAILY,
             [],
             Reply::json(
@@ -202,12 +207,21 @@ fn stdio_mcp_round_trips_both_framings_executes_real_subcommands_and_keeps_secre
                 }
             }
         }),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 7,
+            "method": "tools/call",
+            "params": {
+                "name": "hippius_billing",
+                "arguments": { "action": "free_tier" }
+            }
+        }),
     ] {
         writeln!(stdin, "{req}").unwrap();
     }
     stdin.flush().unwrap();
 
-    for expected_id in [3, 4, 5, 6] {
+    for expected_id in [3, 4, 5, 6, 7] {
         line.clear();
         stdout.read_line(&mut line).unwrap();
         assert!(
@@ -232,6 +246,14 @@ fn stdio_mcp_round_trips_both_framings_executes_real_subcommands_and_keeps_secre
                     .as_str()
                     .unwrap()
                     .contains("\"gib_hours\"")
+            );
+        }
+        if expected_id == 7 {
+            assert!(
+                resp["result"]["content"][0]["text"]
+                    .as_str()
+                    .unwrap()
+                    .contains("\"paid_starter\"")
             );
         }
     }

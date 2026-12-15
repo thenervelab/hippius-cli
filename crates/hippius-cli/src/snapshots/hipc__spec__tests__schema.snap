@@ -457,6 +457,71 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
     },
     {
       "path": [
+        "auth",
+        "wallet"
+      ],
+      "about": "Sign in headlessly with a 12-word wallet phrase, or generate a new wallet key; needs --yes at another API origin or to replace a stored token",
+      "effect": "non_idempotent",
+      "confirmation": true,
+      "reveal": false,
+      "pagination": false,
+      "confirmation_when": "the API origin is not `https://api.hippius.com`, or the profile stores a different token",
+      "reveal_when": null,
+      "refused_when": null,
+      "guards": [],
+      "args": [],
+      "flags": [
+        {
+          "name": "--phrase-file",
+          "value_name": "PATH",
+          "required": true,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "Private file holding the BIP-39 wallet phrase (- for stdin when reading, or destination path with --generate)"
+        },
+        {
+          "name": "--generate",
+          "value_name": null,
+          "required": false,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "Generate a fresh 12-word BIP-39 phrase from OS CSPRNG and save it mode 0600 to --phrase-file before signing in, never printing the words"
+        },
+        {
+          "name": "--force",
+          "value_name": null,
+          "required": false,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "Overwrite an existing non-empty --phrase-file when used with --generate"
+        },
+        {
+          "name": "--token-file",
+          "value_name": "PATH",
+          "required": false,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "Also write the issued API token to a new mode 0600 file at this path, never stdout"
+        }
+      ],
+      "required_groups": [],
+      "routes": [
+        {
+          "method": "POST",
+          "path": "/api/auth/mnemonic/"
+        },
+        {
+          "method": "POST",
+          "path": "/api/auth/verify/"
+        }
+      ]
+    },
+    {
+      "path": [
         "account",
         "list"
       ],
@@ -3055,7 +3120,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
         "billing",
         "top-up"
       ],
-      "about": "Top up the balance by card, Bitcoin, or hAlpha; needs --yes",
+      "about": "Top up the balance by card, Bitcoin, hAlpha, or x402 USDC; needs --yes",
       "effect": "non_idempotent",
       "confirmation": true,
       "reveal": false,
@@ -3073,7 +3138,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The amount of a card or Bitcoin top-up in US dollars, to the cent, such as 50 or 12.50"
+          "help": "The amount of a card, Bitcoin, or x402 top-up in US dollars, to the cent, such as 50 or 12.50"
         },
         {
           "name": "--alpha",
@@ -3092,10 +3157,29 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "possible_values": [
             "card",
             "bitcoin",
-            "halpha"
+            "halpha",
+            "x402"
           ],
           "default": null,
-          "help": "How the top-up is paid: a Stripe card checkout, a BTCPay Bitcoin invoice (on-chain or Lightning), or the account's hAlpha"
+          "help": "How the top-up is paid: a Stripe card checkout, a BTCPay Bitcoin invoice (on-chain or Lightning), the account's hAlpha, or programmatic x402 USDC on Base"
+        },
+        {
+          "name": "--payment-signature-file",
+          "value_name": "PATH",
+          "required": false,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "Private file holding the base64-encoded signed x402 EIP-3009 payment payload, or - for stdin"
+        },
+        {
+          "name": "--x402-v1",
+          "value_name": null,
+          "required": false,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "Send X-PAYMENT (x402 v1) instead of PAYMENT-SIGNATURE (x402 v2)"
         },
         {
           "name": "--idempotency-key",
@@ -3146,6 +3230,10 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
         {
           "method": "POST",
           "path": "/api/billing/btcpay/create-invoice/"
+        },
+        {
+          "method": "POST",
+          "path": "/api/billing/x402/topup/"
         }
       ]
     },
@@ -3180,6 +3268,118 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
         {
           "method": "GET",
           "path": "/api/billing/stripe/checkout-status/"
+        }
+      ]
+    },
+    {
+      "path": [
+        "billing",
+        "free-tier"
+      ],
+      "about": "Inspect the account's free-tier tier, monthly allowances, exposure gate, and welcome bonus",
+      "effect": "read_only",
+      "confirmation": false,
+      "reveal": false,
+      "pagination": false,
+      "confirmation_when": null,
+      "reveal_when": null,
+      "refused_when": null,
+      "guards": [],
+      "args": [],
+      "flags": [],
+      "required_groups": [],
+      "routes": [
+        {
+          "method": "GET",
+          "path": "/api/billing/free-tier/"
+        }
+      ]
+    },
+    {
+      "path": [
+        "billing",
+        "pro",
+        "status"
+      ],
+      "about": "Read the account's Hippius Pro plan status and included monthly allowances",
+      "effect": "read_only",
+      "confirmation": false,
+      "reveal": false,
+      "pagination": false,
+      "confirmation_when": null,
+      "reveal_when": null,
+      "refused_when": null,
+      "guards": [],
+      "args": [],
+      "flags": [],
+      "required_groups": [],
+      "routes": [
+        {
+          "method": "GET",
+          "path": "/api/billing/pro/"
+        }
+      ]
+    },
+    {
+      "path": [
+        "billing",
+        "pro",
+        "subscribe"
+      ],
+      "about": "Subscribe the account to the Hippius Pro plan; spends money, and needs --yes",
+      "effect": "non_idempotent",
+      "confirmation": true,
+      "reveal": false,
+      "pagination": false,
+      "confirmation_when": null,
+      "reveal_when": null,
+      "refused_when": null,
+      "guards": [],
+      "args": [],
+      "flags": [
+        {
+          "name": "--pay-from",
+          "value_name": "PAY_FROM",
+          "required": false,
+          "repeats": false,
+          "possible_values": [
+            "credits",
+            "card"
+          ],
+          "default": null,
+          "help": "How the subscription is paid when specified: credits or card"
+        }
+      ],
+      "required_groups": [],
+      "routes": [
+        {
+          "method": "POST",
+          "path": "/api/billing/pro/subscribe/"
+        }
+      ]
+    },
+    {
+      "path": [
+        "billing",
+        "pro",
+        "cancel"
+      ],
+      "about": "Cancel the account's Hippius Pro plan at the end of the paid period; needs --yes",
+      "effect": "idempotent",
+      "confirmation": true,
+      "reveal": false,
+      "pagination": false,
+      "confirmation_when": null,
+      "reveal_when": null,
+      "refused_when": null,
+      "guards": [],
+      "args": [],
+      "flags": [],
+      "required_groups": [],
+      "routes": [
+        {
+          "method": "POST",
+          "path": "/api/billing/pro/cancel/"
         }
       ]
     },
@@ -4804,13 +5004,13 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
         "namespace",
         "create"
       ],
-      "about": "Create the registry namespace; needs --yes, and --reveal or --secret-file",
+      "about": "Create the registry namespace; needs --yes",
       "effect": "non_idempotent",
       "confirmation": true,
-      "reveal": true,
+      "reveal": false,
       "pagination": false,
       "confirmation_when": null,
-      "reveal_when": "`--secret-file` is not given, so the secret would go to stdout",
+      "reveal_when": null,
       "refused_when": null,
       "guards": [],
       "args": [
@@ -12183,6 +12383,31 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           ],
           "default": null,
           "help": "The tier, which sets the price and the limits"
+        },
+        {
+          "name": "--aof-shield",
+          "value_name": "MODE",
+          "required": false,
+          "repeats": false,
+          "possible_values": [
+            "off",
+            "log",
+            "block"
+          ],
+          "default": null,
+          "help": "What the Managed AOF Shield ruleset does: block stops attacks, log only counts, and off disables it"
+        },
+        {
+          "name": "--aof-enum-rate-limit",
+          "value_name": "BOOL",
+          "required": false,
+          "repeats": false,
+          "possible_values": [
+            "true",
+            "false"
+          ],
+          "default": null,
+          "help": "Enforce the Managed AOF enumeration rate limit"
         },
         {
           "name": "--event-sampling",

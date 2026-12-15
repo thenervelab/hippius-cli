@@ -781,8 +781,55 @@ impl<'a> Context<'a> {
         self.transmit(client, request)
     }
 
+    /// Sends a confirmed x402 request via [`Client::send_x402`], printing `--debug` lines and
+    /// marking `wrote` only when a signed payment was transmitted or returned a 2xx/5xx/redirect
+    /// (an unsigned HTTP 402 challenge changes nothing on the server).
+    pub(crate) fn send_confirmed_x402(
+        &self,
+        client: &Client,
+        request: &Request,
+        confirmed: &Confirmed,
+    ) -> Result<hippius::X402Outcome> {
+        let Confirmed(()) = confirmed;
+        self.before_transmit(client, request)?;
+        let sent = client.send_x402(request);
+        match &sent {
+            Ok(hippius::X402Outcome::Settled(_)) => self.wrote.set(true),
+            Err(error)
+                if request.has_payment_signature()
+                    && error
+                        .http_status()
+                        .is_none_or(|s| s >= 500 || (300..400).contains(&s)) =>
+            {
+                self.wrote.set(true);
+            }
+            Ok(hippius::X402Outcome::Challenge { .. }) | Err(_) => {}
+        }
+        let status = match &sent {
+            Ok(hippius::X402Outcome::Challenge { .. }) => Ok(402),
+            Ok(hippius::X402Outcome::Settled(response)) => Ok(response.status()),
+            Err(error) => Err(error),
+        };
+        self.after_transmit(client, status);
+        sent
+    }
+
     /// Sends `request` and records whether it may have written, printing the `--debug` lines.
     fn transmit(&self, client: &Client, request: &Request) -> Result<Response> {
+        self.before_transmit(client, request)?;
+        let sent = client.send(request);
+        if may_have_written(request.is_read(), &sent) {
+            self.wrote.set(true);
+        }
+        let status = match &sent {
+            Ok(response) => Ok(response.status()),
+            Err(error) => Err(error),
+        };
+        self.after_transmit(client, status);
+        sent
+    }
+
+    fn before_transmit(&self, client: &Client, request: &Request) -> Result<()> {
         assert!(
             !self.global.dry_run,
             "a request is sent only after the caller's --dry-run check"
@@ -795,26 +842,25 @@ impl<'a> Context<'a> {
                 hippius::without_query_values(&url)
             ));
         }
-        let sent = client.send(request);
-        if may_have_written(request.is_read(), &sent) {
-            self.wrote.set(true);
-        }
+        Ok(())
+    }
+
+    fn after_transmit(&self, client: &Client, outcome: std::result::Result<u16, &Error>) {
         for warning in client.take_deprecation_warnings() {
             if !self.warnings.borrow().contains(&warning) {
                 self.run_warning(&warning);
             }
         }
         if self.global.debug {
-            let status = match &sent {
-                Ok(response) => response.status().to_string(),
-                Err(error) => error.http_status().map_or_else(
-                    || format!("no answer ({})", error.code().as_str()),
-                    |s| s.to_string(),
-                ),
+            let status = match outcome {
+                Ok(code) => code.to_string(),
+                Err(error) => match error.http_status() {
+                    Some(code) => code.to_string(),
+                    None => format!("no answer ({})", error.code().as_str()),
+                },
             };
             output::note(&format!("debug: -> {status}\n"));
         }
-        sent
     }
 
     /// Records a write that may have been done outside [`Client`], such as a direct RA-TLS

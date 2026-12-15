@@ -331,6 +331,10 @@ fn waf_update_sends_only_the_settings_given_and_always_needs_yes() {
             "on",
             "--tier",
             "advanced",
+            "--aof-shield",
+            "block",
+            "--aof-enum-rate-limit",
+            "true",
             "--event-sampling",
             "false",
             "--block-status",
@@ -348,6 +352,8 @@ fn waf_update_sends_only_the_settings_given_and_always_needs_yes() {
         json!({
             "mode": "on",
             "tier": "advanced",
+            "aof_shield": "block",
+            "aof_enum_rate_limit": true,
             "event_sampling": false,
             "block_response": {
                 "status": 429,
@@ -407,9 +413,17 @@ fn waf_update_sends_only_the_settings_given_and_always_needs_yes() {
         error["message"],
         "`hipc cdn waf update` was given nothing to change"
     );
+    assert_eq!(server.requests().len(), 1);
+}
+
+#[test]
+fn waf_update_aof_shield_and_enum_rate_limit_send_and_confirm() {
+    let server = Server::start(vec![]);
     for bad in [
         &["--mode", "block"][..],
         &["--tier", "pro"],
+        &["--aof-shield", "on"],
+        &["--aof-enum-rate-limit", "maybe"],
         &["--block-status", "404"],
         &["--block-content-type", "xml"],
     ] {
@@ -417,7 +431,47 @@ fn waf_update_sends_only_the_settings_given_and_always_needs_yes() {
         argv.extend(bad);
         hipc(&server, &argv).fails(2, "usage");
     }
-    assert_eq!(server.requests().len(), 1);
+    for shield in ["off", "log"] {
+        let aof_dry = hipc(
+            &server,
+            &[
+                "waf",
+                "update",
+                ZONE,
+                "--aof-shield",
+                shield,
+                "--aof-enum-rate-limit",
+                "false",
+                "--dry-run",
+            ],
+        )
+        .ok();
+        assert_eq!(
+            draft(&aof_dry)["body"],
+            json!({"aof_shield": shield, "aof_enum_rate_limit": false})
+        );
+    }
+    let aof_confirm = hipc(
+        &server,
+        &[
+            "waf",
+            "update",
+            ZONE,
+            "--aof-shield",
+            "block",
+            "--aof-enum-rate-limit",
+            "true",
+        ],
+    )
+    .fails(2, "confirmation_required");
+    assert!(
+        aof_confirm["message"]
+            .as_str()
+            .unwrap()
+            .contains("`aof_shield` to `block` and `aof_enum_rate_limit` to `true`"),
+        "{aof_confirm}"
+    );
+    assert!(server.requests().is_empty());
 }
 
 /// Swagger: the block page body is at most 4 KB. A larger file, or one that is not UTF-8

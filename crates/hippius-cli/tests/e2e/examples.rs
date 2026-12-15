@@ -173,6 +173,7 @@ fn example_home() -> Home {
     );
     home.file("policy.json", br#"{"Version":"2012-10-17","Statement":[]}"#);
     home.file("invite.txt", b"inv_example\n");
+    home.file("x402-payment.txt", b"eyJ4NDAyVmVyc2lvbiI6Mn0=\n");
     home.file(
         "hotkey.txt",
         format!("{}\n", crate::common::SEED_PHRASES[0]).as_bytes(),
@@ -582,8 +583,9 @@ fn every_confirmed_command_refuses_without_yes_and_sends_no_write() {
 /// The commands whose real run always sends more than one request, which a dry run lists
 /// (`TENETS.md` tenet 5). A list replace is told by its `reads_first`, and Hub
 /// `--replace` by its `may_cancel_first`.
-const MORE_THAN_ONE_REQUEST: [&str; 32] = [
+const MORE_THAN_ONE_REQUEST: [&str; 33] = [
     "auth status",
+    "auth wallet",
     "billing subscriptions",
     "billing auto-reload update",
     // The challenge, then the link with its signature.

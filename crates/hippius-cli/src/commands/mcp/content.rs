@@ -49,10 +49,10 @@ const QUICKSTART_MARKDOWN: &str = "\
 - Verify active authentication and service state with `hippius_status` (`section: \"auth\"` or `\"services\"`).
 - If unauthenticated, ask the user to run `hipc auth login` in their own terminal (or set `HIPPIUS_TOKEN` in headless CI). Never ask for tokens or 12/24-word recovery phrases in chat.
 
-## 2. Balance, Pricing, x402 & Gamma
-- Check credit balance and hourly burn rate via `hippius_billing` (`action: \"balance\"` or `\"summary\"`).
+## 2. Balance, Free Tier, Pricing, x402 & Gamma
+- Check credit balance, free-tier allowances/exposure gate (`\"free_tier\"`), Pro plan status (`\"pro_status\"`), and hourly burn rate via `hippius_billing` (`action: \"balance\"`, `\"free_tier\"`, `\"pro_status\"`, or `\"summary\"`).
 - Read public compute/VM/sandbox pricing without a token via `hippius_billing` (`action: \"public_prices\"`).
-- Discover Gamma (Subnet 75), native hAlpha, card, Bitcoin, or x402 billing commands with `hippius_cli_search` (`service: \"billing\"`).
+- Discover Gamma (Subnet 75), native hAlpha, card ($5+), Bitcoin, x402 USDC ($1+), or Pro subscription billing commands with `hippius_cli_search` (`service: \"billing\"`).
 
 ## 3. S3 Object Storage & Hub Registry
 - Manage buckets with `hippius_s3_buckets` and scoped sub-tokens with `hippius_s3_tokens` (pass `secret_file` in a private directory so secrets stay in mode-`0600` files off chat, then run `hipc s3 configure` via `hippius_cli_run`).

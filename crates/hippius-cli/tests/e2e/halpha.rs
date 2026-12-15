@@ -1040,13 +1040,13 @@ fn the_amount_flags_belong_to_their_methods() {
         ),
         (
             &["--method", "halpha", "--amount", "50"],
-            "`--amount` is US dollars, for a `card` or `bitcoin` top-up; a `halpha` top-up takes \
-             `--alpha`",
+            "`--amount` is US dollars, for a `card`, `bitcoin`, or `x402` top-up; a `halpha` \
+             top-up takes `--alpha`",
         ),
         (
             &["--method", "halpha", "--amount", "50", "--alpha", "1"],
-            "`--amount` is US dollars, for a `card` or `bitcoin` top-up; a `halpha` top-up takes \
-             `--alpha`",
+            "`--amount` is US dollars, for a `card`, `bitcoin`, or `x402` top-up; a `halpha` \
+             top-up takes `--alpha`",
         ),
         (
             &["--method", "halpha"],

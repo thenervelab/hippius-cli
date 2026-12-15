@@ -3,7 +3,9 @@
 use hippius::routes::{billing, drive, hub, s3};
 use serde_json::json;
 
-use crate::common::{BILLING, Hipc, Home, MEMBER, PROJECT, Reply, Server, draft, route, route_of};
+use crate::common::{
+    BILLING, Hipc, Home, MEMBER, PROJECT, Reply, Server, draft, route, route_each_of, route_of,
+};
 
 const DRIVE: &str = r#"{"active":true,"plan":"solo","plan_name":"Starter"}"#;
 const S3: &str = r#"{"active":false,"mode":"pay_as_you_go","used_bytes":0}"#;
@@ -805,4 +807,117 @@ fn the_new_reads_dry_run_their_one_get_without_a_token() {
         assert_eq!(doc["confirmation"], false);
     }
     assert!(server.requests().is_empty());
+}
+
+#[test]
+fn free_tier_and_pro_commands_and_activation_hints_work_end_to_end() {
+    let server = Server::start(vec![
+        route_each_of(
+            &billing::FREE_TIER,
+            [],
+            vec![
+                Reply::json(
+                    200,
+                    r#"{"account_state":"paid_starter","exposure_gate":{"passed":false},"welcome_bonus":{"active_balance_usd":"5.00"}}"#,
+                ),
+                Reply::json(
+                    403,
+                    r#"{"code":"public_exposure_locked","detail":"Public exposure is locked."}"#,
+                ),
+            ],
+        ),
+        route_of(
+            &billing::PRO_STATUS,
+            [],
+            Reply::json(
+                200,
+                r#"{"plan":"hippius_pro","subscription":{"active":false}}"#,
+            ),
+        ),
+        route_each_of(
+            &billing::PRO_SUBSCRIBE,
+            [],
+            vec![
+                Reply::json(200, r#"{"status":"active","plan":"hippius_pro"}"#),
+                Reply::json(
+                    200,
+                    r#"{"status":"active","plan":"hippius_pro","payment":"credits"}"#,
+                ),
+                Reply::json(
+                    201,
+                    r#"{"status":"checkout_required","checkout_url":"https://checkout.stripe.com/c/pay/cs_1"}"#,
+                ),
+            ],
+        ),
+        route_of(
+            &billing::PRO_CANCEL,
+            [],
+            Reply::json(
+                200,
+                r#"{"plan":"hippius_pro","subscription":{"active":true,"cancel_at_period_end":true}}"#,
+            ),
+        ),
+    ]);
+    let home = Home::new();
+
+    // `free-tier` supports `--account` scoping.
+    let ft = Hipc::against(&home, &server)
+        .run(&["--account", MEMBER, "billing", "free-tier"])
+        .ok();
+    assert_eq!(ft["account_state"], "paid_starter");
+    assert_eq!(
+        server.requests()[0].header("x-hippius-account"),
+        Some(MEMBER)
+    );
+
+    let pro_st = Hipc::against(&home, &server)
+        .run(&["billing", "pro", "status"])
+        .ok();
+    assert_eq!(pro_st["subscription"]["active"], false);
+
+    // `pro subscribe` requires `--yes`, sends `{}` by default, `"credits"`, and `"stripe"` for `card`.
+    Hipc::against(&home, &server)
+        .run(&["billing", "pro", "subscribe"])
+        .fails(2, "confirmation_required");
+    let sub1 = Hipc::against(&home, &server)
+        .run(&["billing", "pro", "subscribe", "--yes"])
+        .ok();
+    assert_eq!(sub1["status"], "active");
+    assert_eq!(server.requests()[2].json(), json!({}));
+
+    let sub2 = Hipc::against(&home, &server)
+        .run(&[
+            "billing",
+            "pro",
+            "subscribe",
+            "--pay-from",
+            "credits",
+            "--yes",
+        ])
+        .ok();
+    assert_eq!(sub2["payment"], "credits");
+    assert_eq!(server.requests()[3].json(), json!({"payment": "credits"}));
+
+    let sub3 = Hipc::against(&home, &server)
+        .run(&["billing", "pro", "subscribe", "--pay-from", "card", "--yes"])
+        .ok();
+    assert_eq!(sub3["status"], "checkout_required");
+    assert_eq!(server.requests()[4].json(), json!({"payment": "stripe"}));
+
+    let cancelled = Hipc::against(&home, &server)
+        .run(&["billing", "pro", "cancel", "--yes"])
+        .ok();
+    assert_eq!(cancelled["subscription"]["cancel_at_period_end"], true);
+    assert_eq!(server.requests()[5].json(), json!({}));
+
+    // Text-mode `public_exposure_locked` hint is printed clearly.
+    let locked = Hipc::against(&home, &server).run(&["--output", "text", "billing", "free-tier"]);
+    assert_eq!(locked.code(), Some(1));
+    assert!(
+        locked
+            .stderr()
+            .contains("unlock at `$5` in total payments, or `7` days after the first `$1` payment"),
+        "{}",
+        locked.stderr()
+    );
 }

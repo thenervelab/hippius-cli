@@ -805,6 +805,21 @@ mod tests {
         assert!(ro_tools.iter().all(
             |t| t["name"] != "hippius_sandbox_exec" && t["annotations"]["readOnlyHint"] == true
         ));
+        let rw_cdn_actions = rw_tools
+            .iter()
+            .find(|t| t["name"] == "hippius_cdn")
+            .unwrap()["inputSchema"]["properties"]["action"]["enum"]
+            .as_array()
+            .unwrap();
+        assert!(rw_cdn_actions.contains(&json!("waf_update")));
+        let ro_cdn_actions = ro_tools
+            .iter()
+            .find(|t| t["name"] == "hippius_cdn")
+            .unwrap()["inputSchema"]["properties"]["action"]["enum"]
+            .as_array()
+            .unwrap();
+        assert!(ro_cdn_actions.contains(&json!("waf_get")));
+        assert!(!ro_cdn_actions.contains(&json!("waf_update")));
 
         // 4. `resources/list`, `resources/templates/list`, and `resources/read`
         let res_list = handle_jsonrpc_message(
@@ -1127,6 +1142,8 @@ mod tests {
         // 2. `hippius_billing`
         for args in [
             json!({"action": "balance"}),
+            json!({"action": "free_tier"}),
+            json!({"action": "pro_status"}),
             json!({"action": "summary"}),
             json!({"action": "subscriptions"}),
             json!({"action": "public_prices"}),
@@ -1355,6 +1372,7 @@ mod tests {
             json!({"action": "plans"}),
             json!({"action": "subscription_get"}),
             json!({"action": "namespace_get"}),
+            json!({"action": "namespace_create", "namespace": "my-team", "confirm": true}),
             json!({"action": "namespace_create", "namespace": "my-team", "secret_file": "/tmp/ns.sec", "confirm": true}),
             json!({"action": "keys_list"}),
             json!({"action": "keys_get", "key_id": 7}),
@@ -1739,12 +1757,21 @@ mod tests {
             json!({"action": "hostnames_list", "zone_id": "zab12"}),
             json!({"action": "hostnames_create", "zone_id": "zab12", "hostname": "cdn.example.com", "confirm": true}),
             json!({"action": "stats", "zone_id": "zab12", "from": "2026-10-01T00:00:00Z", "to": "2026-10-02T00:00:00Z", "step": "1h", "region": "FR"}),
+            json!({"action": "waf_get", "zone_id": "zab12"}),
+            json!({"action": "waf_status", "zone_id": "zab12"}),
+            json!({"action": "waf_analytics", "zone_id": "zab12", "from": "2026-10-01T00:00:00Z", "to": "2026-10-02T00:00:00Z", "step": "1h", "group_by": "rule"}),
+            json!({"action": "waf_events", "zone_id": "zab12", "from": "2026-10-01T00:00:00Z", "to": "2026-10-02T00:00:00Z", "rule_id": "r1", "rule_action": "block", "ip": "1.2.3.4"}),
+            json!({"action": "waf_update", "zone_id": "zab12", "mode": "on", "tier": "standard", "aof_shield": "block", "aof_enum_rate_limit": true, "event_sampling": false, "confirm": true}),
         ] {
             assert_eq!(
                 call_with_mock(&cfg, &schema_doc, "hippius_cdn", args, ok_reply()).0["result"]["isError"],
                 false
             );
         }
+        assert_eq!(
+            call_with_mock(&ro_cfg, &schema_doc, "hippius_cdn", json!({"action": "waf_update", "zone_id": "zab12", "aof_shield": "block", "confirm": true}), ok_reply()).0["result"]["isError"],
+            true
+        );
         // `zones_create` without `public: true` is refused unless `dry_run: true`
         assert_eq!(
             call_with_mock(&cfg, &schema_doc, "hippius_cdn", json!({"action": "zones_create", "name": "site", "bucket": "photos", "confirm": true}), ok_reply()).0["result"]["isError"],

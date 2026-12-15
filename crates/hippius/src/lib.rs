@@ -52,7 +52,9 @@ mod wallet;
 pub use crate::account::{api_guard, api_routes, same_route, secret_routes};
 pub use crate::app_secrets::{AppSecrets, is_secret_name};
 pub use crate::aws::{AccessKeyId, AwsFiles, AwsProfile, SecretKey, configure};
-pub use crate::client::{Client, Request, Response, follow, is_default_origin};
+pub use crate::client::{
+    Client, PaymentHeader, Request, Response, X402Outcome, follow, is_default_origin,
+};
 pub use crate::config::{
     ConfigFile, ExtensionToken, HubMarker, Overrides, Settings, StoredToken, Token, TokenMetadata,
     config_path, take_unknown_keys_warning,
@@ -80,5 +82,7 @@ pub use crate::time::{Now, date_of_unix_day, format_rfc3339_utc, rfc3339_seconds
 pub use crate::url::without_query_values;
 pub use crate::view::{Slot, TextOrNumber, view_of};
 pub use crate::wallet::{
-    Hotkey, INVISIBLE_JOINS, holds_checked_phrase, holds_phrase, phrase_in_argv, read_hotkey_file,
+    Hotkey, INVISIBLE_JOINS, WalletKey, WalletSignatures, check_phrase_file_for_generate,
+    generate_phrase, holds_checked_phrase, holds_phrase, phrase_in_argv, read_hotkey_file,
+    read_phrase_file, write_phrase_file,
 };

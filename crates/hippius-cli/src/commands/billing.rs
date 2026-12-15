@@ -12,6 +12,8 @@
 //! that read does not hold in the shape the route takes is refused rather than guessed, so the
 //! update never resets a field the caller did not name.
 
+mod x402;
+
 use std::path::Path;
 
 use hippius::routes::billing::{self, AutoReloadState, AutoReloadUpdateBody};
@@ -22,8 +24,8 @@ use hippius::{
 use serde_json::{Map, Value, json};
 
 use crate::cli::{
-    AutoReload, AutoReloadUpdate, Billing, BillingProfile, Invoices, ProfileUpdate, ReloadCap,
-    TopUp, TopUpMethod, TransactionList, Transactions,
+    AutoReload, AutoReloadUpdate, Billing, BillingProfile, Invoices, PayFrom, Pro, ProfileUpdate,
+    ReloadCap, TopUp, TopUpMethod, TransactionList, Transactions,
 };
 use crate::commands::credits::{AmountPath, shown_in_credits};
 use crate::commands::files::write_output_file;
@@ -121,6 +123,55 @@ pub(crate) fn run(ctx: &Context<'_>, command: &Billing) -> Result<Printed> {
                 .about(format!("get the card top-up `{transaction_id}`")),
             "a top-up status read",
         ),
+        Billing::FreeTier => print_body(
+            ctx,
+            &client()?,
+            &Request::to(&billing::FREE_TIER, [])
+                .about("get the free-tier allowances and exposure gate status"),
+            Gate::Open,
+        ),
+        Billing::Pro(pro) => run_pro(ctx, &client()?, pro),
+    }
+}
+
+fn run_pro(ctx: &Context<'_>, client: &hippius::Client, pro: &Pro) -> Result<Printed> {
+    match pro {
+        Pro::Status => print_body(
+            ctx,
+            client,
+            &Request::to(&billing::PRO_STATUS, []).about("get the Hippius Pro plan status"),
+            Gate::Open,
+        ),
+        Pro::Subscribe { pay_from } => {
+            let body = billing::ProSubscribeBody {
+                payment: pay_from.map(|p| match p {
+                    PayFrom::Credits => "credits",
+                    PayFrom::Card => "stripe",
+                }),
+            };
+            print_body(
+                ctx,
+                client,
+                &Request::to(&billing::PRO_SUBSCRIBE, [])
+                    .json(&body)
+                    .about("subscribe to the Hippius Pro plan"),
+                Gate::Confirm {
+                    consequence: Some("it bills monthly until it is cancelled"),
+                },
+            )
+        }
+        Pro::Cancel => print_body(
+            ctx,
+            client,
+            &Request::to(&billing::PRO_CANCEL, [])
+                .json(&routes::EmptyBody {})
+                .about("cancel the Hippius Pro plan"),
+            Gate::Confirm {
+                consequence: Some(
+                    "the plan remains active until the end of the current paid period",
+                ),
+            },
+        ),
     }
 }
 
@@ -173,7 +224,7 @@ const fn rail(method: TopUpMethod) -> Option<(&'static str, &'static Route<0>, U
         TopUpMethod::Card => Some((
             "card",
             &billing::CARD_CHECKOUT,
-            Usd::from_cents(10 * 100),
+            Usd::from_cents(5 * 100),
             Usd::from_cents(10_000 * 100),
         )),
         TopUpMethod::Bitcoin => Some((
@@ -182,16 +233,17 @@ const fn rail(method: TopUpMethod) -> Option<(&'static str, &'static Route<0>, U
             Usd::from_cents(20 * 100),
             Usd::from_cents(100_000 * 100),
         )),
-        TopUpMethod::Halpha => None,
+        TopUpMethod::Halpha | TopUpMethod::X402 => None,
     }
 }
 
 /// A hAlpha top-up: `--alpha`, never `--amount`, and a retry's key and minimum together.
 fn halpha_top_up(ctx: &Context<'_>, top_up: &TopUp) -> Result<Printed> {
+    reject_x402_flags(top_up, "halpha")?;
     match (top_up.amount, top_up.alpha) {
         (Some(_), _) => Err(Error::usage(
-            "`--amount` is US dollars, for a `card` or `bitcoin` top-up; a `halpha` top-up \
-             takes `--alpha`",
+            "`--amount` is US dollars, for a `card`, `bitcoin`, or `x402` top-up; a `halpha` \
+             top-up takes `--alpha`",
             "pass the hAlpha to spend as `--alpha <HALPHA>` in place of `--amount`",
         )),
         (None, None) => Err(Error::usage(
@@ -229,10 +281,32 @@ fn halpha_top_up(ctx: &Context<'_>, top_up: &TopUp) -> Result<Printed> {
 /// The amount goes as a decimal string to the cent, as the console sends it, so it never
 /// passes through a float. No return URL is sent: the server falls back to its own, and
 /// ignores one off the console origin.
+fn reject_x402_flags(top_up: &TopUp, name: &str) -> Result<()> {
+    for (given, flag) in [
+        (
+            top_up.payment_signature_file.is_some(),
+            "--payment-signature-file",
+        ),
+        (top_up.x402_v1, "--x402-v1"),
+    ] {
+        if given {
+            return Err(Error::usage(
+                format!("`{flag}` is for an `x402` top-up, and a `{name}` top-up sends none"),
+                format!("leave out `{flag}`"),
+            ));
+        }
+    }
+    Ok(())
+}
+
 fn start_top_up(ctx: &Context<'_>, top_up: &TopUp) -> Result<Printed> {
+    if top_up.method == TopUpMethod::X402 {
+        return x402::top_up(ctx, top_up);
+    }
     let Some((name, route, least, most)) = rail(top_up.method) else {
         return halpha_top_up(ctx, top_up);
     };
+    reject_x402_flags(top_up, name)?;
     let amount = match (top_up.amount, top_up.alpha) {
         (_, Some(_)) => {
             return Err(Error::usage(

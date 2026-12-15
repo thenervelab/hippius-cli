@@ -6,8 +6,16 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the versio
 
 ## [Unreleased]
 
+## [0.29.0] - 2026-12-15
+
 ### Added
 
+- Headless dual-signature wallet sign-in (`hipc auth wallet --phrase-file <PATH> [--generate] [--force] [--token-file <PATH>]`), deriving or generating a 12-word BIP-39 wallet key from OS CSPRNG into a mode-`0600` private file (never printing the 12 words or the raw API token to `stdout` or `stderr`), deriving both BIP-44 `m/44'/60'/0'/0/0` Ethereum (`secp256k1` EIP-191 recoverable ECDSA) and Substrate `sr25519` keys in pure safe Rust so Console, Drive, and `hipc` share the exact same wallet identity, performing the 2-step challenge-response flow against `POST /api/auth/mnemonic/` and `POST /api/auth/verify/`, storing the issued token in the profile, and optionally saving it mode `0600` via `--token-file`.
+- Programmatic `x402` USDC top-ups (`hipc billing top-up --method x402 --amount <1..10000> [--payment-signature-file <PATH>] [--x402-v1] --yes`) against `POST /api/billing/x402/topup/?amount=<USD>`: without `--payment-signature-file`, returns the decoded EIP-3009 challenge JSON and `next_step` with exit `0`; with `--payment-signature-file` (read from a private file or `-`), submits `PAYMENT-SIGNATURE` (or `X-PAYMENT` with `--x402-v1`) and returns the settled receipt.
+- Account free-tier inspection (`hipc billing free-tier` and `hippius_billing` MCP action `"free_tier"`, reading `GET /api/billing/free-tier/` with account scoping) reporting the active tier (`wallet_unpaid`, `oauth_unpaid`, `paid_starter`, `pro`), monthly free allowances, `exposure_gate` unlock status, and `welcome_bonus` balance.
+- All-inclusive Hippius Pro plan management (`hipc billing pro status`, `hipc billing pro subscribe [--pay-from credits|card] --yes`, `hipc billing pro cancel --yes`, and `hippius_billing` MCP action `"pro_status"`) against `GET /api/billing/pro/`, `POST /api/billing/pro/subscribe/`, and `POST /api/billing/pro/cancel/`.
+- Actionable activation and exposure-gate hints on HTTP `402` and `403` responses carrying `code: "active_account_required"` or `code: "public_exposure_locked"`, dynamically reading `min_usd`, `card_min_usd`, `total_min_usd` / `exposure_min_usd`, `age_days`, and `docs` from `how_to_activate` when present.
+- Managed AOF Shield controls on `hipc cdn waf update <zone_id>` (`--aof-shield <off|log|block>` and `--aof-enum-rate-limit <true|false>` in `PATCH /api/cdn/zones/{zone_id}/waf/`) together with `hippius_cdn` MCP WAF actions (`"waf_get"`, `"waf_status"`, `"waf_analytics"`, `"waf_events"`, and write-only `"waf_update"`).
 - Daily per-bucket S3 storage usage and cost (`hipc s3 buckets usage [--from <DAY>] [--to <DAY>] [--bucket <BUCKET> | --bucket-id <UUID>] [--limit <1..=1000>] [--page-token <TOKEN> | --all]` and `hippius_s3_buckets` MCP action `"usage"`), reading `GET /api/objectstore/buckets/usage/` with account (`X-Hippius-Account`) and project (`X-Hippius-Project`) scoping, frozen daily metrics on closed UTC days (`final: true`, deleted buckets included), live usage on the current UTC day (`final: false`), and `--dry-run` preview support.
 - `--env-file <path>` on `hipc sandbox create` and `hipc sandbox exec`, repeatable: environment variables from a JSON object of names to string values, so a value need not be on the command line. The file is held to the checks of App Engine's `--secrets-file` (a regular file of the current user with mode 0600, not a symlink, in a directory no one else can write), and a name given twice, in `--env`, in a file, or in both, is refused with `usage`, as a repeated `--env` is.
 - `--allow-host <host>` on `hipc sandbox forward`, repeatable: a name besides the loopback ones whose HTTP requests are relayed (see Changed).
@@ -53,6 +61,12 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the versio
 - A file read from a sandbox whose answer has no length and whose connection ends without a TLS close exits 1 `unavailable` instead of passing for the whole file. An answer that shows its own end (a JSON document, the `done` event of a command) is accepted as before.
 - The hint of the promo-trial launch limit (`429`, `trial_daily_account_limit`) of `hipc sandbox create` says that a launch frees up 24 hours after the oldest of the last 3, whose `created_at` `hipc sandbox list` shows; it said after midnight UTC, but the limit is 3 launches in any 24 hours ([#208](https://github.com/thenervelab/hippius-cli/issues/208)).
 - `facts.compose.source` of `hipc compute app-engine apps verify` is `api` when the compose came from the control-plane API, as documented.
+
+### Changed
+
+- Lowered the minimum card top-up amount on `hipc billing top-up --method card` from `$10.00` to `$5.00` (`$5.00` to `$10,000.00`).
+- Relaxed `hipc hub namespace create <name> --yes` (and `hippius_hub` MCP action `"namespace_create"`) so `--reveal` and `--secret-file` are no longer required now that legacy Harbor `robot$` logins are retired in favor of `hip_` Hub CI keys (`hipc hub keys create`), automatically omitting any legacy robot secret from `stdout` unless `--reveal` or `--secret-file` is passed.
+- Updated `hipc hub` help, `hipc hub namespace create` `402` hints, `docs/agents.md`, and `docs/agents/hub.md` to reference stock `huggingface_hub` (`hf`), `docker`, and `oras` in place of the retired `hippius-hub` client, and to reflect `$1` crypto / `$5` card activation and `public_exposure_locked` for public Hub repositories.
 
 ## [0.28.0] - 2026-12-15
 

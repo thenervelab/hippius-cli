@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 
 use crate::cli::{
     AppEngine, AppEngineApps, AutoReload, Billing, Cdn, CdnHostnames, Cli, Command, Compute, Drive,
-    DriveSubscription, S3, S3Subscription,
+    DriveSubscription, S3, S3Subscription, TopUpMethod,
 };
 use crate::commands::{self, Printed};
 use crate::context::Context;
@@ -271,6 +271,10 @@ fn sets_next_step(command: &Command) -> bool {
             | Command::Compute(Compute::AppEngine(AppEngine::Apps(
                 AppEngineApps::Create(_) | AppEngineApps::Update(_)
             )))
+    ) || matches!(
+        command,
+        Command::Billing(Billing::TopUp(top_up))
+            if top_up.method == TopUpMethod::X402 && top_up.payment_signature_file.is_none()
     )
 }
 

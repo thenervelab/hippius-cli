@@ -21,7 +21,7 @@ use serde_json::{Value, json};
 
 use crate::cli::addresses::{IP_OR_CIDR, is_ip_or_cidr};
 use crate::cli::time::DateTime;
-use crate::cli::{BlockContentType, BlockStatus, WafTier, ZoneTarget};
+use crate::cli::{AofShield, BlockContentType, BlockStatus, WafTier, ZoneTarget};
 use crate::cli::{
     CdnLists, CdnWaf, GroupBy, ListItems, ListKind, RuleAction, StatsStep, WafAnalytics,
 };
@@ -120,6 +120,8 @@ fn update(ctx: &Context<'_>, args: &WafUpdate) -> Result<Printed> {
     let settings = WafUpdateBody {
         mode: args.mode.map(WafMode::code),
         tier: args.tier.map(WafTier::code),
+        aof_shield: args.aof_shield.map(AofShield::code),
+        aof_enum_rate_limit: args.aof_enum_rate_limit,
         event_sampling: args.event_sampling,
         block_response: None,
     };
