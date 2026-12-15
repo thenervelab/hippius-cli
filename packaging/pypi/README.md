@@ -45,7 +45,7 @@ hippius --version
 For the Python Confidential Sandboxes SDK (`hippius-sandbox`, which wraps `hippius`):
 
 ```sh
-pip install "git+https://github.com/thenervelab/hippius-cli.git@v0.29.0#subdirectory=sdk/python"
+pip install "git+https://github.com/thenervelab/hippius-cli.git@v0.30.0#subdirectory=sdk/python"
 ```
 
 Documentation: https://docs.hippius.com · Agent index: https://docs.hippius.com/llms.txt · Source: https://github.com/thenervelab/hippius-cli

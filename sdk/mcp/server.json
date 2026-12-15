@@ -6,12 +6,12 @@
     "url": "https://github.com/thenervelab/hippius-mcp",
     "source": "github"
   },
-  "version": "0.28.0",
+  "version": "0.29.0",
   "packages": [
     {
       "registryType": "pypi",
       "identifier": "hippius",
-      "version": "0.28.0",
+      "version": "0.29.0",
       "runtimeHint": "uvx",
       "runtimeArguments": [
         {
@@ -24,7 +24,7 @@
         },
         {
           "type": "positional",
-          "value": "hipc"
+          "value": "hippius"
         },
         {
           "type": "positional",
@@ -38,7 +38,7 @@
     {
       "registryType": "npm",
       "identifier": "@hippius/mcp",
-      "version": "0.28.0",
+      "version": "0.29.0",
       "runtimeHint": "npx",
       "transport": {
         "type": "stdio"

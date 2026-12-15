@@ -6,7 +6,7 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
-## [0.29.0] - 2026-12-15
+## [0.30.0] - 2026-12-15
 
 ### Added
 
@@ -16,6 +16,18 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - All-inclusive Hippius Pro plan management (`hippius billing pro status`, `hippius billing pro subscribe [--pay-from credits|card] --yes`, `hippius billing pro cancel --yes`, and `hippius_billing` MCP action `"pro_status"`) against `GET /api/billing/pro/`, `POST /api/billing/pro/subscribe/`, and `POST /api/billing/pro/cancel/`.
 - Actionable activation and exposure-gate hints on HTTP `402` and `403` responses carrying `code: "active_account_required"` or `code: "public_exposure_locked"`, dynamically reading `min_usd`, `card_min_usd`, `total_min_usd` / `exposure_min_usd`, `age_days`, and `docs` from `how_to_activate` when present.
 - Managed AOF Shield controls on `hippius cdn waf update <zone_id>` (`--aof-shield <off|log|block>` and `--aof-enum-rate-limit <true|false>` in `PATCH /api/cdn/zones/{zone_id}/waf/`) together with `hippius_cdn` MCP WAF actions (`"waf_get"`, `"waf_status"`, `"waf_analytics"`, `"waf_events"`, and write-only `"waf_update"`).
+
+### Changed
+
+- Lowered the minimum card top-up amount on `hippius billing top-up --method card` from `$10.00` to `$5.00` (`$5.00` to `$10,000.00`).
+- Relaxed `hippius hub namespace create <name> --yes` (and `hippius_hub` MCP action `"namespace_create"`) so `--reveal` and `--secret-file` are no longer required now that legacy Harbor `robot$` logins are retired in favor of `hip_` Hub CI keys (`hippius hub keys create`), automatically omitting any legacy robot secret from `stdout` unless `--reveal` or `--secret-file` is passed.
+- Updated `hippius hub` help, `hippius hub namespace create` `402` hints, `docs/agents.md`, and `docs/agents/hub.md` to reference stock `huggingface_hub` (`hf`), `docker`, and `oras` in place of the retired `hippius-hub` client, and to reflect `$1` crypto / `$5` card activation and `public_exposure_locked` for public Hub repositories.
+- Pinned `@hippius/mcp` (`sdk/mcp`) to Sigstore-verified `hippius` `v0.29.0` release tarball SHA-256 digests.
+
+## [0.29.0] - 2026-12-15
+
+### Added
+
 - Daily per-bucket S3 storage usage and cost (`hippius s3 buckets usage [--from <DAY>] [--to <DAY>] [--bucket <BUCKET> | --bucket-id <UUID>] [--limit <1..=1000>] [--page-token <TOKEN> | --all]` and `hippius_s3_buckets` MCP action `"usage"`), reading `GET /api/objectstore/buckets/usage/` with account (`X-Hippius-Account`) and project (`X-Hippius-Project`) scoping, frozen daily metrics on closed UTC days (`final: true`, deleted buckets included), live usage on the current UTC day (`final: false`), and `--dry-run` preview support.
 - `--env-file <path>` on `hippius sandbox create` and `hippius sandbox exec`, repeatable: environment variables from a JSON object of names to string values, so a value need not be on the command line. The file is held to the checks of App Engine's `--secrets-file` (a regular file of the current user with mode 0600, not a symlink, in a directory no one else can write), and a name given twice, in `--env`, in a file, or in both, is refused with `usage`, as a repeated `--env` is.
 - `--allow-host <host>` on `hippius sandbox forward`, repeatable: a name besides the loopback ones whose HTTP requests are relayed (see Changed).
@@ -26,9 +38,6 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **Breaking:** the command, and the binary in every release, is now `hippius`, renamed from `hipc`.
 - **Breaking:** the installer's variables are renamed with no fallback: `HIPC_INSTALL_*` is now `HIPPIUS_INSTALL_*` (`_DIR`, `_REQUIRE_COSIGN`, `_REQUIRE_SIGNATURE`, `_SKIP_SIGNATURE`, `_BASE_URL`, `_ALLOW_BASE_URL`). A CI job that still sets `HIPC_INSTALL_REQUIRE_COSIGN=1` is no longer enforcing the signature check: the installer ignores the old name and, with no `cosign` on `PATH`, only warns and falls back to `SHA256SUMS` over HTTPS. Rename it to `HIPPIUS_INSTALL_REQUIRE_COSIGN` before updating.
 - The release workflow writes `{"hipc": "hippius"}` into the tap's `formula_renames.json`, so `brew update` moves an installed `hipc` onto the `hippius` formula.
-- Lowered the minimum card top-up amount on `hippius billing top-up --method card` from `$10.00` to `$5.00` (`$5.00` to `$10,000.00`).
-- Relaxed `hippius hub namespace create <name> --yes` (and `hippius_hub` MCP action `"namespace_create"`) so `--reveal` and `--secret-file` are no longer required now that legacy Harbor `robot$` logins are retired in favor of `hip_` Hub CI keys (`hippius hub keys create`), automatically omitting any legacy robot secret from `stdout` unless `--reveal` or `--secret-file` is passed.
-- Updated `hippius hub` help, `hippius hub namespace create` `402` hints, `docs/agents.md`, and `docs/agents/hub.md` to reference stock `huggingface_hub` (`hf`), `docker`, and `oras` in place of the retired `hippius-hub` client, and to reflect `$1` crypto / `$5` card activation and `public_exposure_locked` for public Hub repositories.
 - The check of support ticket text (`hippius support tickets create` and `reply`, an attachment, and `hippius api` writes under `/api/support/`) also knows an API token or an access key written with `%XX`, `\uXXXX`, or `\n` escapes, as in a URL or a line of JSON, and refuses it with `usage`.
 - The docs install the Python SDK from the release tag (`hippius-cli.git@v0.28.0#subdirectory=sdk/python`) and the source install (`--tag v0.28.0`) instead of the newest commit, and a test keeps the tag at the version of the release.
 - `hippius auth login --web`:

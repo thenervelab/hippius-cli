@@ -37,7 +37,7 @@ test("parseSemver, compareSemver, and signalToExitCode handle versions and POSIX
   assert.deepEqual(parseSemver("v0.28.1"), [0, 28, 1]);
   assert.equal(parseSemver("hipc 0.28.0"), null, "the old binary prefix is not accepted");
   assert.equal(parseSemver("0.28.0-rc1"), null);
-  assert.equal(compareSemver("0.28.0", MIN_CLI_VERSION), 0);
+  assert.equal(compareSemver("0.29.0", MIN_CLI_VERSION), 0);
   assert.equal(compareSemver("0.27.1", "0.28.0"), -1);
   assert.equal(compareSemver("0.29.0", "0.28.0"), 1);
   assert.equal(signalToExitCode("SIGINT"), 130);
