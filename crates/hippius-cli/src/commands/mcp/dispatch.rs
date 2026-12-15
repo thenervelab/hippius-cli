@@ -622,8 +622,8 @@ fn handle_s3_buckets(
             if let Some(limit) = opt_u64(args, "limit")? {
                 cmd_args.extend(["--limit".to_owned(), limit.to_string()]);
             }
-            if let Some(token) = opt_non_flag_str(args, "page_token")? {
-                cmd_args.extend(["--page-token".to_owned(), token]);
+            if let Some(token) = opt_str(args, "page_token")? {
+                cmd_args.push(format!("--page-token={token}"));
             }
             if opt_bool(args, "all")?.unwrap_or(false) {
                 cmd_args.push("--all".to_owned());

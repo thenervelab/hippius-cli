@@ -197,7 +197,8 @@ fn stdio_mcp_round_trips_both_framings_executes_real_subcommands_and_keeps_secre
                     "action": "usage",
                     "from": "2026-12-01",
                     "to": "2026-12-15",
-                    "bucket_name": "photos"
+                    "bucket_name": "photos",
+                    "page_token": "-cursor123"
                 }
             }
         }),

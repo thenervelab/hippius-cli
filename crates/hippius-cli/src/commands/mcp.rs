@@ -1083,7 +1083,7 @@ mod tests {
                 "to": "2026-12-15",
                 "bucket_name": "customer-a-backups",
                 "limit": 50,
-                "page_token": "tok2",
+                "page_token": "-cursor123",
             }),
             ok_reply(),
         );
@@ -1097,8 +1097,7 @@ mod tests {
             "--bucket=customer-a-backups".to_owned(),
             "--limit".to_owned(),
             "50".to_owned(),
-            "--page-token".to_owned(),
-            "tok2".to_owned(),
+            "--page-token=-cursor123".to_owned(),
         ]));
         let (usage_all_resp, usage_all_calls) = call_with_mock(
             &ro_cfg,

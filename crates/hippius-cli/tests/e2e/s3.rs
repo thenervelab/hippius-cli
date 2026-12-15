@@ -2817,7 +2817,7 @@ fn buckets_usage_reads_pages_and_follows_all_with_account_and_project_headers() 
         "to": "2026-12-15",
         "currency": "credits",
         "items": [row_one],
-        "next_page_token": "cur_page_2",
+        "next_page_token": "-cur_page_2",
     })
     .to_string();
     let page_two = json!({
@@ -2832,7 +2832,7 @@ fn buckets_usage_reads_pages_and_follows_all_with_account_and_project_headers() 
     let server = Server::start(vec![
         route(
             "GET",
-            "/api/objectstore/buckets/usage/?from=2026-12-14&to=2026-12-15&bucket=customer-a-backups&limit=1&page_token=cur_page_2",
+            "/api/objectstore/buckets/usage/?from=2026-12-14&to=2026-12-15&bucket=customer-a-backups&limit=1&page_token=-cur_page_2",
             Reply::json(200, &page_two),
         ),
         route_of(&s3::BUCKET_USAGE_DAILY, [], Reply::json(200, &page_one)),
@@ -2859,7 +2859,7 @@ fn buckets_usage_reads_pages_and_follows_all_with_account_and_project_headers() 
     assert_eq!(one["from"], "2026-12-14");
     assert_eq!(one["to"], "2026-12-15");
     assert_eq!(one["currency"], "credits");
-    assert_eq!(one["next_page_token"], "cur_page_2");
+    assert_eq!(one["next_page_token"], "-cur_page_2");
     assert_eq!(one["items"], json!([row_one]));
     let first_req = &server.requests()[0];
     assert_eq!(first_req.header("x-hippius-account"), Some(MEMBER));
