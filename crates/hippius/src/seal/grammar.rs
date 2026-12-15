@@ -36,6 +36,15 @@ pub const ALLOWED_DS_VALUES: [&str; 4] = [
     "nocloud-net;s=/run/cloud-init/seed/",
 ];
 
+/// Canonical confidential sandbox `hippius.resource_class` values accepted by the measured cmdline
+/// grammar (`hippius-key-guardian` parity).
+pub const SANDBOX_RESOURCE_CLASSES: [&str; 4] = [
+    "sandbox-nano",
+    "sandbox-small",
+    "sandbox-medium",
+    "sandbox-large",
+];
+
 /// Disk key custody mode (`hippius`, `split`, or `customer`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -870,6 +879,15 @@ mod tests {
             parsed_v3.userdata_sha256.as_deref(),
             Some("b2".repeat(32).as_str())
         );
+
+        // Every confidential sandbox resource class (`sandbox-nano`..`sandbox-large`) passes grammar v2/v3.
+        for sbx_class in SANDBOX_RESOURCE_CLASSES {
+            let sbx_cmd = base.replace(
+                "hippius.resource_class=small",
+                &format!("hippius.resource_class={sbx_class}"),
+            );
+            assert!(parse_closed_cmdline_v2(&sbx_cmd).is_ok(), "{sbx_class}");
+        }
 
         // Bounds, non-printable, quotes.
         assert_eq!(

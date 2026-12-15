@@ -41,6 +41,7 @@ pub(crate) enum Sandbox {
     /// directly to https://<wt0_ip>:8443 with --direct).
     #[command(after_help = examples(&[
         "hipc sandbox create --yes",
+        "hipc sandbox create --template python-3.12 --flavor nano --yes",
         "hipc sandbox create --persistent --template python-3.12 --yes",
         "hipc sandbox create --template python-3.12 --flavor medium --region DE --ttl 900 --yes",
         "hipc sandbox create --template node-22 --env NODE_ENV=production --yes",
@@ -326,11 +327,12 @@ pub(crate) struct SandboxCreate {
         )
     )]
     pub(crate) template: Option<String>,
-    /// VM size, such as small, medium, or large (server default small)
+    /// VM size, such as nano (1 vCPU / 2 GiB RAM / 4 GiB encrypted NVMe), small, medium, or large
+    /// (server default small)
     #[arg(
         long,
         value_name = "FLAVOR",
-        value_parser = catalog("a sandbox flavor", &["small", "medium", "large"])
+        value_parser = catalog("a sandbox flavor", &["nano", "small", "medium", "large"])
     )]
     pub(crate) flavor: Option<String>,
     /// Two-letter ISO country code for placement, such as DE; without it the scheduler chooses
@@ -759,8 +761,8 @@ pub(crate) struct SandboxConvertToVm {
     /// Optional label for the new VM, 1 to 64 characters
     #[arg(long, value_name = "NAME", value_parser = converted_vm_name)]
     pub(crate) name: Option<String>,
-    /// Optional VM flavor code from hipc compute flavors; without it the server matches the
-    /// sandbox's size
+    /// Optional VM flavor code from hipc compute flavors; without it a nano sandbox promotes to
+    /// small and any other size matches the sandbox
     #[arg(long, value_name = "FLAVOR", value_parser = flavor)]
     pub(crate) flavor: Option<String>,
     /// Stored SSH key id from hipc compute ssh-keys list; repeat to install several, up to 20

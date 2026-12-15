@@ -1,0 +1,1866 @@
+//! `hipc mcp`: native Model Context Protocol (JSON-RPC 2.0) stdio server exposing curated
+//! single-account Hippius tools alongside `hippius_cli_search` and `hippius_cli_run` over the full
+//! `hipc schema` command table.
+
+mod content;
+mod dispatch;
+mod tools;
+mod transport;
+
+use std::io::{self, BufRead, Write};
+
+use hippius::{Error, Result, phrase};
+use serde_json::{Map, Value, json};
+
+use crate::cli::McpArgs;
+use crate::commands::{Printed, local_dry_run, object};
+use crate::context::Context;
+use crate::spec;
+
+use self::content::{
+    SERVER_INSTRUCTIONS, negotiate_protocol, prompt_get, prompts_list, resource_read,
+    resources_list,
+};
+use self::dispatch::{RunnerFn, ServerConfig, call_tool, run_current_exe};
+use self::tools::tools_list;
+use self::transport::{ReadOutcome, read_frame_with_limits, write_frame};
+
+const PARSE_ERROR: i32 = -32700;
+const INVALID_REQUEST: i32 = -32600;
+const METHOD_NOT_FOUND: i32 = -32601;
+const INVALID_PARAMS: i32 = -32602;
+
+/// Entrypoint for `hipc mcp [--read-only]`.
+pub(crate) fn run(ctx: &Context<'_>, args: McpArgs) -> Result<Printed> {
+    if ctx.dry_run() {
+        return Ok(Printed::Document(local_dry_run(
+            "serve_mcp",
+            object([
+                ("transport", "stdio".into()),
+                ("read_only", args.read_only.into()),
+            ]),
+        )));
+    }
+    let global = ctx.global();
+    let schema_doc = spec::schema(&[])?;
+    let cfg = ServerConfig {
+        read_only: args.read_only,
+        api_url: global.api_url.clone(),
+        profile: global.profile.clone(),
+        account: global.account.clone(),
+        project: global.project.clone(),
+        billing: global.billing.clone(),
+        request_timeout: global.request_timeout,
+    };
+    let stdin = io::stdin();
+    let stdout = io::stdout();
+    let mut reader = stdin.lock();
+    let mut writer = stdout.lock();
+    let mut runner = run_current_exe;
+    serve_stream(
+        (&mut reader, &mut writer),
+        (&cfg, &schema_doc),
+        &mut runner,
+        (transport::MAX_FRAME_BYTES, transport::MAX_HEADER_BYTES),
+    )?;
+    Ok(Printed::Raw(Vec::new()))
+}
+
+fn serve_stream(
+    (reader, writer): (&mut dyn BufRead, &mut dyn Write),
+    (cfg, schema_doc): (&ServerConfig, &Value),
+    runner: RunnerFn<'_>,
+    (max_frame_bytes, max_header_bytes): (usize, usize),
+) -> Result<()> {
+    loop {
+        let outcome =
+            read_frame_with_limits(reader, max_frame_bytes, max_header_bytes).map_err(|err| {
+                Error::internal(format!(
+                    "cannot read from MCP stdin: {}",
+                    phrase::io_reason(&err)
+                ))
+            })?;
+        match outcome {
+            ReadOutcome::Eof => return Ok(()),
+            ReadOutcome::ProtocolError {
+                framing,
+                code,
+                message,
+                fatal,
+            } => {
+                let err_resp = jsonrpc_error(Value::Null, code, message);
+                let keep_open = write_frame(writer, framing, &err_resp).map_err(|err| {
+                    Error::internal(format!(
+                        "cannot write to MCP stdout: {}",
+                        phrase::io_reason(&err)
+                    ))
+                })?;
+                if fatal || !keep_open {
+                    return Ok(());
+                }
+            }
+            ReadOutcome::Frame { framing, payload } => {
+                let reply = match serde_json::from_slice::<Value>(&payload) {
+                    Ok(msg) => handle_jsonrpc_message(msg, cfg, schema_doc, runner),
+                    Err(err) => Some(jsonrpc_error(
+                        Value::Null,
+                        PARSE_ERROR,
+                        format!("invalid JSON: {err}"),
+                    )),
+                };
+                if let Some(resp) = reply {
+                    let keep_open = write_frame(writer, framing, &resp).map_err(|err| {
+                        Error::internal(format!(
+                            "cannot write to MCP stdout: {}",
+                            phrase::io_reason(&err)
+                        ))
+                    })?;
+                    if !keep_open {
+                        return Ok(());
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn jsonrpc_ok(id: Value, result: Value) -> Value {
+    let mut out = Map::with_capacity(3);
+    out.insert("jsonrpc".to_owned(), Value::String("2.0".to_owned()));
+    out.insert("id".to_owned(), id);
+    out.insert("result".to_owned(), result);
+    Value::Object(out)
+}
+
+fn jsonrpc_error(id: Value, code: i32, message: impl Into<String>) -> Value {
+    let mut out = Map::with_capacity(3);
+    out.insert("jsonrpc".to_owned(), Value::String("2.0".to_owned()));
+    out.insert("id".to_owned(), id);
+    out.insert(
+        "error".to_owned(),
+        json!({
+            "code": code,
+            "message": message.into(),
+        }),
+    );
+    Value::Object(out)
+}
+
+fn is_valid_id(id: &Value) -> bool {
+    matches!(id, Value::Null | Value::String(_) | Value::Number(_))
+}
+
+fn handle_jsonrpc_message(
+    message: Value,
+    cfg: &ServerConfig,
+    schema_doc: &Value,
+    runner: RunnerFn<'_>,
+) -> Option<Value> {
+    match message {
+        Value::Array(batch) => {
+            if batch.is_empty() {
+                return Some(jsonrpc_error(
+                    Value::Null,
+                    INVALID_REQUEST,
+                    "JSON-RPC batch array must not be empty",
+                ));
+            }
+            let mut replies = Vec::new();
+            for item in batch {
+                if let Some(resp) = handle_single_request(item, cfg, schema_doc, runner) {
+                    replies.push(resp);
+                }
+            }
+            if replies.is_empty() {
+                None
+            } else {
+                Some(Value::Array(replies))
+            }
+        }
+        other => handle_single_request(other, cfg, schema_doc, runner),
+    }
+}
+
+fn handle_single_request(
+    item: Value,
+    cfg: &ServerConfig,
+    schema_doc: &Value,
+    runner: RunnerFn<'_>,
+) -> Option<Value> {
+    let Value::Object(mut obj) = item else {
+        return Some(jsonrpc_error(
+            Value::Null,
+            INVALID_REQUEST,
+            "JSON-RPC request must be an object",
+        ));
+    };
+    let has_id = obj.contains_key("id");
+    let raw_id = obj.shift_remove("id").unwrap_or(Value::Null);
+    if has_id && !is_valid_id(&raw_id) {
+        return Some(jsonrpc_error(
+            Value::Null,
+            INVALID_REQUEST,
+            "JSON-RPC `id` must be a string, number, or null",
+        ));
+    }
+    let reply_id = if has_id { raw_id } else { Value::Null };
+    if obj.get("jsonrpc").and_then(Value::as_str) != Some("2.0") {
+        return has_id.then(|| {
+            jsonrpc_error(
+                reply_id,
+                INVALID_REQUEST,
+                "JSON-RPC `jsonrpc` field must be `\"2.0\"`",
+            )
+        });
+    }
+    let Some(method) = obj.get("method").and_then(Value::as_str).map(str::to_owned) else {
+        return has_id.then(|| {
+            jsonrpc_error(
+                reply_id,
+                INVALID_REQUEST,
+                "JSON-RPC `method` field must be a string",
+            )
+        });
+    };
+    if !has_id {
+        // JSON-RPC 2.0 notifications (`notifications/initialized`, `notifications/cancelled`, ...)
+        // never emit a response frame.
+        return None;
+    }
+    let params = obj.shift_remove("params");
+    Some(dispatch_method(
+        &method,
+        params,
+        reply_id,
+        (cfg, schema_doc),
+        runner,
+    ))
+}
+
+fn extract_params_object(params: Option<Value>) -> std::result::Result<Map<String, Value>, String> {
+    match params {
+        None | Some(Value::Null) => Ok(Map::new()),
+        Some(Value::Object(map)) => Ok(map),
+        Some(_) => Err("`params` must be a JSON object".to_owned()),
+    }
+}
+
+fn dispatch_method(
+    method: &str,
+    params: Option<Value>,
+    id: Value,
+    (cfg, schema_doc): (&ServerConfig, &Value),
+    runner: RunnerFn<'_>,
+) -> Value {
+    match method {
+        "initialize" => dispatch_initialize(params, id),
+        "ping" => jsonrpc_ok(id, json!({})),
+        "tools/list" => jsonrpc_ok(id, tools_list(cfg.read_only)),
+        "tools/call" => dispatch_tools_call(params, id, (cfg, schema_doc), runner),
+        "resources/list" => jsonrpc_ok(id, resources_list()),
+        "resources/templates/list" => jsonrpc_ok(id, json!({ "resourceTemplates": [] })),
+        "resources/read" => dispatch_resources_read(params, id, schema_doc),
+        "prompts/list" => jsonrpc_ok(id, prompts_list()),
+        "prompts/get" => dispatch_prompts_get(params, id),
+        _ => jsonrpc_error(
+            id,
+            METHOD_NOT_FOUND,
+            format!("method not found: `{method}`"),
+        ),
+    }
+}
+
+fn dispatch_initialize(params: Option<Value>, id: Value) -> Value {
+    let map = match extract_params_object(params) {
+        Ok(m) => m,
+        Err(msg) => return jsonrpc_error(id, INVALID_PARAMS, msg),
+    };
+    let requested = map.get("protocolVersion").and_then(Value::as_str);
+    let negotiated = negotiate_protocol(requested);
+    jsonrpc_ok(
+        id,
+        json!({
+            "protocolVersion": negotiated,
+            "capabilities": {
+                "tools": { "listChanged": false },
+                "resources": { "subscribe": false, "listChanged": false },
+                "prompts": { "listChanged": false },
+            },
+            "serverInfo": {
+                "name": "hippius",
+                "version": env!("CARGO_PKG_VERSION"),
+            },
+            "instructions": SERVER_INSTRUCTIONS,
+        }),
+    )
+}
+
+fn dispatch_tools_call(
+    params: Option<Value>,
+    id: Value,
+    (cfg, schema_doc): (&ServerConfig, &Value),
+    runner: RunnerFn<'_>,
+) -> Value {
+    let mut map = match extract_params_object(params) {
+        Ok(m) => m,
+        Err(msg) => return jsonrpc_error(id, INVALID_PARAMS, msg),
+    };
+    let Some(name) = map
+        .get("name")
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+        .filter(|s| !s.is_empty())
+    else {
+        return jsonrpc_error(
+            id,
+            INVALID_PARAMS,
+            "`tools/call` requires a non-empty string `name`",
+        );
+    };
+    let tool_args = match map.shift_remove("arguments") {
+        None | Some(Value::Null) => Map::new(),
+        Some(Value::Object(m)) => m,
+        Some(_) => {
+            return jsonrpc_error(
+                id,
+                INVALID_PARAMS,
+                "`tools/call` `arguments` must be a JSON object",
+            );
+        }
+    };
+    match call_tool(&name, &tool_args, cfg, schema_doc, runner) {
+        Ok(result) => jsonrpc_ok(id, result),
+        Err(msg) => jsonrpc_error(id, INVALID_PARAMS, msg),
+    }
+}
+
+fn dispatch_resources_read(params: Option<Value>, id: Value, schema_doc: &Value) -> Value {
+    let map = match extract_params_object(params) {
+        Ok(m) => m,
+        Err(msg) => return jsonrpc_error(id, INVALID_PARAMS, msg),
+    };
+    let Some(uri) = map.get("uri").and_then(Value::as_str) else {
+        return jsonrpc_error(
+            id,
+            INVALID_PARAMS,
+            "`resources/read` requires string parameter `uri`",
+        );
+    };
+    match resource_read(uri, schema_doc) {
+        Ok(res) => jsonrpc_ok(id, res),
+        Err(msg) => jsonrpc_error(id, INVALID_PARAMS, msg),
+    }
+}
+
+fn dispatch_prompts_get(params: Option<Value>, id: Value) -> Value {
+    let map = match extract_params_object(params) {
+        Ok(m) => m,
+        Err(msg) => return jsonrpc_error(id, INVALID_PARAMS, msg),
+    };
+    let Some(name) = map.get("name").and_then(Value::as_str) else {
+        return jsonrpc_error(
+            id,
+            INVALID_PARAMS,
+            "`prompts/get` requires string parameter `name`",
+        );
+    };
+    let prompt_args = match map.get("arguments") {
+        None | Some(Value::Null) => None,
+        Some(Value::Object(m)) => Some(m),
+        Some(_) => {
+            return jsonrpc_error(
+                id,
+                INVALID_PARAMS,
+                "`prompts/get` `arguments` must be a JSON object",
+            );
+        }
+    };
+    match prompt_get(name, prompt_args) {
+        Ok(res) => jsonrpc_ok(id, res),
+        Err(msg) => jsonrpc_error(id, INVALID_PARAMS, msg),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::ffi::OsString;
+    use std::io::Cursor;
+
+    use serde_json::{Value, json};
+
+    use super::dispatch::RunOutput;
+    use super::transport::{Framing, ReadOutcome, read_frame, read_frame_with_limits, write_frame};
+    use super::*;
+
+    fn default_cfg(read_only: bool) -> ServerConfig {
+        ServerConfig {
+            read_only,
+            api_url: Some("https://api.hippius.com".to_owned()),
+            profile: Some("default".to_owned()),
+            account: Some("self".to_owned()),
+            project: Some("default".to_owned()),
+            billing: Some("default".to_owned()),
+            request_timeout: 30,
+        }
+    }
+
+    fn call_with_mock(
+        cfg: &ServerConfig,
+        schema_doc: &Value,
+        tool_name: &str,
+        arguments: Value,
+        reply: RunOutput,
+    ) -> (Value, Vec<Vec<String>>) {
+        let mut recorded: Vec<Vec<String>> = Vec::new();
+        let mut slot = Some(reply);
+        let mut runner = |argv: &[OsString]| -> io::Result<RunOutput> {
+            recorded.push(
+                argv.iter()
+                    .map(|a| a.to_string_lossy().into_owned())
+                    .collect(),
+            );
+            Ok(slot.take().expect("mock runner called once"))
+        };
+        let mut params = Map::new();
+        params.insert("name".to_owned(), Value::String(tool_name.to_owned()));
+        params.insert("arguments".to_owned(), arguments);
+        let mut req = Map::new();
+        req.insert("jsonrpc".to_owned(), Value::String("2.0".to_owned()));
+        req.insert("id".to_owned(), Value::from(1));
+        req.insert("method".to_owned(), Value::String("tools/call".to_owned()));
+        req.insert("params".to_owned(), Value::Object(params));
+        let resp =
+            handle_jsonrpc_message(Value::Object(req), cfg, schema_doc, &mut runner).unwrap();
+        (resp, recorded)
+    }
+
+    struct BrokenPipeWriter;
+    impl Write for BrokenPipeWriter {
+        fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+            Err(io::Error::new(io::ErrorKind::BrokenPipe, "closed"))
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    struct FailWriter;
+    impl Write for FailWriter {
+        fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+            Err(io::Error::other("disk full"))
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    struct FailReader;
+    impl io::Read for FailReader {
+        fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+            Err(io::Error::other("stdin io failure"))
+        }
+    }
+
+    struct PartialHeaderThenFail {
+        sent: bool,
+    }
+    impl io::Read for PartialHeaderThenFail {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            if self.sent {
+                Err(io::Error::other("body read failure"))
+            } else {
+                self.sent = true;
+                let hdr = b"Content-Length: 4\r\n\r\n";
+                buf[..hdr.len()].copy_from_slice(hdr);
+                Ok(hdr.len())
+            }
+        }
+    }
+
+    #[test]
+    fn transport_handles_line_content_length_caps_broken_pipe_and_malformed_frames() {
+        // Default `read_frame` wrapper + whitespace + EOF
+        let mut empty = Cursor::new(b"   \r\n\t ");
+        assert_eq!(read_frame(&mut empty).unwrap(), ReadOutcome::Eof);
+
+        // Line framing with CRLF and without trailing newline
+        let mut lines = Cursor::new(b"\n  {\"jsonrpc\":\"2.0\"}\r\n[1,2]");
+        assert_eq!(
+            read_frame(&mut lines).unwrap(),
+            ReadOutcome::Frame {
+                framing: Framing::Line,
+                payload: br#"{"jsonrpc":"2.0"}"#.to_vec(),
+            }
+        );
+        assert_eq!(
+            read_frame(&mut lines).unwrap(),
+            ReadOutcome::Frame {
+                framing: Framing::Line,
+                payload: b"[1,2]".to_vec(),
+            }
+        );
+
+        // Line exceeding cap drains cleanly and returns non-fatal -32600
+        let mut long_line = Cursor::new(b"{\"too\":\"long_for_10_bytes\"}\n{\"ok\":1}\n");
+        assert!(matches!(
+            read_frame_with_limits(&mut long_line, 10, 64).unwrap(),
+            ReadOutcome::ProtocolError {
+                framing: Framing::Line,
+                code: -32600,
+                fatal: false,
+                ..
+            }
+        ));
+        // Very long line overflowing `max_frame_bytes + 1` inside chunk loop
+        let huge = format!("{}\n", "x".repeat(80));
+        let mut huge_cur = Cursor::new(huge.into_bytes());
+        assert!(matches!(
+            read_frame_with_limits(&mut huge_cur, 10, 64).unwrap(),
+            ReadOutcome::ProtocolError { code: -32600, .. }
+        ));
+        // Next line after non-fatal overflow still reads cleanly!
+        assert!(matches!(
+            read_frame_with_limits(&mut long_line, 64, 64).unwrap(),
+            ReadOutcome::Frame {
+                framing: Framing::Line,
+                ..
+            }
+        ));
+
+        // Content-Length framing (case-insensitive, with extra header)
+        let body = br#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#;
+        let framed = format!(
+            "content-type: application/vscode-jsonrpc; charset=utf-8\r\nContent-Length: {}\r\n\r\n{}",
+            body.len(),
+            std::str::from_utf8(body).unwrap()
+        );
+        let mut cl_cur = Cursor::new(framed.into_bytes());
+        assert_eq!(
+            read_frame(&mut cl_cur).unwrap(),
+            ReadOutcome::Frame {
+                framing: Framing::ContentLength,
+                payload: body.to_vec(),
+            }
+        );
+
+        // Malformed Content-Length cases: header overflow, EOF in headers, missing colon, bad int,
+        // missing Content-Length, oversized Content-Length, truncated body
+        let bad_cases: [(&[u8], usize, usize, i32); 7] = [
+            (b"Content-Length: 123456789\r\n\r\n", 64, 8, -32600),
+            (b"Content-Length: 5", 64, 128, -32700),
+            (b"Content-Broken\r\n\r\n", 64, 128, -32700),
+            (b"Content-Length: nope\r\n\r\n", 64, 128, -32700),
+            (b"Content-Type: text/plain\r\n\r\n", 64, 128, -32700),
+            (b"Content-Length: 100\r\n\r\n{}", 10, 128, -32600),
+            (b"Content-Length: 10\r\n\r\n{}", 64, 128, -32700),
+        ];
+        for (raw, max_f, max_h, expected_code) in bad_cases {
+            let mut cur = Cursor::new(raw);
+            assert!(matches!(
+                read_frame_with_limits(&mut cur, max_f, max_h).unwrap(),
+                ReadOutcome::ProtocolError {
+                    framing: Framing::ContentLength,
+                    code,
+                    fatal: true,
+                    ..
+                } if code == expected_code
+            ));
+        }
+
+        // Underlying reader I/O error during Content-Length body read
+        let mut br = io::BufReader::new(PartialHeaderThenFail { sent: false });
+        assert!(read_frame_with_limits(&mut br, 64, 128).is_err());
+
+        // `write_frame` in Line & ContentLength modes, BrokenPipe -> Ok(false), and error
+        let mut out_line = Vec::new();
+        assert!(write_frame(&mut out_line, Framing::Line, &json!({"ok": true})).unwrap());
+        assert_eq!(out_line, b"{\"ok\":true}\n");
+
+        let mut out_cl = Vec::new();
+        assert!(write_frame(&mut out_cl, Framing::ContentLength, &json!({"ok": true})).unwrap());
+        assert_eq!(out_cl, b"Content-Length: 11\r\n\r\n{\"ok\":true}");
+
+        BrokenPipeWriter.flush().unwrap();
+        FailWriter.flush().unwrap();
+        assert!(!write_frame(&mut BrokenPipeWriter, Framing::Line, &json!({})).unwrap());
+        assert!(write_frame(&mut FailWriter, Framing::Line, &json!({})).is_err());
+    }
+
+    #[test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "covers JSON-RPC lifecycle, resources, prompts, batches, notifications, and error codes"
+    )]
+    fn protocol_initialize_resources_prompts_batches_and_jsonrpc_errors() {
+        let schema_doc = spec::schema(&[]).unwrap();
+        let cfg = default_cfg(false);
+        let ro_cfg = default_cfg(true);
+        let mut noop_runner = |_: &[OsString]| -> io::Result<RunOutput> {
+            Ok(RunOutput {
+                exit_code: 0,
+                stdout: "{}".to_owned(),
+                stderr: String::new(),
+            })
+        };
+
+        // 1. `initialize` version negotiation (supported + fallback + invalid params)
+        for (req_ver, expected_ver) in [
+            (Some("2024-11-05"), "2024-11-05"),
+            (Some("2025-03-26"), "2025-03-26"),
+            (Some("2025-06-18"), "2025-06-18"),
+            (Some("2025-11-25"), "2025-11-25"),
+            (Some("1999-01-01"), "2025-03-26"),
+            (None, "2025-03-26"),
+        ] {
+            let params = match req_ver {
+                Some(v) => json!({"protocolVersion": v}),
+                None => Value::Null,
+            };
+            let resp = handle_jsonrpc_message(
+                json!({"jsonrpc": "2.0", "id": "init-1", "method": "initialize", "params": params}),
+                &cfg,
+                &schema_doc,
+                &mut noop_runner,
+            )
+            .unwrap();
+            assert_eq!(resp["result"]["protocolVersion"], expected_ver);
+            assert_eq!(resp["result"]["serverInfo"]["name"], "hippius");
+            assert_eq!(
+                resp["result"]["serverInfo"]["version"],
+                env!("CARGO_PKG_VERSION")
+            );
+            let instr = resp["result"]["instructions"].as_str().unwrap();
+            assert!(instr.contains("hippius_cli_search"));
+            assert!(!instr.to_ascii_lowercase().contains("netbird"));
+        }
+        let bad_init = handle_jsonrpc_message(
+            json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": "bad"}),
+            &cfg,
+            &schema_doc,
+            &mut noop_runner,
+        )
+        .unwrap();
+        assert_eq!(bad_init["error"]["code"], INVALID_PARAMS);
+
+        // 2. Notifications & ping & unknown method
+        assert!(
+            handle_jsonrpc_message(
+                json!({"jsonrpc": "2.0", "method": "notifications/initialized"}),
+                &cfg,
+                &schema_doc,
+                &mut noop_runner,
+            )
+            .is_none()
+        );
+        // Invalid notifications with no `id` still produce no response
+        assert!(
+            handle_jsonrpc_message(
+                json!({"jsonrpc": "1.0", "method": "notifications/cancelled"}),
+                &cfg,
+                &schema_doc,
+                &mut noop_runner,
+            )
+            .is_none()
+        );
+        assert!(
+            handle_jsonrpc_message(
+                json!({"jsonrpc": "2.0", "method": 123}),
+                &cfg,
+                &schema_doc,
+                &mut noop_runner,
+            )
+            .is_none()
+        );
+
+        let pong = handle_jsonrpc_message(
+            json!({"jsonrpc": "2.0", "id": 2, "method": "ping"}),
+            &cfg,
+            &schema_doc,
+            &mut noop_runner,
+        )
+        .unwrap();
+        assert_eq!(pong["result"], json!({}));
+
+        let unknown = handle_jsonrpc_message(
+            json!({"jsonrpc": "2.0", "id": 3, "method": "no/such/method"}),
+            &cfg,
+            &schema_doc,
+            &mut noop_runner,
+        )
+        .unwrap();
+        assert_eq!(unknown["error"]["code"], METHOD_NOT_FOUND);
+
+        // 3. `tools/list` normal vs `--read-only`
+        let list_rw = handle_jsonrpc_message(
+            json!({"jsonrpc": "2.0", "id": 4, "method": "tools/list"}),
+            &cfg,
+            &schema_doc,
+            &mut noop_runner,
+        )
+        .unwrap();
+        let rw_tools = list_rw["result"]["tools"].as_array().unwrap();
+        assert_eq!(rw_tools.len(), 17);
+        for tool in rw_tools {
+            assert_eq!(tool["inputSchema"]["additionalProperties"], false);
+            assert!(tool["annotations"]["readOnlyHint"].is_boolean());
+        }
+
+        let list_ro = handle_jsonrpc_message(
+            json!({"jsonrpc": "2.0", "id": 5, "method": "tools/list"}),
+            &ro_cfg,
+            &schema_doc,
+            &mut noop_runner,
+        )
+        .unwrap();
+        let ro_tools = list_ro["result"]["tools"].as_array().unwrap();
+        assert_eq!(ro_tools.len(), 16);
+        assert!(ro_tools.iter().all(
+            |t| t["name"] != "hippius_sandbox_exec" && t["annotations"]["readOnlyHint"] == true
+        ));
+
+        // 4. `resources/list`, `resources/templates/list`, and `resources/read`
+        let res_list = handle_jsonrpc_message(
+            json!({"jsonrpc": "2.0", "id": 6, "method": "resources/list"}),
+            &cfg,
+            &schema_doc,
+            &mut noop_runner,
+        )
+        .unwrap();
+        assert_eq!(res_list["result"]["resources"].as_array().unwrap().len(), 2);
+
+        let tpl_list = handle_jsonrpc_message(
+            json!({"jsonrpc": "2.0", "id": 7, "method": "resources/templates/list"}),
+            &cfg,
+            &schema_doc,
+            &mut noop_runner,
+        )
+        .unwrap();
+        assert_eq!(tpl_list["result"]["resourceTemplates"], json!([]));
+
+        for uri in ["hippius://guides/quickstart", "hippius://schema/services"] {
+            let read_ok = handle_jsonrpc_message(
+                json!({"jsonrpc": "2.0", "id": 8, "method": "resources/read", "params": {"uri": uri}}),
+                &cfg,
+                &schema_doc,
+                &mut noop_runner,
+            )
+            .unwrap();
+            assert_ne!(
+                read_ok["result"]["contents"][0]["text"].as_str().unwrap(),
+                ""
+            );
+        }
+        for bad_res in [
+            json!("not-object"),
+            json!({}),
+            json!({"uri": "hippius://unknown"}),
+        ] {
+            let err = handle_jsonrpc_message(
+                json!({"jsonrpc": "2.0", "id": 9, "method": "resources/read", "params": bad_res}),
+                &cfg,
+                &schema_doc,
+                &mut noop_runner,
+            )
+            .unwrap();
+            assert_eq!(err["error"]["code"], INVALID_PARAMS);
+        }
+
+        // 5. `prompts/list` and `prompts/get`
+        let pr_list = handle_jsonrpc_message(
+            json!({"jsonrpc": "2.0", "id": 10, "method": "prompts/list"}),
+            &cfg,
+            &schema_doc,
+            &mut noop_runner,
+        )
+        .unwrap();
+        assert_eq!(pr_list["result"]["prompts"].as_array().unwrap().len(), 2);
+
+        let pr_sbx = handle_jsonrpc_message(
+            json!({
+                "jsonrpc": "2.0",
+                "id": 11,
+                "method": "prompts/get",
+                "params": {"name": "run-in-confidential-sandbox", "arguments": {"task": "pytest"}}
+            }),
+            &cfg,
+            &schema_doc,
+            &mut noop_runner,
+        )
+        .unwrap();
+        assert!(
+            pr_sbx["result"]["messages"][0]["content"]["text"]
+                .as_str()
+                .unwrap()
+                .contains("nano")
+        );
+
+        let pr_dns = handle_jsonrpc_message(
+            json!({
+                "jsonrpc": "2.0",
+                "id": 12,
+                "method": "prompts/get",
+                "params": {"name": "deploy-with-dns-and-cdn", "arguments": {"domain": "example.com", "origin": "site-bkt"}}
+            }),
+            &cfg,
+            &schema_doc,
+            &mut noop_runner,
+        )
+        .unwrap();
+        assert!(
+            pr_dns["result"]["messages"][0]["content"]["text"]
+                .as_str()
+                .unwrap()
+                .contains("example.com")
+        );
+
+        for bad_pr in [
+            json!("bad"),
+            json!({}),
+            json!({"name": "run-in-confidential-sandbox", "arguments": "bad"}),
+            json!({"name": "run-in-confidential-sandbox", "arguments": {}}),
+            json!({"name": "deploy-with-dns-and-cdn", "arguments": {}}),
+            json!({"name": "deploy-with-dns-and-cdn", "arguments": {"domain": "example.com"}}),
+            json!({"name": "no-such-prompt"}),
+        ] {
+            let err = handle_jsonrpc_message(
+                json!({"jsonrpc": "2.0", "id": 13, "method": "prompts/get", "params": bad_pr}),
+                &cfg,
+                &schema_doc,
+                &mut noop_runner,
+            )
+            .unwrap();
+            assert_eq!(err["error"]["code"], INVALID_PARAMS);
+        }
+
+        // 6. Batch requests & invalid JSON-RPC envelopes
+        let empty_batch =
+            handle_jsonrpc_message(json!([]), &cfg, &schema_doc, &mut noop_runner).unwrap();
+        assert_eq!(empty_batch["error"]["code"], INVALID_REQUEST);
+
+        assert!(
+            handle_jsonrpc_message(
+                json!([{"jsonrpc": "2.0", "method": "notifications/initialized"}]),
+                &cfg,
+                &schema_doc,
+                &mut noop_runner,
+            )
+            .is_none()
+        );
+
+        let mixed_batch = handle_jsonrpc_message(
+            json!([
+                {"jsonrpc": "2.0", "method": "notifications/initialized"},
+                {"jsonrpc": "2.0", "id": 99, "method": "ping"}
+            ]),
+            &cfg,
+            &schema_doc,
+            &mut noop_runner,
+        )
+        .unwrap();
+        assert_eq!(mixed_batch.as_array().unwrap().len(), 1);
+        assert_eq!(mixed_batch[0]["id"], 99);
+
+        for bad_req in [
+            json!(42),
+            json!({"jsonrpc": "2.0", "id": [1], "method": "ping"}),
+            json!({"jsonrpc": "1.0", "id": 1, "method": "ping"}),
+            json!({"jsonrpc": "2.0", "id": 1, "method": 99}),
+        ] {
+            let err = handle_jsonrpc_message(bad_req, &cfg, &schema_doc, &mut noop_runner).unwrap();
+            assert_eq!(err["error"]["code"], INVALID_REQUEST);
+        }
+
+        // `tools/call` without `arguments` defaults to empty object and invokes `noop_runner`
+        let bare_call = handle_jsonrpc_message(
+            json!({"jsonrpc": "2.0", "id": 15, "method": "tools/call", "params": {"name": "hippius_status"}}),
+            &cfg,
+            &schema_doc,
+            &mut noop_runner,
+        )
+        .unwrap();
+        assert_eq!(bare_call["result"]["isError"], false);
+
+        // `tools/call` invalid params
+        for bad_call in [
+            json!("bad"),
+            json!({}),
+            json!({"name": "hippius_status", "arguments": "bad"}),
+            json!({"name": "no_such_tool", "arguments": {}}),
+        ] {
+            let err = handle_jsonrpc_message(
+                json!({"jsonrpc": "2.0", "id": 14, "method": "tools/call", "params": bad_call}),
+                &cfg,
+                &schema_doc,
+                &mut noop_runner,
+            )
+            .unwrap();
+            assert_eq!(err["error"]["code"], INVALID_PARAMS);
+        }
+
+        // 7. `serve_stream`: parse error, non-fatal protocol error, fatal protocol error, broken pipe, IO errors
+        let stream_in = concat!(
+            "{not valid json}\n",
+            "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}\n"
+        );
+        let mut rdr = Cursor::new(stream_in.as_bytes());
+        let mut out = Vec::new();
+        serve_stream(
+            (&mut rdr, &mut out),
+            (&cfg, &schema_doc),
+            &mut noop_runner,
+            (1024, 1024),
+        )
+        .unwrap();
+        let out_str = String::from_utf8(out).unwrap();
+        let lines: Vec<&str> = out_str.lines().collect();
+        assert_eq!(lines.len(), 2);
+        let first_err: Value = serde_json::from_str(lines[0]).unwrap();
+        assert_eq!(first_err["error"]["code"], PARSE_ERROR);
+        let second_ok: Value = serde_json::from_str(lines[1]).unwrap();
+        assert_eq!(second_ok["result"], json!({}));
+
+        // Non-fatal oversized line followed by fatal malformed Content-Length
+        let mut rdr2 = Cursor::new(b"{\"oversized\":\"line\"}\nContent-Broken\r\n\r\n");
+        let mut out2 = Vec::new();
+        serve_stream(
+            (&mut rdr2, &mut out2),
+            (&cfg, &schema_doc),
+            &mut noop_runner,
+            (8, 128),
+        )
+        .unwrap();
+        assert!(String::from_utf8_lossy(&out2).contains("-32600"));
+
+        // BrokenPipe on reply & BrokenPipe on protocol error both exit Ok(())
+        let mut rdr_bp = Cursor::new(b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}\n");
+        serve_stream(
+            (&mut rdr_bp, &mut BrokenPipeWriter),
+            (&cfg, &schema_doc),
+            &mut noop_runner,
+            (1024, 1024),
+        )
+        .unwrap();
+        let mut rdr_bp_err = Cursor::new(b"Content-Broken\r\n\r\n");
+        serve_stream(
+            (&mut rdr_bp_err, &mut BrokenPipeWriter),
+            (&cfg, &schema_doc),
+            &mut noop_runner,
+            (1024, 1024),
+        )
+        .unwrap();
+
+        // Hard reader/writer errors map to `Code::Internal`
+        let mut fail_rdr = io::BufReader::new(FailReader);
+        let mut sink = Vec::new();
+        assert_eq!(
+            serve_stream(
+                (&mut fail_rdr, &mut sink),
+                (&cfg, &schema_doc),
+                &mut noop_runner,
+                (1024, 1024),
+            )
+            .unwrap_err()
+            .code(),
+            hippius::Code::Internal
+        );
+        let mut rdr_fw = Cursor::new(b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}\n");
+        assert_eq!(
+            serve_stream(
+                (&mut rdr_fw, &mut FailWriter),
+                (&cfg, &schema_doc),
+                &mut noop_runner,
+                (1024, 1024),
+            )
+            .unwrap_err()
+            .code(),
+            hippius::Code::Internal
+        );
+        let mut rdr_fw_proto = Cursor::new(b"Content-Broken\r\n\r\n");
+        assert_eq!(
+            serve_stream(
+                (&mut rdr_fw_proto, &mut FailWriter),
+                (&cfg, &schema_doc),
+                &mut noop_runner,
+                (1024, 1024),
+            )
+            .unwrap_err()
+            .code(),
+            hippius::Code::Internal
+        );
+    }
+
+    #[test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "exercises all 17 MCP tools, safety gates, argument validators, and error formatters"
+    )]
+    fn all_seventeen_tools_and_safety_gates_build_exact_validated_hipc_invocations() {
+        let schema_doc = spec::schema(&[]).unwrap();
+        let cfg = default_cfg(false);
+        let ro_cfg = default_cfg(true);
+        let ok_reply = || RunOutput {
+            exit_code: 0,
+            stdout: r#"{"ok_field":1}"#.to_owned(),
+            stderr: String::new(),
+        };
+
+        // 1. `hippius_status`
+        for (sec, expected) in [
+            (Value::Null, vec!["status"]),
+            (json!("services"), vec!["status"]),
+            (json!("auth"), vec!["auth", "status"]),
+            (json!("account"), vec!["account", "get"]),
+        ] {
+            let (resp, calls) = call_with_mock(
+                &cfg,
+                &schema_doc,
+                "hippius_status",
+                json!({"section": sec, "profile": "work", "account": "acct_1", "project": "proj_1", "billing": "bill_1"}),
+                ok_reply(),
+            );
+            assert_eq!(resp["result"]["isError"], false);
+            assert!(
+                calls[0].ends_with(&expected.into_iter().map(str::to_owned).collect::<Vec<_>>())
+            );
+            assert!(calls[0].contains(&"--profile=work".to_owned()));
+        }
+        assert_eq!(
+            call_with_mock(
+                &cfg,
+                &schema_doc,
+                "hippius_status",
+                json!({"section": "bad"}),
+                ok_reply()
+            )
+            .0["result"]["isError"],
+            true
+        );
+
+        // 2. `hippius_billing`
+        for args in [
+            json!({"action": "balance"}),
+            json!({"action": "summary"}),
+            json!({"action": "subscriptions"}),
+            json!({"action": "public_prices"}),
+            json!({"action": "compute_prices"}),
+            json!({"action": "transactions", "limit": 10, "page_token": "2", "search": "stripe"}),
+            json!({"action": "invoices", "limit": 5, "page_token": "2"}),
+        ] {
+            let (resp, _) = call_with_mock(&cfg, &schema_doc, "hippius_billing", args, ok_reply());
+            assert_eq!(resp["result"]["isError"], false);
+        }
+        assert_eq!(
+            call_with_mock(
+                &cfg,
+                &schema_doc,
+                "hippius_billing",
+                json!({"action": "bad"}),
+                ok_reply()
+            )
+            .0["result"]["isError"],
+            true
+        );
+
+        // 3. `hippius_s3_buckets`
+        for args in [
+            json!({"action": "list"}),
+            json!({"action": "plans"}),
+            json!({"action": "subscription_get"}),
+            json!({"action": "get", "bucket_name": "photos"}),
+            json!({"action": "create", "bucket_name": "photos", "region": "EU", "confirm": true}),
+            json!({"action": "delete", "bucket_name": "photos", "confirm": true}),
+            json!({"action": "objects_list", "bucket_name": "photos", "prefix": "2026/", "delimiter": "/", "limit": 20, "page_token": "tok1"}),
+        ] {
+            let (resp, _) =
+                call_with_mock(&cfg, &schema_doc, "hippius_s3_buckets", args, ok_reply());
+            assert_eq!(resp["result"]["isError"], false);
+        }
+        // Unconfirmed write refused BEFORE spawning `hipc`!
+        let (unconf, calls) = call_with_mock(
+            &cfg,
+            &schema_doc,
+            "hippius_s3_buckets",
+            json!({"action": "delete", "bucket_name": "photos"}),
+            ok_reply(),
+        );
+        assert_eq!(unconf["result"]["isError"], true);
+        assert_eq!(calls.len(), 0);
+        assert_eq!(
+            call_with_mock(
+                &cfg,
+                &schema_doc,
+                "hippius_s3_buckets",
+                json!({"action": "bad"}),
+                ok_reply()
+            )
+            .0["result"]["isError"],
+            true
+        );
+
+        // 4. `hippius_s3_tokens` (including `get` match, `get` not_found, `get` error pass-through, `get` dry_run, and `secret_file` enforcement)
+        let list_tokens_reply = RunOutput {
+            exit_code: 0,
+            stdout: r#"{"items":[{"id":"tok-uuid-1","kind":"sub","secret":null}]}"#.to_owned(),
+            stderr: String::new(),
+        };
+        assert_eq!(
+            call_with_mock(
+                &cfg,
+                &schema_doc,
+                "hippius_s3_tokens",
+                json!({"action": "list", "status": "active"}),
+                list_tokens_reply.clone()
+            )
+            .0["result"]["isError"],
+            false
+        );
+        assert_eq!(
+            call_with_mock(
+                &cfg,
+                &schema_doc,
+                "hippius_s3_tokens",
+                json!({"action": "get", "token_id": "tok-uuid-1"}),
+                list_tokens_reply.clone()
+            )
+            .0["result"]["isError"],
+            false
+        );
+        assert_eq!(
+            call_with_mock(
+                &cfg,
+                &schema_doc,
+                "hippius_s3_tokens",
+                json!({"action": "get", "token_id": "tok-uuid-1", "dry_run": true}),
+                ok_reply()
+            )
+            .0["result"]["isError"],
+            false
+        );
+        assert_eq!(
+            call_with_mock(
+                &cfg,
+                &schema_doc,
+                "hippius_s3_tokens",
+                json!({"action": "get", "token_id": "missing-tok"}),
+                list_tokens_reply
+            )
+            .0["result"]["isError"],
+            true
+        );
+        let err_list_reply = RunOutput {
+            exit_code: 1,
+            stdout: String::new(),
+            stderr: r#"{"error":{"code":"auth","message":"no token"}}"#.to_owned(),
+        };
+        assert_eq!(
+            call_with_mock(
+                &cfg,
+                &schema_doc,
+                "hippius_s3_tokens",
+                json!({"action": "get", "token_id": "tok-uuid-1"}),
+                err_list_reply
+            )
+            .0["result"]["isError"],
+            true
+        );
+        for args in [
+            json!({
+                "action": "create",
+                "kind": "sub",
+                "secret_file": "/tmp/s3.secret",
+                "name": "app",
+                "scope_type": "single-bucket",
+                "buckets": ["photos"],
+                "actions": ["read", "write"],
+                "prefixes": ["pub/"],
+                "confirm": true,
+            }),
+            json!({
+                "action": "rotate",
+                "kind": "sub",
+                "token_id": "tok-uuid-1",
+                "secret_file": "/tmp/s3-rot.secret",
+                "confirm": true,
+            }),
+            json!({
+                "action": "delete",
+                "kind": "sub",
+                "token_id": "tok-uuid-1",
+                "confirm": true,
+            }),
+        ] {
+            let (resp, calls) =
+                call_with_mock(&cfg, &schema_doc, "hippius_s3_tokens", args, ok_reply());
+            assert_eq!(resp["result"]["isError"], false);
+            assert!(!calls[0].iter().any(|w| w.contains("--reveal")));
+        }
+        assert_eq!(
+            call_with_mock(
+                &cfg,
+                &schema_doc,
+                "hippius_s3_tokens",
+                json!({"action": "create", "kind": "master", "confirm": true}),
+                ok_reply()
+            )
+            .0["result"]["isError"],
+            true
+        );
+        assert_eq!(
+            call_with_mock(
+                &cfg,
+                &schema_doc,
+                "hippius_s3_tokens",
+                json!({"action": "bad"}),
+                ok_reply()
+            )
+            .0["result"]["isError"],
+            true
+        );
+
+        // 5. `hippius_hub`
+        for args in [
+            json!({"action": "plans"}),
+            json!({"action": "subscription_get"}),
+            json!({"action": "namespace_get"}),
+            json!({"action": "namespace_create", "namespace": "my-team", "secret_file": "/tmp/ns.sec", "confirm": true}),
+            json!({"action": "keys_list"}),
+            json!({"action": "keys_get", "key_id": 7}),
+            json!({"action": "keys_create", "name": "ci", "role": "push", "expires_in": 30, "secret_file": "/tmp/ci.sec", "confirm": true}),
+            json!({"action": "keys_rotate", "key_id": 7, "secret_file": "/tmp/ci2.sec", "confirm": true}),
+            json!({"action": "keys_delete", "key_id": 7, "confirm": true}),
+        ] {
+            let (resp, _) = call_with_mock(&cfg, &schema_doc, "hippius_hub", args, ok_reply());
+            assert_eq!(resp["result"]["isError"], false);
+        }
+        assert_eq!(
+            call_with_mock(
+                &cfg,
+                &schema_doc,
+                "hippius_hub",
+                json!({"action": "bad"}),
+                ok_reply()
+            )
+            .0["result"]["isError"],
+            true
+        );
+
+        // 6. `hippius_sandbox_create` (with `flavor: "nano"`)
+        let (sbx_cr, cr_calls) = call_with_mock(
+            &cfg,
+            &schema_doc,
+            "hippius_sandbox_create",
+            json!({
+                "template": "python-3.12",
+                "flavor": "nano",
+                "region": "DE",
+                "ttl": 600,
+                "idempotency_key": "idem-1",
+                "persistent": true,
+                "direct": true,
+                "wait_timeout": 120,
+                "confirm": true,
+            }),
+            ok_reply(),
+        );
+        assert_eq!(sbx_cr["result"]["isError"], false);
+        assert!(cr_calls[0].contains(&"--flavor=nano".to_owned()));
+        assert_eq!(
+            call_with_mock(
+                &cfg,
+                &schema_doc,
+                "hippius_sandbox_create",
+                json!({"no_wait": true, "confirm": true}),
+                ok_reply()
+            )
+            .0["result"]["isError"],
+            false
+        );
+
+        // 7. `hippius_sandbox_manage`
+        let (tpl_res, tpl_calls) = call_with_mock(
+            &cfg,
+            &schema_doc,
+            "hippius_sandbox_manage",
+            json!({"action": "templates"}),
+            ok_reply(),
+        );
+        assert_eq!(tpl_res["result"]["isError"], false);
+        assert_eq!(tpl_calls.len(), 0);
+        assert!(
+            tpl_res["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("\"nano\"")
+        );
+
+        for args in [
+            json!({"action": "list", "status": "ready", "limit": 10}),
+            json!({"action": "get", "sandbox_id": "sbx_1"}),
+            json!({"action": "stop", "sandbox_id": "sbx_1", "confirm": true}),
+            json!({"action": "start", "sandbox_id": "sbx_1", "no_wait": true, "confirm": true}),
+            json!({"action": "start", "sandbox_id": "sbx_1", "wait_timeout": 90, "confirm": true}),
+            json!({"action": "extend", "sandbox_id": "sbx_1", "ttl": 600, "confirm": true}),
+            json!({"action": "delete", "sandbox_id": "sbx_1", "confirm": true}),
+        ] {
+            assert_eq!(
+                call_with_mock(
+                    &cfg,
+                    &schema_doc,
+                    "hippius_sandbox_manage",
+                    args,
+                    ok_reply()
+                )
+                .0["result"]["isError"],
+                false
+            );
+        }
+        assert_eq!(
+            call_with_mock(
+                &cfg,
+                &schema_doc,
+                "hippius_sandbox_manage",
+                json!({"action": "bad"}),
+                ok_reply()
+            )
+            .0["result"]["isError"],
+            true
+        );
+
+        // 8. `hippius_sandbox_exec` (including `--read-only` block and empty command rejection)
+        assert_eq!(
+            call_with_mock(
+                &cfg,
+                &schema_doc,
+                "hippius_sandbox_exec",
+                json!({
+                    "sandbox_id": "sbx_1",
+                    "command": ["python3", "-V"],
+                    "cwd": "/workspace",
+                    "timeout": 30,
+                    "shell": true,
+                    "detach": true,
+                    "receipt_out": "/tmp/r.json",
+                    "direct": true,
+                }),
+                ok_reply(),
+            )
+            .0["result"]["isError"],
+            false
+        );
+        assert_eq!(
+            call_with_mock(
+                &ro_cfg,
+                &schema_doc,
+                "hippius_sandbox_exec",
+                json!({"sandbox_id": "sbx_1", "command": ["uname"]}),
+                ok_reply(),
+            )
+            .0["result"]["isError"],
+            true
+        );
+        assert_eq!(
+            call_with_mock(
+                &cfg,
+                &schema_doc,
+                "hippius_sandbox_exec",
+                json!({"sandbox_id": "sbx_1", "command": []}),
+                ok_reply(),
+            )
+            .0["result"]["isError"],
+            true
+        );
+
+        // 9. `hippius_sandbox_files`
+        for args in [
+            json!({"action": "upload", "sandbox_id": "sbx_1", "local_path": "a.txt", "remote_path": "/workspace/a.txt", "mode": "0755", "direct": true}),
+            json!({"action": "download", "sandbox_id": "sbx_1", "local_path": "b.txt", "remote_path": "/workspace/a.txt"}),
+            json!({"action": "ls", "sandbox_id": "sbx_1"}),
+            json!({"action": "rm", "sandbox_id": "sbx_1", "remote_path": "/workspace/a.txt", "confirm": true}),
+        ] {
+            assert_eq!(
+                call_with_mock(&cfg, &schema_doc, "hippius_sandbox_files", args, ok_reply()).0["result"]
+                    ["isError"],
+                false
+            );
+        }
+        assert_eq!(
+            call_with_mock(
+                &cfg,
+                &schema_doc,
+                "hippius_sandbox_files",
+                json!({"action": "ls", "sandbox_id": "bad:id"}),
+                ok_reply()
+            )
+            .0["result"]["isError"],
+            true
+        );
+        assert_eq!(
+            call_with_mock(
+                &cfg,
+                &schema_doc,
+                "hippius_sandbox_files",
+                json!({"action": "bad", "sandbox_id": "sbx_1"}),
+                ok_reply()
+            )
+            .0["result"]["isError"],
+            true
+        );
+
+        // 10. `hippius_sandbox_jobs`
+        for args in [
+            json!({"action": "list", "sandbox_id": "sbx_1", "direct": true}),
+            json!({"action": "get", "sandbox_id": "sbx_1", "job_id": "job_1"}),
+            json!({"action": "logs", "sandbox_id": "sbx_1", "job_id": "job_1", "tail": 25, "stderr": true}),
+            json!({"action": "kill", "sandbox_id": "sbx_1", "job_id": "job_1", "confirm": true}),
+        ] {
+            assert_eq!(
+                call_with_mock(&cfg, &schema_doc, "hippius_sandbox_jobs", args, ok_reply()).0["result"]
+                    ["isError"],
+                false
+            );
+        }
+        assert_eq!(
+            call_with_mock(
+                &cfg,
+                &schema_doc,
+                "hippius_sandbox_jobs",
+                json!({"action": "bad", "sandbox_id": "sbx_1"}),
+                ok_reply()
+            )
+            .0["result"]["isError"],
+            true
+        );
+
+        // 11. `hippius_sandbox_convert_to_vm`
+        for args in [
+            json!({
+                "sandbox_id": "sbx_1",
+                "name": "promoted",
+                "flavor": "small",
+                "ssh_key_ids": [1, 2],
+                "ssh_identity_file": "/tmp/id_ed25519",
+                "sealed": true,
+                "keep_sandbox": true,
+                "skip_files": true,
+                "force_new": true,
+                "direct": true,
+                "wait_timeout": 180,
+                "confirm": true,
+            }),
+            json!({"sandbox_id": "sbx_1", "skip_files": true, "no_wait": true, "confirm": true}),
+        ] {
+            assert_eq!(
+                call_with_mock(
+                    &cfg,
+                    &schema_doc,
+                    "hippius_sandbox_convert_to_vm",
+                    args,
+                    ok_reply()
+                )
+                .0["result"]["isError"],
+                false
+            );
+        }
+
+        // 12. `hippius_compute_vms`
+        for args in [
+            json!({"action": "list"}),
+            json!({"action": "flavors"}),
+            json!({"action": "images"}),
+            json!({"action": "get", "vm_id": "vm-1"}),
+            json!({"action": "start", "vm_id": "vm-1"}),
+            json!({"action": "stop", "vm_id": "vm-1", "confirm": true}),
+            json!({"action": "reboot", "vm_id": "vm-1", "confirm": true}),
+            json!({"action": "delete", "vm_id": "vm-1", "confirm": true}),
+            json!({
+                "action": "create",
+                "flavor": "small",
+                "name": "web",
+                "image": "ubuntu",
+                "region": "FR",
+                "ssh_key_ids": [1],
+                "ssh_public_key_file": "/tmp/id.pub",
+                "public_ip": true,
+                "open_ssh": true,
+                "sealed": true,
+                "wait": true,
+                "no_wait": false,
+                "wait_timeout": 120,
+                "confirm": true,
+            }),
+        ] {
+            assert_eq!(
+                call_with_mock(&cfg, &schema_doc, "hippius_compute_vms", args, ok_reply()).0["result"]
+                    ["isError"],
+                false
+            );
+        }
+        assert_eq!(
+            call_with_mock(
+                &cfg,
+                &schema_doc,
+                "hippius_compute_vms",
+                json!({"action": "create", "flavor": "small", "confirm": true}),
+                ok_reply()
+            )
+            .0["result"]["isError"],
+            true
+        );
+        assert_eq!(
+            call_with_mock(
+                &cfg,
+                &schema_doc,
+                "hippius_compute_vms",
+                json!({"action": "bad"}),
+                ok_reply()
+            )
+            .0["result"]["isError"],
+            true
+        );
+
+        // 13. `hippius_dns_zones`
+        for args in [
+            json!({"action": "list"}),
+            json!({"action": "get", "zone_id": "dz_1"}),
+            json!({"action": "verify", "zone_id": "dz_1"}),
+            json!({"action": "delete", "zone_id": "dz_1", "confirm": true}),
+            json!({"action": "create", "domain": "example.com", "tier": "pro", "no_scan": true, "confirm": true}),
+        ] {
+            assert_eq!(
+                call_with_mock(&cfg, &schema_doc, "hippius_dns_zones", args, ok_reply()).0["result"]
+                    ["isError"],
+                false
+            );
+        }
+        assert_eq!(
+            call_with_mock(
+                &cfg,
+                &schema_doc,
+                "hippius_dns_zones",
+                json!({"action": "bad"}),
+                ok_reply()
+            )
+            .0["result"]["isError"],
+            true
+        );
+
+        // 14. `hippius_dns_records`
+        for args in [
+            json!({"action": "list", "zone_id": "dz_1", "record_type": "TXT", "query": "_acme"}),
+            json!({"action": "get", "zone_id": "dz_1", "record_id": "dr_1"}),
+            json!({"action": "delete", "zone_id": "dz_1", "record_id": "dr_1", "confirm": true}),
+            json!({
+                "action": "create",
+                "zone_id": "dz_1",
+                "name": "app",
+                "record_type": "A",
+                "content": "203.0.113.10",
+                "ttl": 300,
+                "priority": 10,
+                "proxied": true,
+                "comment": "edge",
+                "target_s3_bucket": "photos",
+                "target_vm": "vm-1",
+                "target_app": "vm-2",
+                "target_mode": "proxied",
+            }),
+            json!({
+                "action": "create",
+                "zone_id": "dz_1",
+                "name": "_txt",
+                "record_type": "TXT",
+                "content": "v=spf1 ~all",
+            }),
+            json!({
+                "action": "update",
+                "zone_id": "dz_1",
+                "record_id": "dr_1",
+                "name": "www",
+                "content": "203.0.113.20",
+                "proxied": false,
+            }),
+        ] {
+            assert_eq!(
+                call_with_mock(&cfg, &schema_doc, "hippius_dns_records", args, ok_reply()).0["result"]
+                    ["isError"],
+                false
+            );
+        }
+        assert_eq!(
+            call_with_mock(
+                &cfg,
+                &schema_doc,
+                "hippius_dns_records",
+                json!({"action": "bad", "zone_id": "dz_1"}),
+                ok_reply()
+            )
+            .0["result"]["isError"],
+            true
+        );
+
+        // 15. `hippius_cdn`
+        for args in [
+            json!({"action": "zones_list"}),
+            json!({"action": "zones_get", "zone_id": "zab12"}),
+            json!({"action": "zones_create", "name": "site", "bucket": "photos", "prefix": "pub/", "monthly_cap": "20", "public": true, "confirm": true}),
+            json!({"action": "hostnames_list", "zone_id": "zab12"}),
+            json!({"action": "hostnames_create", "zone_id": "zab12", "hostname": "cdn.example.com", "confirm": true}),
+            json!({"action": "stats", "zone_id": "zab12", "from": "2026-10-01T00:00:00Z", "to": "2026-10-02T00:00:00Z", "step": "1h", "region": "FR"}),
+        ] {
+            assert_eq!(
+                call_with_mock(&cfg, &schema_doc, "hippius_cdn", args, ok_reply()).0["result"]["isError"],
+                false
+            );
+        }
+        // `zones_create` without `public: true` is refused unless `dry_run: true`
+        assert_eq!(
+            call_with_mock(&cfg, &schema_doc, "hippius_cdn", json!({"action": "zones_create", "name": "site", "bucket": "photos", "confirm": true}), ok_reply()).0["result"]["isError"],
+            true
+        );
+        assert_eq!(
+            call_with_mock(&cfg, &schema_doc, "hippius_cdn", json!({"action": "zones_create", "name": "site", "bucket": "photos", "dry_run": true}), ok_reply()).0["result"]["isError"],
+            false
+        );
+        assert_eq!(
+            call_with_mock(
+                &cfg,
+                &schema_doc,
+                "hippius_cdn",
+                json!({"action": "bad"}),
+                ok_reply()
+            )
+            .0["result"]["isError"],
+            true
+        );
+
+        // 16. `hippius_cli_search`
+        let (search_ok, _) = call_with_mock(
+            &cfg,
+            &schema_doc,
+            "hippius_cli_search",
+            json!({"query": "kubernetes clusters", "service": "compute", "effect": "read_only", "limit": 5}),
+            ok_reply(),
+        );
+        assert_eq!(search_ok["result"]["isError"], false);
+        assert!(
+            search_ok["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("\"clusters\"")
+        );
+        let (search_top, _) = call_with_mock(
+            &cfg,
+            &schema_doc,
+            "hippius_cli_search",
+            json!({"service": "top"}),
+            ok_reply(),
+        );
+        assert_eq!(search_top["result"]["isError"], false);
+        let (search_no_svc, _) = call_with_mock(
+            &cfg,
+            &schema_doc,
+            "hippius_cli_search",
+            json!({"query": "balance"}),
+            ok_reply(),
+        );
+        assert_eq!(search_no_svc["result"]["isError"], false);
+        assert_eq!(
+            call_with_mock(
+                &cfg,
+                &schema_doc,
+                "hippius_cli_search",
+                json!({"limit": 101}),
+                ok_reply()
+            )
+            .0["result"]["isError"],
+            true
+        );
+
+        // 17. `hippius_cli_run` + safety enforcement (`--read-only`, `confirm`, `--reveal`, forbidden commands/flags, conditional confirmation)
+        assert_eq!(
+            call_with_mock(
+                &cfg,
+                &schema_doc,
+                "hippius_cli_run",
+                json!({"command": ["compute", "kubernetes", "clusters", "list"]}),
+                ok_reply(),
+            )
+            .0["result"]["isError"],
+            false
+        );
+        // Non-interactive `compute vms ssh` WITH remote command after `--` is allowed, without is refused!
+        assert_eq!(
+            call_with_mock(
+                &cfg,
+                &schema_doc,
+                "hippius_cli_run",
+                json!({"command": ["compute", "vms", "ssh"], "args": ["vm-1", "--", "uname", "-a"]}),
+                ok_reply(),
+            )
+            .0["result"]["isError"],
+            false
+        );
+        assert_eq!(
+            call_with_mock(
+                &cfg,
+                &schema_doc,
+                "hippius_cli_run",
+                json!({"command": ["compute", "seal", "agent"], "args": ["--once"]}),
+                ok_reply(),
+            )
+            .0["result"]["isError"],
+            false
+        );
+        // `--read-only` blocks mutating calls EVEN when `confirm: true`, while allowing `dry_run: true`!
+        let (ro_blocked, ro_calls) = call_with_mock(
+            &ro_cfg,
+            &schema_doc,
+            "hippius_cli_run",
+            json!({"command": ["s3", "buckets", "create"], "args": ["photos"], "confirm": true}),
+            ok_reply(),
+        );
+        assert_eq!(ro_blocked["result"]["isError"], true);
+        assert_eq!(ro_calls.len(), 0);
+
+        let (ro_dry, ro_dry_calls) = call_with_mock(
+            &ro_cfg,
+            &schema_doc,
+            "hippius_cli_run",
+            json!({"command": ["s3", "buckets", "create"], "args": ["photos"], "dry_run": true}),
+            ok_reply(),
+        );
+        assert_eq!(ro_dry["result"]["isError"], false);
+        assert!(ro_dry_calls[0].contains(&"--dry-run".to_owned()));
+
+        // Conditional confirmation (`confirmation_when` != null, e.g. `api`) explains the condition when unconfirmed
+        let (cond_unconf, _) = call_with_mock(
+            &cfg,
+            &schema_doc,
+            "hippius_cli_run",
+            json!({"command": ["api"], "args": ["POST", "/accounts/"]}),
+            ok_reply(),
+        );
+        assert_eq!(cond_unconf["result"]["isError"], true);
+        assert!(
+            cond_unconf["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("confirmed when")
+        );
+
+        for bad_run in [
+            json!({"command": []}),
+            json!({"command": ["no", "such", "cmd"]}),
+            json!({"command": ["mcp"]}),
+            json!({"command": ["completions"], "args": ["bash"]}),
+            json!({"command": ["sandbox", "forward"], "args": ["sbx_1", "8080:8000"]}),
+            json!({"command": ["compute", "vms", "ssh-proxy"], "args": ["vm-1"]}),
+            json!({"command": ["compute", "vms", "ssh"], "args": ["vm-1"]}),
+            json!({"command": ["compute", "seal", "agent"], "args": ["--passphrase-stdin"]}),
+            json!({"command": ["auth", "login"], "args": ["--paste"], "confirm": true}),
+            json!({"command": ["s3", "tokens", "create"], "args": ["--kind", "master", "--reveal"], "confirm": true}),
+            json!({"command": ["s3", "buckets", "create"], "args": ["photos", "--yes"]}),
+            json!({"command": ["status"], "args": ["bad\nctrl"]}),
+        ] {
+            let (err_res, calls) = call_with_mock(
+                &cfg,
+                &schema_doc,
+                "hippius_cli_run",
+                bad_run.clone(),
+                ok_reply(),
+            );
+            assert_eq!(err_res["result"]["isError"], true, "{bad_run}");
+            assert!(calls.is_empty(), "{bad_run}");
+        }
+
+        // Validator error branches (`opt_str`, `opt_non_flag_str`, `opt_bool`, `opt_u64`, `req_u64`, `opt_str_vec`, `opt_u64_vec`)
+        for (tool, bad_args) in [
+            ("hippius_status", json!({"section": 123})),
+            ("hippius_billing", json!({"action": "   "})),
+            ("hippius_status", json!({"section": "bad\nctrl"})),
+            ("hippius_status", json!({"section": "--evil"})),
+            ("hippius_status", json!({"dry_run": "yes"})),
+            (
+                "hippius_billing",
+                json!({"action": "transactions", "limit": -5}),
+            ),
+            (
+                "hippius_billing",
+                json!({"action": "transactions", "limit": "ten"}),
+            ),
+            ("hippius_hub", json!({"action": "keys_get", "key_id": 0})),
+            (
+                "hippius_s3_tokens",
+                json!({"action": "create", "kind": "sub", "secret_file": "/tmp/s", "buckets": "not-array", "confirm": true}),
+            ),
+            (
+                "hippius_s3_tokens",
+                json!({"action": "create", "kind": "sub", "secret_file": "/tmp/s", "buckets": [123], "confirm": true}),
+            ),
+            (
+                "hippius_compute_vms",
+                json!({"action": "create", "flavor": "small", "ssh_key_ids": "bad", "confirm": true}),
+            ),
+            (
+                "hippius_compute_vms",
+                json!({"action": "create", "flavor": "small", "ssh_key_ids": [0], "confirm": true}),
+            ),
+        ] {
+            assert_eq!(
+                call_with_mock(&cfg, &schema_doc, tool, bad_args.clone(), ok_reply()).0["result"]["isError"],
+                true,
+                "{tool} {bad_args}"
+            );
+        }
+
+        // Output formatting branches: empty stdout, non-JSON stdout, partial JSON + JSON error, non-JSON partial + plain stderr, and runner spawn error
+        for out_case in [
+            RunOutput {
+                exit_code: 0,
+                stdout: String::new(),
+                stderr: String::new(),
+            },
+            RunOutput {
+                exit_code: 0,
+                stdout: "plain non-json text".to_owned(),
+                stderr: String::new(),
+            },
+            RunOutput {
+                exit_code: 1,
+                stdout: r#"{"vm_id":"vm-partial"}"#.to_owned(),
+                stderr: "debug: GET /x\n{\"error\":{\"code\":\"partial_failure\",\"message\":\"stopped\"}}\n".to_owned(),
+            },
+            RunOutput {
+                exit_code: 1,
+                stdout: "raw-partial".to_owned(),
+                stderr: "unstructured crash".to_owned(),
+            },
+        ] {
+            let expected_err = out_case.exit_code != 0;
+            let (formatted, _) = call_with_mock(
+                &cfg,
+                &schema_doc,
+                "hippius_status",
+                json!({}),
+                out_case,
+            );
+            assert_eq!(formatted["result"]["isError"], expected_err);
+        }
+
+        let mut failing_runner =
+            |_: &[OsString]| -> io::Result<RunOutput> { Err(io::Error::other("spawn failed")) };
+        let spawn_err = handle_jsonrpc_message(
+            json!({
+                "jsonrpc": "2.0",
+                "id": 77,
+                "method": "tools/call",
+                "params": {"name": "hippius_s3_tokens", "arguments": {"action": "get", "token_id": "tok-1"}}
+            }),
+            &cfg,
+            &schema_doc,
+            &mut failing_runner,
+        )
+        .unwrap();
+        assert_eq!(spawn_err["result"]["isError"], true);
+    }
+}

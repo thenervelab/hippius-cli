@@ -45,6 +45,7 @@ mod kubernetes;
 mod kubernetes_keyed;
 mod login_prompt;
 mod manual_test;
+mod mcp;
 mod network;
 mod network_create;
 mod network_groups;

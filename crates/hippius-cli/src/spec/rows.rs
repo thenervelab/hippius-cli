@@ -51,7 +51,7 @@ const REMOVE_OTHERS_ALWAYS: Guard = Guard {
 /// The rows of the commands outside the groups: none changes anything.
 pub(super) fn of_top(path: &[&str]) -> Option<Spec> {
     match path {
-        ["version" | "schema" | "completions" | "status"] => Some(READ_ONLY),
+        ["version" | "schema" | "completions" | "status" | "mcp"] => Some(READ_ONLY),
         _ => None,
     }
 }

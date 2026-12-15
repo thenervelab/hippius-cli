@@ -1,0 +1,48 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-10-17/server.schema.json",
+  "name": "io.github.thenervelab/hippius",
+  "description": "Official Hippius MCP server: S3 storage, Hub, AMD SEV-SNP confidential sandboxes & VMs, DNS, CDN & billing.",
+  "repository": {
+    "url": "https://github.com/thenervelab/hippius-mcp",
+    "source": "github"
+  },
+  "version": "0.28.0",
+  "packages": [
+    {
+      "registryType": "pypi",
+      "identifier": "hippius",
+      "version": "0.28.0",
+      "runtimeHint": "uvx",
+      "runtimeArguments": [
+        {
+          "type": "positional",
+          "value": "--from"
+        },
+        {
+          "type": "positional",
+          "value": "hippius"
+        },
+        {
+          "type": "positional",
+          "value": "hipc"
+        },
+        {
+          "type": "positional",
+          "value": "mcp"
+        }
+      ],
+      "transport": {
+        "type": "stdio"
+      }
+    },
+    {
+      "registryType": "npm",
+      "identifier": "@hippius/mcp",
+      "version": "0.28.0",
+      "runtimeHint": "npx",
+      "transport": {
+        "type": "stdio"
+      }
+    }
+  ]
+}

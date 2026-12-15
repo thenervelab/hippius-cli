@@ -1762,3 +1762,71 @@ fn verify_convert_sealed_and_error_branches(home: &Home, pk_hex: &str, conv_202:
     assert_eq!(sealed_ok["key_mode"], "customer");
     assert_eq!(sealed_ok["sandbox_deleted"], false);
 }
+
+#[test]
+fn nano_sandbox_create_and_convert_to_vm_defaults_to_small() {
+    let home = Home::new();
+    let (key_path, pk_hex) = write_owner_key(&home, "nano-owner.key", [0x41; 32]);
+    let key_str = key_path.to_str().expect("utf8 key path");
+
+    let empty_srv = Server::start(vec![]);
+    let dry = Hipc::against(&home, &empty_srv)
+        .run(&[
+            "--dry-run",
+            "sandbox",
+            "create",
+            "--template",
+            "python-3.12",
+            "--flavor",
+            "nano",
+        ])
+        .ok();
+    assert_eq!(dry["requests"][0]["body"]["flavor"], "nano");
+
+    for reported_flavor in ["nano", "sandbox-nano"] {
+        let mut sbx_doc: Value =
+            serde_json::from_str(&sandbox_json(SBX, "ready", &pk_hex, true, "")).unwrap();
+        sbx_doc["flavor"] = json!(reported_flavor);
+        sbx_doc["size"] = json!(reported_flavor);
+        let srv = Server::start(vec![
+            route_of(
+                &sandboxes::SANDBOX,
+                [&SBX],
+                Reply::json(200, &sbx_doc.to_string()),
+            ),
+            route_of(
+                &sandboxes::SANDBOX_CONVERT_TO_VM,
+                [&SBX],
+                Reply::json(
+                    202,
+                    &json!({
+                        "sandbox_id": SBX,
+                        "sandbox_template": "python-3.12",
+                        "converted_at": "2026-12-15T10:00:00Z",
+                        "vm": {"vm_id": "vm-from-nano", "status": "provisioning", "flavor": "small"},
+                    })
+                    .to_string(),
+                ),
+            ),
+        ]);
+        let conv = Hipc::against(&home, &srv)
+            .run(&[
+                "sandbox",
+                "convert-to-vm",
+                SBX,
+                "--owner-key-file",
+                key_str,
+                "--ssh-key-id",
+                "1",
+                "--skip-files",
+                "--no-wait",
+                "--yes",
+            ])
+            .json();
+        assert_eq!(conv["vm_id"], "vm-from-nano");
+        let sent_reqs = srv.requests();
+        assert_eq!(sent_reqs.len(), 2);
+        let conv_body: Value = serde_json::from_slice(&sent_reqs[1].body).unwrap();
+        assert_eq!(conv_body["flavor"], "small", "{reported_flavor}");
+    }
+}

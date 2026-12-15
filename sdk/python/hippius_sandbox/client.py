@@ -9,7 +9,9 @@ import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
 from types import TracebackType
-from typing import Any, Mapping, Sequence
+from typing import Any, Literal, Mapping, Sequence
+
+SandboxFlavor = Literal["nano", "small", "medium", "large"]
 
 _SANDBOX_ID_RE = re.compile(r"^sbx_[A-Za-z0-9_-]{1,60}$")
 _JOB_ID_RE = re.compile(r"^job_[A-Za-z0-9_-]{1,60}$")
@@ -447,7 +449,7 @@ class Sandbox:
         cls,
         *,
         template: str | None = "python-3.12",
-        flavor: str | None = "small",
+        flavor: SandboxFlavor | str | None = "small",
         region: str | None = None,
         ttl: int | None = None,
         env: Mapping[str, str] | None = None,

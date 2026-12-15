@@ -22,7 +22,8 @@ pub use self::grammar::{
     ALLOWED_DS_VALUES, CmdlineError, GUARDIAN_EP_TOKEN, GUARDIAN_PK_TOKEN, GrammarV2Error,
     GuardianBinding, GuardianEndpoint, GuardianHost, KEY_MODE_TOKEN, KeyMode, MAX_CMDLINE_LEN,
     MAX_ENDPOINT_LEN, MAX_MEASURED_CMDLINE_LEN, OVMF_INITRD_PREFIX, ParsedGoldenCmdline,
-    carries_cloud_init_directive, encode_guardian_ep_token, parse_closed_cmdline_v2,
+    SANDBOX_RESOURCE_CLASSES, carries_cloud_init_directive, encode_guardian_ep_token,
+    parse_closed_cmdline_v2,
 };
 pub use self::hpke::{
     AEAD_CHACHA20_POLY1305, KDF_HKDF_SHA256, KEM_X25519_HKDF_SHA256, MODE_BASE,

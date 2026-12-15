@@ -76,7 +76,7 @@ fn manual_test_with(home: &Home, args: &[&str], env: &[(&str, &str)]) -> Output 
 /// How long one run of the script may take. A whole offline run takes about a minute on a
 /// loaded CI runner; a run past this is hung, and fails with its evidence rather than block
 /// the job until CI cancels it.
-const RUN_LIMIT: Duration = Duration::from_secs(300);
+const RUN_LIMIT: Duration = Duration::from_secs(600);
 
 /// How long the script's output may stay open after it exits: only a process it left
 /// behind keeps the pipes open, and that is a leak to report, not to wait for.

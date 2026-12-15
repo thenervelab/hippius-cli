@@ -464,6 +464,7 @@ baseline() {
   for shell in bash zsh fish elvish powershell; do
     offline "completions $shell" 0 completions "$shell"
   done
+  offline "mcp --read-only" 0 mcp --read-only
   capture "bare hipc" 2 "$HIPC"
   check "bare hipc stdout is empty" "" test ! -s "$OUT/$n.out"
   expect_err "bare hipc is usage" '.error.code == "usage" and (.error.message | length > 0)'

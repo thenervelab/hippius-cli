@@ -12,9 +12,11 @@ export interface SandboxClientOptions {
   readonly requestTimeout?: number;
 }
 
+export type SandboxFlavor = "nano" | "small" | "medium" | "large";
+
 export interface SandboxCreateOptions extends SandboxClientOptions {
   readonly template?: "ubuntu-24.04" | "python-3.12" | "node-22" | string;
-  readonly flavor?: "small" | "medium" | "large" | string;
+  readonly flavor?: SandboxFlavor | (string & {});
   readonly region?: string;
   readonly ttl?: number;
   readonly env?: Readonly<Record<string, string>>;

@@ -4,7 +4,7 @@ Typed, zero-dependency TypeScript/Node.js client for Hippius Confidential Sandbo
 
 ## Prerequisites
 
-Install the `hipc` CLI binary (`0.27.1` or newer):
+Install the `hipc` CLI binary (`0.28.0` or newer):
 
 ```sh
 pip install --upgrade hippius
@@ -21,7 +21,7 @@ curl -q --proto '=https' --tlsv1.2 -fsSL https://github.com/thenervelab/hippius-
 ```ts
 import { Sandbox } from "@hippius/sandbox";
 
-const sbx = await Sandbox.create({ template: "node-22", flavor: "small", ttl: 900 });
+const sbx = await Sandbox.create({ template: "node-22", flavor: "nano", ttl: 900 });
 try {
   const res = await sbx.exec(["node", "-e", "console.log(6 * 7)"], {
     receiptOut: "receipt.json",

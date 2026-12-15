@@ -363,6 +363,14 @@ pub(crate) enum OutputArg {
     Json,
 }
 
+/// Flags of `hipc mcp`.
+#[derive(Debug, Clone, Copy, Args)]
+pub(crate) struct McpArgs {
+    /// Expose and allow only read-only operations and --dry-run previews
+    #[arg(long)]
+    pub(crate) read_only: bool,
+}
+
 #[derive(Debug, Subcommand)]
 pub(crate) enum Command {
     /// Print the version; does not touch the network
@@ -415,6 +423,27 @@ pub(crate) enum Command {
         /// The shell to complete for
         shell: clap_complete::Shell,
     },
+    /// Serve the Model Context Protocol over stdio
+    ///
+    /// Speaks JSON-RPC 2.0 Model Context Protocol frames on stdin and stdout, auto-detecting
+    /// newline-delimited JSON-RPC or Content-Length headers on each request and replying with the
+    /// same framing until stdin reaches EOF or stdout closes. Tool calls invoke child hipc
+    /// commands in JSON mode with AI_AGENT=1 and --no-input, forwarding any --profile, --api-url,
+    /// --account, --project, --billing, and --request-timeout selectors passed to hipc mcp, and
+    /// expose curated tools alongside hippius_cli_search and hippius_cli_run over the full
+    /// hipc schema command table.
+    ///
+    /// Never passes --reveal, requiring --secret-file or --credentials-dir for one-time secrets so
+    /// secret values never appear in chat; refuses any command marked confirmed in hipc schema
+    /// unless confirm is true or dry_run is true; refuses interactive or daemon commands (mcp,
+    /// completions, sandbox forward, and compute vms ssh without a remote command); and with
+    /// --read-only exposes and allows only read-only operations and --dry-run previews, blocking
+    /// every mutating call even when confirm is true.
+    #[command(after_help = examples(&[
+        "hipc mcp",
+        "hipc mcp --read-only",
+    ]))]
+    Mcp(McpArgs),
     /// Store, check, or remove the console API token
     #[command(subcommand)]
     #[command(after_help = examples_with_guide(AUTH_EXAMPLES, "/use/console/settings"))]

@@ -296,6 +296,7 @@ fn execute(ctx: &Context<'_>, command: &Command) -> Result<Printed> {
             clap_complete::generate(*shell, &mut Cli::command(), "hipc", &mut script);
             Ok(Printed::Raw(script))
         }
+        Command::Mcp(mcp) => commands::mcp::run(ctx, *mcp),
         Command::Auth(auth) => commands::auth::run(ctx, auth),
         Command::Account(account) => commands::account::run(ctx, account),
         Command::Billing(billing) => commands::billing::run(ctx, billing),

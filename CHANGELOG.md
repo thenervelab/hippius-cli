@@ -6,6 +6,17 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the versio
 
 ## [Unreleased]
 
+## [0.28.0] - 2026-12-15
+
+### Added
+
+- Native Model Context Protocol server (`hipc mcp [--read-only]`):
+  - Speaks JSON-RPC 2.0 MCP frames over `stdin` and `stdout`, auto-detecting newline-delimited JSON-RPC (`2024-11-05` through `2025-11-25`) and `Content-Length` framed messages up to `16 MiB`, replying in matching framing, and exiting `0` cleanly on `stdin` EOF or closed `stdout` (`BrokenPipe`).
+  - Exposes a compact, single-account Hippius toolset (`hippius_status`, `hippius_billing`, `hippius_s3_buckets`, `hippius_s3_tokens`, `hippius_hub`, `hippius_sandbox_create`, `hippius_sandbox_manage`, `hippius_sandbox_exec`, `hippius_sandbox_files`, `hippius_sandbox_jobs`, `hippius_sandbox_convert_to_vm`, `hippius_compute_vms`, `hippius_dns_zones`, `hippius_dns_records`, and `hippius_cdn`) together with universal `hipc schema` discovery and execution (`hippius_cli_search` and `hippius_cli_run`), MCP resources (`hippius://guides/quickstart`, `hippius://schema/services`), and MCP prompts (`run-in-confidential-sandbox`, `deploy-with-dns-and-cdn`).
+  - Enforces `hipc` safety guarantees: executes every subcommand in an isolated child `hipc` process (`AI_AGENT=1`, `--output json`, `--no-input`), never passes `--reveal` (requiring mode-`0600` `--secret-file` or `--credentials-dir` paths for one-time secrets so secrets never enter chat), blocks unconfirmed writes unless `confirm: true` (or `dry_run: true`), rejects interactive/daemon commands, and with `--read-only` restricts the server strictly to read-only operations and `--dry-run` previews.
+- Official `@hippius/mcp` (`sdk/mcp/`, MCP Registry `io.github.thenervelab/hippius`) zero-dependency Node.js 20+ stdio launcher (`hippius-mcp`), resolving `hipc >= 0.28.0` or bootstrapping the signed GitHub release tarball with SHA-256 and optional `cosign >= 3` Sigstore verification into `~/.cache/hippius/bin/hipc` (`0700`) while keeping `stdout` strictly pure for JSON-RPC frames.
+- `nano` (`sandbox-nano`, `1 vCPU / 2 GiB RAM / 4 GiB encrypted NVMe`) confidential AMD SEV-SNP sandbox flavor on `hipc sandbox create --flavor nano` (default remains `small`), mirrored in `hippius-sandbox` Python (`SandboxFlavor`), `@hippius/sandbox` TypeScript (`SandboxFlavor`), and measured cmdline grammar `hippius.resource_class` (`SANDBOX_RESOURCE_CLASSES`), with `hipc sandbox convert-to-vm` automatically mapping `nano` and `sandbox-nano` sandboxes to the `small` persistent VM flavor when `--flavor` is omitted.
+
 ### Fixed
 
 - `docs/agents/drive.md` gives the path rules `hipc-drive` 0.3.0 keeps: a file path with a leading `/` is refused with `usage`, `files list` drops a `/` at either end of its directory, and paths are stored in Unicode NFC, so a decomposed name is sent as other bytes than given; it said every leading `/` was refused and did not name NFC ([#182](https://github.com/thenervelab/hippius-cli/issues/182)).

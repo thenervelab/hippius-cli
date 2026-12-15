@@ -261,8 +261,8 @@ fn run_with_connect_and_ssh(
     let draft_convert = build_convert_request(
         id,
         args,
-        preview_pub.as_deref(),
-        guardian_pk.as_deref(),
+        args.flavor.as_deref(),
+        (preview_pub.as_deref(), guardian_pk.as_deref()),
         &action,
     );
 
@@ -369,16 +369,31 @@ fn convert_action(args: &SandboxConvertToVm) -> String {
     action
 }
 
+/// Maps a source sandbox flavor of `nano` or `sandbox-nano` to the smallest persistent VM flavor
+/// (`small`) when `--flavor` is omitted, leaving any explicit `--flavor` or non-nano sandbox size
+/// unchanged.
+fn resolve_converted_vm_flavor(
+    explicit_flavor: Option<&str>,
+    sandbox_view: &SandboxView,
+) -> Option<String> {
+    if let Some(flavor) = explicit_flavor {
+        return Some(flavor.to_owned());
+    }
+    let reported = sandbox_view.resolved_flavor()?.trim();
+    (reported.eq_ignore_ascii_case("nano") || reported.eq_ignore_ascii_case("sandbox-nano"))
+        .then(|| "small".to_owned())
+}
+
 fn build_convert_request(
     id: &SandboxId,
     args: &SandboxConvertToVm,
-    ssh_public_key: Option<&str>,
-    guardian_pubkey: Option<&str>,
+    resolved_flavor: Option<&str>,
+    (ssh_public_key, guardian_pubkey): (Option<&str>, Option<&str>),
     action: &str,
 ) -> Request {
     let body = ConvertSandboxToVmRequest {
         name: args.name.clone(),
-        flavor: args.flavor.clone(),
+        flavor: resolved_flavor.map(str::to_owned),
         image: None,
         ssh_key_ids: args.ssh_key_ids.clone(),
         ssh_public_key: ssh_public_key.map(str::to_owned),
@@ -482,12 +497,14 @@ fn execute_confirmed_conversion(
     };
 
     let (ssh_identity_path, ssh_pub_key) = resolve_conversion_ssh_key(args, explicit_ssh)?;
+    let ready_view: SandboxView = view_of(&ready_doc);
+    let target_flavor = resolve_converted_vm_flavor(args.flavor.as_deref(), &ready_view);
     let action = convert_action(args);
     let convert_req = build_convert_request(
         id,
         args,
-        ssh_pub_key.as_deref(),
-        guardian_pk.as_deref(),
+        target_flavor.as_deref(),
+        (ssh_pub_key.as_deref(), guardian_pk.as_deref()),
         &action,
     );
     let conv_resp = send_convert_request(ctx, client, &convert_req, &confirmed)?;
@@ -1115,6 +1132,40 @@ mod tests {
             json!({"a": 1})
         );
         assert_eq!(extract_printed_doc(Printed::Raw(vec![1])), Value::Null);
+
+        // `nano` and `sandbox-nano` (via `flavor` or `size`) default to `small` when `--flavor` is
+        // omitted, while explicit `--flavor` overrides and other sandbox sizes pass `None`.
+        for nano_doc in [
+            json!({"flavor": "nano"}),
+            json!({"flavor": "sandbox-nano"}),
+            json!({"size": "NANO"}),
+            json!({"size": "sandbox-nano"}),
+        ] {
+            let view: SandboxView = view_of(&nano_doc);
+            assert_eq!(
+                resolve_converted_vm_flavor(None, &view).as_deref(),
+                Some("small"),
+                "{nano_doc}"
+            );
+            assert_eq!(
+                resolve_converted_vm_flavor(Some("medium"), &view).as_deref(),
+                Some("medium"),
+                "{nano_doc}"
+            );
+        }
+        for other_doc in [
+            json!({}),
+            json!({"flavor": "small"}),
+            json!({"flavor": "medium"}),
+            json!({"flavor": "large"}),
+        ] {
+            let view: SandboxView = view_of(&other_doc);
+            assert_eq!(
+                resolve_converted_vm_flavor(None, &view),
+                None,
+                "{other_doc}"
+            );
+        }
     }
 
     #[test]

@@ -290,6 +290,13 @@ mod tests {
              accept_memory=eager hippius.attest_resources=1 hippius.rootfs_sha256={SHA}"
         );
         assert!(check(&valid, 1, ROOT).is_ok());
+        for sbx_class in crate::seal::grammar::SANDBOX_RESOURCE_CLASSES {
+            let sbx_valid = valid.replace(
+                "hippius.resource_class=small-1",
+                &format!("hippius.resource_class={sbx_class}"),
+            );
+            assert!(check(&sbx_valid, 1, ROOT).is_ok(), "{sbx_class}");
+        }
 
         // Template version, non-printable, quote, spacing, too long.
         assert!(

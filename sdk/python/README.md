@@ -4,7 +4,7 @@ Typed, zero-dependency Python client for Hippius Confidential Sandboxes, wrappin
 
 ## Prerequisites
 
-Install the `hipc` CLI binary (`0.27.1` or newer) from PyPI, Homebrew, or the signed installer:
+Install the `hipc` CLI binary (`0.28.0` or newer) from PyPI, Homebrew, or the signed installer:
 
 ```sh
 pip install --upgrade hippius
@@ -31,7 +31,7 @@ pip install "git+https://github.com/thenervelab/hippius-cli.git#subdirectory=sdk
 ```python
 from hippius_sandbox import Sandbox
 
-with Sandbox.create(template="python-3.12", flavor="small", ttl=900) as sbx:
+with Sandbox.create(template="python-3.12", flavor="nano", ttl=900) as sbx:
     res = sbx.exec(["python3", "-c", "print(6 * 7)"], receipt_out="receipt.json")
     print(res.stdout)  # "42\n"
 

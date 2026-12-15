@@ -1,0 +1,48 @@
+{
+  "name": "@hippius/mcp",
+  "version": "0.28.0",
+  "description": "Official Hippius Model Context Protocol (MCP) server for AI agents (S3 Object Storage, Hub Registry, AMD SEV-SNP Confidential Sandboxes & VMs, Authoritative DNS, CDN, and Billing via hipc)",
+  "license": "MIT OR Apache-2.0",
+  "type": "module",
+  "bin": {
+    "hippius-mcp": "./bin/hippius-mcp.mjs",
+    "mcp-server-hippius": "./bin/hippius-mcp.mjs"
+  },
+  "exports": {
+    ".": "./lib/launcher.mjs"
+  },
+  "files": [
+    "bin/",
+    "lib/",
+    "server.json",
+    "README.md",
+    "LICENSE-MIT",
+    "LICENSE-APACHE"
+  ],
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.mjs"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/thenervelab/hippius-mcp.git"
+  },
+  "homepage": "https://docs.hippius.com/cli/mcp",
+  "bugs": {
+    "url": "https://github.com/thenervelab/hippius-mcp/issues"
+  },
+  "keywords": [
+    "mcp",
+    "model-context-protocol",
+    "hippius",
+    "hipc",
+    "confidential-computing",
+    "sev-snp",
+    "sandbox",
+    "s3",
+    "dns",
+    "bittensor"
+  ]
+}

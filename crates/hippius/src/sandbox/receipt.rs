@@ -299,6 +299,8 @@ pub fn verify_sandbox_exec_receipt_with_roots(
         persistent: None,
         paused_at: None,
         template: None,
+        flavor: None,
+        size: None,
         converted_vm_id: None,
         converted_at: None,
     };

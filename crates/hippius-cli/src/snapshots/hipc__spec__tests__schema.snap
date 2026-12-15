@@ -233,6 +233,34 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
     },
     {
       "path": [
+        "mcp"
+      ],
+      "about": "Serve the Model Context Protocol over stdio",
+      "effect": "read_only",
+      "confirmation": false,
+      "reveal": false,
+      "pagination": false,
+      "confirmation_when": null,
+      "reveal_when": null,
+      "refused_when": null,
+      "guards": [],
+      "args": [],
+      "flags": [
+        {
+          "name": "--read-only",
+          "value_name": null,
+          "required": false,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "Expose and allow only read-only operations and --dry-run previews"
+        }
+      ],
+      "required_groups": [],
+      "routes": []
+    },
+    {
+      "path": [
         "auth",
         "login"
       ],
@@ -15895,7 +15923,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "VM size, such as small, medium, or large (server default small)"
+          "help": "VM size, such as nano (1 vCPU / 2 GiB RAM / 4 GiB encrypted NVMe), small, medium, or large (server default small)"
         },
         {
           "name": "--region",
@@ -17059,7 +17087,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "Optional VM flavor code from hipc compute flavors; without it the server matches the sandbox's size"
+          "help": "Optional VM flavor code from hipc compute flavors; without it a nano sandbox promotes to small and any other size matches the sandbox"
         },
         {
           "name": "--ssh-key-id",

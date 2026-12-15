@@ -122,7 +122,7 @@ if (sub === "create") {
   const pos = positionalsAfterDd(tailArgs);
   process.stdout.write(JSON.stringify({ path: pos[1], items: [{ name: "index.mjs", size: 120 }], next_page_token: null }));
 } else if (sub === "rm") {
-  // `hipc sandbox rm` deletes, so it refuses without `--yes`.
+  // \`hipc sandbox rm\` deletes, so it refuses without \`--yes\`.
   if (!args.includes("--yes")) {
     process.stderr.write(JSON.stringify({ error: { code: "confirmation_required" } }));
     process.exit(2);
@@ -263,7 +263,7 @@ test("Sandbox TypeScript SDK covers lifecycle, jobs, files, receipts, AsyncDispo
     await sbx.refresh();
     await sbx[Symbol.asyncDispose]();
 
-    const pSbx = await Sandbox.create({ ...baseOpts, persistent: true, wait: false });
+    const pSbx = await Sandbox.create({ ...baseOpts, flavor: "nano", persistent: true, wait: false });
     assert.equal(pSbx.sandboxId, "sbx_ts_1");
     await pSbx.start({ wait: false });
     const conv = await pSbx.convertToVm({

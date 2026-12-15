@@ -66,7 +66,7 @@ pub struct SandboxCreateBody<'a> {
     /// The base image template (`ubuntu-24.04`, `python-3.12`, `node-22`, ...).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub template: Option<&'a str>,
-    /// The VM size (`small`, `medium`, `large`, ...).
+    /// The VM size (`nano`, `small`, `medium`, `large`, ...).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub flavor: Option<&'a str>,
     /// Optional two-letter ISO country code, such as `DE`.
@@ -234,6 +234,12 @@ pub struct SandboxView {
     /// Base image template (`ubuntu-24.04`, `python-3.12`, `node-22`, ...), when reported.
     #[serde(default, deserialize_with = "field")]
     pub template: Option<String>,
+    /// Sandbox flavor (`nano`, `small`, `medium`, `large`, ...), when reported.
+    #[serde(default, deserialize_with = "field")]
+    pub flavor: Option<String>,
+    /// Fallback size field (`size`), when reported instead of `flavor`.
+    #[serde(default, deserialize_with = "field")]
+    pub size: Option<String>,
     /// Identifier of the persistent VM created from this sandbox, when promoted.
     #[serde(default, deserialize_with = "field")]
     pub converted_vm_id: Option<String>,
@@ -249,6 +255,14 @@ impl SandboxView {
             .as_deref()
             .filter(|s| !s.is_empty())
             .or_else(|| self.id.as_deref().filter(|s| !s.is_empty()))
+    }
+
+    /// The sandbox's reported flavor from `flavor`, falling back to `size`.
+    pub fn resolved_flavor(&self) -> Option<&str> {
+        self.flavor
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .or_else(|| self.size.as_deref().filter(|s| !s.is_empty()))
     }
 }
 
@@ -469,10 +483,15 @@ mod tests {
         let converted_view: SandboxView = view_of(&json!({
             "sandbox_id": "sbx_conv",
             "template": "python-3.12",
+            "flavor": "nano",
             "converted_vm_id": "vm-promoted-1",
             "converted_at": "2026-12-14T18:00:00Z",
         }));
         assert_eq!(converted_view.template.as_deref(), Some("python-3.12"));
+        assert_eq!(converted_view.resolved_flavor(), Some("nano"));
+        let size_fallback: SandboxView = view_of(&json!({"size": "sandbox-nano"}));
+        assert_eq!(size_fallback.resolved_flavor(), Some("sandbox-nano"));
+        assert_eq!(SandboxView::default().resolved_flavor(), None);
         assert_eq!(
             converted_view.converted_vm_id.as_deref(),
             Some("vm-promoted-1")

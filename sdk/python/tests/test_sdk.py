@@ -13,7 +13,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from hippius_sandbox import HipcError, Sandbox, SandboxClientOptions  # noqa: E402
+from hippius_sandbox import HipcError, Sandbox, SandboxClientOptions, SandboxFlavor  # noqa: E402
 
 
 FAKE_HIPC_SCRIPT = textwrap.dedent(
@@ -318,7 +318,9 @@ class SandboxPythonSdkTests(unittest.TestCase):
             self.assertIsNone(sbx.paused_at)
             sbx.refresh()
 
-        p_sbx = Sandbox.create(persistent=True, wait=False, options=opts)
+        p_sbx = Sandbox.create(persistent=True, flavor="nano", wait=False, options=opts)
+        nano_flavor: SandboxFlavor = "nano"
+        self.assertEqual(nano_flavor, "nano")
         self.assertEqual(p_sbx.sandbox_id, "sbx_py_1")
         p_sbx.start(wait=False)
         conv = p_sbx.convert_to_vm(

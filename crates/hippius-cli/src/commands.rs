@@ -15,6 +15,7 @@ pub(crate) mod gamma;
 pub(crate) mod halpha;
 pub(crate) mod hub;
 pub(crate) mod list;
+pub(crate) mod mcp;
 pub(crate) mod network;
 pub(crate) mod poll;
 pub(crate) mod projects;

@@ -9,6 +9,7 @@ from .client import (
     ReceiptVerification,
     Sandbox,
     SandboxClientOptions,
+    SandboxFlavor,
     TransferResult,
 )
 
@@ -21,7 +22,8 @@ __all__ = [
     "ReceiptVerification",
     "Sandbox",
     "SandboxClientOptions",
+    "SandboxFlavor",
     "TransferResult",
 ]
 
-__version__ = "0.27.1"
+__version__ = "0.28.0"

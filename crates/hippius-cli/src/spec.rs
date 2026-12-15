@@ -884,12 +884,13 @@ mod tests {
     /// The leaves that end in a noun: each reads the thing it names and changes nothing
     /// (tenet 2), or is one of the top-level commands that are not resources. Two can write,
     /// as tenet 2 says: `api` and `kubeconfig`.
-    const NOUN_LEAVES: [&str; 48] = [
+    const NOUN_LEAVES: [&str; 49] = [
         "api",
         "schema",
         "version",
         "status",
         "completions",
+        "mcp",
         "account-ssh-keys",
         "analytics",
         "apps",
