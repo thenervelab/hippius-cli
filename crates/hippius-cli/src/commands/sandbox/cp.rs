@@ -9,6 +9,7 @@ use std::fs::{File, Permissions};
 use std::io::Read;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use hippius::app_verify::{TrustRoots, to_b64};
 use hippius::sandbox::{AgentExecRequest, AgentFileWriteRequest, SandboxAgentClient};
@@ -35,6 +36,28 @@ const DD_BLOCK_BYTES: u64 = 1_048_576;
 
 /// Output capture limit requested on `/v1/exec` for each `12 MiB` `dd` chunk (`16 MiB`).
 const EXEC_CHUNK_MAX_OUTPUT_BYTES: u64 = 16 * 1024 * 1024;
+
+/// Seconds one chunk may take on top of `--request-timeout`: a full chunk is 16 MiB of base64 on
+/// the wire, which takes 134 seconds at 1 Mbit/s, the slowest link this allows for (arbitrary).
+/// It is also more than the 120 seconds a `dd` chunk may run in the guest.
+const CHUNK_TRANSFER_ALLOWANCE_SECS: u64 = 135;
+
+/// The deadline of one chunk's request: `--request-timeout` plus the transfer allowance, so a
+/// slow uplink is not refused a full chunk.
+fn chunk_timeout(request_timeout: Duration) -> Duration {
+    request_timeout.saturating_add(Duration::from_secs(CHUNK_TRANSFER_ALLOWANCE_SECS))
+}
+
+/// Names `--request-timeout` in the hint of a chunk that ran out of time.
+fn with_timeout_hint(err: Error) -> Error {
+    if err.code() != Code::Timeout {
+        return err;
+    }
+    err.with_hint(format!(
+        "pass a larger `--request-timeout`: each chunk of up to 12 MiB may take it plus \
+         {CHUNK_TRANSFER_ALLOWANCE_SECS} seconds"
+    ))
+}
 
 #[derive(Debug, PartialEq, Eq)]
 enum Endpoint {
@@ -149,7 +172,7 @@ fn upload(
     let opts = AgentOptions {
         owner_key_file,
         direct,
-        timeout: ctx.request_timeout(),
+        timeout: chunk_timeout(ctx.request_timeout()),
     };
     let agent = match connect_verified_agent(ctx, sandbox_id, opts, connect)? {
         AgentStep::DryRun(printed) => return Ok(printed),
@@ -200,7 +223,7 @@ pub(super) fn send_upload_chunks_with_size(
         };
         let _answer = agent
             .file_write(&req)
-            .map_err(|err| after_chunks(err, chunks))?;
+            .map_err(|err| after_chunks(with_timeout_hint(err), chunks))?;
         offset = next_offset;
         chunks += 1;
         if chunk_len < chunk_bytes {
@@ -262,7 +285,7 @@ fn download(
     let opts = AgentOptions {
         owner_key_file,
         direct,
-        timeout: ctx.request_timeout(),
+        timeout: chunk_timeout(ctx.request_timeout()),
     };
     let agent = match connect_verified_agent(ctx, sandbox_id, opts, connect)? {
         AgentStep::DryRun(printed) => return Ok(printed),
@@ -286,7 +309,7 @@ fn download(
             local_dst,
             UPLOAD_CHUNK_BYTES,
         ),
-        Err(err) => Err(err),
+        Err(err) => Err(with_timeout_hint(err)),
     }
 }
 
@@ -453,34 +476,42 @@ pub(super) fn download_chunked(
             format!("count={count}"),
             "status=none".to_owned(),
         ];
-        let dd_res = agent.exec(
-            &AgentExecRequest {
-                exec_id: None,
-                cmd: "dd",
-                args: &dd_args,
-                cwd: None,
-                env: &empty_env,
-                stdin_b64: None,
-                timeout_s: Some(120),
-                max_output_bytes: Some(EXEC_CHUNK_MAX_OUTPUT_BYTES),
-            },
-            &mut super::noop_sink,
-            &mut super::noop_sink,
-        )?;
+        let mut dd_res = agent
+            .exec(
+                &AgentExecRequest {
+                    exec_id: None,
+                    cmd: "dd",
+                    args: &dd_args,
+                    cwd: None,
+                    env: &empty_env,
+                    stdin_b64: None,
+                    timeout_s: Some(120),
+                    max_output_bytes: Some(EXEC_CHUNK_MAX_OUTPUT_BYTES),
+                },
+                &mut super::noop_sink,
+                &mut super::noop_sink,
+            )
+            .map_err(with_timeout_hint)?;
+        // `dd` reads whole blocks, so a file that grew since `stat` (the log of a running job)
+        // gives the last chunk more than `want` bytes: the copy keeps the bytes that existed at
+        // `stat`. A short chunk means the file shrank, and fails.
         if dd_res.timed_out
             || dd_res.truncated
             || dd_res.exit_code != Some(0)
-            || dd_res.stdout.len() as u64 != want
+            || (dd_res.stdout.len() as u64) < want
         {
             return Err(Error::new(
                 Failure::Validation,
                 format!(
-                    "chunked download of {} from the sandbox `{sandbox_id}` failed or changed size \
+                    "chunked download of {} from the sandbox `{sandbox_id}` failed or shrank \
                      mid-transfer",
                     phrase::quote(remote_path)
                 ),
             ));
         }
+        dd_res
+            .stdout
+            .truncate(usize::try_from(want).expect("a chunk is at most `chunk_bytes`, a `usize`"));
         write_part_chunk(&mut part_file, &dd_res.stdout, local_dst)?;
         offset += want;
         chunks += 1;
@@ -667,7 +698,6 @@ fn map_download_write_error(error: NewFileError) -> Error {
 #[cfg(test)]
 mod tests {
     use std::io;
-    use std::time::Duration;
 
     use hippius::sandbox::{SandboxAgentClient, SandboxOwnerKey, verify_sandbox_attestation};
     use hippius::view_of;
@@ -693,6 +723,29 @@ mod tests {
         fn flush(&mut self) -> io::Result<()> {
             Ok(())
         }
+    }
+
+    /// Issue #155: a chunk may take `--request-timeout` plus the transfer allowance, and a chunk
+    /// that runs out of time names `--request-timeout` in its hint.
+    #[test]
+    fn a_chunk_gets_the_transfer_allowance_and_a_timeout_hint_names_the_flag() {
+        assert_eq!(
+            chunk_timeout(Duration::from_secs(30)),
+            Duration::from_secs(30 + CHUNK_TRANSFER_ALLOWANCE_SECS)
+        );
+        let late = with_timeout_hint(Error::new(Failure::Timeout, "the chunk took too long"));
+        assert_eq!(late.code(), Code::Timeout);
+        assert!(
+            late.hint()
+                .unwrap()
+                .contains("pass a larger `--request-timeout`")
+        );
+        let refused = with_timeout_hint(Error::new(Failure::Validation, "refused"));
+        assert_eq!(refused.hint(), None);
+        // After the first chunk, the hint is kept and the side effects are partial.
+        let partial = after_chunks(late, 1);
+        assert!(matches!(partial.side_effects(), SideEffects::Partial));
+        assert!(partial.hint().unwrap().contains("--request-timeout"));
     }
 
     #[test]
@@ -857,7 +910,8 @@ mod tests {
                     ),
                     (2, "dd") => (0, payload_srv[0..8].to_vec()),
                     (3, "dd") => (0, payload_srv[8..16].to_vec()),
-                    (4, "dd") => (0, payload_srv[16..19].to_vec()),
+                    // The file grew since `stat`: the extra bytes are not copied.
+                    (4, "dd") => (0, [&payload_srv[16..19], b"grown".as_slice()].concat()),
                     (5, "realpath") | (8, "stat") => (1, Vec::new()),
                     (6, "realpath") => (0, b"/etc/passwd\n".to_vec()),
                     (7, "realpath") => (0, b"/home/sandbox/f.bin\n".to_vec()),

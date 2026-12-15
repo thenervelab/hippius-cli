@@ -1020,6 +1020,13 @@ mod tests {
     /// Issue 147: a refusal by a server other than the API takes the code tenet 4's table
     /// gives its status, carries the status, and is retryable when a later try may pass.
     #[test]
+    fn the_api_statuses_of_the_token_and_account_keep_their_codes() {
+        let got = [401, 402, 403].map(Failure::of_status);
+        let want = [Failure::Auth, Failure::PaymentRequired, Failure::Permission];
+        assert_eq!(got, want);
+    }
+
+    #[test]
     fn a_read_another_server_refused_takes_the_code_of_its_status() {
         for (status, code, retryable) in [
             (None, Code::Unavailable, true),

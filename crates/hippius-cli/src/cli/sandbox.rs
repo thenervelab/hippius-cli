@@ -114,9 +114,18 @@ pub(crate) enum Sandbox {
     ///
     /// Verifies the sandbox AMD SEV-SNP attestation chain and owner Ed25519 key locally, binds a
     /// local loopback listener (default 127.0.0.1) on --local-port (or the LOCAL_PORT:REMOTE_PORT
-    /// positional shorthand), and tunnels each inbound HTTP or TCP request (up to 4 MiB) end-to-end
-    /// encrypted over TLS 1.3 mTLS to 127.0.0.1:<remote_port> inside the guest VM, exposing no
-    /// public port. Only loopback --bind addresses (127.0.0.1 or ::1) are accepted.
+    /// positional shorthand), and relays each local connection end-to-end encrypted over TLS 1.3
+    /// mTLS to 127.0.0.1:<remote_port> inside the guest VM, exposing no public port. Only loopback
+    /// --bind addresses (127.0.0.1 or ::1) are accepted.
+    ///
+    /// Each connection carries one request and one response: one HTTP/1.x request (up to 4 MiB,
+    /// sent with Connection: close) or one burst of raw TCP bytes, answered with what the guest
+    /// service writes before it closes the connection (up to 16 MiB, within 60 seconds). HTTP
+    /// keep-alive, a WebSocket or other Upgrade (answered 501), and protocols where the server
+    /// speaks first, such as SSH, MySQL, or SMTP, do not work. A request that cannot be relayed is
+    /// answered 502 (504 when it ran out of time) and the forward keeps serving; it ends on an
+    /// error every request would meet, such as a refused token or a sandbox that is gone.
+    /// Connections are read concurrently and relayed one at a time.
     #[command(after_help = examples(&[
         "hipc sandbox forward sbx_0123456789abcdef01234567 8080:8000",
         "hipc sandbox forward sbx_0123456789abcdef01234567 --local-port 8080 --remote-port 8000 --max-connections 1",
@@ -156,7 +165,12 @@ pub(crate) enum Sandbox {
     /// Download (sandbox SRC to local DST): fetches files up to 16 MiB in one call via
     /// POST /v1/files/read, and seamlessly switches to 12 MiB chunked reads up to 512 MiB (after
     /// verifying confinement, no symlink escape, and exact regular-file byte length) into a new
-    /// private local file, refusing to overwrite an existing file or follow a symbolic link.
+    /// private local file, refusing to overwrite an existing file or follow a symbolic link. A
+    /// file that grows during a chunked download, such as the log of a running job, is copied as
+    /// long as it was when the download started.
+    ///
+    /// Each request, one per chunk, may take --request-timeout plus 135 seconds, enough for a full
+    /// chunk at 1 Mbit/s.
     #[command(after_help = examples(&[
         "hipc sandbox cp message.txt sbx_0123456789abcdef01234567:/workspace/message.txt",
         "hipc sandbox cp message.txt sbx_0123456789abcdef01234567:/workspace/run.sh --mode 0755",
@@ -281,9 +295,12 @@ pub(crate) enum SandboxJobs {
     Logs(SandboxJobLogs),
     /// Terminate a detached background job inside a ready confidential sandbox; needs --yes
     ///
-    /// Sends SIGTERM (followed by SIGKILL if still running) to the detached job's process group
-    /// inside the attested guest VM over end-to-end TLS 1.3 mTLS. Needs --yes because terminating
-    /// a running background job stops its work immediately.
+    /// Sends SIGTERM to the detached job's process group inside the attested guest VM over
+    /// end-to-end TLS 1.3 mTLS, and SIGKILL when a process of the group still runs about 3 seconds
+    /// later. Prints status killed once the whole group is gone; a job that had already ended keeps
+    /// its own status (succeeded, failed, or killed) with already_exited true, and a group that
+    /// outlives SIGKILL fails as unavailable. Needs --yes because terminating a running background
+    /// job stops its work immediately.
     #[command(alias = "cancel")]
     #[command(after_help = examples(&[
         "hipc sandbox jobs kill sbx_0123456789abcdef01234567 job_0123456789abcdef01234567 --yes",
@@ -578,7 +595,8 @@ pub(crate) struct SandboxForward {
         value_parser = loopback_ip
     )]
     pub(crate) bind: IpAddr,
-    /// Stop and exit 0 after forwarding this many local connections
+    /// Stop and exit 0 after relaying this many requests (a connection that sends nothing or is
+    /// refused does not count)
     #[arg(
         long,
         alias = "max-requests",
