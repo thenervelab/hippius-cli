@@ -41,7 +41,7 @@ brew install thenervelab/tap/hipc-drive
 
 `hipc`'s global flags (`--output`, `--json`, `--profile`, `--yes`, `--dry-run`, and the rest of `hipc --help`) mean the same in the extension's commands and nothing else: an output file is the positional argument, never `--output`. The extension acts in the token's own account only: `--account`, `--project`, or `--billing` naming another, or one stored with `hipc account use`, is refused before it runs; pass `--account self` to override a stored one.
 
-Paths are relative and use `/`, with no leading `/` and no `..`. The server sees paths, sizes, and times in plaintext, so a sensitive name belongs in the file, not its path.
+Paths are relative and use `/`, with no `..`. A file path with a leading `/` is refused (`usage`); `files list` drops a `/` at either end. Paths are stored in Unicode NFC, so a decomposed (macOS) name is sent as other bytes than given. The server sees paths, sizes, and times in plaintext, so a sensitive name belongs in the file, not its path.
 
 ## Output, errors, and safety
 

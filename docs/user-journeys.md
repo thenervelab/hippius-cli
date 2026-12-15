@@ -6,6 +6,8 @@ The command blocks below are the script's own `--list --tier write` output, and 
 
 Every command `hipc schema` names is run by some tier, as itself or as a `--dry-run`, or is named in the script's `EXCLUDED` list with a reason (`--excluded` prints it). A second test fails when a command is neither, so a new command needs a step or a reason in the same change.
 
+That guard counts a command path, not each way to run it. Two ways that `auth login` and `auth logout` count for are never run against the live API, by the script or by `scripts/release-check.sh`, and are checked by the owner by hand before a release (see the first scenario): the browser sign-in, `hipc auth login --web`, and the server-side revoke a logout sends (`POST /api/auth/tokens/revoke-self/`), for a token the browser sign-in stored or with `--revoke`. Every scenario signs in with `--token-file` and signs out with `--local-only`.
+
 ## Running it
 
 ```sh
@@ -157,6 +159,7 @@ scenario first-run: install, read the version and help, log in, check, log out
 
 - Reads: `auth status`, `account list`, `status`. Writes: none on the server. Login and logout change only the config file in the temporary home.
 - The user sees the version and target, the help, an `auth` error with a hint that names `hipc auth login --token-file <path>` before the login, the token's account and preview after it, where the token is stored, the state of each product, and the same `auth` error after the logout.
+- Not run by any tier: the browser sign-in, which needs a person at a browser, and the server-side revoke of a logout, which the scenarios skip so that the token they were given stays valid. The owner checks them by hand before a release, in a temporary `HOME`: `hipc auth login --web --scopes <scopes> --label <label>` (and once with `--no-browser`), approving in the console, where the consent screen shows the scopes asked for; `hipc auth tokens list` then shows the stored scopes and label, and a sign-in left unapproved ends when its `expires_in` runs out. Then `hipc auth logout --yes` revokes that token on the server, since the browser sign-in stored it, and the console's token list no longer shows it; a token stored with `--token-file` is revoked only with `--revoke`.
 
 ### 2. Account and billing
 
