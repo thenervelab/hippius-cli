@@ -6,6 +6,11 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the versio
 
 ## [Unreleased]
 
+### Fixed
+
+- `docs/agents/drive.md` gives the path rules `hipc-drive` 0.3.0 keeps: a file path with a leading `/` is refused with `usage`, `files list` drops a `/` at either end of its directory, and paths are stored in Unicode NFC, so a decomposed name is sent as other bytes than given; it said every leading `/` was refused and did not name NFC ([#182](https://github.com/thenervelab/hippius-cli/issues/182)).
+- `docs/user-journeys.md` says that the browser sign-in (`hipc auth login --web`) and the server-side revoke of `hipc auth logout` run in no tier of `scripts/manual_test.sh`, though the command guard counts `auth login` and `auth logout` as run, and gives the owner's manual check for both ([#154](https://github.com/thenervelab/hippius-cli/issues/154)).
+
 ## [0.27.1] - 2026-12-15
 
 ### Changed
@@ -58,8 +63,6 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the versio
 - `hipc sandbox forward --help` says what it carries: one request and one response per connection, up to 4 MiB and 16 MiB, with no HTTP keep-alive, no WebSocket or other `Upgrade`, and no protocol where the server speaks first. A request with an `Upgrade` header other than `h2c` alone is answered `501 Not Implemented` instead of being relayed, and an HTTP request is no longer half-closed in the guest, so a service that takes a half-close for a disconnect still answers; raw TCP is still half-closed ([#162](https://github.com/thenervelab/hippius-cli/issues/162)).
 - `hipc sandbox cp` gives each chunk `--request-timeout` plus 135 seconds, enough for a full 12 MiB chunk at 1 Mbit/s, instead of `--request-timeout` alone, which failed every full chunk on an uplink under about 4.5 Mbit/s; a chunk that runs out of time names `--request-timeout` in its hint. A chunked download of a file that grows meanwhile, such as the log of a running job, copies the bytes it had when the download started instead of failing as changed ([#155](https://github.com/thenervelab/hippius-cli/issues/155)).
 - The embedded guest scripts of `hipc sandbox jobs` and `hipc sandbox forward` are tested under dash, and busybox `sh` where it is installed (else `sh`), and `forward` has tests for its failure paths ([#163](https://github.com/thenervelab/hippius-cli/issues/163)).
-- `docs/agents/drive.md` gives the path rules `hipc-drive` 0.3.0 keeps: a file path with a leading `/` is refused with `usage`, `files list` drops a `/` at either end of its directory, and paths are stored in Unicode NFC, so a decomposed name is sent as other bytes than given; it said every leading `/` was refused and did not name NFC ([#182](https://github.com/thenervelab/hippius-cli/issues/182)).
-- `docs/user-journeys.md` says that the browser sign-in (`hipc auth login --web`) and the server-side revoke of `hipc auth logout` run in no tier of `scripts/manual_test.sh`, though the command guard counts `auth login` and `auth logout` as run, and gives the owner's manual check for both ([#154](https://github.com/thenervelab/hippius-cli/issues/154)).
 
 ## [0.27.0] - 2026-12-14
 
