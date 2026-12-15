@@ -318,17 +318,19 @@ fn hmac_sha512(key: &[u8], data: &[u8]) -> Zeroizing<[u8; 64]> {
         opad[i] ^= k_block[i];
     }
     let mut inner_hash = Zeroizing::new([0_u8; 64]);
-    let inner = Sha512::new()
+    let mut inner = Sha512::new()
         .chain_update(&ipad[..])
         .chain_update(data)
         .finalize();
     inner_hash.copy_from_slice(&inner);
-    let outer = Sha512::new()
+    inner.as_mut_slice().zeroize();
+    let mut outer = Sha512::new()
         .chain_update(&opad[..])
         .chain_update(&inner_hash[..])
         .finalize();
     let mut out = Zeroizing::new([0_u8; 64]);
     out.copy_from_slice(&outer);
+    outer.as_mut_slice().zeroize();
     out
 }
 
@@ -344,13 +346,16 @@ fn hmac_sha256(key: &[u8; 32], parts: &[&[u8]]) -> Zeroizing<[u8; 32]> {
         inner_hasher = inner_hasher.chain_update(part);
     }
     let mut inner_out = Zeroizing::new([0_u8; 32]);
-    inner_out.copy_from_slice(&inner_hasher.finalize());
-    let outer = Sha256::new()
+    let mut inner = inner_hasher.finalize();
+    inner_out.copy_from_slice(&inner);
+    inner.as_mut_slice().zeroize();
+    let mut outer = Sha256::new()
         .chain_update(&opad[..])
         .chain_update(&inner_out[..])
         .finalize();
     let mut out = Zeroizing::new([0_u8; 32]);
     out.copy_from_slice(&outer);
+    outer.as_mut_slice().zeroize();
     out
 }
 
