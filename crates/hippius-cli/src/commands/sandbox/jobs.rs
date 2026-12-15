@@ -777,19 +777,25 @@ mod tests {
         (out.status.code(), String::from_utf8(out.stdout).unwrap())
     }
 
-    /// Whether a process of the process group `pgid`, other than a zombie, is running.
+    /// The pids of the processes of the process group `pgid`, zombies left out.
     #[cfg(target_os = "linux")]
-    fn group_alive(pgid: &str) -> bool {
+    fn group_members(pgid: &str) -> Vec<String> {
         std::fs::read_dir("/proc")
             .unwrap()
             .filter_map(|entry| std::fs::read_to_string(entry.ok()?.path().join("stat")).ok())
-            .any(|stat| {
-                let fields: Vec<&str> = stat
-                    .rsplit_once(") ")
-                    .map(|(_, rest)| rest.split(' ').collect())
-                    .unwrap_or_default();
-                fields.get(2) == Some(&pgid) && fields.first() != Some(&"Z")
+            .filter_map(|stat| {
+                let (pid, rest) = stat.split_once(" (")?;
+                let fields: Vec<&str> = rest.rsplit_once(") ")?.1.split(' ').collect();
+                (fields.get(2) == Some(&pgid) && fields.first() != Some(&"Z"))
+                    .then(|| pid.to_owned())
             })
+            .collect()
+    }
+
+    /// Whether a process of the process group `pgid`, other than a zombie, is running.
+    #[cfg(target_os = "linux")]
+    fn group_alive(pgid: &str) -> bool {
+        !group_members(pgid).is_empty()
     }
 
     /// Issue #164 and #163: the embedded scripts run under dash and busybox `sh`, and `jobs kill`
@@ -887,6 +893,15 @@ mod tests {
             // `jobs kill` still reaches it through the group.
             let orphaned = launch("job_d", &["sleep", "300"]);
             let _orphan_guard = KillGroups(vec![orphaned.clone()]);
+            // The runner forks the job's own process after `launch` returns; killing the runner
+            // before then leaves no process to orphan (and the job rightly reads `killed`).
+            assert!(
+                (0..400).any(|_| {
+                    std::thread::sleep(std::time::Duration::from_millis(25));
+                    group_members(&orphaned).iter().any(|pid| *pid != orphaned)
+                }),
+                "{shell:?} job_d: the runner never started its command"
+            );
             let runner_killed = std::process::Command::new("kill")
                 .args(["-KILL", orphaned.as_str()])
                 .status()

@@ -4,12 +4,16 @@ Typed, zero-dependency Python client for Hippius Confidential Sandboxes, wrappin
 
 ## Prerequisites
 
-Install the `hipc` CLI binary (`0.27.0` or newer) via one of the two live release channels:
+Install the `hipc` CLI binary (`0.27.1` or newer) from PyPI, Homebrew, or the signed installer:
 
 ```sh
-curl -q --proto '=https' --tlsv1.2 -fsSL https://github.com/thenervelab/hippius-cli/releases/latest/download/install.sh | sh
+pip install --upgrade hippius
+# or with uv / pipx:
+uv tool install hippius
 # or with Homebrew:
 brew trust thenervelab/tap && brew install thenervelab/tap/hipc
+# or with the signed release installer:
+curl -q --proto '=https' --tlsv1.2 -fsSL https://github.com/thenervelab/hippius-cli/releases/latest/download/install.sh | sh
 ```
 
 > **Warning:** Do **not** run `pip install hipc` — `hipc` on PyPI is an unrelated third-party package, not Hippius.
