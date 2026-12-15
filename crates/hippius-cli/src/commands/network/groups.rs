@@ -1,4 +1,4 @@
-//! `hipc network groups update`: set which peers are in a group.
+//! `hippius network groups update`: set which peers are in a group.
 //!
 //! The API moves one peer at a time (`POST .../members/` with `add` or `remove`; the console's
 //! network types say there is no bulk form), so the command makes the group's list the one
@@ -13,7 +13,7 @@
 //! network was never set up, then the topology, whose peer nodes say which groups each peer
 //! is in. The topology's first read for an account would create the network, but after the
 //! group list answered the network exists, so it is sent as a read. Both reads fail closed:
-//! an answer `hipc` cannot read is `internal`, never an empty group, so a shape it does not
+//! an answer `hippius` cannot read is `internal`, never an empty group, so a shape it does not
 //! expect cannot turn the guard off.
 //!
 //! A question can wait as long as a person takes, so after it the topology is read again
@@ -43,7 +43,7 @@ const RUN_AGAIN: &str = "run the same command again: it reads the group's peers 
 /// # Errors
 ///
 /// The refusals of [`Context::check_write`] and [`Context::confirm_write`]; a read's error;
-/// `internal` for a read whose answer `hipc` cannot read; `not_found` for a group or a peer
+/// `internal` for a read whose answer `hippius` cannot read; `not_found` for a group or a peer
 /// the reads do not show; `usage` for a managed database the list would add or remove;
 /// `remove_others_required`; `conflict` when the read after the question shows a peer to
 /// remove that the first did not and `--remove-others` was not passed; and a change's error,
@@ -174,7 +174,7 @@ fn check(change: &Change, now: &Seen, group_id: u64) -> Result<()> {
             Failure::NotFound,
             format!("cannot {action}: the network has no peer `{missing}`"),
         )
-        .with_hint("run `hipc network peers list` to see what exists"));
+        .with_hint("run `hippius network peers list` to see what exists"));
     }
     let managed = |peer: &&u64| now.managed.contains(peer);
     let (peer, hint) = if let Some(&peer) = change.added.iter().find(managed) {
@@ -234,7 +234,7 @@ fn apply(
                 action,
                 peer_id: peer,
             })
-            .listed_by("hipc network groups list")
+            .listed_by("hippius network groups list")
             .about(step.clone());
         if let Err(error) = ctx.send_confirmed(client, &request, confirmed) {
             applied.failed = Some((step, error));
@@ -279,7 +279,7 @@ fn group_name(answer: &Value, group_id: u64, action: &str) -> Result<(String, Op
             Failure::NotFound,
             format!("cannot {action}: the network has no group `{group_id}`"),
         )
-        .with_hint("run `hipc network groups list` to see what exists"));
+        .with_hint("run `hippius network groups list` to see what exists"));
     };
     let name = match &group.label {
         Some(label) => format!("{} (`{group_id}`)", phrase::quote(label)),
@@ -494,7 +494,7 @@ mod tests {
     }
 
     #[test]
-    fn a_topology_hipc_cannot_read_fails_closed() {
+    fn a_topology_hippius_cannot_read_fails_closed() {
         for answer in [
             json!([]),
             json!({}),
@@ -509,7 +509,7 @@ mod tests {
             assert_eq!(error.code(), hippius::Code::Internal, "{answer}");
             assert_eq!(
                 error.message(),
-                "cannot read the network's topology: the API answered with a shape `hipc` \
+                "cannot read the network's topology: the API answered with a shape `hippius` \
                  does not read"
             );
         }

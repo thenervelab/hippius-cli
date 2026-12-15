@@ -1,4 +1,4 @@
-//! Protocol negotiation, server instructions, MCP resources, and MCP prompts for `hipc mcp`.
+//! Protocol negotiation, server instructions, MCP resources, and MCP prompts for `hippius mcp`.
 
 use std::collections::BTreeMap;
 
@@ -15,7 +15,7 @@ pub(super) const SERVICES_URI: &str = "hippius://schema/services";
 
 /// High-signal single-MCP instructions returned in `initialize.instructions`.
 pub(super) const SERVER_INSTRUCTIONS: &str = "\
-Hippius Cloud MCP server (`hipc mcp`) exposes the full Hippius control plane from one authenticated \
+Hippius Cloud MCP server (`hippius mcp`) exposes the full Hippius control plane from one authenticated \
 account:\n\
 - Account & Billing: inspect credit balance, burn rate, public/account compute prices, invoices, \
 transactions, x402 programmatic payments, and Bittensor Subnet 75 Gamma credit conversions \
@@ -35,7 +35,7 @@ disk-key custody (`hippius_compute_vms`).\n\
 - Authoritative DNS (`hippiusdns.com`) & CDN: manage DNS zones, records, and offline ECDSA P-256 \
 DNSSEC (`hippius_dns_zones`, `hippius_dns_records`), plus CDN zones, custom hostnames, and traffic \
 stats (`hippius_cdn`).\n\
-- Universal CLI Discovery & Execution: call `hippius_cli_search` to search all ~200 `hipc` commands \
+- Universal CLI Discovery & Execution: call `hippius_cli_search` to search all ~200 `hippius` commands \
 (Kubernetes, PostgreSQL databases, App Engine, GitHub Actions runners, isolated private network, \
 support, billing, and seal vault) and `hippius_cli_run` to execute any non-interactive command.\n\
 Safety contract: preview mutating calls with `dry_run: true`, obtain explicit user approval before \
@@ -47,7 +47,7 @@ const QUICKSTART_MARKDOWN: &str = "\
 
 ## 1. Authentication & Status
 - Verify active authentication and service state with `hippius_status` (`section: \"auth\"` or `\"services\"`).
-- If unauthenticated, ask the user to run `hipc auth login` in their own terminal (or set `HIPPIUS_TOKEN` in headless CI). Never ask for tokens or 12/24-word recovery phrases in chat.
+- If unauthenticated, ask the user to run `hippius auth login` in their own terminal (or set `HIPPIUS_TOKEN` in headless CI). Never ask for tokens or 12/24-word recovery phrases in chat.
 
 ## 2. Balance, Free Tier, Pricing, x402 & Gamma
 - Check credit balance, free-tier allowances/exposure gate (`\"free_tier\"`), Pro plan status (`\"pro_status\"`), and hourly burn rate via `hippius_billing` (`action: \"balance\"`, `\"free_tier\"`, `\"pro_status\"`, or `\"summary\"`).
@@ -55,7 +55,7 @@ const QUICKSTART_MARKDOWN: &str = "\
 - Discover Gamma (Subnet 75), native hAlpha, card ($5+), Bitcoin, x402 USDC ($1+), or Pro subscription billing commands with `hippius_cli_search` (`service: \"billing\"`).
 
 ## 3. S3 Object Storage & Hub Registry
-- Manage buckets with `hippius_s3_buckets` and scoped sub-tokens with `hippius_s3_tokens` (pass `secret_file` in a private directory so secrets stay in mode-`0600` files off chat, then run `hipc s3 configure` via `hippius_cli_run`).
+- Manage buckets with `hippius_s3_buckets` and scoped sub-tokens with `hippius_s3_tokens` (pass `secret_file` in a private directory so secrets stay in mode-`0600` files off chat, then run `hippius s3 configure` via `hippius_cli_run`).
 - Manage Hub namespaces and scoped CI keys with `hippius_hub` (requiring `secret_file` for key creation/rotation).
 
 ## 4. Confidential Sandboxes (`nano`..`large`) & Promotion to VM
@@ -70,7 +70,7 @@ const QUICKSTART_MARKDOWN: &str = "\
 - Create and verify DNS zones (`hippius_dns_zones`) and records (`hippius_dns_records`), and front S3 buckets with Anycast CDN zones and custom hostnames (`hippius_cdn`).
 
 ## 7. Universal CLI Search & Run
-- Use `hippius_cli_search` + `hippius_cli_run` for Managed Kubernetes, Managed PostgreSQL, App Engine, GitHub Actions runners, isolated private network, and all other `hipc` commands.
+- Use `hippius_cli_search` + `hippius_cli_run` for Managed Kubernetes, Managed PostgreSQL, App Engine, GitHub Actions runners, isolated private network, and all other `hippius` commands.
 - Always preview writes with `dry_run: true` and obtain user confirmation before setting `confirm: true`.
 ";
 
@@ -99,7 +99,7 @@ pub(super) fn resources_list() -> Value {
             {
                 "uri": SERVICES_URI,
                 "name": "Hippius CLI Service Summary",
-                "description": "Service-by-service command counts and effect breakdown derived from hipc schema.",
+                "description": "Service-by-service command counts and effect breakdown derived from hippius schema.",
                 "mimeType": "application/json",
             }
         ]
@@ -171,7 +171,7 @@ fn build_services_summary(schema_doc: &Value) -> Value {
             _ => stats.non_idempotent += 1,
         }
         if stats.sample_paths.len() < 4 {
-            stats.sample_paths.push(format!("hipc {joined}"));
+            stats.sample_paths.push(format!("hippius {joined}"));
         }
     }
     let services: Vec<Value> = by_service

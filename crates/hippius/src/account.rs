@@ -63,8 +63,8 @@ const PERSONAL_PREFIXES: &[&str] = &[
     "/api/ssh-keys/",
     // The console never sends the header to support routes, and names support among the
     // personal routes that "keep acting as the signed-in user" in its header rules. Only the
-    // customer ticket routes are listed: that is what `hipc support tickets` sends to, and the chat
-    // routes and the other routes under `/api/support/`, which the customer console does not
+    // customer ticket routes are listed: that is what `hippius support tickets` sends to, and the
+    // chat routes and the other routes under `/api/support/`, which the customer console does not
     // call, stay refused.
     "/api/support/tickets/",
     // Swagger: "List my referral codes", "the acting user's single on-chain code", and the
@@ -115,8 +115,8 @@ const AGENT_PROXY: &str = "/api/agentcore/instances/{vm_id}/agent/{..}/";
 /// The requests with no row whose answer holds a secret, each a method and a path pattern in
 /// the language of [`matches_pattern`]: `{n}` is one segment of ASCII digits, any other
 /// `{name}` one non-empty segment, and a last `{..}` the rest of the path. A row says it of
-/// its own route ([`Endpoint::reveals`]); this table holds the routes `hipc` reaches only
-/// through `hipc api`, and a test refuses an entry a row covers.
+/// its own route ([`Endpoint::reveals`]); this table holds the routes `hippius` reaches only
+/// through `hippius api`, and a test refuses an entry a row covers.
 ///
 /// Most answer with a one-time secret: a credential or a setup key the server shows once.
 /// Others answer with a secret that lasts: the account's master token, a short-lived shell or
@@ -168,7 +168,7 @@ const SECRET_ROUTES: &[(Method, &str)] = &[
 ];
 
 /// Every request whose answer holds a secret, as a method and a path template: each row that
-/// reveals one, then the routes with no row that do. `hipc api --reveal`'s help lists them.
+/// reveals one, then the routes with no row that do. `hippius api --reveal`'s help lists them.
 pub fn secret_routes() -> impl Iterator<Item = (Method, &'static str)> {
     routes::all()
         .filter(|row| row.reveals())
@@ -176,7 +176,7 @@ pub fn secret_routes() -> impl Iterator<Item = (Method, &'static str)> {
         .chain(SECRET_ROUTES.iter().copied())
 }
 
-/// Whether `method` to `path` (under `/api/`, no query) answers with a secret. `hipc api`
+/// Whether `method` to `path` (under `/api/`, no query) answers with a secret. `hippius api`
 /// needs `--reveal` for these, as the curated commands that reach some of them do. A `HEAD`
 /// never does: its answer has no body to print.
 ///
@@ -254,7 +254,7 @@ fn decided_by<'e>(
 }
 
 /// The row `method` to `path` reaches in any of its forms ([`returns_secret`]), or `None`
-/// when no form has one: a route `hipc` does not know. The path as written wins, then its
+/// when no form has one: a route `hippius` does not know. The path as written wins, then its
 /// plain form, then the lowercase ones.
 pub(crate) fn row_of(method: Method, path: &str) -> Option<&'static Endpoint> {
     folded(without_query(path)).iter().find_map(|path| {
@@ -269,7 +269,7 @@ pub(crate) fn row_of(method: Method, path: &str) -> Option<&'static Endpoint> {
 /// The value of the first row of `table` that lists `method` to `path`, matched as
 /// [`returns_secret`] describes: slashless and suffixed forms included, and in any letter
 /// case, for the reason [`route_rules`] gives. A caller's table, such as the support writes
-/// `hipc api` checks a body on, is matched by the same rules as this module's own.
+/// `hippius api` checks a body on, is matched by the same rules as this module's own.
 pub(crate) fn first_listed<'t, T>(
     table: &'t [(Method, &str, T)],
     method: Method,
@@ -291,7 +291,7 @@ pub(crate) fn first_listed<'t, T>(
         .map(|Reverse(at)| &table[at].2)
 }
 
-/// A guard `hipc api` applies to a request, and the route it comes from, which a refusal
+/// A guard `hippius api` applies to a request, and the route it comes from, which a refusal
 /// names.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Rule {
@@ -300,17 +300,17 @@ pub(crate) struct Rule {
     pub(crate) route: &'static str,
 }
 
-/// The hint of a `hipc api` request to the account token route, on any method.
+/// The hint of a `hippius api` request to the account token route, on any method.
 const AUTH_TOKEN_HINT: &str = "create a token in the console settings at \
                                `https://console.hippius.com/dashboard/settings`";
 
-/// Why `hipc api` refuses a read of the account token route.
+/// Why `hippius api` refuses a read of the account token route.
 const AUTH_TOKEN_READ: &str = "its answer is the account's API token";
 
-/// Why `hipc api` refuses a write of the account token route.
+/// Why `hippius api` refuses a write of the account token route.
 const AUTH_TOKEN_WRITE: &str = "the route hands out the account's API token";
 
-/// The requests with no row that `hipc api` holds back beyond `--yes`, in the pattern
+/// The requests with no row that `hippius api` holds back beyond `--yes`, in the pattern
 /// language of [`SECRET_ROUTES`]. A row says it of its own route ([`Endpoint::guard`]),
 /// and a test refuses an entry whose path a row matches, so a request meets the rows or this
 /// table, never both.
@@ -318,8 +318,8 @@ const AUTH_TOKEN_WRITE: &str = "the route hands out the account's API token";
 /// The account token route is refused on every method: its answer would put the account's
 /// own API token in the output, where a log or an agent reads it, and the console settings
 /// are the one path to a token. A `HEAD` of a refused read is refused too: Django REST
-/// framework runs a `HEAD` through the `GET` handler. Every other route `hipc api` holds back
-/// has a row, so it counts as one `hipc` knows.
+/// framework runs a `HEAD` through the `GET` handler. Every other route `hippius api` holds back
+/// has a row, so it counts as one `hippius` knows.
 const ROUTE_RULES: &[(Method, &str, Guard)] = &[
     (
         Method::Get,
@@ -347,7 +347,7 @@ const ROUTE_RULES: &[(Method, &str, Guard)] = &[
     ),
 ];
 
-/// Every route `hipc api` has a rule for, with its method, template, and guard: each row,
+/// Every route `hippius api` has a rule for, with its method, template, and guard: each row,
 /// then each route with no row in the guard table. A write method with no entry of its own
 /// borrows the guard of another write method of its template when that guard lends
 /// ([`Guard::lent_to`]), as the client applies it.
@@ -357,12 +357,12 @@ pub fn api_routes() -> impl Iterator<Item = (Method, &'static str, Guard)> {
         .chain(ROUTE_RULES.iter().copied())
 }
 
-/// The guard `hipc api` applies to `method` on the route `template`, one of
+/// The guard `hippius api` applies to `method` on the route `template`, one of
 /// [`api_routes`]: its own entry's (a `HEAD` reaches the `GET` row, as the route lookup has
 /// it), else one a write method borrows from another write method of the template, as the
 /// client lends it, else [`Guard::None`], which a [`Guard::Distinct`] row needs too. The
 /// help and the schema say the rules of
-/// `hipc api` from it; a test holds it to the rule the client applies on a path that fills
+/// `hippius api` from it; a test holds it to the rule the client applies on a path that fills
 /// each template.
 pub fn api_guard(method: Method, template: &str) -> Guard {
     let entries = || api_routes().filter(|&(_, route, _)| route == template);
@@ -427,8 +427,8 @@ fn folded(path: &str) -> Vec<Cow<'_, str>> {
 /// one under each version a template or a table entry names (`v1`, of the operator's routes),
 /// so a refused or secret route stays refused or secret on a version the API adds before a
 /// row names it, which fails closed: the cost is a flag or a `--reveal` a new version may not
-/// need. The row lookup of `hipc api` ([`row_of`]) and the header rules read the path only as
-/// written, so a route under a new version is still one `hipc` does not know.
+/// need. The row lookup of `hippius api` ([`row_of`]) and the header rules read the path only as
+/// written, so a route under a new version is still one `hippius` does not know.
 fn in_every_version(path: &str) -> Vec<Cow<'_, str>> {
     let mut forms = folded(path);
     let named = named_versions();
@@ -599,7 +599,7 @@ pub(crate) fn matches_pattern(pattern: &str, path: &str) -> bool {
 /// route the console does not list. The `PATCH` of the same path is the customer's close
 /// (the console sends `{"status": "closed"}` to it as the signed-in user, with no account
 /// header), so it is personal, as the rest of the ticket routes are. Swagger's
-/// `support_tickets_partial_update` takes those fields too, and `hipc api` sends whatever
+/// `support_tickets_partial_update` takes those fields too, and `hippius api` sends whatever
 /// body the caller wrote: the server is the guard on which fields a customer may change.
 const TICKET_PUT: &str = "/api/support/tickets/{id}/";
 
@@ -706,7 +706,7 @@ pub(crate) fn header<'a>(
         }
         RouteClass::Personal => Ok(None),
         RouteClass::OwnAccount if id.is_stored() && skips_stored_account(method, path) => Ok(None),
-        // A `hipc api` path can carry a secret in its query (tenet 9).
+        // A `hippius api` path can carry a secret in its query (tenet 9).
         RouteClass::OwnAccount => Err(id.0.refusal(&format!(
             "{} cannot act in another account",
             quote(without_query_values(path))

@@ -22,8 +22,8 @@ const CATALOGUE: &str = include_str!(concat!(
 
 /// The fake token `--offline` logs in with, and the fake S3 secret it saves; neither may
 /// reach the log.
-const OFFLINE_TOKEN: &str = "hipc-manual-test-offline-token-5f3a9c71";
-const OFFLINE_SECRET: &str = "hipc-manual-test-offline-s3-secret";
+const OFFLINE_TOKEN: &str = "hippius-manual-test-offline-token-5f3a9c71";
+const OFFLINE_SECRET: &str = "hippius-manual-test-offline-s3-secret";
 
 fn repo() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
@@ -55,7 +55,7 @@ fn script(home: &Home) -> Command {
         .env("ALL_PROXY", no_server())
         .env("HOME", home.path())
         .env("TMPDIR", &tmp)
-        .env("HIPC_MANUAL_TEST_DEAD_ORIGIN", no_server())
+        .env("HIPPIUS_MANUAL_TEST_DEAD_ORIGIN", no_server())
         .current_dir(home.path());
     command
 }
@@ -184,11 +184,11 @@ fn give_up(group: u32, child: &mut std::process::Child, log: Option<&Path>, what
     panic!("scripts/manual_test.sh {what}\nprocesses left:\n{left}\nlast log lines:\n{tail}");
 }
 
-/// An offline run of `hipc`, with the log in `home`; returns the output and the log.
-fn offline(home: &Home, hipc: &str, args: &[&str]) -> (Output, String) {
+/// An offline run of `hippius`, with the log in `home`; returns the output and the log.
+fn offline(home: &Home, hippius: &str, args: &[&str]) -> (Output, String) {
     let log = home.path().join("manual_test.log");
     let log_arg = log.to_str().expect("the temporary path is UTF-8");
-    let mut all = vec!["--offline", "--hipc", hipc, "--log", log_arg];
+    let mut all = vec!["--offline", "--hippius", hippius, "--log", log_arg];
     all.extend_from_slice(args);
     let output = manual_test(home, &all);
     let text = std::fs::read_to_string(&log).expect("the log is written");
@@ -199,19 +199,19 @@ fn stdout(output: &Output) -> &str {
     std::str::from_utf8(&output.stdout).expect("the script prints UTF-8")
 }
 
-/// An executable shell script in `home`, standing in for `hipc`.
-fn fake_hipc(home: &Home, body: &str) -> PathBuf {
-    let fake = home.file("fake-hipc", format!("#!/bin/sh\n{body}\n").as_bytes());
+/// An executable shell script in `home`, standing in for `hippius`.
+fn fake_hippius(home: &Home, body: &str) -> PathBuf {
+    let fake = home.file("fake-hippius", format!("#!/bin/sh\n{body}\n").as_bytes());
     std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o700))
         .expect("make the fake executable");
     fake
 }
 
-/// A stand-in for `hipc` that records every call in `calls`, runs `prelude` first, answers
+/// A stand-in for `hippius` that records every call in `calls`, runs `prelude` first, answers
 /// the calls a case matches (each a `case` pattern of ` $* ` and the shell that answers it,
 /// which ends with `exit`), and hands every other call, and every `--dry-run`, to the real
 /// binary. Returns the stand-in and the calls file.
-fn scripted_hipc(home: &Home, prelude: &str, cases: &[(&str, &str)]) -> (PathBuf, PathBuf) {
+fn scripted_hippius(home: &Home, prelude: &str, cases: &[(&str, &str)]) -> (PathBuf, PathBuf) {
     let calls = home.path().join("calls");
     let mut body = format!(
         "printf '%s\\n' \"$*\" >>'{}'\n{prelude}\ncase \" $* \" in\n*\" --dry-run \"*) ;;\n",
@@ -222,12 +222,12 @@ fn scripted_hipc(home: &Home, prelude: &str, cases: &[(&str, &str)]) -> (PathBuf
     }
     body.push_str(&format!(
         "esac\nexec '{}' \"$@\"",
-        env!("CARGO_BIN_EXE_hipc")
+        env!("CARGO_BIN_EXE_hippius")
     ));
-    (fake_hipc(home, &body), calls)
+    (fake_hippius(home, &body), calls)
 }
 
-/// The calls a stand-in recorded that were sent for real: no `--dry-run`, and no `hipc
+/// The calls a stand-in recorded that were sent for real: no `--dry-run`, and no `hippius
 /// schema`, which the script asks for a route and which reads only the binary.
 fn real_calls(calls: &Path) -> Vec<String> {
     std::fs::read_to_string(calls)
@@ -311,16 +311,16 @@ fn assert_clean_offline_run(output: &Output, log: &str, home: &Home) {
 #[test]
 fn the_catalogue_lists_the_commands_the_script_runs() {
     let home = Home::new();
-    // With the binary, so the steps that send a route through `hipc api` show the route
-    // `hipc schema` lists, as a run would send it.
+    // With the binary, so the steps that send a route through `hippius api` show the route
+    // `hippius schema` lists, as a run would send it.
     let output = manual_test(
         &home,
         &[
             "--list",
             "--tier",
             "write",
-            "--hipc",
-            env!("CARGO_BIN_EXE_hipc"),
+            "--hippius",
+            env!("CARGO_BIN_EXE_hippius"),
         ],
     );
     assert!(output.status.success());
@@ -346,7 +346,9 @@ fn the_read_tier_lists_no_write() {
     let listing = stdout(&output);
     assert!(!listing.contains("[write]"), "{listing}");
     assert!(!listing.contains("[undo]"), "{listing}");
-    assert!(listing.contains("[dry-run] hipc --output text s3 buckets create <bucket> --dry-run"));
+    assert!(
+        listing.contains("[dry-run] hippius --output text s3 buckets create <bucket> --dry-run")
+    );
 }
 
 /// `--offline --list` prints the whole listing in every tier: list mode has no work directory
@@ -389,7 +391,7 @@ fn only_the_spend_tier_lists_a_purchase() {
         );
     }
     assert!(
-        listing.contains("[spend] hipc --json compute vms create"),
+        listing.contains("[spend] hippius --json compute vms create"),
         "{listing}"
     );
     assert!(
@@ -404,7 +406,7 @@ fn only_the_spend_tier_lists_a_purchase() {
 #[test]
 fn an_offline_write_run_passes_and_works_off_the_ledger() {
     let home = Home::new();
-    let (output, log) = offline(&home, env!("CARGO_BIN_EXE_hipc"), &["--tier", "write"]);
+    let (output, log) = offline(&home, env!("CARGO_BIN_EXE_hippius"), &["--tier", "write"]);
     assert_clean_offline_run(&output, &log, &home);
     let listing = stdout(&manual_test(&home, &["--list"])).to_owned();
     let scenarios: Vec<String> = listed_scenarios(&listing)
@@ -443,11 +445,11 @@ fn an_offline_write_run_passes_and_works_off_the_ledger() {
     assert!(!log.contains(": spend: "), "{log}");
     for kind in ["ssh-key", "hub-key", "s3-token", "bucket", "project"] {
         assert!(
-            log.contains(&format!("cleanup: {kind} hipc-manual-")),
+            log.contains(&format!("cleanup: {kind} hippius-manual-")),
             "{kind}: {log}"
         );
     }
-    assert!(log.contains("cleanup: cdn-list hipc_manual_"), "{log}");
+    assert!(log.contains("cleanup: cdn-list hippius_manual_"), "{log}");
     for change in [
         "runner-max settings",
         "runner-cap limit",
@@ -471,7 +473,7 @@ fn an_offline_write_run_passes_and_works_off_the_ledger() {
 }
 
 /// A create, and in the spend tier a purchase, is entered in the ledger before it is sent:
-/// a wrapper around `hipc` copies the ledger each time it is asked to create or subscribe
+/// a wrapper around `hippius` copies the ledger each time it is asked to create or subscribe
 /// for real, and every resource's line is already there, as `pending`.
 #[test]
 fn the_ledger_holds_a_resource_before_its_create_runs() {
@@ -479,13 +481,13 @@ fn the_ledger_holds_a_resource_before_its_create_runs() {
     let seen = home.path().join("ledger-at-create");
     // A free Drive plan to buy, and an exposure that is removed and a firewall that is
     // closed and read back empty, so the subscribe and the public IP are sent too.
-    let (wrapper, _) = scripted_hipc(
+    let (wrapper, _) = scripted_hippius(
         &home,
         &format!(
             concat!(
                 "case \" $* \" in *\" --dry-run \"*) ;; ",
                 "*\" create \"* | *\" subscribe \"*) ",
-                "cat \"$TMPDIR\"/hipc-manual.*/ledger >>'{}' ;; esac"
+                "cat \"$TMPDIR\"/hippius-manual.*/ledger >>'{}' ;; esac"
             ),
             seen.display(),
         ),
@@ -525,18 +527,18 @@ fn the_ledger_holds_a_resource_before_its_create_runs() {
     let seen = std::fs::read_to_string(seen).expect("the wrapper saw a create");
     let kinds = [
         ("drive-sub", "solo"),
-        ("bucket", "hipc-manual-"),
-        ("s3-token", "hipc-manual-"),
-        ("hub-key", "hipc-manual-"),
-        ("ssh-key", "hipc-manual-"),
-        ("vm", "hipc-manual-"),
-        ("public-ip", "hipc-manual-"),
-        ("database", "hipc-manual-"),
-        ("bucket", "hipc-manual-cdn-"),
-        ("cdn-zone", "hipc-manual-"),
-        ("cdn-list", "hipc_manual_"),
-        ("project", "hipc-manual-"),
-        ("ticket", "hipc-manual-"),
+        ("bucket", "hippius-manual-"),
+        ("s3-token", "hippius-manual-"),
+        ("hub-key", "hippius-manual-"),
+        ("ssh-key", "hippius-manual-"),
+        ("vm", "hippius-manual-"),
+        ("public-ip", "hippius-manual-"),
+        ("database", "hippius-manual-"),
+        ("bucket", "hippius-manual-cdn-"),
+        ("cdn-zone", "hippius-manual-"),
+        ("cdn-list", "hippius_manual_"),
+        ("project", "hippius-manual-"),
+        ("ticket", "hippius-manual-"),
     ];
     for (kind, name) in kinds {
         assert!(
@@ -557,7 +559,7 @@ fn a_change_the_scenario_could_not_put_back_is_put_back_by_the_trap() {
     let seen = home.path().join("ledger-at-change");
     let tries = home.path().join("put-back-tries");
     let lower = format!(
-        "cat \"$TMPDIR\"/hipc-manual.*/ledger \"$TMPDIR\"/hipc-manual.*/restore/runner-max.settings \
+        "cat \"$TMPDIR\"/hippius-manual.*/ledger \"$TMPDIR\"/hippius-manual.*/restore/runner-max.settings \
          >>'{}'; exit 0",
         seen.display()
     );
@@ -566,7 +568,7 @@ fn a_change_the_scenario_could_not_put_back_is_put_back_by_the_trap() {
         "echo x >>'{t}'; [ \"$(wc -l <'{t}')\" -ge 2 ] && exit 0; exit 1",
         t = tries.display()
     );
-    let (wrapper, calls) = scripted_hipc(
+    let (wrapper, calls) = scripted_hippius(
         &home,
         "",
         &[
@@ -651,7 +653,7 @@ fn the_runner_concurrency_change_is_skipped_when_it_could_not_be_put_back() {
     ] {
         let home = Home::new();
         let get = format!("printf '%s\\n' '{settings}'; exit 0");
-        let (wrapper, calls) = scripted_hipc(
+        let (wrapper, calls) = scripted_hippius(
             &home,
             "",
             &[
@@ -688,7 +690,7 @@ fn the_runner_concurrency_change_is_skipped_when_it_could_not_be_put_back() {
     }
 }
 
-/// The spend cap is put back by sending the server's own `monthly_cap` with `hipc api PUT`,
+/// The spend cap is put back by sending the server's own `monthly_cap` with `hippius api PUT`,
 /// and a billing account's old name with `billing-accounts update`, the first with an id, not
 /// the Default; when the scenario's put-backs fail, the exit trap sends them again.
 #[test]
@@ -709,7 +711,7 @@ fn the_trap_puts_back_the_spend_cap_and_a_billing_account_name() {
         twice("cap")
     );
     let name_back = twice("name");
-    let (wrapper, calls) = scripted_hipc(
+    let (wrapper, calls) = scripted_hippius(
         &home,
         "",
         &[
@@ -729,7 +731,7 @@ fn the_trap_puts_back_the_spend_cap_and_a_billing_account_name() {
                  {\"id\":\"bill_0123456789abcdef0123\",\"name\":\"Ops team\"}]}'; exit 0",
             ),
             (
-                "*\" account billing-accounts update bill_0123456789abcdef0123 --name hipc-manual-\"*",
+                "*\" account billing-accounts update bill_0123456789abcdef0123 --name hippius-manual-\"*",
                 "exit 0",
             ),
             (
@@ -783,12 +785,12 @@ fn the_trap_puts_back_the_spend_cap_and_a_billing_account_name() {
     );
 }
 
-/// No cap at all, whose meaning is not confirmed, is not raised; and a name hipc would trim
+/// No cap at all, whose meaning is not confirmed, is not raised; and a name hippius would trim
 /// is not changed, since it could not be put back as it was.
 #[test]
-fn no_cap_and_a_name_hipc_would_trim_are_left_alone() {
+fn no_cap_and_a_name_hippius_would_trim_are_left_alone() {
     let home = Home::new();
-    let (wrapper, calls) = scripted_hipc(
+    let (wrapper, calls) = scripted_hippius(
         &home,
         "",
         &[
@@ -820,7 +822,7 @@ fn no_cap_and_a_name_hipc_would_trim_are_left_alone() {
         "{log}"
     );
     assert!(
-        log.contains("SKIP: hipc would not send the billing account's name back as it is"),
+        log.contains("SKIP: hippius would not send the billing account's name back as it is"),
         "{log}"
     );
 }
@@ -833,7 +835,7 @@ fn an_offline_spend_run_passes_and_announces_each_cost() {
     let home = Home::new();
     let (output, log) = offline(
         &home,
-        env!("CARGO_BIN_EXE_hipc"),
+        env!("CARGO_BIN_EXE_hippius"),
         &["--tier", "spend", "--yes-spend"],
     );
     assert_clean_offline_run(&output, &log, &home);
@@ -885,7 +887,7 @@ fn an_offline_spend_run_passes_and_announces_each_cost() {
         assert!(log.contains(undo), "{undo}: {log}");
     }
     assert!(!log.contains("cleanup: drive-sub"), "{log}");
-    assert!(log.contains("cleanup: ticket hipc-manual-"), "{log}");
+    assert!(log.contains("cleanup: ticket hippius-manual-"), "{log}");
     // The launch answered no id, and the list from before the launch could not be read
     // (offline), so the trap cannot tell which sandbox is new and sends no delete.
     assert!(
@@ -906,7 +908,7 @@ fn a_token_without_the_sandbox_scope_is_a_state_not_a_failure() {
         r#""details":{"code":"insufficient_token_scope","required_scope":"sandbox:read"}}}' "#,
         r#">&2; exit 1"#
     );
-    let (wrapper, calls) = scripted_hipc(&home, "", &[("*\" sandbox list \"*", refused)]);
+    let (wrapper, calls) = scripted_hippius(&home, "", &[("*\" sandbox list \"*", refused)]);
     let (output, log) = offline(
         &home,
         wrapper.to_str().expect("UTF-8"),
@@ -945,7 +947,7 @@ fn a_token_without_the_sandbox_scope_is_a_state_not_a_failure() {
         r#"confidential sandboxes: the API says `You do not have permission.`","#,
         r#""http_status":403,"details":{"detail":"You do not have permission."}}}' >&2; exit 1"#
     );
-    let (wrapper, _) = scripted_hipc(&home, "", &[("*\" sandbox list \"*", forbidden)]);
+    let (wrapper, _) = scripted_hippius(&home, "", &[("*\" sandbox list \"*", forbidden)]);
     let (_, log) = offline(&home, wrapper.to_str().expect("UTF-8"), &["sandbox"]);
     assert!(
         failed_titles(&log).contains(&"List the sandboxes".to_owned()),
@@ -990,7 +992,7 @@ fn a_launched_sandbox_is_destroyed_by_its_id_and_left_out_of_the_diff() {
             "| *\" billing usage \"*) ",
             "printf '%s\\n' '{\"items\":[],\"next_page_token\":null}'; exit 0 ;; esac ;; esac"
         );
-        let (wrapper, calls) = scripted_hipc(
+        let (wrapper, calls) = scripted_hippius(
             &home,
             snapshot,
             &[
@@ -1028,7 +1030,7 @@ fn a_launched_sandbox_is_destroyed_by_its_id_and_left_out_of_the_diff() {
             let kept = std::fs::read_to_string(kept).expect("the ledger is kept beside the log");
             assert!(
                 kept.lines()
-                    .any(|line| line.starts_with("sandbox hipc-manual-")
+                    .any(|line| line.starts_with("sandbox hippius-manual-")
                         && line.ends_with(&format!(" {id} created"))),
                 "{kept}"
             );
@@ -1066,7 +1068,7 @@ fn a_sandbox_lost_during_the_launch_is_found_by_the_list_and_destroyed() {
     );
     let read =
         format!("printf '%s\\n' '{{\"sandbox_id\":\"{lost}\",\"status\":\"stopped\"}}'; exit 0");
-    let (wrapper, calls) = scripted_hipc(
+    let (wrapper, calls) = scripted_hippius(
         &home,
         "",
         &[
@@ -1111,7 +1113,7 @@ fn a_full_sandbox_list_in_the_snapshot_fails_the_run() {
         "printf '%s\\n' '{{\"items\":[{}],\"next_page_token\":null}}'; exit 0",
         rows.join(",")
     );
-    let (wrapper, _) = scripted_hipc(&home, "", &[("*\" sandbox list \"*", &full)]);
+    let (wrapper, _) = scripted_hippius(&home, "", &[("*\" sandbox list \"*", &full)]);
     let (_, log) = offline(&home, wrapper.to_str().expect("UTF-8"), &["sandbox"]);
     assert!(
         log.contains("the ready-sandbox list holds 50 rows, the most it returns"),
@@ -1124,7 +1126,7 @@ fn a_full_sandbox_list_in_the_snapshot_fails_the_run() {
 #[test]
 fn an_unreadable_drive_subscription_buys_nothing_and_asks_nothing() {
     let home = Home::new();
-    let (wrapper, calls) = scripted_hipc(&home, "", &[]);
+    let (wrapper, calls) = scripted_hippius(&home, "", &[]);
     let (output, log) = offline(
         &home,
         wrapper.to_str().expect("UTF-8"),
@@ -1156,7 +1158,7 @@ fn a_refused_subscribe_is_never_cancelled() {
         "printf '%s\\n' '{\"error\":{\"code\":\"conflict\",\"message\":\"already subscribed\",",
         "\"http_status\":409}}' >&2; exit 1"
     );
-    let (wrapper, calls) = scripted_hipc(
+    let (wrapper, calls) = scripted_hippius(
         &home,
         "",
         &[
@@ -1206,7 +1208,7 @@ fn a_bought_plan_is_cancelled_through_a_425() {
         ),
         count.display()
     );
-    let (wrapper, calls) = scripted_hipc(
+    let (wrapper, calls) = scripted_hippius(
         &home,
         "",
         &[
@@ -1221,8 +1223,8 @@ fn a_bought_plan_is_cancelled_through_a_425() {
     let mut command = script(&home);
     let log_path = home.path().join("manual_test.log");
     command
-        .env("HIPC_MANUAL_RETRY_SECONDS", "0")
-        .args(["--offline", "--tier", "spend", "--yes-spend", "--hipc"])
+        .env("HIPPIUS_MANUAL_RETRY_SECONDS", "0")
+        .args(["--offline", "--tier", "spend", "--yes-spend", "--hippius"])
         .arg(&wrapper)
         .arg("--log")
         .arg(&log_path)
@@ -1242,7 +1244,7 @@ fn a_bought_plan_is_cancelled_through_a_425() {
     // Three tries in the scenario (two 425s, then the dead origin), then the exit trap's.
     assert_eq!(cancels, 4, "{log}");
     assert!(
-        log.contains("cleanup: $ hipc --json drive subscription cancel --yes"),
+        log.contains("cleanup: $ hippius --json drive subscription cancel --yes"),
         "{log}"
     );
 }
@@ -1288,18 +1290,18 @@ fn the_public_ip_waits_for_the_exposure_to_be_removed() {
     let listing = stdout(&manual_test(&Home::new(), &["--list", "--tier", "spend"])).to_owned();
     assert!(!listing.contains("--port 22"), "{listing}");
     let removed = listing
-        .find("[undo] hipc --output text compute exposures delete")
+        .find("[undo] hippius --output text compute exposures delete")
         .expect("the exposure is removed");
     let attached = listing
-        .find("[spend] hipc --json compute public-ip create")
+        .find("[spend] hippius --json compute public-ip create")
         .expect("the IP is attached");
     assert!(removed < attached, "{listing}");
     let closed = listing
-        .find("[write] hipc --output text compute firewall update")
+        .find("[write] hippius --output text compute firewall update")
         .expect("the firewall is closed");
     assert!(removed < closed && closed < attached, "{listing}");
     let home = Home::new();
-    let (wrapper, calls) = scripted_hipc(
+    let (wrapper, calls) = scripted_hippius(
         &home,
         "",
         &[EXPOSURE_REMOVED, FIREWALL_CLOSED, FIREWALL_EMPTY],
@@ -1334,7 +1336,7 @@ fn the_public_ip_waits_for_the_exposure_to_be_removed() {
     ] {
         let home = Home::new();
         let read_back = format!("printf '%s\\n' '{answer}'; exit 0");
-        let (wrapper, calls) = scripted_hipc(
+        let (wrapper, calls) = scripted_hippius(
             &home,
             "",
             &[
@@ -1361,7 +1363,7 @@ fn the_public_ip_waits_for_the_exposure_to_be_removed() {
     }
     // With the exposure removed but the firewall change failed, no IP is attached.
     let home = Home::new();
-    let (wrapper, calls) = scripted_hipc(&home, "", &[EXPOSURE_REMOVED]);
+    let (wrapper, calls) = scripted_hippius(&home, "", &[EXPOSURE_REMOVED]);
     let (_, log) = offline(
         &home,
         wrapper.to_str().expect("UTF-8"),
@@ -1388,7 +1390,7 @@ fn a_failed_create_that_answers_an_id_is_deleted_by_it() {
     let home = Home::new();
     let vm = "0f8fad5b-d9cb-469f-a165-424242424242";
     let vm_answer = format!("printf '%s\\n' '{{\"vm_id\":\"{vm}\"}}'; exit 1");
-    let (wrapper, calls) = scripted_hipc(
+    let (wrapper, calls) = scripted_hippius(
         &home,
         "",
         &[
@@ -1431,7 +1433,7 @@ fn a_failed_create_that_answers_an_id_is_deleted_by_it() {
         "{kept}"
     );
     // The trap removed the line it cleaned: the copy lists only what is left.
-    assert!(log.contains("cleanup: database hipc-manual-"), "{log}");
+    assert!(log.contains("cleanup: database hippius-manual-"), "{log}");
     assert!(log.contains(": deleted\n"), "{log}");
     assert!(!kept.contains("database "), "{kept}");
     assert!(
@@ -1466,7 +1468,7 @@ fn a_balance_moved_only_by_metered_usage_passes() {
         let home = Home::new();
         let balance = reads(&home, "balance-read", "balance", "10", "9.5");
         let usage = reads(&home, "usage-read", "total", "1", usage_after);
-        let (wrapper, _) = scripted_hipc(
+        let (wrapper, _) = scripted_hippius(
             &home,
             "",
             &[
@@ -1509,7 +1511,7 @@ fn the_balance_may_move_only_after_a_purchase_succeeds() {
     // The answer is y and the subscribe is sent, but it fails against the dead origin.
     let home = Home::new();
     let balance = moving(&home);
-    let (wrapper, _) = scripted_hipc(
+    let (wrapper, _) = scripted_hippius(
         &home,
         "",
         &[("*\" billing balance \"*", &balance), FREE_DRIVE],
@@ -1526,7 +1528,7 @@ fn the_balance_may_move_only_after_a_purchase_succeeds() {
     );
     let home = Home::new();
     let balance = moving(&home);
-    let (wrapper, _) = scripted_hipc(
+    let (wrapper, _) = scripted_hippius(
         &home,
         "",
         &[
@@ -1556,11 +1558,11 @@ fn a_rename_or_a_rotation_keeps_one_ledger_line() {
     let home = Home::new();
     let seen = home.path().join("ledgers");
     let prelude = format!(
-        "cat \"$TMPDIR\"/hipc-manual.*/ledger >>'{}' 2>/dev/null; echo ---- >>'{}'",
+        "cat \"$TMPDIR\"/hippius-manual.*/ledger >>'{}' 2>/dev/null; echo ---- >>'{}'",
         seen.display(),
         seen.display()
     );
-    let (wrapper, _) = scripted_hipc(
+    let (wrapper, _) = scripted_hippius(
         &home,
         &prelude,
         &[
@@ -1630,7 +1632,7 @@ fn a_client_key_a_connection_string_and_a_short_password_are_masked() {
         r#"{"client_key":"ck-client-key-0001","connection_string":"host=h password=cs-0002","#,
         r#""uri":"postgres://app:uripw-0003@db.example/app","password":"pq7","note":"zz9"}"#
     );
-    let fake = fake_hipc(&home, &format!("printf '%s\\n' '{out}'"));
+    let fake = fake_hippius(&home, &format!("printf '%s\\n' '{out}'"));
     let (_, log) = offline(&home, fake.to_str().unwrap(), &["first-run"]);
     for secret in ["ck-client-key-0001", "cs-0002", "uripw-0003", "pq7"] {
         assert!(!log.contains(secret), "{secret}: {log}");
@@ -1646,7 +1648,7 @@ fn a_client_key_a_connection_string_and_a_short_password_are_masked() {
 #[test]
 fn a_scenario_named_twice_runs_once() {
     let home = Home::new();
-    let (output, log) = offline(&home, env!("CARGO_BIN_EXE_hipc"), &["agent", "agent"]);
+    let (output, log) = offline(&home, env!("CARGO_BIN_EXE_hippius"), &["agent", "agent"]);
     assert_clean_offline_run(&output, &log, &home);
     assert_eq!(log.matches("######## scenario agent: ").count(), 1, "{log}");
 }
@@ -1656,7 +1658,7 @@ fn a_scenario_named_twice_runs_once() {
 /// a state, with a note, and nothing sets the network up.
 #[test]
 fn an_unprovisioned_network_is_a_state_not_a_failure() {
-    // Today's answer, with the detail; and the answer of a hipc with `network create`,
+    // Today's answer, with the detail; and the answer of a hippius with `network create`,
     // which says the network is not set up and names the command in its hint.
     let answers = [
         concat!(
@@ -1665,14 +1667,14 @@ fn an_unprovisioned_network_is_a_state_not_a_failure() {
         ),
         concat!(
             r#"{"error":{"code":"permission","message":"the private network is not set up "#,
-            r#"for this account","hint":"run `hipc network create --yes`","http_status":403,"#,
+            r#"for this account","hint":"run `hippius network create --yes`","http_status":403,"#,
             r#""details":{"detail":"You must call /api/network/provision/ first."}}}"#
         ),
     ];
     for answer in answers {
         let home = Home::new();
         let refused = format!("printf '%s\\n' '{answer}' >&2; exit 1");
-        let (wrapper, calls) = scripted_hipc(
+        let (wrapper, calls) = scripted_hippius(
             &home,
             "",
             &[(
@@ -1708,12 +1710,12 @@ fn an_unprovisioned_network_is_a_state_not_a_failure() {
 fn a_purchase_runs_only_after_a_y_at_the_terminal() {
     let home = Home::new();
     // A readable, free Drive subscription, so the Drive plan is asked about.
-    let (wrapper, _) = scripted_hipc(&home, "", &[FREE_DRIVE]);
+    let (wrapper, _) = scripted_hippius(&home, "", &[FREE_DRIVE]);
     let (master, terminal) = pty();
     let log = home.path().join("manual_test.log");
     let mut command = script(&home);
     command
-        .args(["--offline", "--tier", "spend", "--hipc"])
+        .args(["--offline", "--tier", "spend", "--hippius"])
         .arg(&wrapper)
         .arg("--log")
         .arg(&log)
@@ -1756,11 +1758,11 @@ fn a_purchase_runs_only_after_a_y_at_the_terminal() {
         "{log}"
     );
     assert!(!log.contains("cleanup: drive-sub"), "{log}");
-    assert!(log.contains("cleanup: ticket hipc-manual-"), "{log}");
+    assert!(log.contains("cleanup: ticket hippius-manual-"), "{log}");
 }
 
 /// The global flags that take a value, and those that do not; the guard checks both lists
-/// against `hipc schema`, so a new global flag is stripped too.
+/// against `hippius schema`, so a new global flag is stripped too.
 const GLOBAL_VALUED: [&str; 7] = [
     "--output",
     "--profile",
@@ -1791,10 +1793,10 @@ const RUN_TAGS: [&str; 7] = [
     "[error]",
 ];
 
-/// The command path a `--list` line runs: the words after `hipc`, with every global flag
+/// The command path a `--list` line runs: the words after `hippius`, with every global flag
 /// (and its value) taken out, up to the longest prefix that is a command of the schema.
 /// None for a line that is not a step that runs one (another program, a check, a question,
-/// `hipc --help`).
+/// `hippius --help`).
 fn listed_path<'a>(line: &str, paths: &'a BTreeSet<String>) -> Option<&'a String> {
     let (tag, rest) = line.trim_start().split_once(' ')?;
     if !RUN_TAGS.contains(&tag) {
@@ -1803,7 +1805,7 @@ fn listed_path<'a>(line: &str, paths: &'a BTreeSet<String>) -> Option<&'a String
     let mut words = rest
         .split_whitespace()
         .skip_while(|word| word.contains('=') && !word.starts_with('-'));
-    if words.next()? != "hipc" {
+    if words.next()? != "hippius" {
         return None;
     }
     let mut command = Vec::new();
@@ -1822,16 +1824,16 @@ fn listed_path<'a>(line: &str, paths: &'a BTreeSet<String>) -> Option<&'a String
         .find_map(|n| paths.get(&command[..n].join(" ")))
 }
 
-/// Every command of `hipc schema` is run by some tier of the script, as itself or as a
+/// Every command of `hippius schema` is run by some tier of the script, as itself or as a
 /// `--dry-run`, or is named in its EXCLUDED list with a reason; an excluded command is a
 /// command of the schema, and no tier runs it. So a new command fails this test until the
 /// script runs it or says why not.
 #[test]
 fn every_command_is_run_by_a_tier_or_excluded_with_a_reason() {
-    let schema = Command::new(env!("CARGO_BIN_EXE_hipc"))
+    let schema = Command::new(env!("CARGO_BIN_EXE_hippius"))
         .arg("schema")
         .output()
-        .expect("run hipc schema");
+        .expect("run hippius schema");
     let schema: serde_json::Value = serde_json::from_slice(&schema.stdout).expect("JSON");
     let paths: BTreeSet<String> = schema["commands"]
         .as_array()
@@ -1869,8 +1871,8 @@ fn every_command_is_run_by_a_tier_or_excluded_with_a_reason() {
                 "--list",
                 "--tier",
                 tier,
-                "--hipc",
-                env!("CARGO_BIN_EXE_hipc"),
+                "--hippius",
+                env!("CARGO_BIN_EXE_hippius"),
             ],
         );
         assert!(output.status.success(), "{tier}");
@@ -1915,27 +1917,30 @@ fn a_listed_line_names_its_command_path() {
         .collect();
     for (line, path) in [
         (
-            "  [read] hipc --output text compute vms list --all",
+            "  [read] hippius --output text compute vms list --all",
             Some("compute vms list"),
         ),
         (
-            "  [read] AI_AGENT=1 hipc compute vms list",
+            "  [read] AI_AGENT=1 hippius compute vms list",
             Some("compute vms list"),
         ),
-        ("  [read] hipc --json --debug api GET /api/x/", Some("api")),
-        ("  [read] hipc --output text status", Some("status")),
         (
-            "  [dry-run] hipc --yes --account acct_1 --profile=p --quiet compute vms list",
+            "  [read] hippius --json --debug api GET /api/x/",
+            Some("api"),
+        ),
+        ("  [read] hippius --output text status", Some("status")),
+        (
+            "  [dry-run] hippius --yes --account acct_1 --profile=p --quiet compute vms list",
             Some("compute vms list"),
         ),
-        ("  [setup] hipc --output text status", None),
-        ("  [ext] hipc status", None),
-        ("  [ask] hipc status: a question", None),
+        ("  [setup] hippius --output text status", None),
+        ("  [ext] hippius status", None),
+        ("  [ask] hippius status: a question", None),
         (
-            "  [ext] aws --profile hipc-manual s3 ls s3://<bucket>",
+            "  [ext] aws --profile hippius-manual s3 ls s3://<bucket>",
             None,
         ),
-        ("  [local] hipc --output text --help", None),
+        ("  [local] hippius --output text --help", None),
         ("  [check] the answer is JSON", None),
     ] {
         assert_eq!(
@@ -1950,7 +1955,7 @@ fn a_listed_line_names_its_command_path() {
 #[test]
 fn an_offline_read_run_writes_nothing() {
     let home = Home::new();
-    let (output, log) = offline(&home, env!("CARGO_BIN_EXE_hipc"), &[]);
+    let (output, log) = offline(&home, env!("CARGO_BIN_EXE_hippius"), &[]);
     assert_clean_offline_run(&output, &log, &home);
     assert!(!log.contains(" (write)\n"), "{log}");
     assert!(!log.contains(" (undo)\n"), "{log}");
@@ -1960,7 +1965,7 @@ fn an_offline_read_run_writes_nothing() {
 #[test]
 fn a_scenario_filter_runs_only_those() {
     let home = Home::new();
-    let (output, log) = offline(&home, env!("CARGO_BIN_EXE_hipc"), &["agent"]);
+    let (output, log) = offline(&home, env!("CARGO_BIN_EXE_hippius"), &["agent"]);
     assert_clean_offline_run(&output, &log, &home);
     assert_eq!(log.matches("######## scenario ").count(), 1);
     assert!(log.contains("######## scenario agent: "));
@@ -1972,7 +1977,7 @@ fn a_scenario_filter_runs_only_those() {
 #[test]
 fn failed_steps_fail_the_run_and_the_mask_hides_an_echoed_token() {
     let home = Home::new();
-    let fake = fake_hipc(&home, "cat");
+    let fake = fake_hippius(&home, "cat");
     let (output, log) = offline(&home, fake.to_str().unwrap(), &["first-run"]);
     assert_eq!(output.status.code(), Some(1), "{log}");
     assert!(log.contains("\nfailures:\n"), "{log}");
@@ -1990,7 +1995,7 @@ fn a_secret_is_masked_in_its_json_form_and_line_by_line() {
     let out = r#"{"secret":"line-one-aaaa\nline-two-bbbb\"q/x"}"#;
     let err = r#"{"error":{"code":"internal","details":{"password":"stderr-only-cccc"}}}"#;
     // printf, not echo: some sh builtins' echo would turn the `\n` into a line break.
-    let fake = fake_hipc(
+    let fake = fake_hippius(
         &home,
         &format!("printf '%s\\n' '{out}'; printf '%s\\n' '{err}' >&2"),
     );
@@ -2018,12 +2023,15 @@ fn bad_arguments_exit_2_before_anything_runs() {
             "stdin is not a terminal; pass --yes-spend",
         ),
         (
-            &["--offline", "--hipc", "/nonexistent/hipc"],
+            &["--offline", "--hippius", "/nonexistent/hippius"],
             "is not an executable file",
         ),
         (&["--bogus"], "unknown option --bogus"),
-        (&["--offline"], "--offline needs --hipc <path>"),
-        (&["--hipc", env!("CARGO_BIN_EXE_hipc")], "set HIPPIUS_TOKEN"),
+        (&["--offline"], "--offline needs --hippius <path>"),
+        (
+            &["--hippius", env!("CARGO_BIN_EXE_hippius")],
+            "set HIPPIUS_TOKEN",
+        ),
     ] {
         let output = manual_test(&home, args);
         assert_eq!(output.status.code(), Some(2), "{args:?}");
@@ -2042,7 +2050,7 @@ fn xtrace_is_refused() {
     command
         .env("SHELLOPTS", "xtrace")
         .env("HIPPIUS_TOKEN", OFFLINE_TOKEN)
-        .args(["--offline", "--hipc", env!("CARGO_BIN_EXE_hipc")]);
+        .args(["--offline", "--hippius", env!("CARGO_BIN_EXE_hippius")]);
     let output = bounded(&mut command, Stdio::null(), None);
     assert_eq!(output.status.code(), Some(2));
     let stderr = String::from_utf8_lossy(&output.stderr);
@@ -2082,14 +2090,14 @@ fn jq(filter: &str, input: &str) -> String {
 }
 
 /// An offline run, as `offline`, with the 425 retries 0 seconds apart.
-fn offline_fast_retry(home: &Home, hipc: &Path, args: &[&str]) -> (Output, String) {
+fn offline_fast_retry(home: &Home, hippius: &Path, args: &[&str]) -> (Output, String) {
     let log_path = home.path().join("manual_test.log");
     let mut command = script(home);
     command
-        .env("HIPC_MANUAL_RETRY_SECONDS", "0")
+        .env("HIPPIUS_MANUAL_RETRY_SECONDS", "0")
         .arg("--offline")
-        .arg("--hipc")
-        .arg(hipc)
+        .arg("--hippius")
+        .arg(hippius)
         .arg("--log")
         .arg(&log_path)
         .args(args);
@@ -2108,7 +2116,7 @@ fn count_calls(calls: &Path, what: &str) -> usize {
 
 /// The secret fields of every command that takes `--reveal` are masked,
 /// among them a Kubernetes backup listing's `manifest.sealed_key` and signed download link,
-/// a database's credentials, and the tokens and setup keys `hipc api --reveal` can print.
+/// a database's credentials, and the tokens and setup keys `hippius api --reveal` can print.
 #[test]
 fn every_reveal_secret_field_is_masked() {
     let home = Home::new();
@@ -2124,7 +2132,7 @@ fn every_reveal_secret_field_is_masked() {
         r#""access_token":"access-0015","refresh_token":"refresh-0016","setup_key":"setup-0017","#,
         r#""join_command":"netbird up --setup-key setup-0017","token":"master-0018"}"#
     );
-    let fake = fake_hipc(&home, &format!("printf '%s\\n' '{out}'"));
+    let fake = fake_hippius(&home, &format!("printf '%s\\n' '{out}'"));
     let (_, log) = offline(&home, fake.to_str().unwrap(), &["first-run"]);
     for secret in [
         "c2VhbGVkLWtleS1vZi10aGUtc25hcHNob3Q=",
@@ -2158,7 +2166,7 @@ fn a_password_that_starts_the_passphrase_and_the_key_does_not_shred_them() {
         r#"{"password":"pq7","backup_cipher_passphrase":"pq7-passphrase-0004","#,
         r#""client_key":"pq7-client-key-0005"}"#
     );
-    let fake = fake_hipc(&home, &format!("printf '%s\\n' '{out}'"));
+    let fake = fake_hippius(&home, &format!("printf '%s\\n' '{out}'"));
     let (_, log) = offline(&home, fake.to_str().unwrap(), &["first-run"]);
     for part in ["pq7", "-passphrase-0004", "-client-key-0005"] {
         assert!(!log.contains(part), "{part}: {log}");
@@ -2185,7 +2193,7 @@ fn the_log_scan_finds_the_rest_of_a_secret_a_shorter_one_broke_up() {
     let out = r#"{"password":"pq7","backup_cipher_passphrase":"pq7-passphrase-0004"}"#;
     // Every call prints the secrets as JSON, and the `auth status` reads also print, in text,
     // what a mask that ran `pq7` first would have left of the passphrase.
-    let fake = fake_hipc(
+    let fake = fake_hippius(
         &home,
         &format!(
             "printf '%s\\n' '{out}'\ncase \" $* \" in *\" auth status \"*) \
@@ -2239,7 +2247,7 @@ fn a_password_in_a_query_string_is_masked() {
         " &Pwd=qp-text-0009 ?SECRET=qp-text-0010 ;token=qp-text-0011 &pass=qp-text-0012",
         " &PassWord=qp-text-0013"
     );
-    let fake = fake_hipc(
+    let fake = fake_hippius(
         &home,
         &format!("printf '%s\\n' '{out}'; printf '%s\\n' '{text}'"),
     );
@@ -2332,7 +2340,8 @@ fn a_missing_drive_subscription_is_bought_over_and_an_unknown_one_is_not() {
         "printf '%s\\n' '{\"error\":{\"code\":\"not_found\",\"message\":\"no subscription\",",
         "\"http_status\":404}}' >&2; exit 1"
     );
-    let (wrapper, calls) = scripted_hipc(&home, "", &[("*\" drive subscription get \"*", missing)]);
+    let (wrapper, calls) =
+        scripted_hippius(&home, "", &[("*\" drive subscription get \"*", missing)]);
     let (_, log) = offline(
         &home,
         wrapper.to_str().expect("UTF-8"),
@@ -2347,7 +2356,7 @@ fn a_missing_drive_subscription_is_bought_over_and_an_unknown_one_is_not() {
 
     let home = Home::new();
     let paid = "printf '%s\\n' '{\"plan\":null,\"plan_name\":\"Starter\",\"active\":true}'; exit 0";
-    let (wrapper, calls) = scripted_hipc(&home, "", &[("*\" drive subscription get \"*", paid)]);
+    let (wrapper, calls) = scripted_hippius(&home, "", &[("*\" drive subscription get \"*", paid)]);
     let (_, log) = offline(
         &home,
         wrapper.to_str().expect("UTF-8"),
@@ -2413,7 +2422,7 @@ fn only_a_real_cancelled_drive_shape_counts_as_cancelled() {
 #[test]
 fn a_cancel_that_exited_0_is_never_sent_again() {
     let home = Home::new();
-    let (wrapper, calls) = scripted_hipc(
+    let (wrapper, calls) = scripted_hippius(
         &home,
         "",
         &[
@@ -2461,7 +2470,7 @@ fn the_trap_retries_a_425_cancel() {
         ),
         count.display()
     );
-    let (wrapper, calls) = scripted_hipc(
+    let (wrapper, calls) = scripted_hippius(
         &home,
         "",
         &[
@@ -2499,12 +2508,12 @@ fn a_forbidden_network_read_whose_hint_names_the_create_is_a_failure() {
     let answer = concat!(
         r#"{"error":{"code":"permission","message":"cannot list the peers: "#,
         r#"the API says `You do not have permission to perform this action.`","#,
-        r#""hint":"ask an owner of the account to run `hipc network create --yes`","#,
+        r#""hint":"ask an owner of the account to run `hippius network create --yes`","#,
         r#""http_status":403,"details":{"detail":"You do not have permission to perform "#,
         r#"this action."}}}"#
     );
     let refused = format!("printf '%s\\n' '{answer}' >&2; exit 1");
-    let (wrapper, _) = scripted_hipc(&home, "", &[("*\" network peers list \"*", &refused)]);
+    let (wrapper, _) = scripted_hippius(&home, "", &[("*\" network peers list \"*", &refused)]);
     let (output, log) = offline(
         &home,
         wrapper.to_str().expect("UTF-8"),
@@ -2513,7 +2522,9 @@ fn a_forbidden_network_read_whose_hint_names_the_create_is_a_failure() {
     assert_eq!(output.status.code(), Some(1), "{log}");
     // The stand-in's answer reached the step whole, so its code is what was judged.
     assert!(
-        log.contains("\"hint\":\"ask an owner of the account to run `hipc network create --yes`\""),
+        log.contains(
+            "\"hint\":\"ask an owner of the account to run `hippius network create --yes`\""
+        ),
         "{log}"
     );
     assert!(
@@ -2559,15 +2570,15 @@ fn the_app_launch_dry_run_shows_a_placeholder_and_never_the_secret() {
         let listing = stdout(&manual_test(&Home::new(), &["--list", "--tier", tier])).to_owned();
         assert!(
             listing.contains(
-                "[dry-run] hipc --json compute app-engine apps create --flavor small \
+                "[dry-run] hippius --json compute app-engine apps create --flavor small \
                  --compose-file ~/compose.yml --secrets-file ~/app-secrets.json \
-                 --name hipc-manual --dry-run"
+                 --name hippius-manual --dry-run"
             ),
             "{listing}"
         );
     }
     let home = Home::new();
-    let (output, log) = offline(&home, env!("CARGO_BIN_EXE_hipc"), &["compute"]);
+    let (output, log) = offline(&home, env!("CARGO_BIN_EXE_hippius"), &["compute"]);
     assert_clean_offline_run(&output, &log, &home);
     assert!(
         log.contains("check: the dry run shows a placeholder for the secret: PASS"),
@@ -2577,11 +2588,11 @@ fn the_app_launch_dry_run_shows_a_placeholder_and_never_the_secret() {
         log.contains("check: the dry run does not show the secret: PASS"),
         "{log}"
     );
-    assert!(!log.contains("hipc-manual-app-secret-"), "{log}");
+    assert!(!log.contains("hippius-manual-app-secret-"), "{log}");
 
     // A binary that prints the secrets file instead.
     let home = Home::new();
-    let (wrapper, _) = scripted_hipc(
+    let (wrapper, _) = scripted_hippius(
         &home,
         concat!(
             "case \" $* \" in *\" apps create \"*) for a; do case \"$a\" in ",
@@ -2600,7 +2611,7 @@ fn the_app_launch_dry_run_shows_a_placeholder_and_never_the_secret() {
         "{log}"
     );
     assert!(log.contains(r#"{"DB_PASSWORD":"<app-secret>"}"#), "{log}");
-    assert!(!log.contains("hipc-manual-app-secret-"), "{log}");
+    assert!(!log.contains("hippius-manual-app-secret-"), "{log}");
 }
 
 /// An inactive answer that still carries a status, a period end or a
@@ -2615,7 +2626,7 @@ fn an_inactive_drive_answer_with_more_to_it_is_not_bought_over() {
         let home = Home::new();
         let read = format!("printf '%s\\n' '{answer}'; exit 0");
         let (wrapper, calls) =
-            scripted_hipc(&home, "", &[("*\" drive subscription get \"*", &read)]);
+            scripted_hippius(&home, "", &[("*\" drive subscription get \"*", &read)]);
         let (_, log) = offline(
             &home,
             wrapper.to_str().expect("UTF-8"),
@@ -2675,7 +2686,7 @@ fn the_kept_ledger_sets_apart_what_names_nothing_to_delete() {
         "printf '%s\\n' '{\"error\":{\"code\":\"conflict\",\"message\":\"no\",",
         "\"http_status\":409}}' >&2; exit 1"
     );
-    let (wrapper, _) = scripted_hipc(
+    let (wrapper, _) = scripted_hippius(
         &home,
         "",
         &[
@@ -2771,7 +2782,7 @@ fn the_log_scan_of_a_big_log_takes_seconds() {
     }
     answer.push_str("}\n");
     let answer_file = home.file("answer.json", answer.as_bytes());
-    let fake = fake_hipc(&home, &format!("cat '{}'", answer_file.display()));
+    let fake = fake_hippius(&home, &format!("cat '{}'", answer_file.display()));
     let (_, log) = offline(
         &home,
         fake.to_str().unwrap(),
@@ -2807,12 +2818,12 @@ fn the_log_scan_of_a_big_log_takes_seconds() {
 #[test]
 fn a_bucket_list_names_its_rows_bucket_name() {
     let defs = script_jq("JQ_DEFS");
-    let list = r#"{"count":3,"items":[{"bucket_id":"b","bucket_name":"hipc-manual-1"},
+    let list = r#"{"count":3,"items":[{"bucket_id":"b","bucket_name":"hippius-manual-1"},
         {"id":"n","name":"other"},{"bucket_name":"gone","status":"deleted"}],
         "next_page_token":null}"#;
     assert_eq!(
         jq(&format!("{defs} live_names, complete"), list),
-        "[\"hipc-manual-1\",\"other\"]\ntrue\n"
+        "[\"hippius-manual-1\",\"other\"]\ntrue\n"
     );
     let script = std::fs::read_to_string(repo().join("scripts/manual_test.sh")).expect("read");
     assert!(
@@ -2823,12 +2834,12 @@ fn a_bucket_list_names_its_rows_bucket_name() {
 
 /// Live write run: the server refuses a policy with no statement (`MalformedPolicy`), so the
 /// write tier sets one Deny statement on a prefix the run never writes: valid, private, and
-/// in the way of nothing. hipc's own checks accept it (its dry run passes in the read tier).
+/// in the way of nothing. hippius's own checks accept it (its dry run passes in the read tier).
 #[test]
 fn the_bucket_policy_is_one_deny_statement_on_the_new_bucket() {
     let home = Home::new();
     let seen = home.path().join("policy-seen.json");
-    let (wrapper, _) = scripted_hipc(
+    let (wrapper, _) = scripted_hippius(
         &home,
         &format!(
             concat!(
@@ -2857,8 +2868,8 @@ fn the_bucket_policy_is_one_deny_statement_on_the_new_bucket() {
     assert_eq!(statements[0]["Principal"], "*", "{policy}");
     let resource = statements[0]["Resource"].as_str().expect("a resource");
     assert!(
-        resource.starts_with("arn:aws:s3:::hipc-manual-")
-            && resource.ends_with("/hipc-manual-denied/*"),
+        resource.starts_with("arn:aws:s3:::hippius-manual-")
+            && resource.ends_with("/hippius-manual-denied/*"),
         "{resource}"
     );
 }
@@ -2871,13 +2882,13 @@ fn the_bucket_policy_is_one_deny_statement_on_the_new_bucket() {
 fn a_short_part_that_ordinary_text_holds_is_not_a_leak() {
     let home = Home::new();
     let out = concat!(
-        r#"{"note":"made hipc-manual-20261103 at 2026-11-03","password":"zz1","#,
+        r#"{"note":"made hippius-manual-20261103 at 2026-11-03","password":"zz1","#,
         r#""backup_cipher_passphrase":"zz1-2026","client_key":"2026-zz1"}"#
     );
-    let fake = fake_hipc(&home, &format!("printf '%s\\n' '{out}'"));
+    let fake = fake_hippius(&home, &format!("printf '%s\\n' '{out}'"));
     let (_, log) = offline(&home, fake.to_str().unwrap(), &["first-run"]);
     assert!(
-        log.contains("made hipc-manual-20261103 at 2026-11-03"),
+        log.contains("made hippius-manual-20261103 at 2026-11-03"),
         "{log}"
     );
     assert!(!log.contains("zz1"), "{log}");
@@ -2893,7 +2904,7 @@ fn a_short_part_that_ordinary_text_holds_is_not_a_leak() {
 #[test]
 fn a_secret_preview_is_not_a_secret() {
     let home = Home::new();
-    let fake = fake_hipc(
+    let fake = fake_hippius(
         &home,
         concat!(
             "case \" $* \" in *\" --output text \"*) ",
@@ -2916,16 +2927,16 @@ fn a_secret_preview_is_not_a_secret() {
 fn the_policy_read_back_accepts_only_the_deny_statement() {
     let check = script_jq("POLICY_IS_DENY");
     let statement = |effect: &str, action: &str, resource: &str| {
-        format!(r#"{{"Sid":"HipcManualDenyNothing","Effect":"{effect}","Principal":"*","#)
+        format!(r#"{{"Sid":"HippiusManualDenyNothing","Effect":"{effect}","Principal":"*","#)
             + &format!(r#""Action":{action},"Resource":"{resource}"}}"#)
     };
     let deny = statement(
         "Deny",
         r#""s3:GetObject""#,
-        "arn:aws:s3:::hipc-manual-1/hipc-manual-denied/*",
+        "arn:aws:s3:::hippius-manual-1/hippius-manual-denied/*",
     );
     let doc = |statements: &str| {
-        String::from(r#"{"bucket":"hipc-manual-1","policy":{"Version":"2012-10-17","#)
+        String::from(r#"{"bucket":"hippius-manual-1","policy":{"Version":"2012-10-17","#)
             + &format!(r#""Statement":[{statements}]}}}}"#)
     };
     let as_string = format!(
@@ -2939,7 +2950,7 @@ fn the_policy_read_back_accepts_only_the_deny_statement() {
             doc(&statement(
                 "Deny",
                 r#"["s3:GetObject"]"#,
-                "arn:aws:s3:::hipc-manual-1/hipc-manual-denied/*",
+                "arn:aws:s3:::hippius-manual-1/hippius-manual-denied/*",
             )),
             true,
         ),
@@ -2947,7 +2958,7 @@ fn the_policy_read_back_accepts_only_the_deny_statement() {
             doc(&statement(
                 "Allow",
                 r#""s3:GetObject""#,
-                "arn:aws:s3:::hipc-manual-1/hipc-manual-denied/*",
+                "arn:aws:s3:::hippius-manual-1/hippius-manual-denied/*",
             )),
             false,
         ),
@@ -2955,7 +2966,7 @@ fn the_policy_read_back_accepts_only_the_deny_statement() {
             doc(&statement(
                 "Deny",
                 r#"["s3:GetObject","s3:PutObject"]"#,
-                "arn:aws:s3:::hipc-manual-1/hipc-manual-denied/*",
+                "arn:aws:s3:::hippius-manual-1/hippius-manual-denied/*",
             )),
             false,
         ),
@@ -2963,7 +2974,7 @@ fn the_policy_read_back_accepts_only_the_deny_statement() {
             doc(&statement(
                 "Deny",
                 r#""s3:*""#,
-                "arn:aws:s3:::hipc-manual-1/*",
+                "arn:aws:s3:::hippius-manual-1/*",
             )),
             false,
         ),
@@ -2971,7 +2982,7 @@ fn the_policy_read_back_accepts_only_the_deny_statement() {
             doc(&statement(
                 "Deny",
                 r#""s3:GetObject""#,
-                "arn:aws:s3:::hipc-manual-1/*",
+                "arn:aws:s3:::hippius-manual-1/*",
             )),
             false,
         ),
@@ -2990,7 +3001,7 @@ fn the_policy_read_back_accepts_only_the_deny_statement() {
 fn the_waf_test_request_has_exactly_the_ten_keys() {
     let home = Home::new();
     let seen = home.path().join("request-seen.json");
-    let (wrapper, _) = scripted_hipc(
+    let (wrapper, _) = scripted_hippius(
         &home,
         &format!(
             concat!(
@@ -3026,7 +3037,7 @@ fn the_waf_test_request_has_exactly_the_ten_keys() {
 }
 
 /// Live spend run: a connection string or DSN is a secret only when it holds a password;
-/// `postgresql://app@host:5432/app?sslmode=verify-ca` does not, and hipc prints it on
+/// `postgresql://app@host:5432/app?sslmode=verify-ca` does not, and hippius prints it on
 /// purpose. One with a password, in its user part or as `password=`, is still masked.
 #[test]
 fn a_connection_string_is_a_secret_only_with_a_password() {
@@ -3043,7 +3054,7 @@ fn a_connection_string_is_a_secret_only_with_a_password() {
         r#"{"connection_string":"postgresql://app%3Acs-pw-0026@db.example/app"},"#,
         r#"{"dsn":"postgresql://app@db.example/app?password%3Dcs-pw-0027"}]}}"#
     );
-    let fake = fake_hipc(&home, &format!("printf '%s\\n' '{out}'"));
+    let fake = fake_hippius(&home, &format!("printf '%s\\n' '{out}'"));
     let (_, log) = offline(&home, fake.to_str().unwrap(), &["first-run"]);
     assert!(
         log.contains("postgresql://app@db.example:5432/app?sslmode=verify-ca"),
@@ -3127,7 +3138,7 @@ fn what_the_server_made_for_a_purchase_is_reported_apart() {
         "| *\" billing usage \"*) ",
         "printf '%s\\n' '{\"items\":[],\"next_page_token\":null}'; exit 0 ;; esac ;; esac"
     );
-    let (wrapper, _) = scripted_hipc(
+    let (wrapper, _) = scripted_hippius(
         &home,
         snapshot,
         &[
@@ -3187,7 +3198,7 @@ fn a_refused_token_stops_the_run_before_any_scenario() {
     );
     // Only the local calls reach the real binary: anything else would go to the live API,
     // so the stand-in refuses it, should the check ever let the run go on.
-    let (wrapper, calls) = scripted_hipc(
+    let (wrapper, calls) = scripted_hippius(
         &home,
         "",
         &[
@@ -3200,19 +3211,19 @@ fn a_refused_token_stops_the_run_before_any_scenario() {
     let output = manual_test_with(
         &home,
         &[
-            "--hipc",
+            "--hippius",
             wrapper.to_str().expect("UTF-8"),
             "--log",
             log.to_str().expect("UTF-8"),
         ],
-        &[("HIPPIUS_TOKEN", "hipc-manual-test-refused-token")],
+        &[("HIPPIUS_TOKEN", "hippius-manual-test-refused-token")],
     );
     let log = std::fs::read_to_string(&log).expect("the log is written");
     assert_eq!(output.status.code(), Some(1), "{log}");
     assert!(log.contains("token: from HIPPIUS_TOKEN\n"), "{log}");
     assert!(
         log.contains(
-            "token: the token from HIPPIUS_TOKEN cannot be used: `hipc auth status` failed (auth)"
+            "token: the token from HIPPIUS_TOKEN cannot be used: `hippius auth status` failed (auth)"
         ),
         "{log}"
     );
@@ -3221,7 +3232,7 @@ fn a_refused_token_stops_the_run_before_any_scenario() {
         ["the token from HIPPIUS_TOKEN cannot be used (auth)"],
         "{log}"
     );
-    assert!(!log.contains("hipc-manual-test-refused-token"), "{log}");
+    assert!(!log.contains("hippius-manual-test-refused-token"), "{log}");
     // Nothing past the check ran: no snapshot read and no scenario step.
     let calls = real_calls(&calls);
     assert_eq!(
@@ -3232,7 +3243,7 @@ fn a_refused_token_stops_the_run_before_any_scenario() {
     assert!(!log.contains("==== snapshot"), "{log}");
     // Offline the token is the stand-in, and the check says it asks no API.
     let home = Home::new();
-    let (output, log) = offline(&home, env!("CARGO_BIN_EXE_hipc"), &["first-run"]);
+    let (output, log) = offline(&home, env!("CARGO_BIN_EXE_hippius"), &["first-run"]);
     assert_clean_offline_run(&output, &log, &home);
     assert!(
         log.contains("token: the offline stand-in, not checked: there is no API to ask"),
@@ -3254,11 +3265,11 @@ fn offline_refuses_a_dead_origin_that_answers() {
         &home,
         &[
             "--offline",
-            "--hipc",
-            env!("CARGO_BIN_EXE_hipc"),
+            "--hippius",
+            env!("CARGO_BIN_EXE_hippius"),
             "first-run",
         ],
-        &[("HIPC_MANUAL_TEST_DEAD_ORIGIN", &origin)],
+        &[("HIPPIUS_MANUAL_TEST_DEAD_ORIGIN", &origin)],
     );
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert_eq!(output.status.code(), Some(2), "{stderr}");
@@ -3277,7 +3288,7 @@ fn offline_refuses_a_dead_origin_that_answers() {
 #[test]
 fn failed_snapshot_reads_are_not_a_pass() {
     let home = Home::new();
-    let (output, log) = offline(&home, env!("CARGO_BIN_EXE_hipc"), &["first-run"]);
+    let (output, log) = offline(&home, env!("CARGO_BIN_EXE_hippius"), &["first-run"]);
     assert_clean_offline_run(&output, &log, &home);
     assert!(
         log.contains(
@@ -3297,7 +3308,7 @@ fn failed_snapshot_reads_are_not_a_pass() {
     );
     // A balance read that answers without `balance` gives null twice, which is not a pass.
     let home = Home::new();
-    let (wrapper, _) = scripted_hipc(
+    let (wrapper, _) = scripted_hippius(
         &home,
         "",
         &[("*\" billing balance \"*", "printf '%s\\n' '{}'; exit 0")],
@@ -3320,11 +3331,11 @@ fn an_account_without_a_hub_namespace_is_a_state_not_a_failure() {
     let home = Home::new();
     let refused = concat!(
         r#"printf '%s\n' '{"error":{"code":"permission","message":"cannot list: the API says "#,
-        r#"`You must call /api/registry/provision/ first.`","hint":"run `hipc hub namespace "#,
+        r#"`You must call /api/registry/provision/ first.`","hint":"run `hippius hub namespace "#,
         r#"create <namespace> --reveal --yes` to create a Hub namespace","#,
         r#""http_status":403}}' >&2; exit 1"#
     );
-    let (wrapper, calls) = scripted_hipc(
+    let (wrapper, calls) = scripted_hippius(
         &home,
         "",
         &[(
@@ -3370,7 +3381,7 @@ fn an_account_without_a_hub_namespace_is_a_state_not_a_failure() {
             ),
             said
         );
-        let (wrapper, _) = scripted_hipc(&home, "", &[("*\" hub keys list \"*", &forbidden)]);
+        let (wrapper, _) = scripted_hippius(&home, "", &[("*\" hub keys list \"*", &forbidden)]);
         let (_, log) = offline(&home, wrapper.to_str().expect("UTF-8"), &["hub"]);
         assert!(
             failed_titles(&log).contains(&"List the Hub keys".to_owned()),

@@ -5,7 +5,7 @@
 //! rule accepted, and it goes into a route as it is (`Request::to` takes it as `Display`). A
 //! numeric id is a `u64`, which already holds its proof. Each `*Target` struct is the positional
 //! id with its help line and parser, flattened into every command that takes it, so the help
-//! reads the same everywhere and `hipc schema` keeps the field's name as the argument's id.
+//! reads the same everywhere and `hippius schema` keeps the field's name as the argument's id.
 
 use std::fmt;
 
@@ -114,7 +114,7 @@ impl TokenId {
         if is_uuid(value) {
             Ok(Self(value.to_owned()))
         } else {
-            Err("a token id is a UUID, from `hipc s3 tokens list`".to_owned())
+            Err("a token id is a UUID, from `hippius s3 tokens list`".to_owned())
         }
     }
 }
@@ -160,7 +160,7 @@ pub(crate) fn project_id(value: &str) -> Result<hippius::ProjectId, String> {
     match hippius::ProjectId::parse(value, &hippius::Source::Argument) {
         Ok(Some(id)) => Ok(id),
         _ => Err(
-            "a project id is `proj_` and 20 lowercase hex characters, from `hipc account \
+            "a project id is `proj_` and 20 lowercase hex characters, from `hippius account \
              projects list`; the Default project has none"
                 .to_owned(),
         ),
@@ -173,7 +173,7 @@ pub(crate) fn billing_account_id(value: &str) -> Result<hippius::BillingId, Stri
     match hippius::BillingId::parse(value, &hippius::Source::Argument) {
         Ok(Some(id)) => Ok(id),
         _ => Err(
-            "a billing account id is `bill_` and 20 lowercase hex characters, from `hipc \
+            "a billing account id is `bill_` and 20 lowercase hex characters, from `hippius \
              account billing-accounts list`; the Default billing account has none"
                 .to_owned(),
         ),
@@ -197,7 +197,7 @@ impl BillingAccount {
             Ok(id) => Ok(id.map_or(Self::Default, Self::Id)),
             Err(_) => Err(
                 "a billing account is `default`, or `bill_` and 20 lowercase hex characters, \
-                 from `hipc account billing-accounts list`"
+                 from `hippius account billing-accounts list`"
                     .to_owned(),
             ),
         }
@@ -232,14 +232,14 @@ pub(crate) fn account_id(value: &str) -> Result<hippius::AccountId, String> {
 
 /// The refusal of a cluster id that is not a whole number.
 const CLUSTER_ID: &str =
-    "a cluster id is a whole number, from `hipc compute kubernetes clusters list`";
+    "a cluster id is a whole number, from `hippius compute kubernetes clusters list`";
 /// The refusal of a database id that is not a whole number.
-const DATABASE_ID: &str = "a database id is a whole number, from `hipc compute databases list`";
+const DATABASE_ID: &str = "a database id is a whole number, from `hippius compute databases list`";
 
 /// The VM a command acts on.
 #[derive(Debug, Args)]
 pub(crate) struct VmTarget {
-    /// The vm_id from hipc compute vms list
+    /// The vm_id from hippius compute vms list
     #[arg(value_parser = VmId::parse)]
     pub(crate) vm_id: VmId,
 }
@@ -247,7 +247,7 @@ pub(crate) struct VmTarget {
 /// The App Engine app a command acts on: a VM, listed by the apps list.
 #[derive(Debug, Args)]
 pub(crate) struct AppTarget {
-    /// The vm_id from hipc compute app-engine apps list
+    /// The vm_id from hippius compute app-engine apps list
     #[arg(value_parser = VmId::parse)]
     pub(crate) vm_id: VmId,
 }
@@ -255,7 +255,7 @@ pub(crate) struct AppTarget {
 /// The CDN zone a command acts on.
 #[derive(Debug, Args)]
 pub(crate) struct ZoneTarget {
-    /// The zone id from hipc cdn zones list
+    /// The zone id from hippius cdn zones list
     #[arg(value_parser = ZoneId::parse)]
     pub(crate) zone_id: ZoneId,
 }
@@ -263,7 +263,7 @@ pub(crate) struct ZoneTarget {
 /// The Kubernetes cluster a command acts on.
 #[derive(Debug, Args)]
 pub(crate) struct ClusterTarget {
-    /// The cluster id from hipc compute kubernetes clusters list
+    /// The cluster id from hippius compute kubernetes clusters list
     #[arg(value_parser = number(CLUSTER_ID))]
     pub(crate) cluster_id: u64,
 }
@@ -271,7 +271,7 @@ pub(crate) struct ClusterTarget {
 /// The database a command acts on.
 #[derive(Debug, Args)]
 pub(crate) struct DatabaseTarget {
-    /// The database id from hipc compute databases list
+    /// The database id from hippius compute databases list
     #[arg(value_parser = number(DATABASE_ID))]
     pub(crate) database_id: u64,
 }
@@ -289,7 +289,7 @@ impl SandboxId {
             1..=64,
             Charset::Slug,
             Dash::Taken,
-            "a sandbox id is 1 to 64 letters, digits, `-`, and `_`, from `hipc sandbox list`",
+            "a sandbox id is 1 to 64 letters, digits, `-`, and `_`, from `hippius sandbox list`",
         )
         .map(Self)
     }
@@ -308,7 +308,7 @@ impl fmt::Display for SandboxId {
 /// The confidential sandbox a command acts on.
 #[derive(Debug, Args)]
 pub(crate) struct SandboxTarget {
-    /// The sandbox_id from hipc sandbox list
+    /// The sandbox_id from hippius sandbox list
     #[arg(value_parser = SandboxId::parse)]
     pub(crate) sandbox_id: SandboxId,
 }
@@ -326,7 +326,7 @@ impl DnsZoneId {
             1..=64,
             Charset::Slug,
             Dash::Taken,
-            "a DNS zone id is 1 to 64 letters, digits, `-`, and `_`, from `hipc dns zones list`",
+            "a DNS zone id is 1 to 64 letters, digits, `-`, and `_`, from `hippius dns zones list`",
         )
         .map(Self)
     }
@@ -341,7 +341,7 @@ impl fmt::Display for DnsZoneId {
 /// The authoritative DNS zone a command acts on.
 #[derive(Debug, Args)]
 pub(crate) struct DnsZoneTarget {
-    /// The zone_id from hipc dns zones list
+    /// The zone_id from hippius dns zones list
     #[arg(value_parser = DnsZoneId::parse)]
     pub(crate) zone_id: DnsZoneId,
 }
@@ -359,7 +359,7 @@ impl DnsRecordId {
             1..=64,
             Charset::Slug,
             Dash::Taken,
-            "a DNS record id is 1 to 64 letters, digits, `-`, and `_`, from `hipc dns records \
+            "a DNS record id is 1 to 64 letters, digits, `-`, and `_`, from `hippius dns records \
              list`",
         )
         .map(Self)
@@ -375,7 +375,7 @@ impl fmt::Display for DnsRecordId {
 /// The project a command acts on, by its id: the Default project has none.
 #[derive(Debug, Args)]
 pub(crate) struct ProjectTarget {
-    /// The project id, proj_ and 20 lowercase hex characters, from hipc account projects list
+    /// The project id, proj_ and 20 lowercase hex characters, from hippius account projects list
     #[arg(value_parser = project_id)]
     pub(crate) project_id: hippius::ProjectId,
 }
@@ -454,7 +454,7 @@ mod tests {
         ] {
             assert_eq!(
                 TokenId::parse(bad).err().as_deref(),
-                Some("a token id is a UUID, from `hipc s3 tokens list`"),
+                Some("a token id is a UUID, from `hippius s3 tokens list`"),
                 "{bad}"
             );
         }
@@ -523,7 +523,7 @@ mod tests {
             assert_eq!(
                 SandboxId::parse(bad).err().as_deref(),
                 Some(
-                    "a sandbox id is 1 to 64 letters, digits, `-`, and `_`, from `hipc sandbox \
+                    "a sandbox id is 1 to 64 letters, digits, `-`, and `_`, from `hippius sandbox \
                      list`"
                 ),
                 "{bad}"

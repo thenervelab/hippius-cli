@@ -45,7 +45,7 @@ impl Charset {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Dash {
     /// An id the server issued: the caller cannot choose it, so it is taken as the server
-    /// gave it, and every command `hipc` prints puts such an id after `--`
+    /// gave it, and every command `hippius` prints puts such an id after `--`
     /// ([`crate::cli::with_id`]).
     Taken,
     /// A name the caller chooses, which a command line would read as a flag: refused, so no
@@ -147,8 +147,8 @@ pub(crate) fn label(
 
 /// A parser for a code from a catalog the server owns, such as a database tier or an S3 plan:
 /// one word of 1 to 64 lowercase letters, digits, `.`, and `-`, not starting with `-`. Which
-/// codes exist is the server's to say, so a code it adds needs no new `hipc` (owner decision
-/// D5); `today` lists the codes known when this `hipc` was built, for the refusal and the help.
+/// codes exist is the server's to say, so a code it adds needs no new `hippius` (owner decision
+/// D5); `today` lists the codes known when this `hippius` was built, for the refusal and the help.
 /// The value goes into a body, never a path. `what` names it with its article.
 pub(crate) fn catalog(
     what: &'static str,

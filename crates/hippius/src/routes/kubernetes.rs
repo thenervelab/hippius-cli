@@ -27,7 +27,7 @@ routes! {
         .project()
         .guard(Guard::Refused {
             why: "its answer holds the cluster's sealed kubeconfig",
-            hint: "run `hipc compute kubernetes clusters kubeconfig`, which opens the kubeconfig \
+            hint: "run `hippius compute kubernetes clusters kubeconfig`, which opens the kubeconfig \
                    with the cluster key file and writes it to a new file",
         });
 

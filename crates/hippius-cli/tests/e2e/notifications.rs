@@ -1,10 +1,10 @@
-//! `hipc account notifications update` and `hipc account marketing-consent get | update`: the
+//! `hippius account notifications update` and `hippius account marketing-consent get | update`: the
 //! signed-in user's own email settings, on personal routes, so a membership sends no header.
 //! Neither write spends anything; a notifications update that turns an alert off asks.
 
 use serde_json::{Value, json};
 
-use crate::common::{Hipc, Home, MEMBER, Reply, Run, Server, draft, parsed, route};
+use crate::common::{Hippius, Home, MEMBER, Reply, Run, Server, draft, parsed, route};
 
 const SETTINGS: &str = "/api/notifications/settings/";
 const CONSENT: &str = "/api/notifications/marketing-consent/";
@@ -19,10 +19,10 @@ const SAVED: &str = concat!(
 const WITHDRAWN: &str = r#"{"state":"no","receives_marketing":false}"#;
 const GIVEN: &str = r#"{"state":"yes","receives_marketing":true}"#;
 
-fn hipc(server: &Server, args: &[&str]) -> Run {
+fn hippius(server: &Server, args: &[&str]) -> Run {
     let mut argv = vec!["account"];
     argv.extend(args);
-    Hipc::against(&Home::new(), server).run(&argv)
+    Hippius::against(&Home::new(), server).run(&argv)
 }
 
 /// The update is one `PATCH` of only the settings given, with no read first and no
@@ -31,7 +31,7 @@ fn hipc(server: &Server, args: &[&str]) -> Run {
 #[test]
 fn notifications_update_patches_only_the_settings_given() {
     let server = Server::start(vec![route("PATCH", SETTINGS, Reply::json(200, SAVED))]);
-    let doc = hipc(
+    let doc = hippius(
         &server,
         &[
             "notifications",
@@ -56,7 +56,7 @@ fn notifications_update_patches_only_the_settings_given() {
 
     // Every flag sets its own setting.
     let server = Server::start(vec![route("PATCH", SETTINGS, Reply::json(200, SAVED))]);
-    hipc(
+    hippius(
         &server,
         &[
             "notifications",
@@ -101,7 +101,7 @@ fn turning_an_alert_off_needs_yes() {
         ("--zero-balance-alerts", "zero_balance_alerts"),
         ("--file-status-updates", "file_status_updates"),
     ] {
-        let error = hipc(&server, &["notifications", "update", flag, "false"])
+        let error = hippius(&server, &["notifications", "update", flag, "false"])
             .fails(2, "confirmation_required");
         assert_eq!(
             error["message"],
@@ -123,7 +123,7 @@ fn turning_an_alert_off_needs_yes() {
     ] {
         let mut argv = vec!["notifications", "update"];
         argv.extend(args);
-        hipc(&server, &argv).ok();
+        hippius(&server, &argv).ok();
     }
     assert_eq!(server.requests().len(), 3);
 }
@@ -133,7 +133,7 @@ fn turning_an_alert_off_needs_yes() {
 #[test]
 fn notifications_update_needs_a_setting_and_a_boolean() {
     let server = Server::start(vec![]);
-    let error = hipc(&server, &["notifications", "update"]).fails(2, "usage");
+    let error = hippius(&server, &["notifications", "update"]).fails(2, "usage");
     let message = error["message"].as_str().unwrap();
     for flag in [
         "--email-enabled",
@@ -146,7 +146,7 @@ fn notifications_update_needs_a_setting_and_a_boolean() {
         assert!(message.contains(flag), "{message}");
     }
     for value in ["on", "yes", "1", ""] {
-        hipc(
+        hippius(
             &server,
             &["notifications", "update", "--email-enabled", value],
         )
@@ -159,7 +159,7 @@ fn notifications_update_needs_a_setting_and_a_boolean() {
 #[test]
 fn notifications_update_dry_run_is_one_patch() {
     let server = Server::start(vec![]);
-    let doc = Hipc::tokenless(&Home::new(), &server)
+    let doc = Hippius::tokenless(&Home::new(), &server)
         .run(&[
             "--dry-run",
             "account",
@@ -185,7 +185,7 @@ fn notifications_update_reports_a_rejected_write() {
         SETTINGS,
         Reply::json(400, r#"{"email_enabled":["Must be a valid boolean."]}"#),
     )]);
-    let error = hipc(
+    let error = hippius(
         &server,
         &[
             "notifications",
@@ -213,18 +213,18 @@ fn notifications_update_reports_a_rejected_write() {
 #[test]
 fn notifications_alone_is_a_usage_error() {
     let server = Server::start(vec![]);
-    let error = hipc(&server, &["notifications"]).fails(2, "usage");
+    let error = hippius(&server, &["notifications"]).fails(2, "usage");
     assert_eq!(
         error["message"],
-        "a subcommand is required; `hipc account notifications` holds `get` and `update`"
+        "a subcommand is required; `hippius account notifications` holds `get` and `update`"
     );
-    assert_eq!(error["hint"], "run `hipc account notifications --help`");
-    let run = hipc(&server, &["--output", "text", "notifications"]);
+    assert_eq!(error["hint"], "run `hippius account notifications --help`");
+    let run = hippius(&server, &["--output", "text", "notifications"]);
     assert_eq!(run.code(), Some(2));
     assert!(
         run.stderr().starts_with(
-            "error: a subcommand is required; `hipc account notifications` holds `get` and \
-             `update`\nhint: run `hipc account notifications --help`\n\n"
+            "error: a subcommand is required; `hippius account notifications` holds `get` and \
+             `update`\nhint: run `hippius account notifications --help`\n\n"
         ),
         "{}",
         run.stderr()
@@ -232,12 +232,15 @@ fn notifications_alone_is_a_usage_error() {
     assert_eq!(run.stdout(), "");
     // Another group alone gets the hint to its help, and so does `update` without a
     // setting.
-    let error = hipc(&server, &["marketing-consent"]).fails(2, "usage");
-    assert_eq!(error["hint"], "run `hipc account marketing-consent --help`");
-    let error = hipc(&server, &["notifications", "update"]).fails(2, "usage");
+    let error = hippius(&server, &["marketing-consent"]).fails(2, "usage");
     assert_eq!(
         error["hint"],
-        "run `hipc account notifications update --help`"
+        "run `hippius account marketing-consent --help`"
+    );
+    let error = hippius(&server, &["notifications", "update"]).fails(2, "usage");
+    assert_eq!(
+        error["hint"],
+        "run `hippius account notifications update --help`"
     );
     assert!(server.requests().is_empty());
 }
@@ -252,26 +255,26 @@ fn an_update_flag_without_update_is_a_usage_error() {
         &["notifications", "--low-credit-alerts", "true"][..],
         &["notifications", "--low-credit-alerts=true"],
     ] {
-        let error = hipc(&server, args).fails(2, "usage");
+        let error = hippius(&server, args).fails(2, "usage");
         assert_eq!(
             error["message"],
             "unexpected argument `--low-credit-alerts` found"
         );
-        assert_eq!(error["hint"], "run `hipc account notifications --help`");
+        assert_eq!(error["hint"], "run `hippius account notifications --help`");
     }
     assert!(server.requests().is_empty());
 }
 
 /// The consent read prints the server's answer as sent, on a personal route: a membership
-/// sends no header and is not refused. `hipc api` reaches the route the same way.
+/// sends no header and is not refused. `hippius api` reaches the route the same way.
 #[test]
 fn marketing_consent_get_reads_the_users_own_consent() {
     let server = Server::start(vec![route("GET", CONSENT, Reply::json(200, WITHDRAWN))]);
     for account in ["self", MEMBER] {
-        let doc = hipc(&server, &["marketing-consent", "get", "--account", account]).ok();
+        let doc = hippius(&server, &["marketing-consent", "get", "--account", account]).ok();
         assert_eq!(doc, parsed(WITHDRAWN));
     }
-    let raw = Hipc::against(&Home::new(), &server)
+    let raw = Hippius::against(&Home::new(), &server)
         .run(&[
             "api",
             "GET",
@@ -295,7 +298,7 @@ fn marketing_consent_get_reads_the_users_own_consent() {
 #[test]
 fn marketing_consent_update_posts_a_withdrawal() {
     let server = Server::start(vec![route("POST", CONSENT, Reply::json(200, WITHDRAWN))]);
-    let doc = hipc(
+    let doc = hippius(
         &server,
         &[
             "marketing-consent",
@@ -318,11 +321,11 @@ fn marketing_consent_update_posts_a_withdrawal() {
     assert_eq!(sent.header("x-hippius-account"), None);
 }
 
-/// Giving the consent is refused: `hipc` never shows the wording it is to, so the hint sends
+/// Giving the consent is refused: `hippius` never shows the wording it is to, so the hint sends
 /// the caller to the console. It is `usage`, before the token and the dry run, so nothing is
-/// sent; `hipc api` still sends the `POST`, with `--yes` as for any raw write.
+/// sent; `hippius api` still sends the `POST`, with `--yes` as for any raw write.
 #[test]
-fn marketing_consent_cannot_be_given_from_hipc() {
+fn marketing_consent_cannot_be_given_from_hippius() {
     let server = Server::start(vec![route("POST", CONSENT, Reply::json(200, GIVEN))]);
     let given = [
         "account",
@@ -334,15 +337,15 @@ fn marketing_consent_cannot_be_given_from_hipc() {
     let mut dry_run = vec!["--dry-run"];
     dry_run.extend(given);
     let runs = [
-        Hipc::against(&Home::new(), &server).run(&given),
-        Hipc::against(&Home::new(), &server).run(&dry_run),
-        Hipc::tokenless(&Home::new(), &server).run(&given),
+        Hippius::against(&Home::new(), &server).run(&given),
+        Hippius::against(&Home::new(), &server).run(&dry_run),
+        Hippius::tokenless(&Home::new(), &server).run(&given),
     ];
     for run in runs {
         let error = run.fails(2, "usage");
         assert_eq!(
             error["message"],
-            "`--granted true` cannot give the marketing consent from `hipc`: it never shows the \
+            "`--granted true` cannot give the marketing consent from `hippius`: it never shows the \
              wording the consent is to"
         );
         assert_eq!(
@@ -352,7 +355,7 @@ fn marketing_consent_cannot_be_given_from_hipc() {
         assert_eq!(error["side_effects"], "none");
     }
     assert!(server.requests().is_empty());
-    let doc = Hipc::against(&Home::new(), &server)
+    let doc = Hippius::against(&Home::new(), &server)
         .stdin(br#"{"granted":true}"#)
         .run(&[
             "api",
@@ -371,7 +374,7 @@ fn marketing_consent_cannot_be_given_from_hipc() {
 #[test]
 fn marketing_consent_update_needs_granted_as_a_boolean() {
     let server = Server::start(vec![]);
-    let error = hipc(&server, &["marketing-consent", "update"]).fails(2, "usage");
+    let error = hippius(&server, &["marketing-consent", "update"]).fails(2, "usage");
     assert!(
         error["message"].as_str().unwrap().contains("--granted"),
         "{error}"
@@ -388,7 +391,7 @@ fn marketing_consent_update_needs_granted_as_a_boolean() {
             "false",
         ],
     ] {
-        hipc(&server, args).fails(2, "usage");
+        hippius(&server, args).fails(2, "usage");
     }
     assert!(server.requests().is_empty());
 }
@@ -397,7 +400,7 @@ fn marketing_consent_update_needs_granted_as_a_boolean() {
 #[test]
 fn marketing_consent_update_dry_run_and_failure() {
     let server = Server::start(vec![]);
-    let doc = Hipc::tokenless(&Home::new(), &server)
+    let doc = Hippius::tokenless(&Home::new(), &server)
         .run(&[
             "--dry-run",
             "account",
@@ -420,7 +423,7 @@ fn marketing_consent_update_dry_run_and_failure() {
         CONSENT,
         Reply::json(400, r#"{"detail":"invalid body"}"#),
     )]);
-    let error = hipc(
+    let error = hippius(
         &rejected,
         &["marketing-consent", "update", "--granted", "false"],
     )
@@ -434,7 +437,7 @@ fn marketing_consent_update_dry_run_and_failure() {
         CONSENT,
         Reply::json(401, r#"{"detail":"Invalid token."}"#),
     )]);
-    let error = hipc(&failed, &["marketing-consent", "get"]).fails(1, "auth");
+    let error = hippius(&failed, &["marketing-consent", "get"]).fails(1, "auth");
     assert_eq!(
         error["message"],
         "cannot read the marketing consent: the API says `Invalid token.`"

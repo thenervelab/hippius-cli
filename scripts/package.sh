@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # Packs a release binary into the tarball a release publishes, the same bytes from the same
-# binary on any run: `hipc`, `LICENSE-MIT` and `LICENSE-APACHE` at the top of the archive,
+# binary on any run: `hippius`, `LICENSE-MIT` and `LICENSE-APACHE` at the top of the archive,
 # in that order, owned by 0:0 with modes 0755 and 0644, each dated SOURCE_DATE_EPOCH (the
 # commit's time unless the caller sets it), and gzip storing no name and no time.
-# scripts/install.sh extracts the member `hipc`, and the Homebrew formula installs `hipc`
+# scripts/install.sh extracts the member `hippius`, and the Homebrew formula installs `hippius`
 # from the unpacked root.
 #
 # Usage: scripts/package.sh <binary> <tarball>
@@ -41,14 +41,14 @@ for candidate in gtar tar; do
 done
 [[ -n "$gnutar" ]] || die "GNU tar is required, as gtar or tar"
 
-stage="$(mktemp -d "${TMPDIR:-/tmp}/hipc-package.XXXXXX")"
+stage="$(mktemp -d "${TMPDIR:-/tmp}/hippius-package.XXXXXX")"
 trap 'rm -rf "$stage"' EXIT
-cp "$binary" "$stage/hipc"
+cp "$binary" "$stage/hippius"
 cp "$root/LICENSE-MIT" "$root/LICENSE-APACHE" "$stage/"
-chmod 0755 "$stage/hipc"
+chmod 0755 "$stage/hippius"
 chmod 0644 "$stage/LICENSE-MIT" "$stage/LICENSE-APACHE"
 
 "$gnutar" --create --format=gnu --mtime="@$SOURCE_DATE_EPOCH" \
   --owner=0 --group=0 --numeric-owner --file=- -C "$stage" \
-  hipc LICENSE-MIT LICENSE-APACHE |
+  hippius LICENSE-MIT LICENSE-APACHE |
   gzip -9 -n >"$tarball"

@@ -1,4 +1,4 @@
-//! End-to-end tests that run the `hipc` binary against a local scripted server. No test
+//! End-to-end tests that run the `hippius` binary against a local scripted server. No test
 //! talks to api.hippius.com. One binary holds every suite, so the shared helpers in
 //! `common` are all used. `manual_test` runs `scripts/manual_test.sh` with `--offline`,
 //! against a dead origin.

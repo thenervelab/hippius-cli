@@ -5,7 +5,9 @@
 use hippius::routes::account;
 use serde_json::{Value, json};
 
-use crate::common::{BILLING, Hipc, Home, MEMBER, PROJECT, Reply, Server, draft, route, route_of};
+use crate::common::{
+    BILLING, Hippius, Home, MEMBER, PROJECT, Reply, Server, draft, route, route_of,
+};
 
 const PROJECTS: &str = concat!(
     r#"{"projects":[{"id":null,"name":"Default","is_default":true,"#,
@@ -49,22 +51,22 @@ fn reads() -> Server {
 fn each_selector_goes_on_the_routes_that_take_it() {
     let server = reads();
     let home = Home::new();
-    Hipc::against(&home, &server)
+    Hippius::against(&home, &server)
         .run(&["compute", "vms", "list", "--project", PROJECT])
         .ok();
-    Hipc::against(&home, &server)
+    Hippius::against(&home, &server)
         .env("HIPPIUS_PROJECT", PROJECT)
         .run(&["s3", "plans"])
         .ok();
-    Hipc::against(&home, &server)
+    Hippius::against(&home, &server)
         .env("HIPPIUS_BILLING", BILLING)
         .run(&["billing", "balance"])
         .ok();
-    Hipc::against(&home, &server)
+    Hippius::against(&home, &server)
         .env("HIPPIUS_PROJECT", PROJECT)
         .run(&["compute", "ssh-keys", "list"])
         .ok();
-    Hipc::against(&home, &server)
+    Hippius::against(&home, &server)
         .env("HIPPIUS_BILLING", BILLING)
         .run(&["compute", "ssh-keys", "list"])
         .ok();
@@ -167,7 +169,7 @@ fn a_route_that_does_not_take_the_selector_is_refused_with_nothing_sent() {
         ),
     ];
     for (args, code, message) in cases {
-        let error = Hipc::against(&home, &server).run(args).fails(2, code);
+        let error = Hippius::against(&home, &server).run(args).fails(2, code);
         let text = error["message"].as_str().unwrap();
         assert!(text.starts_with(message), "{args:?}: {text}");
         let hint = if code == "project_scope_unsupported" {
@@ -187,24 +189,24 @@ fn the_flag_wins_over_the_variable_which_wins_over_the_profile() {
     let server = reads();
     let home = Home::new();
     let other = "proj_ffffffffffffffffffff";
-    Hipc::new(&home)
+    Hippius::new(&home)
         .run(&["account", "projects", "use", other])
         .ok();
     let vms = ["compute", "vms", "list"];
-    Hipc::against(&home, &server).run(&vms).ok();
-    Hipc::against(&home, &server)
+    Hippius::against(&home, &server).run(&vms).ok();
+    Hippius::against(&home, &server)
         .env("HIPPIUS_PROJECT", PROJECT)
         .run(&vms)
         .ok();
-    Hipc::against(&home, &server)
+    Hippius::against(&home, &server)
         .env("HIPPIUS_PROJECT", other)
         .run(&["compute", "vms", "list", "--project", PROJECT])
         .ok();
-    Hipc::against(&home, &server)
+    Hippius::against(&home, &server)
         .env("HIPPIUS_PROJECT", PROJECT)
         .run(&["compute", "vms", "list", "--project", "default"])
         .ok();
-    Hipc::against(&home, &server)
+    Hippius::against(&home, &server)
         .env("HIPPIUS_PROJECT", "default")
         .run(&vms)
         .ok();
@@ -226,7 +228,7 @@ fn the_flag_wins_over_the_variable_which_wins_over_the_profile() {
 fn a_malformed_id_names_its_source_and_sends_nothing() {
     let server = Server::start(vec![]);
     let home = Home::new();
-    let error = Hipc::against(&home, &server)
+    let error = Hippius::against(&home, &server)
         .run(&["compute", "vms", "list", "--project", "proj_x"])
         .fails(2, "usage");
     assert!(
@@ -236,7 +238,7 @@ fn a_malformed_id_names_its_source_and_sends_nothing() {
             .starts_with("`proj_x` from `--project` is not a project id"),
         "{error}"
     );
-    let error = Hipc::against(&home, &server)
+    let error = Hippius::against(&home, &server)
         .env("HIPPIUS_BILLING", "acct_0123456789abcdef0123")
         .run(&["billing", "balance"])
         .fails(2, "usage");
@@ -248,11 +250,11 @@ fn a_malformed_id_names_its_source_and_sends_nothing() {
     );
     assert_eq!(
         error["hint"],
-        "unset `HIPPIUS_BILLING`, or set it to `default` or an id from `hipc account \
+        "unset `HIPPIUS_BILLING`, or set it to `default` or an id from `hippius account \
          billing-accounts list`"
     );
     home.write_config("[profiles.default]\nproject = \"proj_x\"\n");
-    let error = Hipc::against(&home, &server)
+    let error = Hippius::against(&home, &server)
         .run(&["compute", "vms", "list"])
         .fails(2, "usage");
     let message = error["message"].as_str().unwrap();
@@ -266,15 +268,15 @@ fn a_malformed_id_names_its_source_and_sends_nothing() {
     );
     assert_eq!(
         error["hint"],
-        "run `hipc account projects use default` to clear the stored project"
+        "run `hippius account projects use default` to clear the stored project"
     );
     // The hint works: storing `default` does not read the bad selection first.
-    Hipc::new(&home)
+    Hippius::new(&home)
         .run(&["account", "projects", "use", "default"])
         .ok();
     assert!(!home.config_text().contains("proj_x"));
     for bad in ["", "Default", "proj_0A1B2C3D4E5F60718293", BILLING] {
-        Hipc::new(&home)
+        Hippius::new(&home)
             .run(&["account", "projects", "use", bad])
             .fails(2, "usage");
     }
@@ -282,23 +284,23 @@ fn a_malformed_id_names_its_source_and_sends_nothing() {
 }
 
 /// `use` stores the selection in the profile and `default` removes it; a dry run writes
-/// nothing; and `hipc account use` with another account removes both, since they belong to
+/// nothing; and `hippius account use` with another account removes both, since they belong to
 /// the account they were picked in.
 #[test]
 fn use_stores_the_selection_and_a_new_account_clears_it() {
     let home = Home::new();
-    let doc = Hipc::new(&home)
+    let doc = Hippius::new(&home)
         .run(&["account", "projects", "use", PROJECT])
         .ok();
     assert_eq!(doc, json!({"profile": "default", "project": PROJECT}));
-    let doc = Hipc::new(&home)
+    let doc = Hippius::new(&home)
         .run(&["account", "billing-accounts", "use", BILLING])
         .ok();
     assert_eq!(doc, json!({"profile": "default", "billing": BILLING}));
     let text = home.config_text();
     assert!(text.contains(PROJECT) && text.contains(BILLING), "{text}");
 
-    let doc = Hipc::new(&home)
+    let doc = Hippius::new(&home)
         .run(&["account", "projects", "use", "default", "--dry-run"])
         .ok();
     assert_eq!(
@@ -312,7 +314,7 @@ fn use_stores_the_selection_and_a_new_account_clears_it() {
     );
     assert!(home.config_text().contains(PROJECT));
 
-    let doc = Hipc::new(&home)
+    let doc = Hippius::new(&home)
         .run(&["account", "billing-accounts", "use", "default", "--dry-run"])
         .ok();
     assert_eq!(
@@ -325,13 +327,13 @@ fn use_stores_the_selection_and_a_new_account_clears_it() {
         })
     );
     assert!(home.config_text().contains(BILLING));
-    let doc = Hipc::new(&home)
+    let doc = Hippius::new(&home)
         .run(&["account", "billing-accounts", "use", "default"])
         .ok();
     assert_eq!(doc["billing"], "default");
     assert!(!home.config_text().contains(BILLING));
 
-    Hipc::new(&home).run(&["account", "use", MEMBER]).ok();
+    Hippius::new(&home).run(&["account", "use", MEMBER]).ok();
     assert!(!home.config_text().contains(PROJECT));
 }
 
@@ -341,7 +343,7 @@ fn use_stores_the_selection_and_a_new_account_clears_it() {
 #[test]
 fn use_refuses_a_selection_for_another_account() {
     let home = Home::new();
-    Hipc::new(&home).run(&["account", "use", MEMBER]).ok();
+    Hippius::new(&home).run(&["account", "use", MEMBER]).ok();
     let before = home.config_text();
     let other = "acct_ffffffffffffffffffff";
     let message = format!(
@@ -354,7 +356,7 @@ fn use_refuses_a_selection_for_another_account() {
     ] {
         for dry_run in [&[][..], &["--dry-run"][..]] {
             let args = [&["--account", other][..], &words, dry_run].concat();
-            let error = Hipc::new(&home).run(&args).fails(2, "usage");
+            let error = Hippius::new(&home).run(&args).fails(2, "usage");
             assert_eq!(
                 error["message"],
                 format!("`--account` {message}"),
@@ -362,10 +364,10 @@ fn use_refuses_a_selection_for_another_account() {
             );
             assert_eq!(
                 error["hint"],
-                format!("run `hipc account use {other}` first")
+                format!("run `hippius account use {other}` first")
             );
             let args = [&words[..], dry_run].concat();
-            let error = Hipc::new(&home)
+            let error = Hippius::new(&home)
                 .env("HIPPIUS_ACCOUNT", other)
                 .run(&args)
                 .fails(2, "usage");
@@ -374,10 +376,10 @@ fn use_refuses_a_selection_for_another_account() {
     }
     assert_eq!(home.config_text(), before);
     // Naming the profile's own account is no change, so the selection is stored.
-    Hipc::new(&home)
+    Hippius::new(&home)
         .run(&["--account", MEMBER, "account", "projects", "use", PROJECT])
         .ok();
-    Hipc::new(&home)
+    Hippius::new(&home)
         .env("HIPPIUS_ACCOUNT", MEMBER)
         .run(&["account", "billing-accounts", "use", BILLING])
         .ok();
@@ -392,10 +394,10 @@ fn use_refuses_a_selection_for_another_account() {
 fn a_stored_selector_goes_only_on_the_routes_that_take_it() {
     let server = reads();
     let home = Home::new();
-    Hipc::new(&home)
+    Hippius::new(&home)
         .run(&["account", "projects", "use", PROJECT])
         .ok();
-    Hipc::new(&home)
+    Hippius::new(&home)
         .run(&["account", "billing-accounts", "use", BILLING])
         .ok();
     for args in [
@@ -404,7 +406,7 @@ fn a_stored_selector_goes_only_on_the_routes_that_take_it() {
         &["compute", "ssh-keys", "list"],
         &["account", "projects", "list"],
     ] {
-        Hipc::against(&home, &server).run(args).ok();
+        Hippius::against(&home, &server).run(args).ok();
     }
     let sent: Vec<(String, Option<String>, Option<String>)> = server
         .requests()
@@ -431,7 +433,7 @@ fn a_stored_selector_goes_only_on_the_routes_that_take_it() {
             ("/api/accounts/projects/".to_owned(), None, None),
         ]
     );
-    let doc = Hipc::new(&home)
+    let doc = Hippius::new(&home)
         .run(&["--dry-run", "account", "projects", "list"])
         .ok();
     assert_eq!(draft(&doc).get("project_header"), Some(&Value::Null));
@@ -477,8 +479,8 @@ fn a_stored_selector_is_skipped_on_reads_and_a_stored_project_refused_on_writes(
     ];
     for (group, id, read, code, field, hint) in cases {
         let home = Home::new();
-        Hipc::new(&home).run(&["account", group, "use", id]).ok();
-        Hipc::against(&home, &server).run(read).ok();
+        Hippius::new(&home).run(&["account", group, "use", id]).ok();
+        Hippius::against(&home, &server).run(read).ok();
         for extra in ["--dry-run", "--yes"] {
             let subscribe = [
                 "drive",
@@ -491,25 +493,28 @@ fn a_stored_selector_is_skipped_on_reads_and_a_stored_project_refused_on_writes(
             // A stored billing account is left off a write that takes none, as off a read.
             if group == "billing-accounts" {
                 if extra == "--dry-run" {
-                    let doc = Hipc::against(&home, &server).run(&subscribe).ok();
+                    let doc = Hippius::against(&home, &server).run(&subscribe).ok();
                     assert!(!doc.to_string().contains(BILLING), "{doc}");
                 }
                 continue;
             }
-            let error = Hipc::against(&home, &server).run(&subscribe).fails(2, code);
+            let error = Hippius::against(&home, &server)
+                .run(&subscribe)
+                .fails(2, code);
             let message = error["message"].as_str().unwrap();
             assert!(
                 message.starts_with("`POST /api/drive/subscription/` does not take a ")
                     && message.contains(&format!("from the `{field}` of the profile `default` in"))
-                    && message
-                        .ends_with(&format!("; `hipc account {group} use default` clears it")),
+                    && message.ends_with(&format!(
+                        "; `hippius account {group} use default` clears it"
+                    )),
                 "{message}"
             );
             assert_eq!(error["hint"], hint);
         }
         let file = home.file("message.txt", b"help");
         let file = file.to_str().unwrap();
-        Hipc::against(&home, &server)
+        Hippius::against(&home, &server)
             .run(&[
                 "support",
                 "tickets",
@@ -559,15 +564,15 @@ fn a_slashless_personal_route_goes_out_without_the_stored_project() {
             .collect(),
     );
     let home = Home::new();
-    Hipc::new(&home)
+    Hippius::new(&home)
         .run(&["account", "projects", "use", PROJECT])
         .ok();
     for path in paths {
         let path = path.strip_prefix("/api").unwrap();
-        Hipc::against(&home, &server)
+        Hippius::against(&home, &server)
             .run(&["api", "--reveal", "GET", path])
             .ok();
-        Hipc::against(&home, &server)
+        Hippius::against(&home, &server)
             .run(&["--project", PROJECT, "api", "--reveal", "GET", path])
             .ok();
     }
@@ -589,7 +594,7 @@ fn a_slashless_personal_route_goes_out_without_the_stored_project() {
 fn a_refused_selection_names_the_flag_or_variable_it_came_from() {
     let server = Server::start(vec![]);
     let home = Home::new();
-    let error = Hipc::against(&home, &server)
+    let error = Hippius::against(&home, &server)
         .run(&["--project", PROJECT, "billing", "balance"])
         .fails(2, "project_scope_unsupported");
     assert_eq!(
@@ -599,7 +604,7 @@ fn a_refused_selection_names_the_flag_or_variable_it_came_from() {
              project is `{PROJECT}` from `--project`"
         )
     );
-    let error = Hipc::against(&home, &server)
+    let error = Hippius::against(&home, &server)
         .env("HIPPIUS_BILLING", BILLING)
         .run(&["compute", "vms", "list"])
         .fails(2, "billing_scope_unsupported");
@@ -611,10 +616,10 @@ fn a_refused_selection_names_the_flag_or_variable_it_came_from() {
         )
     );
     // A flag wins over the stored value, so it is refused even with the same id stored.
-    Hipc::new(&home)
+    Hippius::new(&home)
         .run(&["account", "projects", "use", PROJECT])
         .ok();
-    Hipc::against(&home, &server)
+    Hippius::against(&home, &server)
         .run(&["--project", PROJECT, "drive", "subscription", "get"])
         .fails(2, "project_scope_unsupported");
     assert!(server.requests().is_empty());
@@ -630,7 +635,7 @@ fn the_dry_run_shows_the_selector_headers() {
     }
     let (null, project, billing) = (Value::Null, json!(PROJECT), json!(BILLING));
     let home = Home::new();
-    let doc = Hipc::new(&home)
+    let doc = Hippius::new(&home)
         .run(&[
             "--project",
             PROJECT,
@@ -643,7 +648,7 @@ fn the_dry_run_shows_the_selector_headers() {
         .ok();
     assert_eq!(headers(&doc), [Some(&null), Some(&project), Some(&null)]);
     assert!(doc["requests"][0].get("dry_run").is_none(), "{doc}");
-    let doc = Hipc::new(&home)
+    let doc = Hippius::new(&home)
         .run(&[
             "--billing",
             BILLING,
@@ -655,7 +660,7 @@ fn the_dry_run_shows_the_selector_headers() {
         .ok();
     assert_eq!(headers(&doc), [Some(&null), Some(&null), Some(&billing)]);
     // A personal route takes no project, so the selected one is not sent.
-    let doc = Hipc::new(&home)
+    let doc = Hippius::new(&home)
         .run(&[
             "--project",
             PROJECT,
@@ -666,7 +671,7 @@ fn the_dry_run_shows_the_selector_headers() {
         ])
         .ok();
     assert_eq!(headers(&doc), [Some(&null); 3]);
-    let doc = Hipc::new(&home)
+    let doc = Hippius::new(&home)
         .run(&["--dry-run", "compute", "vms", "list"])
         .ok();
     assert_eq!(headers(&doc), [Some(&null); 3]);
@@ -686,7 +691,7 @@ fn a_member_tops_up_a_named_billing_account() {
     let top_up = [
         "billing", "top-up", "--amount", "50", "--method", "card", "--yes",
     ];
-    Hipc::against(&Home::new(), &server)
+    Hippius::against(&Home::new(), &server)
         .env("HIPPIUS_ACCOUNT", MEMBER)
         .env("HIPPIUS_BILLING", BILLING)
         .run(&top_up)
@@ -694,18 +699,18 @@ fn a_member_tops_up_a_named_billing_account() {
     let sent = server.only_request();
     assert_eq!(sent.header("x-hippius-account"), Some(MEMBER));
     assert_eq!(sent.header("x-hippius-billing"), Some(BILLING));
-    Hipc::against(&Home::new(), &server)
+    Hippius::against(&Home::new(), &server)
         .env("HIPPIUS_ACCOUNT", MEMBER)
         .run(&top_up)
         .fails(2, "account_scope_unsupported");
     assert_eq!(server.requests().len(), 1);
     // A billing account stored in the membership's profile counts as one named for the run.
     let home = Home::new();
-    Hipc::new(&home).run(&["account", "use", MEMBER]).ok();
-    Hipc::new(&home)
+    Hippius::new(&home).run(&["account", "use", MEMBER]).ok();
+    Hippius::new(&home)
         .run(&["account", "billing-accounts", "use", BILLING])
         .ok();
-    Hipc::against(&home, &server).run(&top_up).ok();
+    Hippius::against(&home, &server).run(&top_up).ok();
     let sent = &server.requests()[1];
     assert_eq!(sent.header("x-hippius-account"), Some(MEMBER));
     assert_eq!(sent.header("x-hippius-billing"), Some(BILLING));
@@ -719,11 +724,11 @@ fn the_stripe_row_takes_a_membership_beside_a_billing_account() {
         "/api/billing/stripe/active-subscription/",
         Reply::json(200, r#"{"has_subscription":false}"#),
     )]);
-    Hipc::against(&Home::new(), &server)
+    Hippius::against(&Home::new(), &server)
         .env("HIPPIUS_ACCOUNT", MEMBER)
         .run(&["billing", "stripe"])
         .fails(2, "account_scope_unsupported");
-    Hipc::against(&Home::new(), &server)
+    Hippius::against(&Home::new(), &server)
         .env("HIPPIUS_ACCOUNT", MEMBER)
         .run(&["billing", "stripe", "--billing", BILLING])
         .ok();
@@ -741,7 +746,7 @@ fn the_servers_selector_refusal_passes_through_as_exit_2() {
         "/api/compute/vms/",
         Reply::json(403, body),
     )]);
-    let error = Hipc::against(&Home::new(), &server)
+    let error = Hippius::against(&Home::new(), &server)
         .run(&["compute", "vms", "list", "--project", PROJECT])
         .fails(2, "project_scope_unsupported");
     assert_eq!(error["http_status"], 403);
@@ -756,12 +761,12 @@ fn the_servers_selector_refusal_passes_through_as_exit_2() {
 #[test]
 fn the_lists_are_envelopes_and_take_the_account_header() {
     let server = reads();
-    let doc = Hipc::against(&Home::new(), &server)
+    let doc = Hippius::against(&Home::new(), &server)
         .run(&["account", "projects", "list"])
         .ok();
     assert_eq!(doc["next_page_token"], serde_json::Value::Null);
     assert_eq!(doc["items"][1]["id"], PROJECT);
-    let doc = Hipc::against(&Home::new(), &server)
+    let doc = Hippius::against(&Home::new(), &server)
         .env("HIPPIUS_ACCOUNT", MEMBER)
         .run(&["account", "billing-accounts", "list"])
         .ok();
@@ -777,7 +782,7 @@ fn the_lists_are_envelopes_and_take_the_account_header() {
 fn costs_sends_the_range_and_groups_given() {
     let path = format!("/api/accounts/billing-accounts/{BILLING}/costs/");
     let server = Server::start(vec![route("GET", &path, Reply::json(200, COSTS))]);
-    let run = Hipc::against(&Home::new(), &server).run(&[
+    let run = Hippius::against(&Home::new(), &server).run(&[
         "account",
         "billing-accounts",
         "costs",
@@ -806,7 +811,7 @@ fn costs_sends_the_range_and_groups_given() {
         [&"default"],
         Reply::json(200, COSTS),
     )]);
-    Hipc::against(&Home::new(), &server)
+    Hippius::against(&Home::new(), &server)
         .run(&["account", "billing-accounts", "costs", "default"])
         .ok();
     assert_eq!(
@@ -829,7 +834,7 @@ fn costs_text_mode_shows_amounts_in_credits() {
     let server = Server::start(vec![route("GET", path, Reply::json(200, body))]);
     let args = ["account", "billing-accounts", "costs", "default"];
     let run =
-        Hipc::against(&Home::new(), &server).run(&[&["--output", "text"][..], &args].concat());
+        Hippius::against(&Home::new(), &server).run(&[&["--output", "text"][..], &args].concat());
     assert_eq!(run.code(), Some(0), "{}", run.stderr());
     let total = run
         .stdout()
@@ -852,12 +857,12 @@ fn costs_text_mode_shows_amounts_in_credits() {
         "note: `total` and `amount` are in credits here (1 credit = 1 USD); the JSON output \
          keeps base units (10^18 per credit)\n"
     );
-    let doc = Hipc::against(&Home::new(), &server).run(&args).ok();
+    let doc = Hippius::against(&Home::new(), &server).run(&args).ok();
     assert_eq!(doc["total"], "2500000000000000000");
     let other = body.replace(r#""decimals":18"#, r#""decimals":6"#);
     let server = Server::start(vec![route("GET", path, Reply::json(200, &other))]);
     let run =
-        Hipc::against(&Home::new(), &server).run(&[&["--output", "text"][..], &args].concat());
+        Hippius::against(&Home::new(), &server).run(&[&["--output", "text"][..], &args].concat());
     assert!(
         run.stdout().contains("2500000000000000000"),
         "{}",
@@ -877,7 +882,7 @@ fn issue_175_costs_refuses_a_reversed_range() {
         [&costs[..], &reversed].concat(),
         [&costs[..], &reversed, &["--dry-run"]].concat(),
     ] {
-        let error = Hipc::new(&Home::new()).run(&argv).fails(2, "usage");
+        let error = Hippius::new(&Home::new()).run(&argv).fails(2, "usage");
         assert_eq!(
             error["message"],
             "`--from` `2026-12-10` is after `--to` `2026-12-01`"
@@ -890,7 +895,7 @@ fn issue_175_costs_refuses_a_reversed_range() {
         &["--from", "2026-12-01", "--to", "2026-12-01"],
     ] {
         let argv = [&costs[..], flags, &["--dry-run"]].concat();
-        Hipc::new(&Home::new()).run(&argv).ok();
+        Hippius::new(&Home::new()).run(&argv).ok();
     }
     assert!(server.requests().is_empty());
 }
@@ -923,15 +928,17 @@ fn costs_checks_its_input_and_a_404_names_the_list() {
             .chain(args)
             .copied()
             .collect();
-        Hipc::against(&home, &server).run(&words).fails(2, "usage");
+        Hippius::against(&home, &server)
+            .run(&words)
+            .fails(2, "usage");
     }
     assert!(server.requests().is_empty());
-    let error = Hipc::against(&home, &server)
+    let error = Hippius::against(&home, &server)
         .run(&["account", "billing-accounts", "costs", BILLING])
         .fails(1, "not_found");
     assert_eq!(
         error["hint"],
-        "run `hipc account billing-accounts list` to see what exists"
+        "run `hippius account billing-accounts list` to see what exists"
     );
 }
 
@@ -943,11 +950,11 @@ fn costs_checks_its_input_and_a_404_names_the_list() {
 fn a_question_names_the_stored_billing_account_it_skips() {
     let server = Server::start(vec![]);
     let home = Home::new();
-    Hipc::new(&home)
+    Hippius::new(&home)
         .run(&["account", "billing-accounts", "use", BILLING])
         .ok();
     let refused = |argv: &[&str]| {
-        let error = Hipc::against(&home, &server)
+        let error = Hippius::against(&home, &server)
             .run(argv)
             .fails(2, "confirmation_required");
         error["message"].as_str().unwrap().to_owned()

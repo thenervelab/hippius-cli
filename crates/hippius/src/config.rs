@@ -3,18 +3,18 @@
 //! The file is `$HOME/.hippius/config.toml`, or the path in `HIPPIUS_CONFIG`. It holds API
 //! tokens, so it is guarded the way OpenSSH guards a private key:
 //!
-//! - `hipc` creates the directory with mode `0700` and writes a new file with mode `0600`
+//! - `hippius` creates the directory with mode `0700` and writes a new file with mode `0600`
 //!   (a file that exists keeps its owner bits), through a new temporary file and a rename,
 //!   so no reader ever sees a partial file or a wider mode. A file its owner cannot write
 //!   (`chmod 400`) is refused rather than replaced, since the rename would not ask. Each
 //!   change rewrites the whole file, so comments are not kept: keeping them needs a
-//!   format-preserving TOML editor, a dependency `hipc` does not have.
-//! - `hipc` refuses to read the file when its mode gives the group or others any
+//!   format-preserving TOML editor, a dependency `hippius` does not have.
+//! - `hippius` refuses to read the file when its mode gives the group or others any
 //!   permission bit (`mode & 0o077`, execute included), and refuses to read or write it
 //!   when the directory is writable by anyone but the owner, because then someone else
 //!   could replace it. It does not change modes behind
 //!   the user's back; the error says which `chmod` fixes it.
-//! - `hipc` refuses a file or a directory that is a symlink, and a file larger than 1 MiB.
+//! - `hippius` refuses a file or a directory that is a symlink, and a file larger than 1 MiB.
 //!   The directory is opened with `O_NOFOLLOW` and checked on the open descriptor, and the
 //!   file, its lock, its temporary file, and the rename are all relative to that
 //!   descriptor, so nothing can swap either between the check and the use.
@@ -23,11 +23,11 @@
 //! checked, so an allow entry can still grant another user access the mode bits deny: on
 //! macOS, a file created in a directory with an inheritable allow entry inherits it, and
 //! `ls -le` shows it. `chmod -N <path>` removes the list. Rust's standard library has no ACL
-//! API, the crates forbid `unsafe` code, and `hipc` adds no dependency for
+//! API, the crates forbid `unsafe` code, and `hippius` adds no dependency for
 //! it.
 //!
 //! Every change goes through [`ConfigFile::edit`], which holds an exclusive lock on a file
-//! next to the config while it loads, changes, and saves. Two `hipc` processes that change
+//! next to the config while it loads, changes, and saves. Two `hippius` processes that change
 //! different profiles at once both keep their change.
 //!
 //! Precedence per field is flag, then environment, then the selected profile. The binary
@@ -57,7 +57,7 @@ const PERSONAL_TOKEN_PREFIX: &str = "hipc_pat_";
 /// The profile used when neither a flag, `HIPPIUS_PROFILE`, nor `default_profile` names one.
 pub(crate) const DEFAULT_PROFILE: &str = "default";
 
-/// The shortest token whose last four characters `hipc auth status` shows. Console tokens are
+/// The shortest token whose last four characters `hippius auth status` shows. Console tokens are
 /// 40 characters; 12 is arbitrary, chosen so a preview is at most a third of the token.
 const PREVIEW_MIN_CHARS: usize = 12;
 
@@ -101,13 +101,13 @@ impl Token {
             | Source::Argument
             | Source::Flag(_)
             | Source::Default => {
-                "run `hipc auth login --token-file <path>` to store a valid token".to_owned()
+                "run `hippius auth login --token-file <path>` to store a valid token".to_owned()
             }
         };
         Err(Error::usage(format!("the token{from} {problem}"), hint))
     }
 
-    /// The last four characters, which `hipc auth status` shows, or `None` for a token
+    /// The last four characters, which `hippius auth status` shows, or `None` for a token
     /// shorter than `PREVIEW_MIN_CHARS`, whose last four would give too much of it away.
     pub fn preview(&self) -> Option<String> {
         // A token is visible ASCII (`Token::new`), so a byte is a character. Sliced, not
@@ -178,7 +178,7 @@ pub struct Overrides {
 }
 
 /// Optional non-secret metadata stored beside a profile's token when issued by
-/// `hipc auth login --web`.
+/// `hippius auth login --web`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct TokenMetadata {
     /// The server's token identifier, such as `tok_...`.
@@ -270,7 +270,7 @@ impl Credential {
     }
 }
 
-/// The keys of a config table this `hipc` does not know, such as one a newer `hipc` wrote.
+/// The keys of a config table this `hippius` does not know, such as one a newer `hippius` wrote.
 /// They are kept as they were and written back on every save, so two versions can share one
 /// file (tenet 8). `Debug` counts them, since a value may be a token.
 #[derive(Clone, PartialEq, Default, Serialize, Deserialize)]
@@ -294,7 +294,7 @@ struct Document {
 }
 
 impl Document {
-    /// Where the document holds keys this `hipc` does not know, as a warning names them: `the
+    /// Where the document holds keys this `hippius` does not know, as a warning names them: `the
     /// top level`, `` the profile `work` ``, `` the `hub_subscribe` of the profile `work` ``.
     /// The keys are not named, since one may be a token pasted in the wrong place.
     fn unknown_places(&self) -> Vec<String> {
@@ -321,7 +321,7 @@ impl Document {
 
 /// One profile as the file holds it. The selections (`account`, `project`, `billing`) are
 /// kept as text and parsed when a run reads them, so a hand edit is refused with its field and
-/// its source, not as a file that does not deserialize; `hipc` writes only values it checked.
+/// its source, not as a file that does not deserialize; `hippius` writes only values it checked.
 #[derive(Default, Serialize, Deserialize)]
 struct Profile {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -337,13 +337,13 @@ struct Profile {
     /// for its own `api_url`, else the default origin.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     token_origin: Option<String>,
-    /// The non-secret token id (`tok_...`), when issued by `hipc auth login --web`.
+    /// The non-secret token id (`tok_...`), when issued by `hippius auth login --web`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     token_id: Option<String>,
-    /// The machine label of the token, when issued by `hipc auth login --web`.
+    /// The machine label of the token, when issued by `hippius auth login --web`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     token_label: Option<String>,
-    /// The scopes granted to the token, when issued by `hipc auth login --web`.
+    /// The scopes granted to the token, when issued by `hippius auth login --web`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     token_scopes: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -359,7 +359,7 @@ struct Profile {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     hub_subscribe: Option<HubMarker>,
     /// The token each extension is handed, by extension name:
-    /// `[profiles.<profile>.extensions.<name>]`. An older `hipc` keeps the table as a key it
+    /// `[profiles.<profile>.extensions.<name>]`. An older `hippius` keeps the table as a key it
     /// does not know.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     extensions: BTreeMap<String, ExtensionSlot>,
@@ -397,7 +397,7 @@ impl fmt::Debug for Profile {
 }
 
 /// One extension's slot in a profile, `[profiles.<profile>.extensions.<name>]`: the token
-/// `hipc` hands that extension, never the profile's own, with the same fields as the
+/// `hippius` hands that extension, never the profile's own, with the same fields as the
 /// profile's token.
 #[derive(Default, Serialize, Deserialize)]
 struct ExtensionSlot {
@@ -480,7 +480,7 @@ impl ExtensionToken {
 
     /// Sets `HIPPIUS_TOKEN` to the token and `HIPPIUS_TOKEN_ORIGIN` to its origin in
     /// `command`'s environment: the one way the value leaves the library, to the extension
-    /// `hipc` runs, never in argv (tenet 8). Removing every other `HIPPIUS_*` and `HIPC_*`
+    /// `hippius` runs, never in argv (tenet 8). Removing every other `HIPPIUS_*` and `HIPC_*`
     /// variable first is the caller's.
     ///
     /// Never format `command` with `{:?}` afterwards, in a log line or an error: std's `Debug`
@@ -496,7 +496,7 @@ impl ExtensionToken {
 /// is not quoted.
 const INVALID_ORIGIN: &str = "(not a valid origin)";
 
-/// One token the config file stores, for `hipc auth tokens list`: where it is and what it
+/// One token the config file stores, for `hippius auth tokens list`: where it is and what it
 /// is, never its value.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StoredToken {
@@ -553,7 +553,7 @@ pub struct HubMarker {
     /// nothing new to cancel. Left out of the file when empty.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     cancels: Vec<u64>,
-    /// Keys this `hipc` does not know, kept as they were.
+    /// Keys this `hippius` does not know, kept as they were.
     #[serde(flatten)]
     unknown: Unknown,
 }
@@ -633,8 +633,8 @@ fn invalid_profile_name(given: &Given) -> Error {
 
 /// The config path: `HIPPIUS_CONFIG` when it is set and not empty, else
 /// `$HOME/.hippius/config.toml`. The caller passes both variables. An empty variable counts
-/// as unset, as `hipc` reads every `HIPPIUS_*` variable; an empty AWS variable is refused
-/// instead ([`crate::AwsFiles::locate`]), since the AWS CLI, not `hipc`, defines those.
+/// as unset, as `hippius` reads every `HIPPIUS_*` variable; an empty AWS variable is refused
+/// instead ([`crate::AwsFiles::locate`]), since the AWS CLI, not `hippius`, defines those.
 ///
 /// # Errors
 ///
@@ -654,11 +654,11 @@ pub fn config_path(hippius_config: Option<PathBuf>, home: Option<PathBuf>) -> Re
 
 thread_local! {
     /// The warning about the keys the last config file loaded on this thread holds and this
-    /// `hipc` does not know, until [`take_unknown_keys_warning`] takes it.
+    /// `hippius` does not know, until [`take_unknown_keys_warning`] takes it.
     static UNKNOWN_KEYS: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
 }
 
-/// The warning that the config file holds keys this `hipc` does not know, once, or `None`. A
+/// The warning that the config file holds keys this `hippius` does not know, once, or `None`. A
 /// run loads the file more than once, and each load of a file with such keys sets it again, so
 /// the binary takes it once at the end of a run and warns once (tenet 8). Thread-local, so a
 /// test sees only its own loads.
@@ -722,8 +722,8 @@ impl ConfigFile {
         let places = document.unknown_places();
         if !places.is_empty() {
             let warning = format!(
-                "the config file {} holds keys this hipc does not know, in {}; they are kept as \
-                 they are, and a newer hipc may use them",
+                "the config file {} holds keys this hippius does not know, in {}; they are kept as \
+                 they are, and a newer hippius may use them",
                 quote_path(&path),
                 crate::phrase::join(&places, "and")
             );
@@ -733,9 +733,9 @@ impl ConfigFile {
     }
 
     /// Loads the file at `path`, applies `change`, and saves the result, all under an
-    /// exclusive lock, so a concurrent `hipc` cannot overwrite the change with a stale copy.
+    /// exclusive lock, so a concurrent `hippius` cannot overwrite the change with a stale copy.
     /// The directory is created with mode `0700` when it is missing. Waits for the lock
-    /// when another `hipc` holds it. The lock, the read, and the write go through one open
+    /// when another `hippius` holds it. The lock, the read, and the write go through one open
     /// descriptor of the checked directory.
     ///
     /// # Errors
@@ -803,7 +803,7 @@ impl ConfigFile {
         }
     }
 
-    /// The profile `hipc account projects use` and `hipc account billing-accounts use` store
+    /// The profile `hippius account projects use` and `hippius account billing-accounts use` store
     /// a selection in.
     ///
     /// # Errors
@@ -839,7 +839,7 @@ impl ConfigFile {
                 quote(account.as_str()),
                 quote(&profile)
             ),
-            format!("run `hipc account use {}` first", account.as_str()),
+            format!("run `hippius account use {}` first", account.as_str()),
         ))
     }
 
@@ -1014,7 +1014,7 @@ impl ConfigFile {
         })
     }
 
-    /// The `hipc` command that runs `words` (such as `auth logout --yes`) in `profile`, as a
+    /// The `hippius` command that runs `words` (such as `auth logout --yes`) in `profile`, as a
     /// hint names it: with `--profile` unless `profile` is the one this file selects when no
     /// flag or variable names one, so the command acts on the profile the hint is about and
     /// not on another profile's token.
@@ -1024,7 +1024,7 @@ impl ConfigFile {
             .default_profile
             .as_deref()
             .unwrap_or(DEFAULT_PROFILE);
-        crate::phrase::hipc_command((profile != selected_bare).then_some(profile), words)
+        crate::phrase::hippius_command((profile != selected_bare).then_some(profile), words)
     }
 
     /// Whether `profile` has a stored token.
@@ -1039,7 +1039,7 @@ impl ConfigFile {
     }
 
     /// The stored profile token and the API origin it is bound to, ignoring `HIPPIUS_TOKEN`
-    /// and `--api-url` / `HIPPIUS_API_URL`: for `hipc auth logout`, which revokes only the
+    /// and `--api-url` / `HIPPIUS_API_URL`: for `hippius auth logout`, which revokes only the
     /// stored token, strictly against the origin it was stored for.
     ///
     /// Returns `Ok(None)` when the profile stores no token (or only whitespace).
@@ -1203,7 +1203,7 @@ impl ConfigFile {
 
     /// The token `profile` stores in the slot of the extension `extension`
     /// (`[profiles.<profile>.extensions.<extension>]`) and the origin it is bound to: the token
-    /// `hipc` hands that extension. `HIPPIUS_TOKEN`, `--api-url`, and the profile's own token
+    /// `hippius` hands that extension. `HIPPIUS_TOKEN`, `--api-url`, and the profile's own token
     /// play no part. A slot without `token_origin` holds a token for the profile's `api_url`,
     /// else the default origin, as a profile's own token does.
     ///

@@ -1,4 +1,4 @@
-//! `hipc dns`: Hippius Authoritative DNS (`hippiusdns.com`) zones, NS delegation verification,
+//! `hippius dns`: Hippius Authoritative DNS (`hippiusdns.com`) zones, NS delegation verification,
 //! public record scanning, RFC 1035 BIND zonefile import and export, offline control-plane
 //! ECDSAP256SHA256 DNSSEC, query analytics, connectable Hippius targets, and resource records.
 
@@ -22,10 +22,10 @@ use crate::commands::{
 };
 use crate::context::{Context, Gate};
 
-/// Largest RFC 1035 BIND zonefile read by `hipc dns zones import --file` (2 MiB).
+/// Largest RFC 1035 BIND zonefile read by `hippius dns zones import --file` (2 MiB).
 const MAX_ZONEFILE_BYTES: u64 = 2 * 1024 * 1024;
 
-const ZONES_LIST_COMMAND: &str = "hipc dns zones list";
+const ZONES_LIST_COMMAND: &str = "hippius dns zones list";
 
 pub(crate) fn run(ctx: &Context<'_>, command: &Dns) -> Result<Printed> {
     match command {
@@ -387,7 +387,7 @@ fn records_envelope(answer: Value, request: &Request) -> Result<Value> {
 
 fn record_get(ctx: &Context<'_>, zone_id: &DnsZoneId, record_id: &DnsRecordId) -> Result<Printed> {
     let request = Request::to(&dns::RECORD, [zone_id, record_id])
-        .listed_by(format!("hipc dns records list {zone_id}"))
+        .listed_by(format!("hippius dns records list {zone_id}"))
         .about(format!(
             "get the DNS record `{record_id}` of the zone `{zone_id}`"
         ));
@@ -522,7 +522,7 @@ fn record_update(ctx: &Context<'_>, args: &DnsRecordUpdate) -> Result<Printed> {
     };
     if sent_fields(&body).is_empty() {
         return Err(Error::usage(
-            "`hipc dns records update` was given nothing to change",
+            "`hippius dns records update` was given nothing to change",
             "pass at least one field to update, such as `--content`, `--ttl`, `--proxied`, or \
              `--no-proxied`",
         ));
@@ -530,7 +530,7 @@ fn record_update(ctx: &Context<'_>, args: &DnsRecordUpdate) -> Result<Printed> {
     let zone_id = &args.zone.zone_id;
     let record_id = &args.record_id;
     let request = Request::to(&dns::RECORD_UPDATE, [zone_id, record_id])
-        .listed_by(format!("hipc dns records list {zone_id}"))
+        .listed_by(format!("hippius dns records list {zone_id}"))
         .json(&body)
         .about(format!(
             "update the DNS record `{record_id}` in the zone `{zone_id}`"
@@ -544,7 +544,7 @@ fn record_delete(
     record_id: &DnsRecordId,
 ) -> Result<Printed> {
     let request = Request::to(&dns::RECORD_DELETE, [zone_id, record_id])
-        .listed_by(format!("hipc dns records list {zone_id}"))
+        .listed_by(format!("hippius dns records list {zone_id}"))
         .about(format!(
             "delete the DNS record `{record_id}` from the zone `{zone_id}`"
         ));

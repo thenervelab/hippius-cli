@@ -31,7 +31,7 @@ pub(super) fn os_disk_clause(tier: DiskTier) -> String {
     let tier = tier.code();
     format!(
         "an OS disk on tier `{tier}` or faster, fixed for the VM's life and billed at the \
-         `{tier}` price that `hipc compute prices` shows (`vm_by_os_disk_tier`)"
+         `{tier}` price that `hippius compute prices` shows (`vm_by_os_disk_tier`)"
     )
 }
 
@@ -42,7 +42,7 @@ pub(crate) fn backups_clause(seconds: u32, failover: Option<FailoverMode>) -> St
         format!(" and {}", failover_clause(mode))
     });
     format!(
-        "backups every {}{failover}, stored backups billed per GB-hour at the price that `hipc \
+        "backups every {}{failover}, stored backups billed per GB-hour at the price that `hippius \
          compute backups options` shows",
         phrase::count(u64::from(seconds), "second")
     )
@@ -61,7 +61,7 @@ pub(super) const fn failover_clause(mode: FailoverMode) -> &'static str {
 }
 
 /// The hint of a launch the API refused with 402, which it answers when the balance does not
-/// cover the runway `hipc compute quota` shows: the two reads that tell how much is needed,
+/// cover the runway `hippius compute quota` shows: the two reads that tell how much is needed,
 /// the hourly burn of what runs and the hours it must cover. Any other error is left as it is.
 pub(crate) fn balance_hint(error: Error) -> Error {
     if error.code() == Code::PaymentRequired {
@@ -72,7 +72,7 @@ pub(crate) fn balance_hint(error: Error) -> Error {
 }
 
 /// [`balance_hint`]'s text.
-const LAUNCH_BALANCE_HINT: &str = "run `hipc billing summary` and `hipc compute quota`, then \
+const LAUNCH_BALANCE_HINT: &str = "run `hippius billing summary` and `hippius compute quota`, then \
      top up until the balance covers the runway hours at the hourly burn, this launch included";
 
 /// How long the launch waits for `running` when `--wait-timeout` is not given: 300 seconds,
@@ -89,7 +89,7 @@ const WAIT_TIMEOUT: Duration = Duration::from_secs(300);
 /// detection (tenet 15), and the same command line behaves the same at a terminal and on a
 /// pipe. Beside `--no-wait` it means nothing, and clap refuses that pair.
 ///
-/// `hipc compute app-engine apps create` takes the same three flags and waits by this rule.
+/// `hippius compute app-engine apps create` takes the same three flags and waits by this rule.
 pub(crate) fn launch_wait(ctx: &Context<'_>, launch: &LaunchFlags) -> Option<Duration> {
     let waits = launch.wait
         || launch.wait_timeout.is_some()
@@ -149,8 +149,8 @@ impl Kind<'_> {
     /// The caller appends the id.
     fn get_command(self) -> &'static str {
         match self {
-            Self::Vm(_) => "hipc compute vms get",
-            Self::App { .. } => "hipc compute app-engine apps get",
+            Self::Vm(_) => "hippius compute vms get",
+            Self::App { .. } => "hippius compute app-engine apps get",
         }
     }
 
@@ -295,7 +295,7 @@ pub(in crate::commands::compute) fn is_awaiting_secrets(doc: &Value) -> bool {
 }
 
 /// Drops any server-supplied `next_step` and, when `owner_secrets` is true and `doc` is in
-/// `awaiting-secrets`, attaches `next_step` naming `hipc compute app-engine apps push-secrets`.
+/// `awaiting-secrets`, attaches `next_step` naming `hippius compute app-engine apps push-secrets`.
 pub(in crate::commands::compute) fn finalize_app_doc(
     ctx: &Context<'_>,
     mut doc: Value,
@@ -395,9 +395,9 @@ pub(in crate::commands) fn wait(
     if let Launch::Waiting(_) = kind.state(&launched) {
         if let Err(rule) = kind.pollable(&id) {
             let message = if quoted {
-                format!("the launch answer names {named}, which `hipc` cannot poll: {rule}")
+                format!("the launch answer names {named}, which `hippius` cannot poll: {rule}")
             } else {
-                format!("the launch answer names the {noun} by an id `hipc` cannot poll: {rule}")
+                format!("the launch answer names the {noun} by an id `hippius` cannot poll: {rule}")
             };
             return Err(Error::internal(message)
                 .with_hint(hint)
@@ -593,7 +593,7 @@ mod tests {
         assert!(!is_awaiting_secrets(
             &json!({"status": "failed", "boot_phase": "awaiting-secrets"})
         ));
-        let cli = crate::cli::Cli::try_parse_from(["hipc", "--quiet", "version"]).unwrap();
+        let cli = crate::cli::Cli::try_parse_from(["hippius", "--quiet", "version"]).unwrap();
         let terminal = crate::output::Terminal::detect();
         let ctx = Context::new(
             &cli.global,

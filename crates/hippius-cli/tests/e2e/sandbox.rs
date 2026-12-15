@@ -1,4 +1,4 @@
-//! End-to-end tests for `hipc sandbox`: control-plane lifecycle (`create` with auto-generated
+//! End-to-end tests for `hippius sandbox`: control-plane lifecycle (`create` with auto-generated
 //! Ed25519 owner key, conditional private-network setup guidance, and wait polling; `list`; `get`;
 //! `extend`; `delete`), zero-install L4 WebSocket tunnel + `--direct` dry-run planning, and local
 //! SEV-SNP RA-TLS mTLS attestation gating (`exec`, `cp`, `ls`, `rm`).
@@ -11,7 +11,7 @@ use hippius::routes::sandboxes;
 use serde_json::{Value, json};
 
 use crate::common::{
-    Hipc, Home, Reply, Run, Server, draft, permission_bits_apply, route_each_of, route_of,
+    Hippius, Home, Reply, Run, Server, draft, permission_bits_apply, route_each_of, route_of,
 };
 
 const SBX: &str = "sbx_0123456789abcdef01234567";
@@ -81,14 +81,14 @@ fn create_confirms_and_dry_runs_tunnel_and_direct_modes() {
     let home = Home::new();
     let empty_srv = Server::start(vec![]);
 
-    Hipc::against(&home, &empty_srv)
+    Hippius::against(&home, &empty_srv)
         .run(&["sandbox", "create", "--template", "python-3.12"])
         .fails(2, "confirmation_required");
 
     // Dry-run with --env in default tunnel mode lists POST /api/compute/sandboxes/ followed by
     // POST /api/compute/sandboxes/<the sandbox_id the launch returns>/tunnel-ticket/, NEVER sends
     // --env secret values to api.hippius.com, and does not write sandbox_owner.key.
-    let dry = Hipc::against(&home, &empty_srv)
+    let dry = Hippius::against(&home, &empty_srv)
         .run(&[
             "--dry-run",
             "sandbox",
@@ -119,7 +119,7 @@ fn create_confirms_and_dry_runs_tunnel_and_direct_modes() {
     // it names a placeholder rather than a random key.
     assert_eq!(
         dry_body["owner_ed25519_pk"],
-        json!("<the public key of the owner key hipc generates>")
+        json!("<the public key of the owner key hippius generates>")
     );
     assert!(
         dry["requests"][1]["url"]
@@ -137,7 +137,7 @@ fn create_confirms_and_dry_runs_tunnel_and_direct_modes() {
     );
 
     // Dry-run with --env --direct lists ONLY POST /api/compute/sandboxes/ (no tunnel ticket).
-    let dry_direct = Hipc::against(&home, &empty_srv)
+    let dry_direct = Hippius::against(&home, &empty_srv)
         .run(&[
             "--dry-run",
             "sandbox",
@@ -149,7 +149,7 @@ fn create_confirms_and_dry_runs_tunnel_and_direct_modes() {
         .ok();
     assert_eq!(dry_direct["requests"].as_array().unwrap().len(), 1);
     // Two dry runs print the same body.
-    let again = Hipc::against(&home, &empty_srv)
+    let again = Hippius::against(&home, &empty_srv)
         .run(&[
             "--dry-run",
             "sandbox",
@@ -167,7 +167,7 @@ fn create_confirms_and_dry_runs_tunnel_and_direct_modes() {
     std::fs::create_dir_all(&owner_dir).unwrap();
     std::fs::set_permissions(&owner_dir, std::fs::Permissions::from_mode(0o700)).unwrap();
     let (_, pk_hex) = write_owner_key(&home, ".config/hippius/sandbox_owner.key", [0x33_u8; 32]);
-    let dry_keyed = Hipc::against(&home, &empty_srv)
+    let dry_keyed = Hippius::against(&home, &empty_srv)
         .run(&["--dry-run", "sandbox", "create"])
         .ok();
     assert_eq!(
@@ -192,7 +192,7 @@ fn create_trial_daily_launch_cap_is_not_retryable() {
             .to_string(),
         ),
     )]);
-    let err = Hipc::against(&home, &srv)
+    let err = Hippius::against(&home, &srv)
         .run(&["sandbox", "create", "--no-wait", "--yes"])
         .fails(1, "rate_limited");
     assert_eq!(err["retryable"], json!(false));
@@ -201,7 +201,7 @@ fn create_trial_daily_launch_cap_is_not_retryable() {
     let hint = err["hint"].as_str().unwrap();
     assert!(hint.contains("3 in any 24 hours"), "{hint}");
     assert!(
-        hint.contains("`created_at` in `hipc sandbox list`"),
+        hint.contains("`created_at` in `hippius sandbox list`"),
         "{hint}"
     );
     assert!(!hint.contains("midnight"), "{hint}");
@@ -227,7 +227,7 @@ fn create_auto_generates_owner_key_polls_until_ready_and_gates_setup_notes() {
             Reply::json(200, &sandbox_json(SBX, "ready", &"aa".repeat(32), true, "")),
         ),
     ]);
-    let default_run = Hipc::against(&home, &default_srv).run(&[
+    let default_run = Hippius::against(&home, &default_srv).run(&[
         "--output",
         "text",
         "sandbox",
@@ -266,7 +266,7 @@ fn create_auto_generates_owner_key_polls_until_ready_and_gates_setup_notes() {
             ],
         ),
     ]);
-    let text_run = Hipc::against(&home, &poll_srv).run(&[
+    let text_run = Hippius::against(&home, &poll_srv).run(&[
         "--output",
         "text",
         "sandbox",
@@ -338,13 +338,13 @@ fn create_that_waits_prints_the_one_time_netbird_setup_in_every_mode() {
         ])
     };
     let json_srv = ready_srv();
-    let doc = Hipc::against(&home, &json_srv)
+    let doc = Hippius::against(&home, &json_srv)
         .run(&["sandbox", "create", "--request-netbird-setup-key", "--yes"])
         .ok();
     assert_eq!(doc["status"], json!("ready"));
     assert_eq!(doc["netbird_setup"], pending_val["netbird_setup"]);
     let quiet_srv = ready_srv();
-    let quiet = Hipc::against(&home, &quiet_srv).run(&[
+    let quiet = Hippius::against(&home, &quiet_srv).run(&[
         "--output",
         "text",
         "--quiet",
@@ -373,7 +373,7 @@ fn create_that_waits_prints_the_one_time_netbird_setup_in_every_mode() {
             ),
         ),
     ]);
-    let failed = Hipc::against(&home, &failed_srv).run(&[
+    let failed = Hippius::against(&home, &failed_srv).run(&[
         "sandbox",
         "create",
         "--request-netbird-setup-key",
@@ -395,7 +395,7 @@ fn create_no_wait_and_custom_owner_key_file_send_exact_public_key() {
         [],
         Reply::json(201, &sandbox_json(SBX, "pending", &pk_hex, false, "")),
     )]);
-    let doc = Hipc::against(&home, &srv)
+    let doc = Hippius::against(&home, &srv)
         .run(&[
             "sandbox",
             "create",
@@ -428,7 +428,7 @@ fn list_get_extend_and_delete_cover_control_plane_routes() {
             .to_string(),
         ),
     )]);
-    let list_doc = Hipc::against(&home, &list_srv)
+    let list_doc = Hippius::against(&home, &list_srv)
         .run(&["sandbox", "list", "--status", "ready", "--limit", "10"])
         .ok();
     assert_eq!(list_doc["items"].as_array().unwrap().len(), 1);
@@ -439,7 +439,7 @@ fn list_get_extend_and_delete_cover_control_plane_routes() {
         [&SBX],
         Reply::json(200, &sandbox_json(SBX, "ready", &pk, true, "")),
     )]);
-    let get_doc = Hipc::against(&home, &get_srv)
+    let get_doc = Hippius::against(&home, &get_srv)
         .run(&["sandbox", "get", SBX])
         .ok();
     assert_eq!(get_doc["wt0_ip"], json!("100.64.0.10"));
@@ -450,10 +450,10 @@ fn list_get_extend_and_delete_cover_control_plane_routes() {
         [&SBX],
         Reply::json(200, &sandbox_json(SBX, "ready", &pk, true, "")),
     )]);
-    Hipc::against(&home, &extend_srv)
+    Hippius::against(&home, &extend_srv)
         .run(&["sandbox", "extend", SBX, "--ttl", "600"])
         .fails(2, "confirmation_required");
-    let ext_doc = Hipc::against(&home, &extend_srv)
+    let ext_doc = Hippius::against(&home, &extend_srv)
         .run(&["sandbox", "extend", SBX, "--ttl", "600", "--yes"])
         .ok();
     assert_eq!(ext_doc["sandbox_id"], json!(SBX));
@@ -467,22 +467,25 @@ fn list_get_extend_and_delete_cover_control_plane_routes() {
             r#"{"error":"Sandbox is 'stopped' and cannot be extended"}"#,
         ),
     )]);
-    let conflict = Hipc::against(&home, &stopped_extend_srv)
+    let conflict = Hippius::against(&home, &stopped_extend_srv)
         .run(&["sandbox", "extend", SBX, "--ttl", "600", "--yes"])
         .fails(1, "conflict");
     let hint = conflict["hint"].as_str().unwrap();
-    assert!(hint.contains(&format!("hipc sandbox get {SBX}")), "{hint}");
-    assert!(hint.contains("hipc sandbox create"), "{hint}");
+    assert!(
+        hint.contains(&format!("hippius sandbox get {SBX}")),
+        "{hint}"
+    );
+    assert!(hint.contains("hippius sandbox create"), "{hint}");
 
     let del_srv = Server::start(vec![route_of(
         &sandboxes::SANDBOX_DELETE,
         [&SBX],
         Reply::json(200, &sandbox_json(SBX, "stopped", &pk, true, "")),
     )]);
-    Hipc::against(&home, &del_srv)
+    Hippius::against(&home, &del_srv)
         .run(&["sandbox", "delete", SBX])
         .fails(2, "confirmation_required");
-    let del_doc = Hipc::against(&home, &del_srv)
+    let del_doc = Hippius::against(&home, &del_srv)
         .run(&["sandbox", "delete", SBX, "--yes"])
         .ok();
     assert_eq!(del_doc["status"], json!("stopped"));
@@ -537,7 +540,7 @@ fn direct_mtls_commands_dry_run_only_control_plane_get_and_fail_closed_on_bad_at
             key_path.to_str().unwrap(),
         ],
     ] {
-        let dry = Hipc::against(&home, &empty_srv).run(&argv).ok();
+        let dry = Hippius::against(&home, &empty_srv).run(&argv).ok();
         let reqs = dry["requests"].as_array().unwrap();
         assert_eq!(reqs.len(), 2);
         assert_eq!(reqs[0]["method"], json!("GET"));
@@ -558,7 +561,7 @@ fn direct_mtls_commands_dry_run_only_control_plane_get_and_fail_closed_on_bad_at
     }
 
     // With --direct, dry-run shows ONLY GET /api/compute/sandboxes/<id>/.
-    let direct_dry = Hipc::against(&home, &empty_srv)
+    let direct_dry = Hippius::against(&home, &empty_srv)
         .run(&[
             "--dry-run",
             "sandbox",
@@ -575,8 +578,9 @@ fn direct_mtls_commands_dry_run_only_control_plane_get_and_fail_closed_on_bad_at
     assert_eq!(direct_dry["requests"].as_array().unwrap().len(), 1);
     assert_eq!(draft(&direct_dry)["method"], json!("GET"));
 
-    // Calling tunnel-ticket directly via `hipc api` requires `--reveal` because it returns a secret.
-    Hipc::against(&home, &empty_srv)
+    // Calling tunnel-ticket directly via `hippius api` requires `--reveal` because it returns a
+    // secret.
+    Hippius::against(&home, &empty_srv)
         .run(&[
             "api",
             "POST",
@@ -587,7 +591,7 @@ fn direct_mtls_commands_dry_run_only_control_plane_get_and_fail_closed_on_bad_at
 
     // Missing owner key fails with usage error before any network call, and the hint never
     // tells an agent to launch a billed sandbox to make one.
-    let missing = Hipc::against(&home, &empty_srv)
+    let missing = Hippius::against(&home, &empty_srv)
         .run(&["sandbox", "ls", SBX])
         .fails(2, "usage");
     let hint = missing["hint"].as_str().unwrap();
@@ -634,7 +638,7 @@ fn dry_runs_of_in_sandbox_commands_need_no_owner_key_file() {
     ] {
         let mut dry_argv = vec!["--dry-run"];
         dry_argv.extend(&argv);
-        let dry = Hipc::against(&home, &empty_srv).run(&dry_argv).ok();
+        let dry = Hippius::against(&home, &empty_srv).run(&dry_argv).ok();
         let reqs = dry["requests"].as_array().unwrap();
         assert_eq!(reqs.len(), 2, "{argv:?}");
         assert_eq!(reqs[0]["method"], json!("GET"), "{argv:?}");
@@ -649,7 +653,7 @@ fn dry_runs_of_in_sandbox_commands_need_no_owner_key_file() {
     }
     // `convert-to-vm` reaches into the guest only on a real run, so its dry run needs no key
     // either.
-    let convert = Hipc::against(&home, &empty_srv)
+    let convert = Hippius::against(&home, &empty_srv)
         .run(&["--dry-run", "sandbox", "convert-to-vm", SBX, "--yes"])
         .ok();
     assert_eq!(convert["confirmation"], json!(true));
@@ -661,7 +665,7 @@ fn dry_runs_of_in_sandbox_commands_need_no_owner_key_file() {
     // `forward` binds its local port before any request, so a port in use fails first.
     let taken = std::net::TcpListener::bind("127.0.0.1:0").expect("bind a loopback port");
     let port = taken.local_addr().expect("bound address").port();
-    let busy = Hipc::against(&home, &empty_srv)
+    let busy = Hippius::against(&home, &empty_srv)
         .run(&["sandbox", "forward", SBX, &format!("{port}:8000")])
         .fails(2, "usage");
     assert!(
@@ -688,7 +692,7 @@ fn create_under_config_mode(mode: u32, dry_run: bool) -> (Home, Server, Run) {
     if dry_run {
         args.push("--dry-run");
     }
-    let run = Hipc::against(&home, &srv).run(&args);
+    let run = Hippius::against(&home, &srv).run(&args);
     (home, srv, run)
 }
 
@@ -719,7 +723,7 @@ fn start_refuses_an_answer_about_another_sandbox_and_keeps_it() {
         [&SBX],
         Reply::json(200, &sandbox_json("sbx_other", "ready", "", true, "")),
     )]);
-    let run = Hipc::against(&home, &srv).run(&["sandbox", "start", SBX, "--yes"]);
+    let run = Hippius::against(&home, &srv).run(&["sandbox", "start", SBX, "--yes"]);
     assert_eq!(run.code(), Some(1), "{}", run.stderr());
     assert!(run.stderr().contains("sbx_other"), "{}", run.stderr());
     assert!(run.stdout().contains("sbx_other"), "{}", run.stdout());
@@ -733,7 +737,7 @@ fn commands_refuse_a_bad_verity_roots_variable_and_another_sandboxs_document() {
 
     // A malformed or empty HIPPIUS_SANDBOX_ALLOWED_VERITY_ROOTS is usage, and nothing is sent.
     for malformed in ["not-hex", "", ","] {
-        let bad_verity_env = Hipc::against(&home, &empty_srv)
+        let bad_verity_env = Hippius::against(&home, &empty_srv)
             .env("HIPPIUS_SANDBOX_ALLOWED_VERITY_ROOTS", malformed)
             .run(&[
                 "sandbox",
@@ -778,7 +782,7 @@ fn commands_refuse_a_bad_verity_roots_variable_and_another_sandboxs_document() {
             vec!["convert-to-vm", SBX, "--skip-files", "--yes"],
         ] {
             let args: Vec<&str> = [vec!["sandbox"], command].concat();
-            let err = Hipc::against(&home, &other_srv)
+            let err = Hippius::against(&home, &other_srv)
                 .run(&args)
                 .fails(1, "internal");
             let message = err["message"].as_str().unwrap();
@@ -802,7 +806,7 @@ fn commands_refuse_a_bad_verity_roots_variable_and_another_sandboxs_document() {
         ),
     ]);
     // The start was a write, so the answer is printed as it came, and the error is on stderr.
-    let run = Hipc::against(&home, &resume_srv).run(&[
+    let run = Hippius::against(&home, &resume_srv).run(&[
         "sandbox",
         "convert-to-vm",
         SBX,
@@ -832,7 +836,7 @@ fn direct_mtls_commands_fail_closed_on_bad_attestation_and_invalid_paths() {
         [&SBX],
         Reply::json(200, &sandbox_json(SBX, "ready", &pk_hex, true, "")),
     )]);
-    let err = Hipc::against(&home, &bad_att_srv)
+    let err = Hippius::against(&home, &bad_att_srv)
         .run(&[
             "sandbox",
             "exec",
@@ -857,7 +861,7 @@ fn direct_mtls_commands_fail_closed_on_bad_attestation_and_invalid_paths() {
         [&SBX],
         Reply::json(200, &sandbox_json(SBX, "ready", &"ff".repeat(32), true, "")),
     )]);
-    let mismatch = Hipc::against(&home, &mismatch_srv)
+    let mismatch = Hippius::against(&home, &mismatch_srv)
         .run(&[
             "sandbox",
             "rm",
@@ -876,10 +880,10 @@ fn direct_mtls_commands_fail_closed_on_bad_attestation_and_invalid_paths() {
     );
 
     // Confined path checks on rm and cp; rm also refuses the confinement roots themselves.
-    Hipc::against(&home, &empty_srv)
+    Hippius::against(&home, &empty_srv)
         .run(&["sandbox", "rm", SBX, "/etc/passwd"])
         .fails(2, "usage");
-    Hipc::against(&home, &empty_srv)
+    Hippius::against(&home, &empty_srv)
         .run(&[
             "sandbox",
             "cp",
@@ -903,7 +907,7 @@ fn stopped_sandboxes_get_a_hint_and_rm_asks_and_refuses_the_roots() {
         [&SBX],
         Reply::json(200, &sandbox_json(SBX, "stopped", &pk_hex, true, "")),
     )]);
-    let stopped = Hipc::against(&home, &stopped_srv)
+    let stopped = Hippius::against(&home, &stopped_srv)
         .run(&[
             "sandbox",
             "exec",
@@ -921,12 +925,15 @@ fn stopped_sandboxes_get_a_hint_and_rm_asks_and_refuses_the_roots() {
             .contains("status `stopped`, not `ready`")
     );
     let hint = stopped["hint"].as_str().unwrap();
-    assert!(hint.contains("hipc sandbox list --status ready"), "{hint}");
-    assert!(hint.contains("hipc sandbox create"), "{hint}");
+    assert!(
+        hint.contains("hippius sandbox list --status ready"),
+        "{hint}"
+    );
+    assert!(hint.contains("hippius sandbox create"), "{hint}");
 
     // `rm` refuses the confinement roots themselves.
     for root in ["/workspace", "/tmp/", "/home/sandbox"] {
-        let refused = Hipc::against(&home, &empty_srv)
+        let refused = Hippius::against(&home, &empty_srv)
             .run(&["sandbox", "rm", SBX, root, "--yes", "--dry-run"])
             .fails(2, "usage");
         assert!(
@@ -938,7 +945,7 @@ fn stopped_sandboxes_get_a_hint_and_rm_asks_and_refuses_the_roots() {
         );
     }
     // `rm` deletes, so it asks; the refusal sends nothing.
-    let unconfirmed = Hipc::against(&home, &empty_srv)
+    let unconfirmed = Hippius::against(&home, &empty_srv)
         .run(&[
             "sandbox",
             "rm",
@@ -965,7 +972,7 @@ fn idempotency_key_jobs_forward_and_verify_receipt_cli_contracts_hold() {
 
     // 1. --idempotency-key on `sandbox create` and `sandbox delete` sends `Idempotency-Key` header
     // and shows `idempotency_key` in `--dry-run`.
-    let dry_create = Hipc::against(&home, &empty_srv)
+    let dry_create = Hippius::against(&home, &empty_srv)
         .run(&[
             "--dry-run",
             "sandbox",
@@ -986,7 +993,7 @@ fn idempotency_key_jobs_forward_and_verify_receipt_cli_contracts_hold() {
         [],
         Reply::json(201, &sandbox_json(SBX, "pending", &pk_hex, false, "")),
     )]);
-    Hipc::against(&home, &create_srv)
+    Hippius::against(&home, &create_srv)
         .run(&[
             "sandbox",
             "create",
@@ -1008,7 +1015,7 @@ fn idempotency_key_jobs_forward_and_verify_receipt_cli_contracts_hold() {
         [&SBX],
         Reply::json(200, &sandbox_json(SBX, "stopped", &pk_hex, true, "")),
     )]);
-    Hipc::against(&home, &del_srv)
+    Hippius::against(&home, &del_srv)
         .run(&[
             "sandbox",
             "delete",
@@ -1025,7 +1032,7 @@ fn idempotency_key_jobs_forward_and_verify_receipt_cli_contracts_hold() {
 
     // 2. `sandbox jobs` dry-run, `cancel` alias, missing owner key, attestation refusal, and
     // `kill` confirmation_required before sending
-    Hipc::against(&home, &empty_srv)
+    Hippius::against(&home, &empty_srv)
         .run(&[
             "sandbox",
             "jobs",
@@ -1040,7 +1047,7 @@ fn idempotency_key_jobs_forward_and_verify_receipt_cli_contracts_hold() {
         [&SBX],
         Reply::json(200, &sandbox_json(SBX, "ready", &pk_hex, true, "")),
     )]);
-    Hipc::against(&home, &bad_kill_srv)
+    Hippius::against(&home, &bad_kill_srv)
         .run(&[
             "sandbox",
             "jobs",
@@ -1052,7 +1059,7 @@ fn idempotency_key_jobs_forward_and_verify_receipt_cli_contracts_hold() {
             "--yes",
         ])
         .fails(1, "validation");
-    Hipc::against(&home, &empty_srv)
+    Hippius::against(&home, &empty_srv)
         .run(&[
             "sandbox",
             "jobs",
@@ -1063,7 +1070,7 @@ fn idempotency_key_jobs_forward_and_verify_receipt_cli_contracts_hold() {
             key_path.to_str().unwrap(),
         ])
         .fails(2, "confirmation_required");
-    Hipc::against(&home, &empty_srv)
+    Hippius::against(&home, &empty_srv)
         .run(&[
             "sandbox",
             "jobs",
@@ -1142,12 +1149,12 @@ fn idempotency_key_jobs_forward_and_verify_receipt_cli_contracts_hold() {
             "http.server",
         ],
     ] {
-        let dry = Hipc::against(&home, &empty_srv).run(&argv).ok();
+        let dry = Hippius::against(&home, &empty_srv).run(&argv).ok();
         assert_eq!(dry["requests"].as_array().unwrap().len(), 2);
     }
 
     // 3. `sandbox forward` refuses non-loopback `--bind 0.0.0.0` and missing port specification
-    Hipc::against(&home, &empty_srv)
+    Hippius::against(&home, &empty_srv)
         .run(&[
             "sandbox",
             "forward",
@@ -1159,7 +1166,7 @@ fn idempotency_key_jobs_forward_and_verify_receipt_cli_contracts_hold() {
             key_path.to_str().unwrap(),
         ])
         .fails(2, "usage");
-    Hipc::against(&home, &empty_srv)
+    Hippius::against(&home, &empty_srv)
         .run(&[
             "sandbox",
             "forward",
@@ -1174,7 +1181,7 @@ fn idempotency_key_jobs_forward_and_verify_receipt_cli_contracts_hold() {
     // 4. `sandbox verify-receipt` runs completely offline with NO token configured!
     let unauthed_home = Home::new();
     let owner_pk = "ab".repeat(32);
-    let dry_verify = Hipc::tokenless(&unauthed_home, &empty_srv)
+    let dry_verify = Hippius::tokenless(&unauthed_home, &empty_srv)
         .run(&[
             "--dry-run",
             "sandbox",
@@ -1187,7 +1194,7 @@ fn idempotency_key_jobs_forward_and_verify_receipt_cli_contracts_hold() {
         .ok();
     assert_eq!(dry_verify["action"], json!("verify_sandbox_receipt"));
 
-    let invalid_verify = Hipc::tokenless(&unauthed_home, &empty_srv)
+    let invalid_verify = Hippius::tokenless(&unauthed_home, &empty_srv)
         .run(&[
             "sandbox",
             "verify-receipt",
@@ -1205,7 +1212,7 @@ fn idempotency_key_jobs_forward_and_verify_receipt_cli_contracts_hold() {
     );
 
     // The owner key to believe is required.
-    let unnamed = Hipc::tokenless(&unauthed_home, &empty_srv)
+    let unnamed = Hippius::tokenless(&unauthed_home, &empty_srv)
         .run(&[
             "sandbox",
             "verify-receipt",
@@ -1239,7 +1246,7 @@ fn cp_upload_follows_no_symlink_of_a_user_and_never_sends_a_key_file() {
     let server = Server::start(vec![]);
     let dst = format!("{SBX}:/workspace/f.bin");
     let cp = |src: &str, key: &str, cwd: &str| {
-        Hipc::against(&home, &server)
+        Hippius::against(&home, &server)
             .env("PWD", at(cwd).to_str().unwrap())
             .current_dir(&at(cwd))
             .run(&[
@@ -1306,7 +1313,7 @@ fn env_file_gives_create_and_exec_their_environment() {
         if end[0] == "exec" {
             words.extend([end[1], "--", "true"]);
         }
-        Hipc::against(&home, &server).run(&words)
+        Hippius::against(&home, &server).run(&words)
     };
 
     // A launch with an environment opens the tunnel that delivers it.
@@ -1367,7 +1374,7 @@ fn persistent_sandbox_create_stop_and_start_lifecycle() {
             .to_string(),
         ),
     )]);
-    let created = Hipc::against(&home, &srv_create)
+    let created = Hippius::against(&home, &srv_create)
         .run(&[
             "sandbox",
             "create",
@@ -1385,7 +1392,7 @@ fn persistent_sandbox_create_stop_and_start_lifecycle() {
 
     // 2. `stop` requires `--yes`, supports `--dry-run` and `--idempotency-key`, and POSTs `/stop/`.
     let empty_srv = Server::start(vec![]);
-    Hipc::against(&home, &empty_srv)
+    Hippius::against(&home, &empty_srv)
         .run(&["sandbox", "stop", SBX])
         .fails(2, "confirmation_required");
 
@@ -1404,7 +1411,7 @@ fn persistent_sandbox_create_stop_and_start_lifecycle() {
             .to_string(),
         ),
     )]);
-    let paused = Hipc::against(&home, &srv_stop)
+    let paused = Hippius::against(&home, &srv_stop)
         .run(&[
             "sandbox",
             "stop",
@@ -1421,7 +1428,7 @@ fn persistent_sandbox_create_stop_and_start_lifecycle() {
         Reply::json(200, &json!({"id": SBX, "status": "paused"}).to_string()),
     )]);
     assert_eq!(
-        Hipc::against(&home, &srv_stop_bare)
+        Hippius::against(&home, &srv_stop_bare)
             .run(&["sandbox", "stop", SBX, "--yes"])
             .json()["status"],
         "paused"
@@ -1432,7 +1439,7 @@ fn persistent_sandbox_create_stop_and_start_lifecycle() {
 fn verify_persistent_sandbox_start(home: &Home, pk_hex: &str) {
     let empty_srv = Server::start(vec![]);
     // 3. `start` requires `--yes`, supports `--no-wait`, and polls `starting` -> `ready` by default.
-    Hipc::against(home, &empty_srv)
+    Hippius::against(home, &empty_srv)
         .run(&["sandbox", "start", SBX])
         .fails(2, "confirmation_required");
 
@@ -1458,7 +1465,7 @@ fn verify_persistent_sandbox_start(home: &Home, pk_hex: &str) {
             Reply::json(200, &sandbox_json(SBX, "ready", pk_hex, true, "")),
         ),
     ]);
-    let resumed = Hipc::against(home, &srv_start)
+    let resumed = Hippius::against(home, &srv_start)
         .run(&[
             "sandbox",
             "start",
@@ -1484,7 +1491,7 @@ fn verify_persistent_sandbox_start(home: &Home, pk_hex: &str) {
             .to_string(),
         ),
     )]);
-    let resumed_nw = Hipc::against(home, &srv_start_nw)
+    let resumed_nw = Hippius::against(home, &srv_start_nw)
         .run(&["sandbox", "start", SBX, "--no-wait", "--yes"])
         .json();
     assert_eq!(resumed_nw["status"], "provisioning");
@@ -1507,23 +1514,23 @@ fn convert_to_vm_validates_flags_dry_runs_generates_keys_polls_and_handles_parti
     let empty_srv = Server::start(vec![]);
 
     // 1. Flag validation & confirmation gate before any network write.
-    Hipc::against(&home, &empty_srv)
+    Hippius::against(&home, &empty_srv)
         .run(&["sandbox", "convert-to-vm", SBX, "--no-wait", "--yes"])
         .fails(2, "usage");
     let mut too_many = vec!["sandbox", "convert-to-vm", SBX, "--skip-files", "--yes"];
     for _ in 0..21 {
         too_many.extend_from_slice(&["--ssh-key-id", "1"]);
     }
-    Hipc::against(&home, &empty_srv)
+    Hippius::against(&home, &empty_srv)
         .run(&too_many)
         .fails(2, "usage");
-    Hipc::against(&home, &empty_srv)
+    Hippius::against(&home, &empty_srv)
         .run(&["sandbox", "convert-to-vm", SBX, "--skip-files"])
         .fails(2, "confirmation_required");
 
     // 2. Dry-run shapes: full default (GET + tunnel-ticket + convert-to-vm + ssh-ticket + delete)
     // and `--skip-files --no-wait` (GET + convert-to-vm).
-    let dry_full = Hipc::against(&home, &empty_srv)
+    let dry_full = Hippius::against(&home, &empty_srv)
         .run(&[
             "--dry-run",
             "sandbox",
@@ -1541,7 +1548,7 @@ fn convert_to_vm_validates_flags_dry_runs_generates_keys_polls_and_handles_parti
         "<auto-generated ~/.config/hippius/vm_ssh/id_ed25519.pub>"
     );
 
-    let dry_skip = Hipc::against(&home, &empty_srv)
+    let dry_skip = Hippius::against(&home, &empty_srv)
         .run(&[
             "--dry-run",
             "sandbox",
@@ -1567,7 +1574,7 @@ fn convert_to_vm_validates_flags_dry_runs_generates_keys_polls_and_handles_parti
           done\n\
           printf '-----BEGIN OPENSSH PRIVATE KEY-----\\ntest\\n' > \"$out\"\n\
           chmod 600 \"$out\"\n\
-          printf 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8g auto@hipc\\n' > \"$out.pub\"\n",
+          printf 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8g auto@hippius\\n' > \"$out.pub\"\n",
     );
     std::fs::set_permissions(&mock_keygen, std::fs::Permissions::from_mode(0o700))
         .expect("chmod mock keygen");
@@ -1578,7 +1585,7 @@ fn convert_to_vm_validates_flags_dry_runs_generates_keys_polls_and_handles_parti
         [&SBX],
         Reply::json(200, &sandbox_json(SBX, "ready", &pk_hex, true, "")),
     )]);
-    Hipc::against(&home, &srv_kg_fail)
+    Hippius::against(&home, &srv_kg_fail)
         .env(
             "HIPPIUS_SSH_KEYGEN_BIN",
             mock_keygen.to_str().expect("utf8"),
@@ -1623,7 +1630,7 @@ fn convert_to_vm_validates_flags_dry_runs_generates_keys_polls_and_handles_parti
             ),
         ),
     ]);
-    let promoted = Hipc::against(&home, &srv_ok)
+    let promoted = Hippius::against(&home, &srv_ok)
         .env(
             "HIPPIUS_SSH_KEYGEN_BIN",
             mock_keygen.to_str().expect("utf8"),
@@ -1643,16 +1650,16 @@ fn convert_to_vm_validates_flags_dry_runs_generates_keys_polls_and_handles_parti
     assert_eq!(promoted["key_mode"], "hippius");
     assert_eq!(promoted["files_migrated"], false);
     assert_eq!(promoted["sandbox_deleted"], true);
-    assert_eq!(promoted["ssh_command"], "hipc compute vms ssh vm-conv-1");
+    assert_eq!(promoted["ssh_command"], "hippius compute vms ssh vm-conv-1");
 
     // Dry-run now picks up the generated `~/.config/hippius/vm_ssh/id_ed25519.pub` from disk,
     // and a second conversion reuses the existing keypair without calling ssh-keygen again!
-    let dry_existing = Hipc::against(&home, &empty_srv)
+    let dry_existing = Hippius::against(&home, &empty_srv)
         .run(&["--dry-run", "sandbox", "convert-to-vm", SBX, "--skip-files"])
         .ok();
     assert_eq!(
         dry_existing["requests"][1]["body"]["ssh_public_key"],
-        "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8g auto@hipc"
+        "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8g auto@hippius"
     );
 
     // 4. `--no-wait --skip-files`, `409 already_converted` hint, delete `partial_failure`,
@@ -1680,7 +1687,7 @@ fn verify_convert_sealed_and_error_branches(home: &Home, pk_hex: &str, conv_202:
             Reply::json(202, conv_202),
         ),
     ]);
-    let nw_doc = Hipc::against(home, &srv_nw)
+    let nw_doc = Hippius::against(home, &srv_nw)
         .run(&[
             "sandbox",
             "convert-to-vm",
@@ -1712,7 +1719,7 @@ fn verify_convert_sealed_and_error_branches(home: &Home, pk_hex: &str, conv_202:
             ],
         ),
     ]);
-    let err_409 = Hipc::against(home, &srv_409)
+    let err_409 = Hippius::against(home, &srv_409)
         .run(&[
             "sandbox",
             "convert-to-vm",
@@ -1729,7 +1736,7 @@ fn verify_convert_sealed_and_error_branches(home: &Home, pk_hex: &str, conv_202:
             .expect("hint")
             .contains("--force-new")
     );
-    Hipc::against(home, &srv_409)
+    Hippius::against(home, &srv_409)
         .run(&[
             "sandbox",
             "convert-to-vm",
@@ -1768,7 +1775,7 @@ fn verify_convert_sealed_and_error_branches(home: &Home, pk_hex: &str, conv_202:
             Reply::json(500, r#"{"detail":"teardown failed"}"#),
         ),
     ]);
-    let del_fail_run = Hipc::against(home, &srv_del_fail).run(&[
+    let del_fail_run = Hippius::against(home, &srv_del_fail).run(&[
         "sandbox",
         "convert-to-vm",
         SBX,
@@ -1794,7 +1801,7 @@ fn verify_convert_sealed_and_error_branches(home: &Home, pk_hex: &str, conv_202:
     .expect("create vault");
     let gpk = vault.header.guardian_pubkey;
     let empty_srv = Server::start(vec![]);
-    let dry_sealed = Hipc::against(home, &empty_srv)
+    let dry_sealed = Hippius::against(home, &empty_srv)
         .run(&[
             "--dry-run",
             "sandbox",
@@ -1867,7 +1874,7 @@ fn verify_convert_sealed_and_error_branches(home: &Home, pk_hex: &str, conv_202:
             Reply::json(503, r#"{"detail":"relay restarting"}"#),
         ),
     ]);
-    let sealed_fail = Hipc::against(home, &srv_sealed)
+    let sealed_fail = Hippius::against(home, &srv_sealed)
         .env("HIPPIUS_SEAL_PASSPHRASE", "seal-conv-passphrase-1234")
         .run(&[
             "sandbox",
@@ -1884,7 +1891,7 @@ fn verify_convert_sealed_and_error_branches(home: &Home, pk_hex: &str, conv_202:
     assert!(sealed_fail.stdout().contains("vm-sealed-1"));
 
     // VM `status == "failed"` during wait preserves partial stdout too.
-    let wait_fail = Hipc::against(home, &srv_sealed).run(&[
+    let wait_fail = Hippius::against(home, &srv_sealed).run(&[
         "sandbox",
         "convert-to-vm",
         SBX,
@@ -1901,7 +1908,7 @@ fn verify_convert_sealed_and_error_branches(home: &Home, pk_hex: &str, conv_202:
 
     // Non-409 convert-to-vm HTTP error (500) returns cleanly, and `--sealed --keep-sandbox`
     // reaching `running` succeeds with `sandbox_deleted: false`!
-    Hipc::against(home, &srv_sealed)
+    Hippius::against(home, &srv_sealed)
         .run(&[
             "sandbox",
             "convert-to-vm",
@@ -1912,7 +1919,7 @@ fn verify_convert_sealed_and_error_branches(home: &Home, pk_hex: &str, conv_202:
             "--yes",
         ])
         .fails(1, "internal");
-    let sealed_ok = Hipc::against(home, &srv_sealed)
+    let sealed_ok = Hippius::against(home, &srv_sealed)
         .env("HIPPIUS_SEAL_PASSPHRASE", "seal-conv-passphrase-1234")
         .run(&[
             "sandbox",
@@ -1938,7 +1945,7 @@ fn nano_sandbox_create_and_convert_to_vm_defaults_to_small() {
     let key_str = key_path.to_str().expect("utf8 key path");
 
     let empty_srv = Server::start(vec![]);
-    let dry = Hipc::against(&home, &empty_srv)
+    let dry = Hippius::against(&home, &empty_srv)
         .run(&[
             "--dry-run",
             "sandbox",
@@ -1977,7 +1984,7 @@ fn nano_sandbox_create_and_convert_to_vm_defaults_to_small() {
                 ),
             ),
         ]);
-        let conv = Hipc::against(&home, &srv)
+        let conv = Hippius::against(&home, &srv)
             .run(&[
                 "sandbox",
                 "convert-to-vm",

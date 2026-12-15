@@ -1,4 +1,4 @@
-//! The grammar of `hipc compute` and its VM, SSH key, and public IPv4 commands.
+//! The grammar of `hippius compute` and its VM, SSH key, and public IPv4 commands.
 
 use std::path::PathBuf;
 
@@ -17,10 +17,10 @@ pub(crate) enum Compute {
     /// The account's price list for every VM component, in base units; needs a token
     ///
     /// GET /api/compute/prices/: amounts in base units (10^18 = 1 credit, and 1 credit = $1),
-    /// with billed saying whether the account's compute is charged. hipc compute public-prices
+    /// with billed saying whether the account's compute is charged. hippius compute public-prices
     /// reads the public list, in credits, with no token.
     #[command(after_help = examples(&[
-        "hipc compute prices",
+        "hippius compute prices",
     ]))]
     Prices,
     // A VM's price is the sum of its vCPUs, memory, and disk at its OS disk tier
@@ -29,55 +29,55 @@ pub(crate) enum Compute {
     ///
     /// GET /api/compute/public-prices/: decimal strings in credits (1 credit = $1), per OS disk
     /// tier, with the dedicated disks free per region, public IPv4, backups, the managed
-    /// database and Kubernetes fees, and the runner sizes. Nothing in it is per account; hipc
+    /// database and Kubernetes fees, and the runner sizes. Nothing in it is per account; hippius
     /// compute prices reads the account's own list. A flavor's hourly and monthly at a tier
     /// price the whole VM, its OS disk of disk_gb GB included. No token is sent, even one that
     /// is configured, so a token for another origin does not stop the read.
     #[command(after_help = examples(&[
-        "hipc compute public-prices",
+        "hippius compute public-prices",
     ]))]
     PublicPrices,
     /// What the account may launch, what it uses, and the balance runway a launch needs
     #[command(after_help = examples(&[
-        "hipc compute quota",
+        "hippius compute quota",
     ]))]
     Quota,
     /// The most the chain charges the account per hour, and the latest request to raise it
     ///
     /// A per-hour safety limit of the chain, not a budget. A monthly limit is a project's budget,
-    /// hipc account projects budget update: it mails alerts, and with --block-launches true it
+    /// hippius account projects budget update: it mails alerts, and with --block-launches true it
     /// refuses new launches that add cost once the limit is reached, but it does not stop a VM
-    /// that runs. The Default project has no budget: create a project with hipc account
+    /// that runs. The Default project has no budget: create a project with hippius account
     /// projects create, launch in it, and set its budget.
     ///
     /// charge_cap is in base units per hour, with overridden when it was raised for the account,
     /// and is null while the chain has no per-account caps or the cap is not read yet, so a null
     /// does not mean there is no cap. request is the latest raise request, null when there is
     /// none. An hour that would cost more than the cap waits until the cap is raised. Asking for
-    /// a raise is a confirmed hipc api POST /compute/charge-cap/.
+    /// a raise is a confirmed hippius api POST /compute/charge-cap/.
     #[command(after_help = examples(&[
-        "hipc compute charge-cap",
+        "hippius compute charge-cap",
     ]))]
     ChargeCap,
     /// The VM sizes; needs a token
     ///
-    /// hipc compute public-prices lists the sizes with their prices and needs no token.
+    /// hippius compute public-prices lists the sizes with their prices and needs no token.
     #[command(after_help = examples(&[
-        "hipc compute flavors",
+        "hippius compute flavors",
     ]))]
     Flavors,
     /// The OS images, with the SSH login (default_user) each one creates
     #[command(after_help = examples(&[
-        "hipc compute images",
+        "hippius compute images",
     ]))]
     Images,
     /// The ready-made apps: each pins its image and ports, and lists the fields a launch collects
     /// (config_schema)
     ///
-    /// Read-only: hipc compute vms create does not launch an app. To run a docker compose file
-    /// of one's own, see hipc compute app-engine.
+    /// Read-only: hippius compute vms create does not launch an app. To run a docker compose file
+    /// of one's own, see hippius compute app-engine.
     #[command(after_help = examples(&[
-        "hipc compute apps",
+        "hippius compute apps",
     ]))]
     Apps,
     /// App Engine: one docker compose file on a VM booted from Hippius's sealed app image under
@@ -88,14 +88,14 @@ pub(crate) enum Compute {
     /// flavor with a public IPv4.
     #[command(subcommand)]
     #[command(after_help = examples_with_guide(&[
-        "hipc compute app-engine get",
-        "hipc compute app-engine validate --compose-file compose.yaml",
-        "hipc compute app-engine apps list",
+        "hippius compute app-engine get",
+        "hippius compute app-engine validate --compose-file compose.yaml",
+        "hippius compute app-engine apps list",
     ], "/use/compute/app-engine"))]
     AppEngine(AppEngine),
     /// The regions a VM can launch in
     #[command(after_help = examples(&[
-        "hipc compute regions",
+        "hippius compute regions",
     ]))]
     Regions,
     /// Whether a launch can name a placement group, and the groups the account's live VMs are in
@@ -103,7 +103,7 @@ pub(crate) enum Compute {
     /// A group exists while a live VM names it; there is no command to create or delete one. vms
     /// create --placement-group puts a VM in a group.
     #[command(after_help = examples(&[
-        "hipc compute placement-groups",
+        "hippius compute placement-groups",
     ]))]
     PlacementGroups,
     /// Whether a launch of a flavor could land in a region now: verdict yes, not-now, never, or
@@ -111,11 +111,11 @@ pub(crate) enum Compute {
     ///
     /// It launches nothing. feasible is true only for yes, and every verdict exits 0.
     #[command(after_help = examples(&[
-        "hipc compute feasibility --flavor small",
-        "hipc compute feasibility --flavor small --region FR",
+        "hippius compute feasibility --flavor small",
+        "hippius compute feasibility --flavor small --region FR",
     ]))]
     Feasibility {
-        /// The flavor code from hipc compute flavors
+        /// The flavor code from hippius compute flavors
         #[arg(long, value_parser = flavor)]
         flavor: String,
         /// The region to check: an ISO 3166-1 alpha-2 country code, such as FR
@@ -133,48 +133,48 @@ pub(crate) enum Compute {
     /// List, launch, and control virtual machines
     #[command(subcommand)]
     #[command(after_help = examples_with_guide(&[
-        "hipc compute vms list",
-        "hipc compute vms create --flavor small --ssh-key-id 1 --yes",
-        "hipc compute vms get vm-1a2b",
+        "hippius compute vms list",
+        "hippius compute vms create --flavor small --ssh-key-id 1 --yes",
+        "hippius compute vms get vm-1a2b",
     ], "/use/virtual-machines"))]
     Vms(Vms),
     /// Customer-held disk-key custody (You Hold the Key): local seal vault, offline LUKS2 key
     /// derivation, anti-rollback state, and the auto-unlock agent
     #[command(subcommand)]
     #[command(after_help = examples_with_guide(&[
-        "hipc compute seal init --passphrase-stdin --mnemonic-out new-recovery-phrase.txt",
-        "hipc compute seal status",
-        "hipc compute seal agent --once --passphrase-stdin",
+        "hippius compute seal init --passphrase-stdin --mnemonic-out new-recovery-phrase.txt",
+        "hippius compute seal status",
+        "hippius compute seal agent --once --passphrase-stdin",
     ], "/use/compute/sealed-customer-keys"))]
     Seal(Seal),
     /// Attach, read, and detach a VM's dedicated public IPv4, and see what is free
     #[command(subcommand)]
     #[command(after_help = examples_with_guide(&[
-        "hipc compute public-ip availability",
-        "hipc compute public-ip create vm-1a2b --yes",
+        "hippius compute public-ip availability",
+        "hippius compute public-ip create vm-1a2b --yes",
     ], "/use/compute/networking"))]
     PublicIp(PublicIp),
     /// The inbound rules on a VM's public IPv4: every port is closed until a rule opens it
     #[command(subcommand)]
     #[command(after_help = examples_with_guide(&[
-        "hipc compute firewall get vm-1a2b",
-        "hipc compute firewall update vm-1a2b --rules-file rules.json --yes",
+        "hippius compute firewall get vm-1a2b",
+        "hippius compute firewall update vm-1a2b --rules-file rules.json --yes",
     ], "/use/compute/networking"))]
     Firewall(Firewall),
     /// Publish a VM's ports on the public edge at a generated hostname, list them, and take them
     /// down
     #[command(subcommand)]
     #[command(after_help = examples_with_guide(&[
-        "hipc compute exposures list vm-1a2b",
-        "hipc compute exposures create vm-1a2b --port 8080 --yes",
+        "hippius compute exposures list vm-1a2b",
+        "hippius compute exposures create vm-1a2b --port 8080 --yes",
     ], "/use/compute/networking"))]
     Exposures(Exposures),
     /// A VM's backup policy, its backups, and restoring its disk from one of them
     #[command(subcommand)]
     #[command(after_help = examples_with_guide(&[
-        "hipc compute backups options",
-        "hipc compute backups policy update vm-1a2b --interval 3600 --yes",
-        "hipc compute backups list vm-1a2b",
+        "hippius compute backups options",
+        "hippius compute backups policy update vm-1a2b --interval 3600 --yes",
+        "hippius compute backups list vm-1a2b",
     ], "/use/compute/vm-backups"))]
     Backups(Backups),
     /// GitHub Actions runners: a job with runs-on: hippius-small, hippius-medium, or hippius-large,
@@ -187,33 +187,33 @@ pub(crate) enum Compute {
     /// URL, and the console finishes the link.
     #[command(subcommand)]
     #[command(after_help = examples_with_guide(&[
-        "hipc compute runners connect",
-        "hipc compute runners settings update --enabled true --yes",
-        "hipc compute runners jobs",
+        "hippius compute runners connect",
+        "hippius compute runners settings update --enabled true --yes",
+        "hippius compute runners jobs",
     ], "/use/compute/runners"))]
     Runners(Runners),
     /// The SSH keys stored on the signed-in user, which vms create --ssh-key-id installs
     #[command(subcommand)]
     #[command(after_help = examples(&[
-        "hipc compute ssh-keys list",
-        "hipc compute ssh-keys create --name laptop --public-key-file id_ed25519.pub --yes",
+        "hippius compute ssh-keys list",
+        "hippius compute ssh-keys create --name laptop --public-key-file id_ed25519.pub --yes",
     ]))]
     SshKeys(SshKeys),
     /// The SSH keys of the account's owner, which a member launching a VM in the account is
     /// offered
     ///
-    /// Read-only. A member's own keys are hipc compute ssh-keys list. With no account selected
-    /// (--account, HIPPIUS_ACCOUNT, or hipc account use), these are the caller's own keys.
+    /// Read-only. A member's own keys are hippius compute ssh-keys list. With no account selected
+    /// (--account, HIPPIUS_ACCOUNT, or hippius account use), these are the caller's own keys.
     #[command(after_help = examples(&[
-        "hipc compute account-ssh-keys",
+        "hippius compute account-ssh-keys",
     ]))]
     AccountSshKeys,
     /// Managed PostgreSQL 16, 17, and 18 on confidential VMs, billed by usage from the balance
     #[command(subcommand)]
     #[command(after_help = examples_with_guide(&[
-        "hipc compute databases list",
-        "hipc compute databases create --tier starter --size s --engine-version 17 --reveal --yes",
-        "hipc compute databases get 7",
+        "hippius compute databases list",
+        "hippius compute databases create --tier starter --size s --engine-version 17 --reveal --yes",
+        "hippius compute databases get 7",
     ], "/use/compute/databases"))]
     Databases(Databases),
     /// Managed Kubernetes on three confidential masters, billed by usage from the balance: read
@@ -225,8 +225,8 @@ pub(crate) enum Compute {
     /// generates that key, stays in the console.
     #[command(subcommand)]
     #[command(after_help = examples_with_guide(&[
-        "hipc compute kubernetes clusters list",
-        "hipc compute kubernetes operations list 7",
+        "hippius compute kubernetes clusters list",
+        "hippius compute kubernetes operations list 7",
     ], "/use/compute/kubernetes"))]
     Kubernetes(Kubernetes),
 }
@@ -235,12 +235,12 @@ pub(crate) enum Compute {
 pub(crate) enum Vms {
     /// Every VM in the account
     #[command(after_help = examples(&[
-        "hipc compute vms list",
+        "hippius compute vms list",
     ]))]
     List,
     /// One VM
     #[command(after_help = examples(&[
-        "hipc compute vms get vm-1a2b",
+        "hippius compute vms get vm-1a2b",
     ]))]
     Get(VmTarget),
     /// Whether the VM booted as a confidential (AMD SEV-SNP) guest, as the key broker recorded it
@@ -250,7 +250,7 @@ pub(crate) enum Vms {
     /// is true or null, never false: read verdict. A positive answer is cached for 60 seconds per
     /// VM.
     #[command(after_help = examples(&[
-        "hipc compute vms attestation vm-1a2b",
+        "hippius compute vms attestation vm-1a2b",
     ]))]
     Attestation(VmTarget),
     /// Up to the VM's last 10 failovers, newest first: each time it was restarted on another
@@ -260,16 +260,16 @@ pub(crate) enum Vms {
     /// Everything written after point_taken_at is lost. usable says whether the VM can be used
     /// again; committed_at is when it ran on the other server.
     #[command(after_help = examples(&[
-        "hipc compute vms failovers vm-1a2b",
+        "hippius compute vms failovers vm-1a2b",
     ]))]
     Failovers(VmTarget),
     /// Launch a VM, and at a terminal wait until it is running; spends money: needs --yes
     ///
     /// The VM is billed from its launch until it is deleted, running or stopped. The launch
-    /// needs a balance that covers the runway hipc compute quota shows; the server answers 402
-    /// otherwise. The SSH user is the image's default_user from hipc compute images.
+    /// needs a balance that covers the runway hippius compute quota shows; the server answers 402
+    /// otherwise. The SSH user is the image's default_user from hippius compute images.
     /// When stdout is not a terminal, or CI is set, or AI_AGENT is set and not off, the command
-    /// prints the launch answer and exits, as --no-wait does; hipc compute vms get follows the
+    /// prints the launch answer and exits, as --no-wait does; hippius compute vms get follows the
     /// VM, and --wait or --wait-timeout waits.
     /// With --public-ip the wait also lasts until network_ready is true, when the address can
     /// be reached. A boot that stalls shows failed with boot_stalled true and recovers by
@@ -278,11 +278,11 @@ pub(crate) enum Vms {
     /// lost. With --open-port or --open-ssh, the firewall rule is set right after the launch
     /// answer, before any wait, and a dry run lists that request after the launch.
     #[command(after_help = examples(&[
-        "hipc compute vms create --flavor small --ssh-key-id 1 --yes",
-        "hipc compute vms create --flavor small --ssh-key-id 1 --sealed --no-wait --yes",
-        "hipc compute vms create --flavor small --ssh-public-key-file id_ed25519.pub --yes",
-        "hipc compute vms create --flavor small --ssh-key-id 1 --public-ip --no-wait --yes",
-        "hipc compute vms create --flavor small --ssh-key-id 1 --public-ip \
+        "hippius compute vms create --flavor small --ssh-key-id 1 --yes",
+        "hippius compute vms create --flavor small --ssh-key-id 1 --sealed --no-wait --yes",
+        "hippius compute vms create --flavor small --ssh-public-key-file id_ed25519.pub --yes",
+        "hippius compute vms create --flavor small --ssh-key-id 1 --public-ip --no-wait --yes",
+        "hippius compute vms create --flavor small --ssh-key-id 1 --public-ip \
          --open-ssh --open-port 80 --open-port 443 --yes",
     ]))]
     Create(Box<VmCreate>),
@@ -294,8 +294,8 @@ pub(crate) enum Vms {
     /// anti-rollback volume stamp gates, and wraps share_C directly to the attested guest's
     /// ephemeral X25519 key under RFC 9180 Base-mode HPKE.
     #[command(after_help = examples(&[
-        "hipc compute vms unlock vm-1a2b --passphrase-stdin",
-        "hipc compute vms unlock vm-1a2b --timeout 180 --passphrase-stdin --ovmf-file ovmf.fd",
+        "hippius compute vms unlock vm-1a2b --passphrase-stdin",
+        "hippius compute vms unlock vm-1a2b --timeout 180 --passphrase-stdin --ovmf-file ovmf.fd",
     ]))]
     Unlock(VmUnlock),
     /// Open an encrypted OpenSSH session to a running VM over the private overlay network with zero
@@ -304,13 +304,13 @@ pub(crate) enum Vms {
     /// Preflights POST /api/compute/vms/<vm_id>/ssh-ticket/ to verify the VM is running and read
     /// its default_user and host_key_fingerprint, prepares ~/.config/hippius/vm_ssh/ (mode 0700)
     /// and ~/.config/hippius/vm_ssh/known_hosts (mode 0600), and starts system ssh with
-    /// ProxyCommand pointing back to hipc compute vms ssh-proxy <vm_id>. API tokens stay in the
+    /// ProxyCommand pointing back to hippius compute vms ssh-proxy <vm_id>. API tokens stay in the
     /// config file or HIPPIUS_TOKEN environment variable and never appear in argv. Pass remote
     /// command arguments after -- to run one command and exit.
     #[command(after_help = examples(&[
-        "hipc compute vms ssh vm-1a2b",
-        "hipc compute vms ssh vm-1a2b --user ubuntu --identity-file id_ed25519",
-        "hipc compute vms ssh vm-1a2b --port-forward 8080:127.0.0.1:8000 -- uname -a",
+        "hippius compute vms ssh vm-1a2b",
+        "hippius compute vms ssh vm-1a2b --user ubuntu --identity-file id_ed25519",
+        "hippius compute vms ssh vm-1a2b --port-forward 8080:127.0.0.1:8000 -- uname -a",
     ]))]
     Ssh(VmSsh),
     /// Bridge raw OpenSSH bytes over a single-use WebSocket SSH ticket for OpenSSH ProxyCommand
@@ -318,16 +318,16 @@ pub(crate) enum Vms {
     /// Calls POST /api/compute/vms/<vm_id>/ssh-ticket/, verifies WebSocket scheme and API host
     /// parity, and pumps bidirectional binary frames between stdin/stdout and the VM's SSH daemon
     /// over the private overlay network until EOF. Intended to be invoked by OpenSSH ProxyCommand
-    /// as configured by hipc compute vms ssh.
+    /// as configured by hippius compute vms ssh.
     #[command(after_help = examples(&[
-        "hipc compute vms ssh-proxy vm-1a2b",
+        "hippius compute vms ssh-proxy vm-1a2b",
     ]))]
     SshProxy(VmTarget),
     /// Power a VM on
     ///
     /// A VM that is already running answers conflict.
     #[command(after_help = examples(&[
-        "hipc compute vms start vm-1a2b",
+        "hippius compute vms start vm-1a2b",
     ]))]
     Start(VmTarget),
     /// Power a VM off; needs --yes
@@ -335,18 +335,18 @@ pub(crate) enum Vms {
     /// Everything the VM serves goes down until it is started again. A stopped VM is still
     /// billed: delete it to stop paying.
     #[command(after_help = examples(&[
-        "hipc compute vms stop vm-1a2b --yes",
+        "hippius compute vms stop vm-1a2b --yes",
     ]))]
     Stop(VmTarget),
     /// Restart a VM; needs --yes
     #[command(after_help = examples(&[
-        "hipc compute vms reboot vm-1a2b --yes",
+        "hippius compute vms reboot vm-1a2b --yes",
     ]))]
     Reboot(VmTarget),
     /// The sizes a VM can be resized to, with prices, and why a resize cannot start now (blocked,
     /// cooldown_until, in_flight)
     #[command(after_help = examples(&[
-        "hipc compute vms resize-options vm-1a2b",
+        "hippius compute vms resize-options vm-1a2b",
     ]))]
     ResizeOptions(VmTarget),
     /// Change a VM's vCPU and memory; its disk and data are kept; spends money, as the bill
@@ -357,24 +357,24 @@ pub(crate) enum Vms {
     /// when the VM restarts at it, not at the request. The command returns once the resize has
     /// started; resize-status shows its progress.
     #[command(after_help = examples(&[
-        "hipc compute vms resize vm-1a2b --flavor large --yes",
+        "hippius compute vms resize vm-1a2b --flavor large --yes",
     ]))]
     Resize {
         #[command(flatten)]
         vm: VmTarget,
-        /// The flavor code from hipc compute vms resize-options
+        /// The flavor code from hippius compute vms resize-options
         #[arg(long, value_parser = flavor)]
         flavor: String,
     },
     /// One resize of a VM: pending, stopping, migrating, relaunching, or rolling_back, then done,
     /// or failed (with rolled_back)
     #[command(after_help = examples(&[
-        "hipc compute vms resize-status vm-1a2b 3",
+        "hippius compute vms resize-status vm-1a2b 3",
     ]))]
     ResizeStatus {
         #[command(flatten)]
         vm: VmTarget,
-        /// The resize id that hipc compute vms resize printed
+        /// The resize id that hippius compute vms resize printed
         #[arg(value_parser = number(RESIZE_ID))]
         resize_id: u64,
     },
@@ -382,18 +382,18 @@ pub(crate) enum Vms {
     /// it stopped
     #[command(subcommand)]
     #[command(after_help = examples(&[
-        "hipc compute vms power-policy get vm-1a2b",
-        "hipc compute vms power-policy update vm-1a2b --on-guest-poweroff stop",
+        "hippius compute vms power-policy get vm-1a2b",
+        "hippius compute vms power-policy update vm-1a2b --on-guest-poweroff stop",
     ]))]
     PowerPolicy(PowerPolicy),
     /// Delete a VM and its disks; needs --yes
     ///
     /// The VM's time stops being billed. An attached public IPv4 is released with the VM, so
     /// there is no need to detach it first, and is billed until then; stored backups are billed
-    /// until they are removed. Before the question, hipc reads the VM, whose name the question
+    /// until they are removed. Before the question, hippius reads the VM, whose name the question
     /// gives; --dry-run reads nothing and lists the read in requests.
     #[command(after_help = examples(&[
-        "hipc compute vms delete vm-1a2b --yes",
+        "hippius compute vms delete vm-1a2b --yes",
     ]))]
     Delete(VmTarget),
 }
@@ -406,18 +406,18 @@ pub(crate) enum PowerPolicy {
     /// on_guest_poweroff_effective is what it acknowledged. stop_reason is guest-poweroff
     /// while the VM is stopped because its own operating system powered it off.
     #[command(after_help = examples(&[
-        "hipc compute vms power-policy get vm-1a2b",
+        "hippius compute vms power-policy get vm-1a2b",
     ]))]
     Get(VmTarget),
     /// Set what happens when the VM's own operating system powers it off
     ///
     /// restart, the default, starts the VM again, so a VM shut down from inside keeps running
-    /// and is billed as a running VM. stop leaves it stopped, exactly like hipc compute vms
-    /// stop: it keeps its reservation, is still billed as a stopped VM, and hipc compute vms
+    /// and is billed as a running VM. stop leaves it stopped, exactly like hippius compute vms
+    /// stop: it keeps its reservation, is still billed as a stopped VM, and hippius compute vms
     /// start brings it back. A crash of its server restarts it either way. The policy applies
     /// to a running VM without a reboot.
     #[command(after_help = examples(&[
-        "hipc compute vms power-policy update vm-1a2b --on-guest-poweroff stop",
+        "hippius compute vms power-policy update vm-1a2b --on-guest-poweroff stop",
     ]))]
     Update {
         #[command(flatten)]
@@ -458,7 +458,7 @@ impl GuestPoweroff {
         .args(["ssh_key_ids", "ssh_public_key_file"])
 ))]
 pub(crate) struct VmCreate {
-    /// The flavor code from hipc compute flavors
+    /// The flavor code from hippius compute flavors
     #[arg(long, value_parser = flavor)]
     pub(crate) flavor: String,
     /// A label
@@ -466,18 +466,18 @@ pub(crate) struct VmCreate {
     /// The server defaults it to the VM id.
     #[arg(long)]
     pub(crate) name: Option<String>,
-    /// The image name from hipc compute images
+    /// The image name from hippius compute images
     ///
     /// Without it the server picks the flavor's default image. Pass one to know which image,
-    /// and so which SSH user (its default_user in hipc compute images), the VM gets.
+    /// and so which SSH user (its default_user in hippius compute images), the VM gets.
     #[arg(long)]
     pub(crate) image: Option<String>,
-    /// The region: a two-letter country code from hipc compute regions, such as FR
+    /// The region: a two-letter country code from hippius compute regions, such as FR
     ///
     /// Without it the scheduler chooses.
     #[arg(long, value_name = "CC", value_parser = region)]
     pub(crate) region: Option<String>,
-    /// A key id from hipc compute ssh-keys list; repeat it to install several, up to 20
+    /// A key id from hippius compute ssh-keys list; repeat it to install several, up to 20
     ///
     /// The server refuses a launch with no key: pass this, --ssh-public-key-file, or both.
     #[arg(
@@ -488,7 +488,7 @@ pub(crate) struct VmCreate {
     pub(crate) ssh_key_ids: Vec<u64>,
     /// A public key file to install, such as ~/.ssh/id_ed25519.pub, or - for stdin
     ///
-    /// It is installed beside the --ssh-key-id keys and is not stored; hipc compute ssh-keys
+    /// It is installed beside the --ssh-key-id keys and is not stored; hippius compute ssh-keys
     /// create stores one. The file holds one OpenSSH public key line, such as ssh-ed25519
     /// AAAA... user@host; anything else, a private key included, is refused before anything is
     /// sent.
@@ -497,13 +497,13 @@ pub(crate) struct VmCreate {
     /// Attach a public IPv4 once the VM runs, billed until it is detached or the VM is
     /// deleted
     ///
-    /// It is billed per second at the price hipc compute public-ip availability shows:
+    /// It is billed per second at the price hippius compute public-ip availability shows:
     /// price_hourly, or free until free_until while it is set, then price_hourly_after_free.
     /// The server refuses the launch before anything is bought when no address is free.
     /// Deleting the VM releases the address.
     ///
     /// A new VM has no firewall rules, so the address accepts nothing: open the ports it
-    /// serves, such as 22 for SSH, with --open-port or --open-ssh, or later with hipc compute
+    /// serves, such as 22 for SSH, with --open-port or --open-ssh, or later with hippius compute
     /// firewall update.
     #[arg(long)]
     pub(crate) public_ip: bool,
@@ -511,13 +511,13 @@ pub(crate) struct VmCreate {
     /// repeat it for more
     ///
     /// A new VM has no firewall rules, so every port of its public IPv4 is closed. Right after
-    /// the launch answer, hipc sets the VM's rules to one tcp rule for these ports with no
-    /// source_cidrs, which accepts every address, as hipc compute firewall update would. A rule
+    /// the launch answer, hippius sets the VM's rules to one tcp rule for these ports with no
+    /// source_cidrs, which accepts every address, as hippius compute firewall update would. A rule
     /// written before an address is attached applies once one is. If the launch succeeds but
     /// the rules cannot be set, the command exits 1 partial_failure, prints the VM on stdout,
     /// and the hint names the firewall update to run; the VM keeps running with every port
     /// closed. Otherwise the VM printed carries firewall, the rules sent. To accept fewer
-    /// addresses, leave this out and run hipc compute firewall update. For the web, open 80
+    /// addresses, leave this out and run hippius compute firewall update. For the web, open 80
     /// and 443, as the example does.
     #[arg(
         long = "open-port",
@@ -534,7 +534,7 @@ pub(crate) struct VmCreate {
     /// SIZE is the least GiB the disk has, 1000 or more; TIER is nvme, ssd, or hdd, a minimum.
     /// Every disk of a launch has the same size and tier. Each is billed per GiB-hour at its
     /// size class (floored to 100 GiB), while the VM is stopped too, at the price dedicated_disks
-    /// in hipc compute prices. The disks pin the VM to its server: no backup, migration, or
+    /// in hippius compute prices. The disks pin the VM to its server: no backup, migration, or
     /// failover, so --backup-interval cannot go with it.
     #[arg(
         long,
@@ -546,10 +546,10 @@ pub(crate) struct VmCreate {
     /// Launch in customer-held disk-key mode (key_mode customer) bound to the local seal vault
     ///
     /// Hippius's hardware KBS holds zero disk key for the VM; on each boot, the guest pauses in
-    /// awaiting_guardian until hipc compute vms unlock (or hipc compute seal agent, or an
+    /// awaiting_guardian until hippius compute vms unlock (or hippius compute seal agent, or an
     /// explicit --guardian-endpoint) verifies all 6 local AMD SEV-SNP and anti-rollback gates and
     /// releases share_C. When waiting at a terminal (or with --wait) without --guardian-endpoint,
-    /// hipc automatically unlocks first boot once awaiting_guardian is reached.
+    /// hippius automatically unlocks first boot once awaiting_guardian is reached.
     #[arg(long)]
     pub(crate) sealed: bool,
     /// Custom guardian endpoint HOST:PORT for a sealed VM instead of the default zero-secret relay
@@ -570,7 +570,7 @@ pub(crate) struct VmCreate {
     pub(crate) launch: LaunchFlags,
 }
 
-/// Arguments and flags of `hipc compute vms unlock`.
+/// Arguments and flags of `hippius compute vms unlock`.
 #[derive(Debug, Args)]
 pub(crate) struct VmUnlock {
     #[command(flatten)]
@@ -591,7 +591,7 @@ pub(crate) struct VmUnlock {
     pub(crate) ovmf_file: Option<PathBuf>,
 }
 
-/// Arguments and flags of `hipc compute vms ssh`.
+/// Arguments and flags of `hippius compute vms ssh`.
 #[derive(Debug, Args)]
 pub(crate) struct VmSsh {
     #[command(flatten)]
@@ -690,23 +690,23 @@ pub(crate) fn ssh_port_forward_spec(raw: &str) -> Result<String, String> {
 pub(crate) struct LaunchFlags {
     /// The anti-affinity group: two VMs of the account in one group never share a server
     ///
-    /// A name is 1 to 64 of a-z, 0-9, and -, not starting with -. Fixed for the VM's life. hipc
+    /// A name is 1 to 64 of a-z, 0-9, and -, not starting with -. Fixed for the VM's life. hippius
     /// compute placement-groups says whether the server offers groups.
     #[arg(long, value_name = "NAME", value_parser = placement_group)]
     pub(crate) placement_group: Option<String>,
     /// The OS disk's tier, a minimum: the disk may land on a faster one; the server defaults it
     /// to nvme
     ///
-    /// Fixed for the VM's life, and billed at that tier's price, vm_by_os_disk_tier in hipc
-    /// compute prices. hipc compute feasibility --os-disk-tier says whether a launch on it could
+    /// Fixed for the VM's life, and billed at that tier's price, vm_by_os_disk_tier in hippius
+    /// compute prices. hippius compute feasibility --os-disk-tier says whether a launch on it could
     /// land now.
     #[arg(long, value_name = "TIER", value_enum)]
     pub(crate) os_disk_tier: Option<DiskTier>,
     /// Turn on scheduled backups once the VM runs, at this many seconds between backups: 900,
     /// 3600, 21600, or 86400
     ///
-    /// Stored backups are billed per GB-hour at the price hipc compute backups options shows.
-    /// The server owns the intervals: these are its own when this hipc was built, and hipc
+    /// Stored backups are billed per GB-hour at the price hippius compute backups options shows.
+    /// The server owns the intervals: these are its own when this hippius was built, and hippius
     /// compute backups options lists them. After the question, the options are read, and an
     /// interval they do not list is refused before anything is launched; a failure to turn
     /// backups on later is the VM's backup_error.
@@ -721,7 +721,7 @@ pub(crate) struct LaunchFlags {
     pub(crate) failover: Option<FailoverMode>,
     /// What a power-off from inside the VM does: restart (the server's default) or stop
     ///
-    /// stop places the VM only on a server that supports it, so it is chosen at launch; hipc
+    /// stop places the VM only on a server that supports it, so it is chosen at launch; hippius
     /// compute vms power-policy update changes it later.
     #[arg(long, value_name = "POLICY", value_enum)]
     pub(crate) on_guest_poweroff: Option<GuestPoweroff>,
@@ -729,7 +729,7 @@ pub(crate) struct LaunchFlags {
     ///
     /// An app is running when its status and boot_phase both are. A run killed during the wait
     /// prints nothing on stdout; a caller that may be killed first omits --wait and follows the
-    /// VM with hipc compute vms get, or the app with hipc compute app-engine apps get.
+    /// VM with hippius compute vms get, or the app with hippius compute app-engine apps get.
     #[arg(long, conflicts_with = "no_wait")]
     pub(crate) wait: bool,
     /// Print the launch answer and exit without waiting for running
@@ -755,21 +755,21 @@ pub(crate) struct LaunchFlags {
 pub(crate) enum SshKeys {
     /// The stored keys
     #[command(after_help = examples(&[
-        "hipc compute ssh-keys list",
+        "hippius compute ssh-keys list",
     ]))]
     List(ListArgs),
     /// One stored key
     #[command(after_help = examples(&[
-        "hipc compute ssh-keys get 1",
+        "hippius compute ssh-keys get 1",
     ]))]
     Get {
-        /// The key id from hipc compute ssh-keys list
+        /// The key id from hippius compute ssh-keys list
         #[arg(value_parser = number(SSH_KEY_ID))]
         key_id: u64,
     },
     /// Store a public key; needs --yes
     #[command(after_help = examples(&[
-        "hipc compute ssh-keys create --name laptop --public-key-file id_ed25519.pub --yes",
+        "hippius compute ssh-keys create --name laptop --public-key-file id_ed25519.pub --yes",
     ]))]
     Create {
         /// A label, 1 to 100 characters
@@ -786,10 +786,10 @@ pub(crate) enum SshKeys {
     ///
     /// VMs that already have it keep it.
     #[command(after_help = examples(&[
-        "hipc compute ssh-keys delete 1 --yes",
+        "hippius compute ssh-keys delete 1 --yes",
     ]))]
     Delete {
-        /// The key id from hipc compute ssh-keys list
+        /// The key id from hippius compute ssh-keys list
         #[arg(value_parser = number(SSH_KEY_ID))]
         key_id: u64,
     },
@@ -809,7 +809,7 @@ fn placement_group(value: &str) -> Result<String, String> {
     )
 }
 
-/// A `--flavor`: a code from `hipc compute flavors`, so not empty, in lowercase, and with no
+/// A `--flavor`: a code from `hippius compute flavors`, so not empty, in lowercase, and with no
 /// space or control character. The server judges whether the code exists; the catalogue's
 /// codes are lowercase, and `SMALL` is refused here rather than read as some other code.
 pub(crate) fn flavor(value: &str) -> Result<String, String> {
@@ -819,7 +819,7 @@ pub(crate) fn flavor(value: &str) -> Result<String, String> {
             .any(|c| c.is_whitespace() || c.is_control() || c.is_uppercase())
     {
         Err(
-            "a flavor is a code from `hipc compute flavors`, in lowercase, such as `small`"
+            "a flavor is a code from `hippius compute flavors`, in lowercase, such as `small`"
                 .to_owned(),
         )
     } else {
@@ -841,7 +841,7 @@ pub(crate) enum DiskTier {
     /// Slower than nvme, and cheaper
     Ssd,
     /// The slowest and cheapest: as an OS disk, slow shared storage for development and test,
-    /// not for production or databases; max_flavor in hipc compute public-prices is the
+    /// not for production or databases; max_flavor in hippius compute public-prices is the
     /// largest flavor it is offered on
     Hdd,
 }
@@ -888,8 +888,8 @@ fn dedicated_disk(value: &str) -> Result<DedicatedDisk, String> {
 pub(crate) enum PublicIp {
     /// How many public IPv4 addresses are free, overall and per region, and their price
     #[command(after_help = examples(&[
-        "hipc compute public-ip availability",
-        "hipc compute public-ip availability --region FR",
+        "hippius compute public-ip availability",
+        "hippius compute public-ip availability --region FR",
     ]))]
     Availability {
         /// Only this region: an ISO 3166-1 alpha-2 country code, such as FR
@@ -898,18 +898,18 @@ pub(crate) enum PublicIp {
     },
     /// The public IPv4 attached to a VM (public_ip, null when none), and its price
     #[command(after_help = examples(&[
-        "hipc compute public-ip get vm-1a2b",
+        "hippius compute public-ip get vm-1a2b",
     ]))]
     Get(VmTarget),
     /// Attach a dedicated public IPv4 to a VM; spends money: needs --yes
     ///
-    /// The address is billed per second at the price hipc compute public-ip availability shows:
+    /// The address is billed per second at the price hippius compute public-ip availability shows:
     /// price_hourly, or free until free_until while it is set, then price_hourly_after_free. It is
     /// billed until it is detached or the VM is deleted, which releases it. All inbound traffic
-    /// to it is blocked until hipc compute firewall update adds rules. Attaching again returns
+    /// to it is blocked until hippius compute firewall update adds rules. Attaching again returns
     /// the address already attached.
     #[command(after_help = examples(&[
-        "hipc compute public-ip create vm-1a2b --yes",
+        "hippius compute public-ip create vm-1a2b --yes",
     ]))]
     Create(VmTarget),
     /// Detach a VM's public IPv4; needs --yes
@@ -920,13 +920,13 @@ pub(crate) enum PublicIp {
     /// The address is not handed to anyone else for 24 hours, but a later attach may get a
     /// different one.
     #[command(after_help = examples(&[
-        "hipc compute public-ip delete vm-1a2b --yes",
+        "hippius compute public-ip delete vm-1a2b --yes",
     ]))]
     Delete(VmTarget),
     /// Bytes in and out of a VM's public IPv4, per step, over the periods it held one
     #[command(after_help = examples(&[
-        "hipc compute public-ip usage vm-1a2b",
-        "hipc compute public-ip usage vm-1a2b --range 7d",
+        "hippius compute public-ip usage vm-1a2b",
+        "hippius compute public-ip usage vm-1a2b --range 7d",
     ]))]
     Usage {
         #[command(flatten)]

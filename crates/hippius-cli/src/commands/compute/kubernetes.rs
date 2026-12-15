@@ -1,4 +1,4 @@
-//! `hipc compute kubernetes`: managed Kubernetes.
+//! `hippius compute kubernetes`: managed Kubernetes.
 //!
 //! Every route here is under `/api/kubernetes/`, which is account-scoped and takes a
 //! project, so a membership sends `X-Hippius-Account` and a selected project
@@ -12,7 +12,7 @@
 //!
 //! The backups answer holds a presigned S3 download link and the sealed key of each etcd
 //! snapshot. A link fetches the snapshot for minutes without a token, so the command needs
-//! `--reveal`, as `hipc api` does on that route (tenet 9).
+//! `--reveal`, as `hippius api` does on that route (tenet 9).
 //!
 //! A cluster delete, a cancel, and a resume read first, so the question names what they act
 //! on: the cluster's name, and the operation's state, its kind, and what going on with it
@@ -46,7 +46,7 @@ use crate::commands::{
 };
 use crate::context::{Context, Gate, WritePlan};
 
-const CLUSTERS_LIST_COMMAND: &str = "hipc compute kubernetes clusters list";
+const CLUSTERS_LIST_COMMAND: &str = "hippius compute kubernetes clusters list";
 
 pub(super) fn run(ctx: &Context<'_>, command: &Kubernetes) -> Result<Printed> {
     match command {
@@ -87,7 +87,7 @@ pub(super) fn run(ctx: &Context<'_>, command: &Kubernetes) -> Result<Printed> {
                      console"
                 ))
                 .listed_by(format!(
-                    "hipc compute kubernetes node-pools list {cluster_id}"
+                    "hippius compute kubernetes node-pools list {cluster_id}"
                 ));
             let gate = Gate::Confirm { consequence: None };
             print_body(ctx, &ctx.load_authed_client()?, &request, gate)
@@ -194,8 +194,8 @@ fn left_after_delete(id: u64) -> String {
         "if the cluster was created with backups on, the server keeps each of its backup \
          buckets that holds etcd snapshots or Velero backups in the account's S3, billed until \
          it is deleted: their names start with `hippius-k8s-{id}-` and end in `-etcd` or \
-         `-velero`; find them with `hipc s3 buckets list`, empty each with an S3 client, and \
-         run `hipc s3 buckets delete` with its name and `--yes`"
+         `-velero`; find them with `hippius s3 buckets list`, empty each with an S3 client, and \
+         run `hippius s3 buckets delete` with its name and `--yes`"
     )
 }
 
@@ -224,7 +224,7 @@ impl Verb {
     }
 
     /// Whether the verb can act on an operation in `state`. Only a `blocked` or `queued`
-    /// operation can be resumed, so `hipc` sends no `{}` to one in any other state, an
+    /// operation can be resumed, so `hippius` sends no `{}` to one in any other state, an
     /// unknown one, or none. A cancel stops one that is not over: a `done`, `failed`, or
     /// `cancelled` operation is refused, and an unknown state, or none, is left to the
     /// server, which refuses what it cannot cancel.
@@ -244,7 +244,7 @@ impl Verb {
         let is = match state {
             Some(state) => format!("its state is {}", phrase::quote(state.as_str())),
             // Only a resume gets here without a state: a cancel of such an operation goes
-            // to the server, which can tell what `hipc` cannot.
+            // to the server, which can tell what `hippius` cannot.
             None => "the API gives it no state".to_owned(),
         };
         match self {
@@ -263,7 +263,7 @@ impl Verb {
 /// question, with nothing sent after the read.
 fn operation(ctx: &Context<'_>, target: &OperationTarget, verb: Verb) -> Result<Printed> {
     let (id, op_id) = (target.cluster.cluster_id, target.operation_id);
-    let operations = format!("hipc compute kubernetes operations list {id}");
+    let operations = format!("hippius compute kubernetes operations list {id}");
     let post = |action: String| {
         Request::to(verb.route(), [&id, &op_id])
             .json(&EmptyBody {})
@@ -291,7 +291,7 @@ fn operation(ctx: &Context<'_>, target: &OperationTarget, verb: Verb) -> Result<
 /// on it; refused otherwise, so nothing is sent after the read.
 fn actionable(target: &OperationTarget, verb: Verb, listed: &[Value]) -> Result<Operation> {
     let (id, op_id) = (target.cluster.cluster_id, target.operation_id);
-    let operations = format!("hipc compute kubernetes operations list {id}");
+    let operations = format!("hippius compute kubernetes operations list {id}");
     let found = listed
         .iter()
         .map(view_of::<Operation>)
@@ -320,10 +320,10 @@ fn actionable(target: &OperationTarget, verb: Verb, listed: &[Value]) -> Result<
     // that finds it, whatever its `step` or `reason` still hold.
     //
     // This refusal is a courtesy, not the guard: the server is the real guard on a resume
-    // without the signed acceptance, and `hipc api POST .../resume/ --yes` sends one unchecked.
-    // Mirroring this read in `hipc api` would mean a second copy of this parser over a raw
+    // without the signed acceptance, and `hippius api POST .../resume/ --yes` sends one unchecked.
+    // Mirroring this read in `hippius api` would mean a second copy of this parser over a raw
     // route, so it is left to the server. Whether the server enforces the signed acceptance
-    // is unverified; if it does not, this read belongs in `hipc api` too.
+    // is unverified; if it does not, this read belongs in `hippius api` too.
     if verb == Verb::Resume && state == Some(&OperationState::Blocked) && blocked_on_local_data(&op)
     {
         return Err(Error::new(
@@ -335,7 +335,7 @@ fn actionable(target: &OperationTarget, verb: Verb, listed: &[Value]) -> Result<
             ),
         )
         .with_hint(format!(
-            "accept the data loss in the console, or run `hipc compute kubernetes operations \
+            "accept the data loss in the console, or run `hippius compute kubernetes operations \
              cancel {id} {op_id}`"
         )));
     }
@@ -358,7 +358,7 @@ fn blocked_on_local_data(op: &Operation) -> bool {
 /// The question of a cancel or resume of `op`: its state, kind, and node, and what going on
 /// with it does, in the action itself, since an agent's refusal keeps only the action. The
 /// state is named only when it is in flight ([`OperationState::is_active`]): a cancel of an
-/// unknown state goes to the server, and the question does not pass on a word `hipc` cannot
+/// unknown state goes to the server, and the question does not pass on a word `hippius` cannot
 /// explain.
 fn operation_action(verb: Verb, op: &Operation, id: u64, op_id: u64) -> String {
     let kind = op.kind.as_ref().filter(|kind| !kind.as_str().is_empty());

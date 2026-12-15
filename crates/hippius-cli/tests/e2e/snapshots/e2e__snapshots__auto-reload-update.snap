@@ -28,5 +28,5 @@ expression: dry_run(args)
     }
   ],
   "confirmation": true,
-  "confirmation_when": "the update leaves auto-reload on, and the setting it reads first is off, is in a state other than `armed`, has a lower `threshold`, `target`, or `monthly_cap` (`null` is no cap, the highest), or holds one of those in a shape hipc cannot compare"
+  "confirmation_when": "the update leaves auto-reload on, and the setting it reads first is off, is in a state other than `armed`, has a lower `threshold`, `target`, or `monthly_cap` (`null` is no cap, the highest), or holds one of those in a shape hippius cannot compare"
 }

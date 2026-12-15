@@ -30,7 +30,7 @@ fn parses_self_and_ids_and_rejects_the_rest() {
     }
 }
 
-/// Every route family `hipc` sends to, with the class the console's header rules give
+/// Every route family `hippius` sends to, with the class the console's header rules give
 /// it, written out by hand: the e2e harness takes the header it expects from
 /// [`header`] itself, so this table is where a wrong classification fails.
 const PLAN_ROUTES: &[(&str, RouteClass)] = {
@@ -106,7 +106,7 @@ const PLAN_ROUTES: &[(&str, RouteClass)] = {
         ("/api/billing/auto-reload/history/", Scoped),
         ("/api/ssh-keys/", Personal),
         ("/api/ssh-keys/3/", Personal),
-        // The customer ticket routes, the attachment upload, and the handoff left to `hipc api`.
+        // The customer ticket routes, the attachment upload, and the handoff left to `hippius api`.
         ("/api/support/tickets/", Personal),
         ("/api/support/tickets/?status=open&page_size=100", Personal),
         ("/api/support/tickets/7/", Personal),
@@ -1277,8 +1277,8 @@ fn the_guard_of_a_template_is_the_rule_of_its_path() {
 
 /// The tables hold only routes no row decides: a row decides its own method's secret, and
 /// a path a row's template matches takes its guards from the rows, so an entry there
-/// would be a second copy that never decides. Their remaining entries are routes `hipc`
-/// reaches only through `hipc api`.
+/// would be a second copy that never decides. Their remaining entries are routes `hippius`
+/// reaches only through `hippius api`.
 #[test]
 fn no_table_entry_is_a_route_a_row_decides() {
     // No row reaches the agent proxy, so no row and table entry overlap there and the order
@@ -1299,7 +1299,7 @@ fn no_table_entry_is_a_route_a_row_decides() {
 }
 
 /// The row a request reaches is found in any form of its path, the written one first,
-/// and a route no row matches is one `hipc` does not know.
+/// and a route no row matches is one `hippius` does not know.
 #[test]
 fn a_request_reaches_its_row_in_any_form() {
     let vm = routes::compute::VM.endpoint();
@@ -1319,7 +1319,7 @@ fn a_request_reaches_its_row_in_any_form() {
     assert_eq!(row_of(Method::Patch, "/api/compute/vms/v1/"), None);
 }
 
-/// The curated commands' flags keep their codes in `hipc api`, and each code names the
+/// The curated commands' flags keep their codes in `hippius api`, and each code names the
 /// flag that gets past it, `--change-isolation` included.
 #[test]
 fn a_route_flag_refuses_with_the_code_of_its_flag() {
@@ -1623,7 +1623,7 @@ fn the_recurring_card_routes_take_a_membership_only_beside_a_billing_account() {
 }
 
 /// The refusal quotes the path with every query value and every bare query part
-/// redacted: `hipc` cannot tell which parameter of a `hipc api` path is a secret (tenet 9).
+/// redacted: `hippius` cannot tell which parameter of a `hippius api` path is a secret (tenet 9).
 #[test]
 fn the_account_refusal_quotes_no_query_value() {
     let error = header(
@@ -1667,7 +1667,7 @@ fn the_account_refusal_names_where_the_account_came_from() {
         (
             stored,
             " from the `account` of the profile `default` in `/h/config.toml`; \
-             `hipc account use self` clears it"
+             `hippius account use self` clears it"
                 .to_owned(),
         ),
     ] {
@@ -1701,12 +1701,12 @@ fn a_bad_account_id_is_quoted_and_names_its_source() {
     );
     assert_eq!(
         error.hint(),
-        Some("pass `--account self`, or an id from `hipc account list`")
+        Some("pass `--account self`, or an id from `hippius account list`")
     );
     let error = Selection::parse("x", &Source::Variable("HIPPIUS_ACCOUNT")).unwrap_err();
     assert_eq!(
         error.hint(),
-        Some("unset `HIPPIUS_ACCOUNT`, or set it to `self` or an id from `hipc account list`")
+        Some("unset `HIPPIUS_ACCOUNT`, or set it to `self` or an id from `hippius account list`")
     );
     let stored = Source::Profile {
         field: "account",
@@ -1716,19 +1716,19 @@ fn a_bad_account_id_is_quoted_and_names_its_source() {
     let error = Selection::parse("x", &stored).unwrap_err();
     assert_eq!(
         error.hint(),
-        Some("run `hipc account use self` to clear the stored account")
+        Some("run `hippius account use self` to clear the stored account")
     );
     let error = Selection::parse("x", &Source::Argument).unwrap_err();
     assert_eq!(
         error.hint(),
-        Some("run `hipc account list` to see the account ids the token can act in")
+        Some("run `hippius account list` to see the account ids the token can act in")
     );
 }
 
 /// A route's secret, provisioning, permanent-delete, and guard rules hold for its path under
 /// another API version, with or without a version segment, in any letter case, so a version
 /// the API adds before a row names it fails closed. The row lookup reads the path as written,
-/// so `hipc api` still treats such a path as a route it does not know.
+/// so `hippius api` still treats such a path as a route it does not know.
 #[test]
 fn a_rule_holds_for_its_route_under_another_api_version() {
     for path in [

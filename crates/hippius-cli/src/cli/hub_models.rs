@@ -1,4 +1,4 @@
-//! The grammar of `hipc hub events` and `hipc hub models`: the namespace's audit events,
+//! The grammar of `hippius hub events` and `hippius hub models`: the namespace's audit events,
 //! and the model index.
 
 use clap::Subcommand;
@@ -8,7 +8,7 @@ use crate::cli::{ListArgs, examples, reference};
 #[derive(Debug, Subcommand)]
 pub(crate) enum HubEvents {
     /// The namespace's audit events, read whole
-    #[command(after_help = examples(&["hipc hub events list"]))]
+    #[command(after_help = examples(&["hippius hub events list"]))]
     List,
 }
 
@@ -19,12 +19,12 @@ pub(crate) enum HubModels {
     /// Without a token it lists the models in public namespaces; with one, the account's own
     /// private ones too.
     #[command(after_help = examples(&[
-        "hipc hub models list",
-        "hipc hub models list --limit 20 --page-token 2",
+        "hippius hub models list",
+        "hippius hub models list --limit 20 --page-token 2",
     ]))]
     List(ListArgs),
     /// The formats, architectures, and quantizations the model index knows
-    #[command(after_help = examples(&["hipc hub models formats"]))]
+    #[command(after_help = examples(&["hippius hub models formats"]))]
     Formats,
     /// One model's indexed versions, newest first, one page at a time, or one version with
     /// --reference
@@ -32,13 +32,13 @@ pub(crate) enum HubModels {
     /// Without --reference the versions print as a list, paged with --limit, --page-token,
     /// and --all; with it, the one version prints as sent.
     #[command(after_help = examples(&[
-        "hipc hub models get my-team/llama",
-        "hipc hub models get my-team/llama --all",
-        "hipc hub models get my-team/llama --reference v1",
-        "hipc hub models get my-team/llama --reference sha256:0a1b2c",
+        "hippius hub models get my-team/llama",
+        "hippius hub models get my-team/llama --all",
+        "hippius hub models get my-team/llama --reference v1",
+        "hippius hub models get my-team/llama --reference sha256:0a1b2c",
     ]))]
     Get {
-        /// The model as namespace/repository, such as my-team/llama, from hipc hub models list
+        /// The model as namespace/repository, such as my-team/llama, from hippius hub models list
         #[arg(value_parser = model)]
         model: String,
         /// One version: a tag, such as v1, or the digest, such as sha256:0a1b2c
@@ -71,7 +71,7 @@ fn model(value: &str) -> Result<String, String> {
             Ok(value.to_owned())
         }
         _ => Err(
-            "a model is named namespace/repository, such as `my-team/llama`, as `hipc hub models \
+            "a model is named namespace/repository, such as `my-team/llama`, as `hippius hub models \
              list` prints its `project` and `repo`: two parts of letters, digits, `.`, `_`, and \
              `-`, neither of them `.` or `..`"
                 .to_owned(),

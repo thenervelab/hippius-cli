@@ -1,4 +1,4 @@
-//! The list shapes of the console API, and the list envelope `hipc` prints for them
+//! The list shapes of the console API, and the list envelope `hippius` prints for them
 //! (tenet 6).
 //!
 //! A list endpoint answers either a bare JSON array, or Django REST framework's
@@ -45,7 +45,7 @@ pub struct Page {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Next {
     /// A DRF `next` link: its `page` number is the token ([`Page::next_page_token`]), and
-    /// `hipc api --all` follows it as it is.
+    /// `hippius api --all` follows it as it is.
     Link(String),
     /// The token itself, which goes back in the route's token query: a cursor, a
     /// continuation token, or a page number worked out from the answer.
@@ -105,7 +105,7 @@ pub fn page_beside(items: Vec<Value>, mut fields: Map<String, Value>) -> Result<
     {
         return Err(Error::internal(format!(
             "the API answered a list whose next page is named by `{field}`, a cursor, where \
-             `hipc` reads a `next` link, so the rest of the list is unknown"
+             `hippius` reads a `next` link, so the rest of the list is unknown"
         )));
     }
     fields.shift_remove("previous");
@@ -137,7 +137,7 @@ impl Page {
         }
     }
 
-    /// This page as the envelope `hipc` prints for one page of a longer list.
+    /// This page as the envelope `hippius` prints for one page of a longer list.
     ///
     /// # Errors
     ///
@@ -147,7 +147,7 @@ impl Page {
         Ok(page_envelope(self.items, token, self.fields))
     }
 
-    /// The envelope of an answer `hipc` reads as the whole list, as
+    /// The envelope of an answer `hippius` reads as the whole list, as
     /// [`Page::into_complete`] reads it, with the answer's other fields beside the items.
     ///
     /// # Errors
@@ -158,9 +158,9 @@ impl Page {
         Ok(envelope_beside(self.into_complete(path)?, fields))
     }
 
-    /// The items of an answer `hipc` reads as the whole list: a catalog, or the rows a
-    /// guard must all see (tenet 6). `path` is the route read, as `hipc api` takes it, such
-    /// as `/accounts/`, for the hint. The hint has no `--all`: `hipc api --all` pages only
+    /// The items of an answer `hippius` reads as the whole list: a catalog, or the rows a
+    /// guard must all see (tenet 6). `path` is the route read, as `hippius api` takes it, such
+    /// as `/accounts/`, for the hint. The hint has no `--all`: `hippius api --all` pages only
     /// `results` or a bare array, and many of these lists are answered inside an object.
     ///
     /// # Errors
@@ -177,7 +177,7 @@ impl Page {
                 quote(without_query_values(next.as_str()))
             ))
             .with_hint(format!(
-                "run `hipc api GET {path}` to see the answer and its `next` link"
+                "run `hippius api GET {path}` to see the answer and its `next` link"
             ))),
         }
     }
@@ -236,7 +236,7 @@ fn not_a_cursor(found: &str) -> Error {
     ))
 }
 
-/// The list envelope `hipc` prints for a complete list: every item, and no next page.
+/// The list envelope `hippius` prints for a complete list: every item, and no next page.
 pub fn envelope(items: Vec<Value>) -> Value {
     page_envelope(items, None, Map::new())
 }
@@ -311,7 +311,7 @@ mod tests {
         // The hint names the route read, so it can be run as written.
         assert_eq!(
             error.hint(),
-            Some("run `hipc api GET /x/` to see the answer and its `next` link")
+            Some("run `hippius api GET /x/` to see the answer and its `next` link")
         );
     }
 
@@ -531,7 +531,7 @@ mod tests {
                     error.message(),
                     format!(
                         "the API answered a list whose next page is named by `{field}`, a \
-                         cursor, where `hipc` reads a `next` link, so the rest of the list is \
+                         cursor, where `hippius` reads a `next` link, so the rest of the list is \
                          unknown"
                     )
                 );

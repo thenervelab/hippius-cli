@@ -7,7 +7,7 @@ use serde_json::json;
 use hippius::routes::billing;
 
 use crate::common::{
-    self, Hipc, Home, Reply, Server, TOKEN, no_server, route, route_of, status_routes,
+    self, Hippius, Home, Reply, Server, TOKEN, no_server, route, route_of, status_routes,
 };
 
 fn chmod(path: &std::path::Path, mode: u32) {
@@ -17,7 +17,7 @@ fn chmod(path: &std::path::Path, mode: u32) {
 
 fn login(home: &Home) {
     let token_file = home.file("token", TOKEN.as_bytes());
-    Hipc::without_api_url(home)
+    Hippius::without_api_url(home)
         .run(&[
             "auth",
             "login",
@@ -33,7 +33,7 @@ fn a_config_others_can_read_is_refused_with_the_chmod_that_fixes_it() {
     let home = Home::new();
     login(&home);
     chmod(&home.config(), 0o644);
-    let error = Hipc::tokenless(&home, &server)
+    let error = Hippius::tokenless(&home, &server)
         .run(&["auth", "status"])
         .fails(2, "usage");
     assert_eq!(
@@ -50,7 +50,7 @@ fn a_config_directory_others_can_write_is_refused() {
     login(&home);
     let dir = home.config().parent().unwrap().to_owned();
     chmod(&dir, 0o777);
-    let error = Hipc::new(&home)
+    let error = Hippius::new(&home)
         .run(&["account", "use", "self"])
         .fails(2, "usage");
     assert!(error["hint"].as_str().unwrap().contains("chmod 700"));
@@ -68,7 +68,7 @@ fn a_config_directory_the_user_cannot_open_is_usage() {
     login(&home);
     let dir = home.config().parent().unwrap().to_owned();
     chmod(&dir, 0o000);
-    let error = Hipc::new(&home)
+    let error = Hippius::new(&home)
         .run(&["compute", "vms", "list"])
         .fails(2, "usage");
     chmod(&dir, 0o700);
@@ -92,38 +92,38 @@ fn a_broken_config_names_the_path_and_never_quotes_it() {
     chmod(home.config().parent().unwrap(), 0o700);
     std::fs::write(home.config(), format!("token = \"{TOKEN}\" [[[")).unwrap();
     chmod(&home.config(), 0o600);
-    let error = Hipc::new(&home)
+    let error = Hippius::new(&home)
         .run(&["account", "use", "self"])
         .fails(2, "usage");
     assert!(error["message"].as_str().unwrap().contains("config.toml"));
 }
 
-/// A key this `hipc` does not know, such as one a newer `hipc` wrote, is accepted and kept
+/// A key this `hippius` does not know, such as one a newer `hippius` wrote, is accepted and kept
 /// when the file is rewritten, and a warning names where it is, once per run, never its name
 /// or value: in text mode on stderr, in JSON mode in `warnings`.
 #[test]
-fn a_config_key_this_hipc_does_not_know_is_kept_and_warned_about_once() {
+fn a_config_key_this_hippius_does_not_know_is_kept_and_warned_about_once() {
     let home = Home::new();
     home.write_config(&format!(
         "[profiles.default]\ntoken = \"{TOKEN}\"\nsurprise = \"s3cr3t-value\"\n"
     ));
     let warning = format!(
-        "the config file `{}` holds keys this hipc does not know, in the profile `default`; \
-         they are kept as they are, and a newer hipc may use them",
+        "the config file `{}` holds keys this hippius does not know, in the profile `default`; \
+         they are kept as they are, and a newer hippius may use them",
         home.config().display()
     );
-    let doc = Hipc::new(&home).run(&["account", "use", "self"]).ok();
+    let doc = Hippius::new(&home).run(&["account", "use", "self"]).ok();
     assert_eq!(doc["warnings"], json!([warning]));
     assert!(
         home.config_text().contains("surprise = \"s3cr3t-value\""),
         "{}",
         home.config_text()
     );
-    let run = Hipc::new(&home).run(&["--output", "text", "account", "use", "self"]);
+    let run = Hippius::new(&home).run(&["--output", "text", "account", "use", "self"]);
     assert_eq!(run.code(), Some(0), "{}", run.stderr());
     assert_eq!(
         run.stderr()
-            .matches("holds keys this hipc does not know")
+            .matches("holds keys this hippius does not know")
             .count(),
         1,
         "{}",
@@ -149,11 +149,12 @@ fn a_command_that_does_not_read_the_config_does_not_warn_about_it() {
         &["completions", "bash"],
         &["--output", "text", "version"],
     ] {
-        let run = Hipc::new(&home).run(args);
+        let run = Hippius::new(&home).run(args);
         assert_eq!(run.code(), Some(0), "{args:?}: {}", run.stderr());
         assert_eq!(run.stderr(), "", "{args:?}");
         assert!(
-            !run.stdout().contains("holds keys this hipc does not know"),
+            !run.stdout()
+                .contains("holds keys this hippius does not know"),
             "{args:?}"
         );
     }
@@ -178,7 +179,7 @@ fn a_result_with_no_place_for_warnings_keeps_its_shape_and_warns_on_stderr() {
             r#"{"next":null,"results":[{"id":1}]}"#,
         ),
     ] {
-        let run = Hipc::against(&home, &server).run(args);
+        let run = Hippius::against(&home, &server).run(args);
         assert_eq!(run.code(), Some(0), "{}", run.stderr());
         assert_eq!(run.stdout(), stdout, "{args:?}");
         let warned: serde_json::Value = serde_json::from_str(run.stderr()).unwrap();
@@ -188,7 +189,7 @@ fn a_result_with_no_place_for_warnings_keeps_its_shape_and_warns_on_stderr() {
             texts[0]
                 .as_str()
                 .unwrap()
-                .contains("holds keys this hipc does not know"),
+                .contains("holds keys this hippius does not know"),
             "{warned}"
         );
         assert!(!run.stderr().contains("s3cr3t"), "{}", run.stderr());
@@ -207,7 +208,7 @@ fn a_server_warnings_field_is_kept_and_the_runs_warnings_go_to_stderr() {
         [],
         Reply::json(200, answer),
     )]);
-    let run = Hipc::against(&home, &server).run(&["billing", "balance"]);
+    let run = Hippius::against(&home, &server).run(&["billing", "balance"]);
     assert_eq!(run.code(), Some(0), "{}", run.stderr());
     assert_eq!(run.stdout(), format!("{answer}\n"));
     let warned: serde_json::Value = serde_json::from_str(run.stderr()).unwrap();
@@ -217,7 +218,7 @@ fn a_server_warnings_field_is_kept_and_the_runs_warnings_go_to_stderr() {
         texts[0]
             .as_str()
             .unwrap()
-            .contains("holds keys this hipc does not know"),
+            .contains("holds keys this hippius does not know"),
         "{warned}"
     );
     let server = Server::start(vec![route_of(
@@ -225,14 +226,14 @@ fn a_server_warnings_field_is_kept_and_the_runs_warnings_go_to_stderr() {
         [],
         Reply::json(200, r#"{"balance":"1"}"#),
     )]);
-    let run = Hipc::against(&home, &server).run(&["billing", "balance"]);
+    let run = Hippius::against(&home, &server).run(&["billing", "balance"]);
     assert_eq!(run.stderr(), "");
     assert_eq!(run.json()["warnings"], json!([texts[0]]));
 }
 
 #[test]
 fn without_home_the_config_location_is_usage() {
-    Hipc::new(&Home::new())
+    Hippius::new(&Home::new())
         .env_remove("HOME")
         .run(&["account", "use", "self"])
         .fails(2, "usage");
@@ -244,7 +245,7 @@ fn without_home_the_config_location_is_usage() {
 #[test]
 fn an_origin_with_a_character_no_host_has_is_usage_even_in_a_dry_run() {
     let home = Home::new();
-    let error = Hipc::new(&home)
+    let error = Hippius::new(&home)
         .env("HIPPIUS_TOKEN", TOKEN)
         .run(&[
             "--api-url",
@@ -261,7 +262,7 @@ fn an_origin_with_a_character_no_host_has_is_usage_even_in_a_dry_run() {
          character other than a letter, a digit, `-`, or `.`"
     );
     let token_file = home.file("token", TOKEN.as_bytes());
-    let error = Hipc::new(&home)
+    let error = Hippius::new(&home)
         .env(
             "HIPPIUS_API_URL",
             "https://evil.example`,_named_by_the_default_`x",
@@ -288,7 +289,7 @@ fn an_origin_with_a_character_no_host_has_is_usage_even_in_a_dry_run() {
 #[test]
 fn an_origin_with_a_scheme_and_no_host_says_it_has_no_host() {
     for origin in ["https://", "https:///", "https://api.hippius.com//"] {
-        let run = Hipc::new(&Home::new())
+        let run = Hippius::new(&Home::new())
             .env("HIPPIUS_API_URL", origin)
             .env("HIPPIUS_TOKEN", TOKEN)
             .run(&["--dry-run", "compute", "vms", "list"]);
@@ -312,7 +313,7 @@ fn a_profile_name_outside_the_name_rules_is_usage_and_writes_nothing() {
     let home = Home::new();
     let long = "p".repeat(65);
     for bad in ["", "a b", "../x", "x\ny", "\"q\"", "é", long.as_str()] {
-        let error = Hipc::new(&home)
+        let error = Hippius::new(&home)
             .run(&["--profile", bad, "account", "use", "self"])
             .fails(2, "usage");
         // The name is not repeated: it may be a secret given in its place.
@@ -324,7 +325,7 @@ fn a_profile_name_outside_the_name_rules_is_usage_and_writes_nothing() {
         );
         assert_eq!(error["hint"], "pass a `--profile` such as `default`");
     }
-    let error = Hipc::new(&home)
+    let error = Hippius::new(&home)
         .env("HIPPIUS_PROFILE", "a b")
         .run(&["account", "use", "self"])
         .fails(2, "usage");
@@ -341,7 +342,7 @@ fn a_profile_name_outside_the_name_rules_is_usage_and_writes_nothing() {
     assert_eq!(home.config_text(), "", "nothing was written");
     let at_limit = "p".repeat(64);
     for good in ["work.2_a-B", at_limit.as_str()] {
-        Hipc::new(&home)
+        Hippius::new(&home)
             .run(&["--profile", good, "account", "use", "self"])
             .ok();
     }
@@ -366,11 +367,11 @@ fn issue_174_every_command_refuses_a_profile_name_outside_the_rules() {
     for command in commands {
         for bad in ["", "a b", "../x"] {
             let argv = [&["--profile", bad][..], command].concat();
-            let error = Hipc::new(&home).run(&argv).fails(2, "usage");
+            let error = Hippius::new(&home).run(&argv).fails(2, "usage");
             assert_eq!(error["message"], message, "{argv:?}");
             assert_eq!(error["hint"], "pass a `--profile` such as `default`");
         }
-        let error = Hipc::new(&home)
+        let error = Hippius::new(&home)
             .env("HIPPIUS_PROFILE", "a b")
             .run(command)
             .fails(2, "usage");
@@ -385,17 +386,17 @@ fn issue_174_every_command_refuses_a_profile_name_outside_the_rules() {
         &["completions", "bash"],
     ] {
         let argv = [&["--profile", "a b"][..], exempt].concat();
-        assert_eq!(Hipc::new(&home).run(&argv).code(), Some(0), "{argv:?}");
+        assert_eq!(Hippius::new(&home).run(&argv).code(), Some(0), "{argv:?}");
     }
     // A name within the rules is checked without reading the file, so a command that never
     // reads it still runs beside a config file it would refuse.
     home.write_config("");
     let mode = std::os::unix::fs::PermissionsExt::from_mode(0o644);
     std::fs::set_permissions(home.config(), mode).unwrap();
-    Hipc::new(&home)
+    Hippius::new(&home)
         .run(&["--profile", "work", "compute", "seal", "status"])
         .ok();
-    Hipc::new(&home)
+    Hippius::new(&home)
         .env("HIPPIUS_PROFILE", "work")
         .run(&["compute", "seal", "status"])
         .ok();
@@ -405,7 +406,7 @@ fn issue_174_every_command_refuses_a_profile_name_outside_the_rules() {
     home.write_config(&format!(
         "[profiles.\"my work\"]\ntoken = \"{TOKEN}\"\ntoken_origin = \"https://api.hippius.com\"\n"
     ));
-    let doc = Hipc::new(&home)
+    let doc = Hippius::new(&home)
         .run(&["--profile", "my work", "auth", "tokens", "list"])
         .ok();
     assert_eq!(doc["items"][0]["profile"], "my work");
@@ -428,25 +429,27 @@ fn a_stored_profile_with_an_old_style_name_can_still_be_selected() {
     }
     home.write_config(&format!("default_profile = \"new one\"\n{config}"));
     for name in names {
-        let by_variable = Hipc::tokenless(&home, &server)
+        let by_variable = Hippius::tokenless(&home, &server)
             .env("HIPPIUS_PROFILE", name)
             .run(&["auth", "status"])
             .ok();
         assert_eq!(by_variable["profile"], name);
-        let by_flag = Hipc::tokenless(&home, &server)
+        let by_flag = Hippius::tokenless(&home, &server)
             .run(&["--profile", name, "auth", "status"])
             .ok();
         assert_eq!(by_flag["profile"], name);
     }
     // `default_profile` names a profile not written yet; it is the file's own choice.
-    let doc = Hipc::against(&home, &server).run(&["auth", "status"]).ok();
+    let doc = Hippius::against(&home, &server)
+        .run(&["auth", "status"])
+        .ok();
     assert_eq!(doc["profile"], "new one");
-    let doc = Hipc::against(&home, &server)
+    let doc = Hippius::against(&home, &server)
         .run(&["--profile", "new one", "auth", "status"])
         .ok();
     assert_eq!(doc["profile"], "new one");
     // A new name outside the rules is still refused.
-    Hipc::new(&home)
+    Hippius::new(&home)
         .run(&["--profile", "other one", "auth", "status"])
         .fails(2, "usage");
 }
@@ -458,7 +461,7 @@ fn a_profile_the_file_does_not_have_is_named_when_no_token_is_found() {
     let home = Home::new();
     login(&home);
     let path = home.config();
-    let error = Hipc::new(&home)
+    let error = Hippius::new(&home)
         .run(&["--profile", "nope", "compute", "vms", "list"])
         .fails(1, "auth");
     assert_eq!(
@@ -476,7 +479,7 @@ fn a_profile_the_file_does_not_have_is_named_when_no_token_is_found() {
             path.display()
         )
     );
-    let error = Hipc::new(&home)
+    let error = Hippius::new(&home)
         .env("HIPPIUS_PROFILE", "nope")
         .run(&["compute", "vms", "list"])
         .fails(1, "auth");
@@ -494,7 +497,7 @@ fn a_profile_the_file_does_not_have_is_named_when_no_token_is_found() {
     let no_file = Home::new();
     let with_file = Home::new();
     let work_token = with_file.file("token", b"work-token-wxyz");
-    Hipc::without_api_url(&with_file)
+    Hippius::without_api_url(&with_file)
         .run(&[
             "--profile",
             "work",
@@ -512,7 +515,7 @@ fn a_profile_the_file_does_not_have_is_named_when_no_token_is_found() {
                 "the config file `{}` does not exist",
                 no_file.config().display()
             ),
-            "`hipc auth login`",
+            "`hippius auth login`",
         ),
         (
             &no_file,
@@ -521,7 +524,7 @@ fn a_profile_the_file_does_not_have_is_named_when_no_token_is_found() {
                 "the config file `{}` does not exist",
                 no_file.config().display()
             ),
-            "`hipc auth login --profile work`",
+            "`hippius auth login --profile work`",
         ),
         (
             &with_file,
@@ -530,10 +533,10 @@ fn a_profile_the_file_does_not_have_is_named_when_no_token_is_found() {
                 "the profile `default` in `{}` holds no token",
                 with_file.config().display()
             ),
-            "`hipc auth login`",
+            "`hippius auth login`",
         ),
     ] {
-        let error = Hipc::new(home).run(args).fails(1, "auth");
+        let error = Hippius::new(home).run(args).fails(1, "auth");
         assert_eq!(
             error["message"],
             format!("no API token is configured for `{}`: {found}", no_server())
@@ -555,7 +558,7 @@ fn hippius_config_points_at_another_file_and_the_profile_flag_selects() {
     let home = Home::new();
     let custom = home.path().join("alt").join("c.toml");
     let token_file = home.file("token", b"work-token-wxyz");
-    Hipc::new(&home)
+    Hippius::new(&home)
         .env("HIPPIUS_CONFIG", custom.to_str().unwrap())
         .env("HIPPIUS_API_URL", server.url())
         .run(&[
@@ -568,14 +571,14 @@ fn hippius_config_points_at_another_file_and_the_profile_flag_selects() {
             "work",
         ])
         .ok();
-    let doc = Hipc::new(&home)
+    let doc = Hippius::new(&home)
         .env("HIPPIUS_CONFIG", custom.to_str().unwrap())
         .env("HIPPIUS_API_URL", server.url())
         .run(&["auth", "status", "--profile", "work"])
         .ok();
     assert_eq!(doc["profile"], "work");
     assert_eq!(doc["token_preview"], "wxyz");
-    let error = Hipc::new(&home)
+    let error = Hippius::new(&home)
         .env("HIPPIUS_CONFIG", custom.to_str().unwrap())
         .env("HIPPIUS_API_URL", server.url())
         .run(&["auth", "status"])
@@ -603,7 +606,7 @@ fn a_type_error_in_the_config_never_echoes_the_value() {
     )
     .expect("write");
     chmod(&home.config(), 0o600);
-    let error = Hipc::new(&home)
+    let error = Hippius::new(&home)
         .run(&["account", "use", "self"])
         .fails(2, "usage");
     assert_eq!(
@@ -625,7 +628,7 @@ fn concurrent_logins_to_different_profiles_keep_both_tokens() {
         for profile in &profiles {
             let (home, path) = (&home, &path);
             scope.spawn(move || {
-                Hipc::without_api_url(home)
+                Hippius::without_api_url(home)
                     .run(&["auth", "login", "--token-file", path, "--profile", profile])
                     .ok();
             });
@@ -643,7 +646,7 @@ fn concurrent_logins_to_different_profiles_keep_both_tokens() {
 #[test]
 fn a_whitespace_hippius_token_is_usage() {
     let server = Server::start(vec![]);
-    Hipc::tokenless(&Home::new(), &server)
+    Hippius::tokenless(&Home::new(), &server)
         .with_env_token(server.url(), "   ")
         .run(&["auth", "status"])
         .fails(2, "usage");
@@ -659,11 +662,11 @@ fn a_variable_that_is_not_utf8_is_usage_not_unset() {
         "HIPPIUS_PROFILE",
         "HIPPIUS_API_URL",
     ] {
-        let mut hipc = Hipc::against(&Home::new(), &server).env_bytes(name, b"acct_\xff");
+        let mut hippius = Hippius::against(&Home::new(), &server).env_bytes(name, b"acct_\xff");
         if name == "HIPPIUS_API_URL" {
-            hipc = hipc.env("HIPPIUS_TOKEN", "tok_0123456789abcdefghij");
+            hippius = hippius.env("HIPPIUS_TOKEN", "tok_0123456789abcdefghij");
         }
-        let error = hipc.run(&["account", "get"]).fails(2, "usage");
+        let error = hippius.run(&["account", "get"]).fails(2, "usage");
         assert!(error["message"].as_str().unwrap().contains(name), "{error}");
     }
     assert!(server.requests().is_empty());
@@ -870,7 +873,7 @@ const REFUSED_BEFORE_THE_CONFIG: &[(&[&str], &str, &str)] = &[
 const KEY: &str = "0f8fad5b-d9cb-469f-a165-70867728950e";
 
 /// A file that does not exist.
-const MISSING: &str = "/nonexistent/hipc-test-file";
+const MISSING: &str = "/nonexistent/hippius-test-file";
 
 /// Argv and `--reveal` are checked before the config file is read (tenet 5): with a config
 /// that does not parse, each of these fails on its own invocation, not on the file.
@@ -879,7 +882,7 @@ fn argv_and_reveal_come_before_the_config_file() {
     let home = Home::new();
     home.write_config("[profiles\n");
     for (args, code, says) in REFUSED_BEFORE_THE_CONFIG {
-        let error = Hipc::new(&home).run(args).fails(2, code);
+        let error = Hippius::new(&home).run(args).fails(2, code);
         let message = error["message"].as_str().expect("a message");
         assert!(message.contains(says), "{args:?}: {message}");
         assert!(!message.contains("config file"), "{args:?}: {message}");
@@ -888,7 +891,7 @@ fn argv_and_reveal_come_before_the_config_file() {
     for verb in ["preview", "accept"] {
         let args = ["account", "invites", verb, "--token-file"];
         let args = [&args[..], &[empty.to_str().expect("a UTF-8 path")]].concat();
-        let error = Hipc::new(&home).run(&args).fails(2, "usage");
+        let error = Hippius::new(&home).run(&args).fails(2, "usage");
         assert!(
             error["message"]
                 .as_str()
@@ -899,7 +902,7 @@ fn argv_and_reveal_come_before_the_config_file() {
     }
 }
 
-/// A config file its owner made read-only is refused with the `chmod` that lets `hipc` change
+/// A config file its owner made read-only is refused with the `chmod` that lets `hippius` change
 /// it, and is left as it is: the rename of a write needs only the directory's write bit
 /// (hippius-cli#180).
 #[test]
@@ -907,20 +910,20 @@ fn issue_180_a_read_only_config_is_refused_not_replaced() {
     let home = Home::new();
     home.write_config("[profiles.default]\n");
     chmod(&home.config(), 0o400);
-    let error = Hipc::without_api_url(&home)
+    let error = Hippius::without_api_url(&home)
         .run(&["account", "use", "acct_0123456789abcdef0123"])
         .fails(2, "usage");
     assert_eq!(
         error["message"],
         format!(
-            "the config file `{}` is read-only for its owner, so hipc does not change it",
+            "the config file `{}` is read-only for its owner, so hippius does not change it",
             home.config().display()
         )
     );
     assert_eq!(
         error["hint"],
         format!(
-            "run `chmod 600 {}` to let hipc change it",
+            "run `chmod 600 {}` to let hippius change it",
             home.config().display()
         )
     );

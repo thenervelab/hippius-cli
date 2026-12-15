@@ -1,10 +1,10 @@
-//! `hipc billing balance`, `subscriptions`, `transactions`, `stripe`, and `top-up-status`.
+//! `hippius billing balance`, `subscriptions`, `transactions`, `stripe`, and `top-up-status`.
 
 use hippius::routes::{billing, drive, hub, s3};
 use serde_json::json;
 
 use crate::common::{
-    BILLING, Hipc, Home, MEMBER, PROJECT, Reply, Server, draft, route, route_each_of, route_of,
+    BILLING, Hippius, Home, MEMBER, PROJECT, Reply, Server, draft, route, route_each_of, route_of,
 };
 
 const DRIVE: &str = r#"{"active":true,"plan":"solo","plan_name":"Starter"}"#;
@@ -33,13 +33,13 @@ fn balance_is_the_server_body_and_takes_the_account_header() {
         ),
     )]);
     let home = Home::new();
-    let run = Hipc::against(&home, &server).run(&["billing", "balance"]);
+    let run = Hippius::against(&home, &server).run(&["billing", "balance"]);
     assert_eq!(
         run.stdout(),
         "{\"balance\":\"12.500000000000000001\",\"last_updated\":\"t\"}\n"
     );
     assert_eq!(server.requests()[0].header("x-hippius-account"), None);
-    Hipc::against(&home, &server)
+    Hippius::against(&home, &server)
         .env("HIPPIUS_ACCOUNT", MEMBER)
         .run(&["billing", "balance"])
         .ok();
@@ -52,7 +52,7 @@ fn balance_is_the_server_body_and_takes_the_account_header() {
 #[test]
 fn subscriptions_lists_every_plan_source_in_order() {
     let server = Server::start(all_legs());
-    let doc = Hipc::against(&Home::new(), &server)
+    let doc = Hippius::against(&Home::new(), &server)
         .run(&["billing", "subscriptions"])
         .ok();
     let services: Vec<&str> = doc["items"]
@@ -65,7 +65,7 @@ fn subscriptions_lists_every_plan_source_in_order() {
     assert_eq!(doc["items"][1]["subscription"]["mode"], "pay_as_you_go");
     assert_eq!(doc["next_page_token"], serde_json::Value::Null);
     // The raw chain number keeps every digit, though it is above `u64::MAX`.
-    let raw = Hipc::against(&Home::new(), &server).run(&["billing", "subscriptions"]);
+    let raw = Hippius::against(&Home::new(), &server).run(&["billing", "subscriptions"]);
     assert!(raw.stdout().contains("50000000000000000000"));
 }
 
@@ -81,7 +81,7 @@ fn one_failed_leg_still_prints_the_others_and_exits_partial_failure() {
         route_of(&hub::SUBSCRIPTIONS, [], Reply::json(200, HUB)),
         route_of(&billing::STRIPE_SUBSCRIPTION, [], Reply::json(200, STRIPE)),
     ]);
-    let run = Hipc::against(&Home::new(), &server).run(&["billing", "subscriptions"]);
+    let run = Hippius::against(&Home::new(), &server).run(&["billing", "subscriptions"]);
     assert_eq!(run.code(), Some(1));
     let done = run.json();
     assert_eq!(done["partial_failure"], true);
@@ -113,7 +113,7 @@ fn every_leg_failing_is_the_first_legs_error_not_a_partial_failure() {
         route_of(&hub::SUBSCRIPTIONS, [], Reply::json(409, "{}")),
         route_of(&billing::STRIPE_SUBSCRIPTION, [], Reply::json(500, "{}")),
     ]);
-    let error = Hipc::against(&Home::new(), &server)
+    let error = Hippius::against(&Home::new(), &server)
         .run(&["billing", "subscriptions"])
         .fails(1, "payment_required");
     assert_eq!(
@@ -132,7 +132,7 @@ fn an_unreadable_or_empty_leg_is_one_failure_among_the_rest() {
             route_of(&hub::SUBSCRIPTIONS, [], Reply::json(200, HUB)),
             route_of(&billing::STRIPE_SUBSCRIPTION, [], Reply::json(200, STRIPE)),
         ]);
-        let run = Hipc::against(&Home::new(), &server).run(&["billing", "subscriptions"]);
+        let run = Hippius::against(&Home::new(), &server).run(&["billing", "subscriptions"]);
         assert_eq!(run.code(), Some(1), "{body:?}");
         assert_eq!(run.json()["items"].as_array().unwrap().len(), 3);
         let error = run.error();
@@ -145,7 +145,7 @@ fn an_unreadable_or_empty_leg_is_one_failure_among_the_rest() {
 #[test]
 fn subscriptions_refuses_a_membership_before_sending() {
     let server = Server::start(all_legs());
-    let error = Hipc::against(&Home::new(), &server)
+    let error = Hippius::against(&Home::new(), &server)
         .env("HIPPIUS_ACCOUNT", MEMBER)
         .run(&["billing", "subscriptions"])
         .fails(2, "account_scope_unsupported");
@@ -159,7 +159,7 @@ fn subscriptions_refuses_a_membership_before_sending() {
              account is `{MEMBER}` from `HIPPIUS_ACCOUNT`"
         )
     );
-    let dry_run = Hipc::against(&Home::new(), &server)
+    let dry_run = Hippius::against(&Home::new(), &server)
         .env("HIPPIUS_ACCOUNT", MEMBER)
         .run(&["billing", "subscriptions", "--dry-run"])
         .fails(2, "account_scope_unsupported");
@@ -170,7 +170,7 @@ fn subscriptions_refuses_a_membership_before_sending() {
 #[test]
 fn subscriptions_dry_run_lists_all_four_requests() {
     let server = Server::start(vec![]);
-    let doc = Hipc::against(&Home::new(), &server)
+    let doc = Hippius::against(&Home::new(), &server)
         .run(&["billing", "subscriptions", "--dry-run"])
         .ok();
     let urls: Vec<String> = doc["requests"]
@@ -205,7 +205,7 @@ fn transactions_fetch_one_page_with_the_limit_and_the_token() {
         ),
     )]);
     let home = Home::new();
-    let doc = Hipc::against(&home, &server)
+    let doc = Hippius::against(&home, &server)
         .run(&[
             "billing",
             "transactions",
@@ -236,7 +236,7 @@ fn transactions_default_to_one_page_of_100_and_never_follow_on_their_own() {
             r#"{"next":"{base}/api/billing/transactions/?page=2","results":[1]}"#,
         ),
     )]);
-    let doc = Hipc::against(&Home::new(), &server)
+    let doc = Hippius::against(&Home::new(), &server)
         .run(&["billing", "transactions", "list"])
         .ok();
     assert_eq!(doc["next_page_token"], "2");
@@ -253,7 +253,7 @@ fn transactions_as_a_bare_array_have_no_next_page() {
         [],
         Reply::json(200, r#"[{"id":"a"},{"id":"b"}]"#),
     )]);
-    let doc = Hipc::against(&Home::new(), &server)
+    let doc = Hippius::against(&Home::new(), &server)
         .run(&["billing", "transactions", "list"])
         .ok();
     assert_eq!(doc["items"].as_array().unwrap().len(), 2);
@@ -280,7 +280,7 @@ fn all_follows_every_page_into_one_array() {
             Reply::json(200, r#"{"next":null,"results":[3]}"#),
         ),
     ]);
-    let doc = Hipc::against(&Home::new(), &server)
+    let doc = Hippius::against(&Home::new(), &server)
         .run(&["billing", "transactions", "list", "--all"])
         .ok();
     assert_eq!(doc, json!([1, 2, 3]));
@@ -307,7 +307,7 @@ fn all_refuses_a_page_loop_and_a_next_link_without_a_page_number() {
             ),
         ),
     ]);
-    let error = Hipc::against(&Home::new(), &looping)
+    let error = Hippius::against(&Home::new(), &looping)
         .run(&["billing", "transactions", "list", "--all"])
         .fails(1, "internal");
     assert!(error["message"].as_str().unwrap().contains("leads back to"));
@@ -319,7 +319,7 @@ fn all_refuses_a_page_loop_and_a_next_link_without_a_page_number() {
             r#"{"next":"{base}/api/billing/transactions/?cursor=x","results":[1]}"#,
         ),
     )]);
-    Hipc::against(&Home::new(), &cursor)
+    Hippius::against(&Home::new(), &cursor)
         .run(&["billing", "transactions", "list"])
         .fails(1, "internal");
 }
@@ -327,7 +327,7 @@ fn all_refuses_a_page_loop_and_a_next_link_without_a_page_number() {
 #[test]
 fn a_bad_page_token_is_usage_even_without_a_token() {
     let server = Server::start(vec![]);
-    Hipc::tokenless(&Home::new(), &server)
+    Hippius::tokenless(&Home::new(), &server)
         .run(&["billing", "transactions", "list", "--page-token", "abc"])
         .fails(2, "usage");
 }
@@ -342,7 +342,7 @@ fn all_catches_a_next_link_back_to_the_first_page_before_refetching_it() {
             r#"{"next":"{base}/api/billing/transactions/?page=1","results":[1]}"#,
         ),
     )]);
-    Hipc::against(&Home::new(), &server)
+    Hippius::against(&Home::new(), &server)
         .run(&["billing", "transactions", "list", "--all"])
         .fails(1, "internal");
     assert_eq!(server.requests().len(), 1);
@@ -367,17 +367,17 @@ fn bad_page_arguments_are_usage_without_a_request() {
             "2",
         ],
     ] {
-        Hipc::against(&home, &server).run(args).fails(2, "usage");
+        Hippius::against(&home, &server).run(args).fails(2, "usage");
     }
     assert!(server.requests().is_empty());
 }
 
-/// The query of the URL a dry run of `hipc billing transactions list` with `flags` would
+/// The query of the URL a dry run of `hippius billing transactions list` with `flags` would
 /// read; nothing is sent.
 fn transactions_query(flags: &[&str]) -> String {
     let server = Server::start(vec![]);
     let args = [&["--dry-run", "billing", "transactions", "list"], flags].concat();
-    let doc = Hipc::against(&Home::new(), &server).run(&args).ok();
+    let doc = Hippius::against(&Home::new(), &server).run(&args).ok();
     assert_eq!(doc["dry_run"], true);
     assert!(server.requests().is_empty());
     let url = draft(&doc)["url"]
@@ -452,11 +452,11 @@ fn transactions_keep_the_search_on_every_page() {
         "--limit",
         "1",
     ];
-    let doc = Hipc::against(&home, &server)
+    let doc = Hippius::against(&home, &server)
         .run(&[&flags[..], &["--all"]].concat())
         .ok();
     assert_eq!(doc, json!([{"id": "a"}, {"id": "b"}]));
-    let doc = Hipc::against(&home, &server)
+    let doc = Hippius::against(&home, &server)
         .run(&[&flags[..], &["--page-token", "2"]].concat())
         .ok();
     assert_eq!(doc["items"], json!([{"id": "b"}]));
@@ -487,7 +487,9 @@ fn transactions_refuse_a_blank_or_unprintable_search_and_send_nothing() {
     ];
     for (flags, says) in refused {
         let args = [&["billing", "transactions", "list"], *flags].concat();
-        let error = Hipc::against(&home, &server).run(&args).fails(2, "usage");
+        let error = Hippius::against(&home, &server)
+            .run(&args)
+            .fails(2, "usage");
         let message = error["message"].as_str().unwrap();
         assert!(message.contains(says), "{flags:?}: {message}");
     }
@@ -501,7 +503,7 @@ fn transactions_and_stripe_refuse_a_membership_locally() {
         &["billing", "transactions", "list"][..],
         &["billing", "stripe"],
     ] {
-        Hipc::against(&Home::new(), &server)
+        Hippius::against(&Home::new(), &server)
             .env("HIPPIUS_ACCOUNT", MEMBER)
             .run(args)
             .fails(2, "account_scope_unsupported");
@@ -516,7 +518,7 @@ fn stripe_is_the_server_body() {
         [],
         Reply::json(200, STRIPE),
     )]);
-    let doc = Hipc::against(&Home::new(), &server)
+    let doc = Hippius::against(&Home::new(), &server)
         .run(&["billing", "stripe"])
         .ok();
     assert_eq!(
@@ -528,7 +530,7 @@ fn stripe_is_the_server_body() {
 #[test]
 fn billing_needs_a_token() {
     let server = Server::start(vec![]);
-    Hipc::tokenless(&Home::new(), &server)
+    Hippius::tokenless(&Home::new(), &server)
         .run(&["billing", "balance"])
         .fails(1, "auth");
     assert!(server.requests().is_empty());
@@ -537,14 +539,14 @@ fn billing_needs_a_token() {
 #[test]
 fn balance_dry_run_sends_nothing() {
     let server = Server::start(vec![]);
-    let doc = Hipc::against(&Home::new(), &server)
+    let doc = Hippius::against(&Home::new(), &server)
         .run(&["billing", "balance", "--dry-run"])
         .ok();
     assert_eq!(
         draft(&doc)["url"],
         format!("{}/api/billing/credits/balance/", server.url())
     );
-    let doc = Hipc::against(&Home::new(), &server)
+    let doc = Hippius::against(&Home::new(), &server)
         .run(&["billing", "transactions", "list", "--all", "--dry-run"])
         .ok();
     assert_eq!(doc["dry_run"], true);
@@ -574,7 +576,7 @@ fn transactions_get_prints_the_one_transaction_as_sent() {
         [&TRANSACTION_ID],
         Reply::json(200, TRANSACTION),
     )]);
-    let doc = Hipc::against(&Home::new(), &server)
+    let doc = Hippius::against(&Home::new(), &server)
         .run(&["billing", "transactions", "get", TRANSACTION_ID])
         .ok();
     assert_eq!(
@@ -588,7 +590,7 @@ fn transactions_get_prints_the_one_transaction_as_sent() {
         "/api/billing/transactions/3f1c2b9e-8a1d-4c55-9a51-2f0d6c1e7b42/"
     );
     assert_eq!(request.header("x-hippius-account"), None);
-    let shown = Hipc::against(&Home::new(), &server).run(&[
+    let shown = Hippius::against(&Home::new(), &server).run(&[
         "--output",
         "text",
         "billing",
@@ -613,14 +615,14 @@ fn transactions_get_maps_the_errors_and_names_the_list_on_a_404() {
             [&TRANSACTION_ID],
             reply,
         )]);
-        let error = Hipc::against(&Home::new(), &server)
+        let error = Hippius::against(&Home::new(), &server)
             .run(&["billing", "transactions", "get", TRANSACTION_ID])
             .fails(1, code);
         assert_eq!(error["side_effects"], "none", "{code}");
         if code == "not_found" {
             assert_eq!(
                 error["hint"],
-                "run `hipc billing transactions list` to see what exists"
+                "run `hippius billing transactions list` to see what exists"
             );
         }
     }
@@ -630,7 +632,7 @@ fn transactions_get_maps_the_errors_and_names_the_list_on_a_404() {
 fn transactions_get_refuses_an_id_that_is_not_a_uuid_without_a_request() {
     let server = Server::start(vec![]);
     for bad in ["42", "../x", "", "3f1c2b9e-8a1d-4c55-9a51-2f0d6c1e7b4"] {
-        let error = Hipc::tokenless(&Home::new(), &server)
+        let error = Hippius::tokenless(&Home::new(), &server)
             .run(&["billing", "transactions", "get", bad])
             .fails(2, "usage");
         assert!(
@@ -650,11 +652,11 @@ fn transactions_get_refuses_a_membership_and_a_billing_account_locally() {
     let args = ["billing", "transactions", "get", TRANSACTION_ID];
     for dry in [&[][..], &["--dry-run"]] {
         let argv = [dry, &args[..]].concat();
-        Hipc::against(&Home::new(), &server)
+        Hippius::against(&Home::new(), &server)
             .env("HIPPIUS_ACCOUNT", MEMBER)
             .run(&argv)
             .fails(2, "account_scope_unsupported");
-        Hipc::against(&Home::new(), &server)
+        Hippius::against(&Home::new(), &server)
             .env("HIPPIUS_BILLING", BILLING)
             .run(&argv)
             .fails(2, "billing_scope_unsupported");
@@ -669,7 +671,7 @@ fn top_up_status_reads_the_card_top_up_by_its_transaction_id() {
         STATUS_TARGET,
         Reply::json(200, TOP_UP_STATUS),
     )]);
-    let doc = Hipc::against(&Home::new(), &server)
+    let doc = Hippius::against(&Home::new(), &server)
         .run(&["billing", "top-up-status", TRANSACTION_ID])
         .ok();
     assert_eq!(
@@ -681,7 +683,7 @@ fn top_up_status_reads_the_card_top_up_by_its_transaction_id() {
     assert_eq!(request.target, STATUS_TARGET);
     assert_eq!(request.header("x-hippius-account"), None);
     assert_eq!(request.header("x-hippius-billing"), None);
-    let shown = Hipc::against(&Home::new(), &server).run(&[
+    let shown = Hippius::against(&Home::new(), &server).run(&[
         "--output",
         "text",
         "billing",
@@ -702,11 +704,11 @@ fn top_up_status_takes_the_billing_account_and_a_member_needs_one() {
         STATUS_TARGET,
         Reply::json(200, TOP_UP_STATUS),
     )]);
-    Hipc::against(&Home::new(), &server)
+    Hippius::against(&Home::new(), &server)
         .env("HIPPIUS_BILLING", BILLING)
         .run(&["billing", "top-up-status", TRANSACTION_ID])
         .ok();
-    Hipc::against(&Home::new(), &server)
+    Hippius::against(&Home::new(), &server)
         .env("HIPPIUS_ACCOUNT", MEMBER)
         .env("HIPPIUS_BILLING", BILLING)
         .run(&["billing", "top-up-status", TRANSACTION_ID])
@@ -730,7 +732,7 @@ fn top_up_status_takes_the_billing_account_and_a_member_needs_one() {
     );
     for dry in [&[][..], &["--dry-run"]] {
         let argv = [dry, &["billing", "top-up-status", TRANSACTION_ID][..]].concat();
-        let error = Hipc::against(&Home::new(), &server)
+        let error = Hippius::against(&Home::new(), &server)
             .env("HIPPIUS_ACCOUNT", MEMBER)
             .run(&argv)
             .fails(2, "account_scope_unsupported");
@@ -741,7 +743,7 @@ fn top_up_status_takes_the_billing_account_and_a_member_needs_one() {
                 .starts_with("a top-up status read in another account needs a billing account"),
             "{error}"
         );
-        Hipc::against(&Home::new(), &server)
+        Hippius::against(&Home::new(), &server)
             .env("HIPPIUS_PROJECT", PROJECT)
             .run(&argv)
             .fails(2, "project_scope_unsupported");
@@ -766,7 +768,7 @@ fn top_up_status_maps_the_documented_errors() {
         (503, "{}", "unavailable"),
     ] {
         let server = Server::start(vec![route("GET", STATUS_TARGET, Reply::json(status, body))]);
-        let error = Hipc::against(&Home::new(), &server)
+        let error = Hippius::against(&Home::new(), &server)
             .run(&["billing", "top-up-status", TRANSACTION_ID])
             .fails(1, code);
         assert_eq!(error["http_status"], status);
@@ -778,11 +780,11 @@ fn top_up_status_maps_the_documented_errors() {
 fn top_up_status_refuses_an_id_that_is_not_a_uuid_and_needs_a_token() {
     let server = Server::start(vec![]);
     for bad in ["cs_test_a1b2c3", "", "x&session_id=y"] {
-        Hipc::against(&Home::new(), &server)
+        Hippius::against(&Home::new(), &server)
             .run(&["billing", "top-up-status", bad])
             .fails(2, "usage");
     }
-    Hipc::tokenless(&Home::new(), &server)
+    Hippius::tokenless(&Home::new(), &server)
         .run(&["billing", "top-up-status", TRANSACTION_ID])
         .fails(1, "auth");
     assert!(server.requests().is_empty());
@@ -799,7 +801,7 @@ fn the_new_reads_dry_run_their_one_get_without_a_token() {
         (&["billing", "top-up-status", TRANSACTION_ID], STATUS_TARGET),
     ] {
         let argv = [&["--dry-run"][..], args].concat();
-        let doc = Hipc::tokenless(&Home::new(), &server).run(&argv).ok();
+        let doc = Hippius::tokenless(&Home::new(), &server).run(&argv).ok();
         assert_eq!(doc["dry_run"], true);
         assert_eq!(doc["requests"].as_array().unwrap().len(), 1, "{args:?}");
         assert_eq!(draft(&doc)["method"], "GET");
@@ -861,7 +863,7 @@ fn free_tier_and_pro_commands_and_activation_hints_work_end_to_end() {
     let home = Home::new();
 
     // `free-tier` supports `--account` scoping.
-    let ft = Hipc::against(&home, &server)
+    let ft = Hippius::against(&home, &server)
         .run(&["--account", MEMBER, "billing", "free-tier"])
         .ok();
     assert_eq!(ft["account_state"], "paid_starter");
@@ -870,22 +872,22 @@ fn free_tier_and_pro_commands_and_activation_hints_work_end_to_end() {
         Some(MEMBER)
     );
 
-    let pro_st = Hipc::against(&home, &server)
+    let pro_st = Hippius::against(&home, &server)
         .run(&["billing", "pro", "status"])
         .ok();
     assert_eq!(pro_st["subscription"]["active"], false);
 
     // `pro subscribe` requires `--yes`, sends `{}` by default, `"credits"`, and `"stripe"` for `card`.
-    Hipc::against(&home, &server)
+    Hippius::against(&home, &server)
         .run(&["billing", "pro", "subscribe"])
         .fails(2, "confirmation_required");
-    let sub1 = Hipc::against(&home, &server)
+    let sub1 = Hippius::against(&home, &server)
         .run(&["billing", "pro", "subscribe", "--yes"])
         .ok();
     assert_eq!(sub1["status"], "active");
     assert_eq!(server.requests()[2].json(), json!({}));
 
-    let sub2 = Hipc::against(&home, &server)
+    let sub2 = Hippius::against(&home, &server)
         .run(&[
             "billing",
             "pro",
@@ -898,20 +900,21 @@ fn free_tier_and_pro_commands_and_activation_hints_work_end_to_end() {
     assert_eq!(sub2["payment"], "credits");
     assert_eq!(server.requests()[3].json(), json!({"payment": "credits"}));
 
-    let sub3 = Hipc::against(&home, &server)
+    let sub3 = Hippius::against(&home, &server)
         .run(&["billing", "pro", "subscribe", "--pay-from", "card", "--yes"])
         .ok();
     assert_eq!(sub3["status"], "checkout_required");
     assert_eq!(server.requests()[4].json(), json!({"payment": "stripe"}));
 
-    let cancelled = Hipc::against(&home, &server)
+    let cancelled = Hippius::against(&home, &server)
         .run(&["billing", "pro", "cancel", "--yes"])
         .ok();
     assert_eq!(cancelled["subscription"]["cancel_at_period_end"], true);
     assert_eq!(server.requests()[5].json(), json!({}));
 
     // Text-mode `public_exposure_locked` hint is printed clearly.
-    let locked = Hipc::against(&home, &server).run(&["--output", "text", "billing", "free-tier"]);
+    let locked =
+        Hippius::against(&home, &server).run(&["--output", "text", "billing", "free-tier"]);
     assert_eq!(locked.code(), Some(1));
     assert!(
         locked

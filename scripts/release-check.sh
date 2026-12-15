@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Live check of a released hipc binary against https://api.hippius.com, with zero impact.
+# Live check of a released hippius binary against https://api.hippius.com, with zero impact.
 #
-# Usage: HIPPIUS_TOKEN=<token> scripts/release-check.sh <path to hipc> <version> <target>
+# Usage: HIPPIUS_TOKEN=<token> scripts/release-check.sh <path to hippius> <version> <target>
 #
 # The token comes only from HIPPIUS_TOKEN; it is never an argument or a file in the
 # workspace. Prints one PASS, FAIL or SKIP line per check and never raw output, and exits 1
@@ -11,7 +11,7 @@
 # change that would be undone:
 #
 # - A call with the real token, on the real origin, goes through `online`. It runs only a
-#   command that `hipc schema` marks read_only (or `hipc api GET`), without `--yes`, and only
+#   command that `hippius schema` marks read_only (or `hippius api GET`), without `--yes`, and only
 #   after the same invocation under `--dry-run` showed nothing but GET requests.
 # - Every other call goes through `offline`: a fake token and the origin DEAD_ORIGIN, where
 #   nothing listens. Dry-run bodies and refusals (`confirmation_required`, `reveal_required`,
@@ -33,14 +33,14 @@ refuse_xtrace release-check
 export LC_ALL=C
 
 if [[ $# -ne 3 ]]; then
-  echo "usage: HIPPIUS_TOKEN=<token> $0 <path to hipc> <version> <target>" >&2
+  echo "usage: HIPPIUS_TOKEN=<token> $0 <path to hippius> <version> <target>" >&2
   exit 2
 fi
-HIPC="$1"
+HIPPIUS="$1"
 VERSION="$2"
 TARGET="$3"
 TOKEN="${HIPPIUS_TOKEN:-}"
-# Trimmed as `hipc` trims it (`Token::new`), so the scans look for the bytes it would print:
+# Trimmed as `hippius` trims it (`Token::new`), so the scans look for the bytes it would print:
 # a secret pasted with a trailing newline otherwise never matches.
 TOKEN="${TOKEN#"${TOKEN%%[![:space:]]*}"}"
 TOKEN="${TOKEN%"${TOKEN##*[![:space:]]}"}"
@@ -48,18 +48,18 @@ if [[ -z "$TOKEN" ]]; then
   echo "release-check: set HIPPIUS_TOKEN to a console API token" >&2
   exit 2
 fi
-if [[ ! -x "$HIPC" ]]; then
-  echo "release-check: $HIPC is not an executable file" >&2
+if [[ ! -x "$HIPPIUS" ]]; then
+  echo "release-check: $HIPPIUS is not an executable file" >&2
   exit 2
 fi
 command -v jq >/dev/null || {
   echo "release-check: jq is required" >&2
   exit 2
 }
-# hipc prints the last four characters as `token_preview`; they are redacted too.
+# hippius prints the last four characters as `token_preview`; they are redacted too.
 PREVIEW="${TOKEN: -4}"
-# The token stays in this shell only. hipc reads it from the profile that `auth login` stores
-# in the temporary HOME, so no hipc process gets it from the environment or argv.
+# The token stays in this shell only. hippius reads it from the profile that `auth login` stores
+# in the temporary HOME, so no hippius process gets it from the environment or argv.
 unset HIPPIUS_TOKEN HIPPIUS_TOKEN_ORIGIN HIPPIUS_ACCOUNT HIPPIUS_PROJECT HIPPIUS_BILLING
 unset HIPPIUS_API_URL
 unset HIPPIUS_PROFILE HIPPIUS_CONFIG
@@ -86,19 +86,19 @@ MISSING_LIST="hip_release_check_missing"
 # A week ahead, inside the 30 days a scheduled guest upgrade may wait: GNU date, then BSD.
 SOON="$(date -u -d '+7 days' +%Y-%m-%dT%H:%M:%SZ 2>/dev/null ||
   date -u -v+7d +%Y-%m-%dT%H:%M:%SZ)"
-MISSING_FLAVOR="hipc-release-check-missing"
-MISSING_BUCKET="hipc-release-check-missing"
+MISSING_FLAVOR="hippius-release-check-missing"
+MISSING_BUCKET="hippius-release-check-missing"
 MISSING_KEY="999999999"
 MISSING_TICKET="999999999"
 
-WORK="$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/hipc-release-check.XXXXXX")"
+WORK="$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/hippius-release-check.XXXXXX")"
 WORK="$(cd "$WORK" && pwd -P)"
 OUT="$WORK/out"
 export HOME="$WORK/home"
 mkdir -m 700 "$HOME" "$OUT"
 
 cleanup() {
-  # $WORK holds secrets: the stored token in the hipc config, and the S3 secret that
+  # $WORK holds secrets: the stored token in the hippius config, and the S3 secret that
   # `s3 configure` writes into the AWS files. It is removed with `rm`, never moved to a
   # trash folder, which keeps every file it receives (and backups copy it). A logout first
   # does not make `trash` safe: it clears only the config, and it can fail.
@@ -152,13 +152,13 @@ shape() {
 }
 
 # The schema, read once; `effects` has one `effect<TAB>path` line per command.
-"$HIPC" schema >"$WORK/schema.json"
+"$HIPPIUS" schema >"$WORK/schema.json"
 jq -r '.commands[] | "\(.effect)\t\(.path | join(" "))"' "$WORK/schema.json" >"$WORK/effects"
 cut -f2 "$WORK/effects" >"$WORK/paths"
 : >"$WORK/covered"
 
 # The command path an argv names: the longest run of words, after the global options, that
-# `hipc schema` lists.
+# `hippius schema` lists.
 command_path() {
   while [[ $# -gt 0 && "$1" == --* ]]; do
     case "$1" in
@@ -178,7 +178,7 @@ command_path() {
 }
 
 # Why an argv may not run online, or nothing when it may: a read_only command, or
-# `hipc api GET`, without --yes or --reveal, whose --dry-run document holds only GET requests.
+# `hippius api GET`, without --yes or --reveal, whose --dry-run document holds only GET requests.
 # --reveal is refused because a read can answer with a secret: `api GET /auth/token/
 # --reveal` is a GET, yet it would print the account's master token into the CI log.
 not_read_only() {
@@ -190,7 +190,7 @@ not_read_only() {
   done
   path="$(command_path "$@")"
   effect="$(awk -F'\t' -v p="$path" '$2 == p { print $1 }' "$WORK/effects")"
-  # Both probes below read hipc's output as JSON, so the output flags are left out of the
+  # Both probes below read hippius's output as JSON, so the output flags are left out of the
   # argv they run: --output json must not repeat or conflict with one the row passes, and
   # --debug would put debug: lines on the stderr the second probe reads.
   local dry=() drop=0
@@ -204,23 +204,23 @@ not_read_only() {
   done
   if [[ "$path" == api ]]; then
     [[ " $* " == *" api GET "* ]] || {
-      echo "hipc api with a method other than GET" && return
+      echo "hippius api with a method other than GET" && return
     }
-    # A GET that hipc confirms creates something (`GET /network/me/` provisions the
+    # A GET that hippius confirms creates something (`GET /network/me/` provisions the
     # network) and asks before it sends, so the same argv offline, without --yes, must get
     # as far as the dead origin and fail `unavailable`. Any other outcome, a
     # `confirmation_required`, a usage error, or an exit 0 that no dead origin can give,
-    # keeps it offline: the route table lives in hipc, not here, so a new row is caught too.
-    HIPPIUS_TOKEN="$FAKE_TOKEN" HIPPIUS_TOKEN_ORIGIN="$DEAD_ORIGIN" "$HIPC" --api-url "$DEAD_ORIGIN" --output json "${dry[@]}" \
+    # keeps it offline: the route table lives in hippius, not here, so a new row is caught too.
+    HIPPIUS_TOKEN="$FAKE_TOKEN" HIPPIUS_TOKEN_ORIGIN="$DEAD_ORIGIN" "$HIPPIUS" --api-url "$DEAD_ORIGIN" --output json "${dry[@]}" \
       >/dev/null 2>"$WORK/guard.err" </dev/null || true
     jq -e '.error.code == "unavailable"' "$WORK/guard.err" >/dev/null 2>&1 || {
       echo "its run without --yes did not fail \`unavailable\` against the dead origin" &&
         return
     }
   elif [[ "$effect" != read_only ]]; then
-    echo "\`${path:-?}\` is ${effect:-not in hipc schema}" && return
+    echo "\`${path:-?}\` is ${effect:-not in hippius schema}" && return
   fi
-  if ! HIPPIUS_TOKEN="$FAKE_TOKEN" HIPPIUS_TOKEN_ORIGIN="$DEAD_ORIGIN" "$HIPC" --api-url "$DEAD_ORIGIN" --dry-run "${dry[@]}" \
+  if ! HIPPIUS_TOKEN="$FAKE_TOKEN" HIPPIUS_TOKEN_ORIGIN="$DEAD_ORIGIN" "$HIPPIUS" --api-url "$DEAD_ORIGIN" --dry-run "${dry[@]}" \
     >"$WORK/guard.json" 2>/dev/null </dev/null; then
     echo "its --dry-run failed" && return
   fi
@@ -246,7 +246,7 @@ capture() {
 
 covered() { command_path "$@" >>"$WORK/covered" && echo >>"$WORK/covered"; }
 
-# online <name> <expected exit> <hipc args...>: the real token on the real origin, read-only.
+# online <name> <expected exit> <hippius args...>: the real token on the real origin, read-only.
 online() {
   local name="$1" want="$2" why
   shift 2
@@ -258,18 +258,18 @@ online() {
     return
   fi
   covered "$@"
-  capture "$name" "$want" "$HIPC" "$@"
+  capture "$name" "$want" "$HIPPIUS" "$@"
 }
 
-# offline <name> <expected exit> <hipc args...>: a fake token, and an origin with no server.
+# offline <name> <expected exit> <hippius args...>: a fake token, and an origin with no server.
 offline() {
   local name="$1" want="$2"
   shift 2
   covered "$@"
-  capture "$name" "$want" env HIPPIUS_TOKEN="$FAKE_TOKEN" HIPPIUS_TOKEN_ORIGIN="$DEAD_ORIGIN" "$HIPC" --api-url "$DEAD_ORIGIN" "$@"
+  capture "$name" "$want" env HIPPIUS_TOKEN="$FAKE_TOKEN" HIPPIUS_TOKEN_ORIGIN="$DEAD_ORIGIN" "$HIPPIUS" --api-url "$DEAD_ORIGIN" "$@"
 }
 
-# local_write <name> <expected exit> <hipc args...>: a command that writes only under HOME.
+# local_write <name> <expected exit> <hippius args...>: a command that writes only under HOME.
 local_write() {
   local name="$1" want="$2" path
   shift 2
@@ -305,13 +305,13 @@ local_write() {
     ;;
   esac
   covered "$@"
-  capture "$name" "$want" "$HIPC" "$@"
+  capture "$name" "$want" "$HIPPIUS" "$@"
 }
 
-# dry_run_methods <hipc args...>: the methods the argv's dry run lists, each once, joined by
+# dry_run_methods <hippius args...>: the methods the argv's dry run lists, each once, joined by
 # commas, with any --output-file pointed at a path that does not exist; nothing when the dry
 # run fails or prints no request. It runs as `offline` does, with the fake token against the
-# dead origin: a dry run needs neither, so a `hipc` that ignored --dry-run sends nothing real.
+# dead origin: a dry run needs neither, so a `hippius` that ignored --dry-run sends nothing real.
 dry_run_methods() {
   local arg next=0 dry=()
   for arg in "$@"; do
@@ -323,7 +323,7 @@ dry_run_methods() {
     [[ "$arg" == --output-file ]] && next=1
     dry+=("$arg")
   done
-  HIPPIUS_TOKEN="$FAKE_TOKEN" HIPPIUS_TOKEN_ORIGIN="$DEAD_ORIGIN" "$HIPC" --api-url "$DEAD_ORIGIN" \
+  HIPPIUS_TOKEN="$FAKE_TOKEN" HIPPIUS_TOKEN_ORIGIN="$DEAD_ORIGIN" "$HIPPIUS" --api-url "$DEAD_ORIGIN" \
     --output json --dry-run "${dry[@]}" 2>/dev/null </dev/null |
     jq -r '[.requests[]?.method] | unique | join(",")' 2>/dev/null || true
 }
@@ -351,8 +351,8 @@ expect_dry_run() {
 # route <command path> <method> [value...] and route_ending <command path> <method> <ending>
 # [value...]: the routes of the binary under test, as `schema_route` and
 # `schema_route_ending` in lib.sh give them.
-route() { schema_route "$HIPC" "$@"; }
-route_ending() { schema_route_ending "$HIPC" "$@"; }
+route() { schema_route "$HIPPIUS" "$@"; }
+route_ending() { schema_route_ending "$HIPPIUS" "$@"; }
 
 # expect_requests <name> <"METHOD /path">...: the last dry run's `requests`, in order, each
 # as its method and its URL without the origin.
@@ -441,14 +441,14 @@ guard_checks() {
 baseline() {
   echo "== baseline (no network) =="
   offline "--help" 0 --help
-  check "--help shows usage" "Usage: hipc" grep -q "Usage: hipc" "$OUT/$n.out"
+  check "--help shows usage" "Usage: hippius" grep -q "Usage: hippius" "$OUT/$n.out"
   local path
   while IFS= read -r path; do
     # shellcheck disable=SC2086 # the path's words are separate arguments
-    capture "$path --help" 0 "$HIPC" $path --help
+    capture "$path --help" 0 "$HIPPIUS" $path --help
   done <"$WORK/paths"
   offline "-V" 0 -V
-  check "-V prints hipc $VERSION" "" test "$(last_out)" = "hipc $VERSION"
+  check "-V prints hippius $VERSION" "" test "$(last_out)" = "hippius $VERSION"
   offline "version" 0 version
   expect "version and target" ".version == \"$VERSION\" and .target == \"$TARGET\""
   offline "schema" 0 schema
@@ -465,14 +465,14 @@ baseline() {
     offline "completions $shell" 0 completions "$shell"
   done
   offline "mcp --read-only" 0 mcp --read-only
-  capture "bare hipc" 2 "$HIPC"
-  check "bare hipc stdout is empty" "" test ! -s "$OUT/$n.out"
-  expect_err "bare hipc is usage" '.error.code == "usage" and (.error.message | length > 0)'
-  capture "--bogus" 2 "$HIPC" --bogus
+  capture "bare hippius" 2 "$HIPPIUS"
+  check "bare hippius stdout is empty" "" test ! -s "$OUT/$n.out"
+  expect_err "bare hippius is usage" '.error.code == "usage" and (.error.message | length > 0)'
+  capture "--bogus" 2 "$HIPPIUS" --bogus
   expect_err "--bogus is usage" '.error.code == "usage" and (.error.message | test("--bogus"))'
   local status
   status="$(
-    "$HIPC" completions powershell | head -c 10 >/dev/null
+    "$HIPPIUS" completions powershell | head -c 10 >/dev/null
     echo "${PIPESTATUS[0]}"
   )"
   check "closed pipe exits 0" "exit $status" test "$status" = 0
@@ -484,7 +484,7 @@ auth_checks() {
   expect_code "no token is auth" auth
   n=$((n + 1))
   local got=0
-  printf '%s\n' "$TOKEN" | "$HIPC" auth login --token-file - >"$OUT/$n.out" 2>"$OUT/$n.err" ||
+  printf '%s\n' "$TOKEN" | "$HIPPIUS" auth login --token-file - >"$OUT/$n.out" 2>"$OUT/$n.err" ||
     got=$?
   printf 'auth login\n' >>"$WORK/covered"
   check "auth login from stdin" "exit $got" test "$got" = 0
@@ -496,28 +496,28 @@ auth_checks() {
   check "config modes" "file $file, dir $dir" test "$file:$dir" = 600:700
   # No HIPPIUS_TOKEN: the stored token is withheld from another origin, and nothing is sent.
   capture "stored token withheld from another origin" 1 \
-    "$HIPC" --api-url "$DEAD_ORIGIN" auth status
-  # shellcheck disable=SC2016 # the backticks are part of hipc's message, not a substitution
+    "$HIPPIUS" --api-url "$DEAD_ORIGIN" auth status
+  # shellcheck disable=SC2016 # the backticks are part of hippius's message, not a substitution
   expect_err "withheld is auth" \
     '.error.code == "auth" and
       (.error.message | contains("stored token is for `https://api.hippius.com`"))'
-  # shellcheck disable=SC2016 # the backticks are part of hipc's hint, not a substitution
+  # shellcheck disable=SC2016 # the backticks are part of hippius's hint, not a substitution
   expect_err "withheld hints the flag back to its origin" \
     '.error.hint | startswith("pass `--api-url https://api.hippius.com`")'
   # A profile the file lacks is named, and a name outside the rules is refused; both before
   # anything is sent, and against the dead origin regardless.
   capture "a profile the file lacks is named" 1 \
-    "$HIPC" --api-url "$DEAD_ORIGIN" --profile nope auth status
+    "$HIPPIUS" --api-url "$DEAD_ORIGIN" --profile nope auth status
   expect_err "unknown profile is auth" \
     '.error.code == "auth" and (.error.message | contains("has no profile"))'
   capture "a bad profile name is usage" 2 \
-    "$HIPC" --api-url "$DEAD_ORIGIN" --profile 'a b' auth status
+    "$HIPPIUS" --api-url "$DEAD_ORIGIN" --profile 'a b' auth status
   expect_code "bad profile name" usage
   online "auth status" 0 auth status
   expect "status shape" '(has("ok") | not) and .token_source == "config" and
     (.token_preview | length) == 4'
   # The signed-in user: a failed read keeps exit 0 and sets user_error, so this
-  # is where a shape `hipc` does not read shows up.
+  # is where a shape `hippius` does not read shows up.
   expect "status names the user" '(.user.username | type) == "string" and
     (has("user_error") | not)'
   online "auth status --debug" 0 auth status --debug
@@ -631,7 +631,7 @@ account_checks() {
   online "billing auto-reload history --limit 5" 0 billing auto-reload history --limit 5
   expect "auto-reload attempts" '(.results | type) == "array" and (.results | length) <= 5'
   # The profile update's flags are named for these fields, so a live run shows whether the
-  # field names hipc assumes (the console's form; the API documents no body) hold.
+  # field names hippius assumes (the console's form; the API documents no body) hold.
   online "billing profile get" 0 billing profile get
   expect "billing profile has the fields the update's flags set" \
     '[.company_name, .address_line1, .address_line2, .city, .postal_code, .region, .country,
@@ -661,14 +661,14 @@ invoice_checks() {
 }
 
 # jq definitions for the Hub robot and key checks. `secret_keys` is whether an object has a
-# key hipc drops as a secret: one of the four names in any case, or one that holds `password`.
-# `hipc_docker_login` is the command hipc builds, with the login as one word the way
+# key hippius drops as a secret: one of the four names in any case, or one that holds `password`.
+# `hippius_docker_login` is the command hippius builds, with the login as one word the way
 # `phrase::shell_word` writes it: plain when every byte is one a shell leaves alone, else
 # single-quoted, a quote inside written as quote, backslash, quote, quote. The regex writes
 # a single quote as `\x27`, since a shell single-quoted string cannot hold one.
-HIPC_SECRET_KEYS='def secret_keys: keys | map(ascii_downcase)
+HIPPIUS_SECRET_KEYS='def secret_keys: keys | map(ascii_downcase)
   | any(IN("secret", "robot_secret", "token") or test("password"));'
-HIPC_DOCKER_LOGIN='def hipc_docker_login: test("^docker login registry\\.hippius\\.com -u ([A-Za-z0-9_./:=@%+,-]+|\\x27([^\\x27]|\\x27\\\\\\x27\\x27)*\\x27) --password-stdin$");'
+HIPPIUS_DOCKER_LOGIN='def hippius_docker_login: test("^docker login registry\\.hippius\\.com -u ([A-Za-z0-9_./:=@%+,-]+|\\x27([^\\x27]|\\x27\\\\\\x27\\x27)*\\x27) --password-stdin$");'
 
 storage_checks() {
   echo "== drive, s3, hub (live, read-only) =="
@@ -736,7 +736,7 @@ storage_checks() {
   debug_line "hub plans URL" GET "$(route "hub plans" GET)"
   online "hub subscription get" 0 hub subscription get
   expect "hub subscriptions envelope" 'has("items") and .next_page_token == null'
-  online "hub namespace availability" 0 hub namespace availability hipc-release-check-zz
+  online "hub namespace availability" 0 hub namespace availability hippius-release-check-zz
   expect "namespace availability" 'has("available")'
   online "hub namespace status" 0 hub namespace status
   hub_project_read "hub namespace get" "no robot secret" \
@@ -747,12 +747,12 @@ storage_checks() {
   hub_project_read "hub usage --repositories" "hub usage envelope" \
     'has("items") and .next_page_token == null' hub usage --repositories
   # A key list holds a login per row, with `secret: null` (tenet 9), and no `docker login`
-  # command but the one hipc builds.
+  # command but the one hippius builds.
   hub_project_read "hub keys list" "no secret in the key list" \
-    "$HIPC_SECRET_KEYS$HIPC_DOCKER_LOGIN"'
+    "$HIPPIUS_SECRET_KEYS$HIPPIUS_DOCKER_LOGIN"'
       has("items") and
       all(.items[]; .secret == null and
-        (.docker_login_command == null or (.docker_login_command | hipc_docker_login))) and
+        (.docker_login_command == null or (.docker_login_command | hippius_docker_login))) and
       ([.items[] | del(.secret) | .. | objects | secret_keys] | any | not) and
       ([.items[] | .. | strings | splits("\\s+") | test("^(-p|--password$|--password=)")]
         | any | not) and
@@ -779,9 +779,9 @@ hub_key_read() {
     return
   fi
   hub_project_read "hub keys get" "no secret in the key" \
-    "$HIPC_SECRET_KEYS$HIPC_DOCKER_LOGIN"'
+    "$HIPPIUS_SECRET_KEYS$HIPPIUS_DOCKER_LOGIN"'
       .secret == null and
-      (.docker_login_command == null or (.docker_login_command | hipc_docker_login)) and
+      (.docker_login_command == null or (.docker_login_command | hippius_docker_login)) and
       ([del(.secret) | .. | objects | secret_keys] | any | not) and
       ([del(.docker_login_command) | .. | strings | test("docker\\s+login"; "i")]
         | any | not)' \
@@ -840,9 +840,9 @@ hub_repository_reads() {
   expect "hub artifact by digest" ".digest == $(jq -cn --arg v "$reference" '$v')"
 }
 
-# hub_project_read <name> <check name> <jq filter> <hipc args...>: a read of the account's
+# hub_project_read <name> <check name> <jq filter> <hippius args...>: a read of the account's
 # Hub project. An account that never provisioned one gets 403 `You must call
-# /api/registry/provision/ first.`: account state, like a missing VM. hipc names the
+# /api/registry/provision/ first.`: account state, like a missing VM. hippius names the
 # provision command in its hint then, and the check is skipped. Any other failure still
 # fails it.
 hub_project_read() {
@@ -851,14 +851,14 @@ hub_project_read() {
   online "$name" "0|1" "$@"
   if jq -e '.error.http_status == 403' "$OUT/$n.err" >/dev/null 2>&1; then
     expect_err "$name without a Hub project hints at namespace create" \
-      '.error.hint | test("hipc hub namespace create")'
+      '.error.hint | test("hippius hub namespace create")'
     result SKIP "$check_name" "the account has no Hub project"
   else
     expect "$check_name" "$filter"
   fi
 }
 
-# gamma_read <name> <check name> <jq filter> <hipc args...>: a gamma read, which answers 404
+# gamma_read <name> <check name> <jq filter> <hippius args...>: a gamma read, which answers 404
 # "Gamma payments are not available." until gamma is enabled on the server; the shape is
 # checked once it is.
 gamma_read() {
@@ -1080,7 +1080,7 @@ kubernetes_checks() {
   done
   offline "cluster id not a number" 2 compute kubernetes clusters get x
   expect_err "a cluster id names its list" \
-    '.error.message | test("from .hipc compute kubernetes clusters list.")'
+    '.error.message | test("from .hippius compute kubernetes clusters list.")'
   offline "node name with a dot segment" 2 compute kubernetes nodes delete 7 .. --yes
   expect_err "a dot segment is not a node name" \
     '.error.code == "usage" and (.error.message | test("a node name is"))'
@@ -1179,11 +1179,11 @@ kubernetes_key_checks() {
   offline "pool size out of range" 2 compute kubernetes node-pools scale 7 3 --count 1001
   offline "kubeconfig to stdout" 2 compute kubernetes clusters kubeconfig 7 \
     --cluster-key-file "$key" --output-file -
-  # The sealed kubeconfig is reached only through clusters kubeconfig, never hipc api, a
+  # The sealed kubeconfig is reached only through clusters kubeconfig, never hippius api, a
   # dry run included.
   offline "api GET of the cluster secrets --dry-run" 2 --dry-run \
     api GET /kubernetes/clusters/7/secrets
-  expect_err "hipc api refuses the cluster secrets read" \
+  expect_err "hippius api refuses the cluster secrets read" \
     '.error.code == "usage" and (.error.hint | test("clusters kubeconfig"))'
   # The same list as CLUSTER_SECRETS in crates/hippius-cli/tests/e2e/common.rs: every secret
   # key of the test key files, the signing and box seeds of this one and the other key's
@@ -1291,9 +1291,9 @@ support_checks() {
 # the server pages (tenet 6: a paged answer here is `internal`). The rows are strict: the
 # helpers check an exit code and then stdout or stderr, not one or the other, so a fresh
 # account, whose lists answer that the network is not set up, fails them. Such an account
-# must run `hipc network create --yes` once by hand first, which creates its network.
+# must run `hippius network create --yes` once by hand first, which creates its network.
 # `network create` and `network get` run offline only: both may create the account's
-# network, so both are confirmed, `hipc schema` calls neither read_only, and `online` would
+# network, so both are confirmed, `hippius schema` calls neither read_only, and `online` would
 # refuse them. They, the rename, and the remove run offline, under --dry-run and then
 # without --yes.
 network_checks() {
@@ -1311,8 +1311,8 @@ network_checks() {
   vpc="$(field '.items[0].id')"
   online "network isolation get" 0 network isolation get
   expect "isolation mode" 'has("isolation_mode")'
-  # The topology's first read creates the network, but hipc reads the group list first, so
-  # `hipc schema` calls it read_only and it runs live.
+  # The topology's first read creates the network, but hippius reads the group list first, so
+  # `hippius schema` calls it read_only and it runs live.
   online "network topology" 0 network topology
   expect "topology graph" 'has("nodes") and has("edges")'
   online "a missing network peer" 1 network peers get "$MISSING_KEY"
@@ -1341,12 +1341,12 @@ network_checks() {
     .url == \"$DEAD_ORIGIN$(route "network create" POST)\" and .body == null"
   offline "network create without --yes" 2 network create
   expect_code "network create is confirmation_required" confirmation_required
-  offline "network peers update --dry-run" 0 --dry-run network peers update 12 --name hipc-check
+  offline "network peers update --dry-run" 0 --dry-run network peers update 12 --name hippius-check
   expect_dry_run "peer rename is a PATCH of the name" \
     ".method == \"PATCH\" and
     .url == \"$DEAD_ORIGIN$(route "network peers update" PATCH 12)\" and
-    .body == {\"name\":\"hipc-check\"}"
-  offline "network peers update without --yes" 2 network peers update 12 --name hipc-check
+    .body == {\"name\":\"hippius-check\"}"
+  offline "network peers update without --yes" 2 network peers update 12 --name hippius-check
   expect_code "peer rename is confirmation_required" confirmation_required
   offline "network peers delete --dry-run" 0 --dry-run network peers delete 12
   expect_requests "peer remove is one DELETE" \
@@ -1405,7 +1405,7 @@ network_checks() {
 membership_checks() {
   echo "== membership =="
   if [[ -z "$MEMBER" ]]; then
-    skip_check "membership on compute" "compute vms list" "hipc account list shows no membership"
+    skip_check "membership on compute" "compute vms list" "hippius account list shows no membership"
     return
   fi
   online "membership on compute vms list" 0 --account "$MEMBER" compute vms list --debug
@@ -1422,7 +1422,7 @@ membership_checks() {
 # gate comes after a read, which needs a server), the method, the values of the route's
 # placeholders in order (`-` for none, a last word starting with `?` is the query, and a
 # first word starting with `~` is the end of the route's template), the body, and the
-# arguments. The route itself is the one `hipc schema` lists for the command with that
+# arguments. The route itself is the one `hippius schema` lists for the command with that
 # method, that many placeholders, and that ending, so no path is copied here; a row that
 # leaves several routes, or none, fails. @DIR@ is the directory of the input files, and
 # @SOON@ a time a week ahead. Rows pass 100 columns on purpose: one row per command keeps
@@ -1437,8 +1437,8 @@ confirmation_required|PATCH|12|{"grants":[{"scope":"vms","level":"operator"}],"c
 confirmation_required|DELETE|12|null|account members delete 12
 confirmation_required|POST|-|{"email":"a@example.com","grants":[{"scope":"vms","level":"viewer"}],"can_manage_team":false,"can_billing":false}|account invites create --email a@example.com --grant vms=viewer
 confirmation_required|DELETE|34|null|account invites revoke 34
--|POST|-|{"name":"hipc-release-check","billing":null}|account projects create --name hipc-release-check
--|PATCH|proj_0a1b2c3d4e5f60718293|{"name":"hipc-release-check"}|account projects update proj_0a1b2c3d4e5f60718293 --name hipc-release-check
+-|POST|-|{"name":"hippius-release-check","billing":null}|account projects create --name hippius-release-check
+-|PATCH|proj_0a1b2c3d4e5f60718293|{"name":"hippius-release-check"}|account projects update proj_0a1b2c3d4e5f60718293 --name hippius-release-check
 confirmation_required|DELETE|proj_0a1b2c3d4e5f60718293|null|account projects delete proj_0a1b2c3d4e5f60718293
 -|POST|proj_0a1b2c3d4e5f60718293|{"to_account":"acct_ffffffffffffffffffff"}|account projects transfer proj_0a1b2c3d4e5f60718293 --to-account acct_ffffffffffffffffffff
 confirmation_required|PUT|proj_0a1b2c3d4e5f60718293|{"monthly_limit":"100.00","thresholds":[50,90],"block_launch_over":true}|account projects budget update proj_0a1b2c3d4e5f60718293 --monthly-limit 100 --alert-at 90 --alert-at 50 --block-launches true
@@ -1447,14 +1447,14 @@ confirmation_required|PATCH|proj_0a1b2c3d4e5f60718293|{"limits":{"vms":5,"memory
 -|POST|5|{"billing":"bill_9f8e7d6c5b4a39281706"}|account project-transfers accept 5 --bill-to bill_9f8e7d6c5b4a39281706
 -|POST|5|null|account project-transfers decline 5
 -|DELETE|5|null|account project-transfers cancel 5
--|POST|-|{"name":"hipc-release-check"}|account billing-accounts create --name hipc-release-check
--|PATCH|bill_9f8e7d6c5b4a39281706|{"name":"hipc-release-check"}|account billing-accounts update bill_9f8e7d6c5b4a39281706 --name hipc-release-check
+-|POST|-|{"name":"hippius-release-check"}|account billing-accounts create --name hippius-release-check
+-|PATCH|bill_9f8e7d6c5b4a39281706|{"name":"hippius-release-check"}|account billing-accounts update bill_9f8e7d6c5b4a39281706 --name hippius-release-check
 confirmation_required|POST|~/create-checkout-session/|{"amount":"5.00"}|billing top-up --amount 5 --method card
 confirmation_required|POST|~/create-invoice/|{"amount":"20.50"}|billing top-up --amount 20.5 --method bitcoin
 confirmation_required|POST|~/topup/ ?amount=1.00|{}|billing top-up --amount 1 --method x402
 confirmation_required|POST|-|{}|billing pro subscribe
 confirmation_required|POST|-|{}|billing pro cancel
-confirmation_required|POST|~/verify/|{"address":"<the Ethereum address of the wallet key hipc generates>","substrate_address":"<the SS58 address of the wallet key hipc generates>","challenge":"<the challenge the mnemonic endpoint returns>","signature":"<the wallet's EIP-191 secp256k1 signature of the challenge message>","substrate_signature":"<the wallet's sr25519 signature of the challenge message>"}|auth wallet --generate --phrase-file @DIR@/new-wallet.key
+confirmation_required|POST|~/verify/|{"address":"<the Ethereum address of the wallet key hippius generates>","substrate_address":"<the SS58 address of the wallet key hippius generates>","challenge":"<the challenge the mnemonic endpoint returns>","signature":"<the wallet's EIP-191 secp256k1 signature of the challenge message>","substrate_signature":"<the wallet's sr25519 signature of the challenge message>"}|auth wallet --generate --phrase-file @DIR@/new-wallet.key
 -|POST|~/hotkeys/|{"nonce":"<the challenge's nonce>","signature":"<the hotkey's sr25519 signature of the challenge message>"}|billing gamma hotkeys create --hotkey-file @DIR@/hotkey
 confirmation_required|DELETE|5FHneW46xGXgs5mUiveU4sbTyGBzmstUspZC92UhjJM694ty|null|billing gamma hotkeys delete 5FHneW46xGXgs5mUiveU4sbTyGBzmstUspZC92UhjJM694ty
 confirmation_required|POST|-|{"hotkey":"5FHneW46xGXgs5mUiveU4sbTyGBzmstUspZC92UhjJM694ty","amount":"10"}|billing gamma conversions create --hotkey 5FHneW46xGXgs5mUiveU4sbTyGBzmstUspZC92UhjJM694ty --amount 10
@@ -1471,29 +1471,29 @@ confirmation_required|POST|-|{"plan":"pro","rail":"credits"}|s3 subscription sub
 confirmation_required|PATCH|-|{"plan":"business"}|s3 subscription change --plan business
 confirmation_required|PATCH|-|{"storage_cap_bytes":null}|s3 subscription change --storage-cap default
 confirmation_required|DELETE|-|null|s3 subscription cancel
-confirmation_required|POST|-|{"name":"hipc-dry-run-check"}|s3 buckets create hipc-dry-run-check
-confirmation_required|DELETE|hipc-dry-run-check|null|s3 buckets delete hipc-dry-run-check
-public_required|PUT|hipc-dry-run-check|{"policy":{"Statement":[]}}|s3 buckets acl update hipc-dry-run-check --policy-file @DIR@/policy.json
+confirmation_required|POST|-|{"name":"hippius-dry-run-check"}|s3 buckets create hippius-dry-run-check
+confirmation_required|DELETE|hippius-dry-run-check|null|s3 buckets delete hippius-dry-run-check
+public_required|PUT|hippius-dry-run-check|{"policy":{"Statement":[]}}|s3 buckets acl update hippius-dry-run-check --policy-file @DIR@/policy.json
 reveal_required|POST|~/master-tokens/|{}|s3 tokens create --kind master
-reveal_required|GET|hipc-dry-run-check ?key=a.txt|null|s3 buckets objects presign hipc-dry-run-check a.txt
-reveal_required|GET|hipc-dry-run-check ?key=a.txt&action=put&expires_in=60|null|s3 buckets objects presign hipc-dry-run-check a.txt --upload --expires-in 60
+reveal_required|GET|hippius-dry-run-check ?key=a.txt|null|s3 buckets objects presign hippius-dry-run-check a.txt
+reveal_required|GET|hippius-dry-run-check ?key=a.txt&action=put&expires_in=60|null|s3 buckets objects presign hippius-dry-run-check a.txt --upload --expires-in 60
 reveal_required|POST|~/sub-tokens/|{"scope_type":"single_bucket","bucket_names":["b"]}|s3 tokens create --kind sub --bucket b --scope-type single-bucket
 confirmation_required|POST|~sub-tokens/{token_id}/revoke/ @UUID@|null|s3 tokens revoke --kind sub @UUID@
 reveal_required|POST|~master-tokens/{token_id}/rotate/ @UUID@|null|s3 tokens rotate --kind master @UUID@
 confirmation_required|POST|-|{"plan_id":1}|hub subscription subscribe --plan 1
 confirmation_required|DELETE|7|null|hub subscription cancel 7
-confirmation_required|POST|-|{"namespace":"hipc-dry-run-check"}|hub namespace create hipc-dry-run-check
+confirmation_required|POST|-|{"namespace":"hippius-dry-run-check"}|hub namespace create hippius-dry-run-check
 public_required|PATCH|-|{"public":true}|hub namespace update --visibility public
 confirmation_required|PATCH|-|{"public":false}|hub namespace update --visibility private
 reveal_required|POST|-|null|hub namespace robot rotate
-reveal_required|POST|-|{"name":"hipc-dry-run-check","role":"read","expires_days":1}|hub keys create --name hipc-dry-run-check --role read --expires-in 1
+reveal_required|POST|-|{"name":"hippius-dry-run-check","role":"read","expires_days":1}|hub keys create --name hippius-dry-run-check --role read --expires-in 1
 reveal_required|POST|7|null|hub keys rotate 7
 confirmation_required|DELETE|7|null|hub keys delete 7
-confirmation_required|DELETE|hipc-check/app|null|hub repositories delete hipc-check/app
-confirmation_required|DELETE|hipc-check/app v1|null|hub artifacts delete hipc-check/app v1
+confirmation_required|DELETE|hippius-check/app|null|hub repositories delete hippius-check/app
+confirmation_required|DELETE|hippius-check/app v1|null|hub artifacts delete hippius-check/app v1
 confirmation_required|POST|-|{"flavor":"small","region":"FR","ssh_key_ids":[1,2]}|compute vms create --flavor small --ssh-key-id 1 --ssh-key-id 2 --region FR
-confirmation_required|POST|-|{"flavor":"small","ssh_public_key":"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8g hipc@check"}|compute vms create --flavor small --ssh-public-key-file @DIR@/id.pub
-confirmation_required|POST|-|{"flavor":"small","ssh_key_ids":[1],"ssh_public_key":"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8g hipc@check","public_ip":true}|compute vms create --flavor small --ssh-key-id 1 --ssh-public-key-file @DIR@/id.pub --public-ip
+confirmation_required|POST|-|{"flavor":"small","ssh_public_key":"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8g hippius@check"}|compute vms create --flavor small --ssh-public-key-file @DIR@/id.pub
+confirmation_required|POST|-|{"flavor":"small","ssh_key_ids":[1],"ssh_public_key":"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8g hippius@check","public_ip":true}|compute vms create --flavor small --ssh-key-id 1 --ssh-public-key-file @DIR@/id.pub --public-ip
 confirmation_required|POST|-|{"flavor":"small","ssh_key_ids":[1],"os_disk_tier":"hdd","backup_interval_s":3600}|compute vms create --flavor small --ssh-key-id 1 --os-disk-tier hdd --backup-interval 3600
 confirmation_required|POST|-|{"flavor":"small","ssh_key_ids":[1],"dedicated_disks":{"tier":"hdd","count":2,"min_size_gb":2000},"pinned_ack":true}|compute vms create --flavor small --ssh-key-id 1 --dedicated-disk 2000:hdd --dedicated-disk 2000:hdd
 -|POST|@UUID@|null|compute vms start @UUID@
@@ -1522,7 +1522,7 @@ confirmation_required|DELETE|3|null|compute runners installations delete 3
 -|POST|vm-1a2b|{"confirm":true,"release":"<the newest guest components release>","not_before":"@SOON@","expected_current_release":"<the release the app runs>"}|compute app-engine guest-components update vm-1a2b --not-before @SOON@
 -|POST|-|{"compose":"services:\n  web:\n    image: nginx\n"}|compute app-engine fix --compose-file @DIR@/compose.yaml --output-file @DIR@/fixed.yaml
 -|PUT|-|{"monthly_cap":"5"}|compute runners limit update --monthly-cap 5
-confirmation_required|POST|-|{"name":"hipc-dry","public_key":"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8g hipc@check"}|compute ssh-keys create --name hipc-dry --public-key-file @DIR@/id.pub
+confirmation_required|POST|-|{"name":"hippius-dry","public_key":"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8g hippius@check"}|compute ssh-keys create --name hippius-dry --public-key-file @DIR@/id.pub
 confirmation_required|DELETE|1|null|compute ssh-keys delete 1
 reveal_required|POST|-|{"tier":"starter","size":"s","engine_version":"17"}|compute databases create --tier starter --size s --engine-version 17
 confirmation_required|DELETE|56|null|compute databases delete 56
@@ -1532,7 +1532,7 @@ confirmation_required|POST|56|null|compute databases exposure create 56
 confirmation_required|DELETE|56|null|compute databases exposure delete 56
 reveal_required|GET|7|null|compute kubernetes backups list 7
 -|DELETE|7|null|compute kubernetes clusters delete 7
--|POST|7|{"name":"hipc-dry","flavor":"medium","labels":{"tier":"web"},"taints":["spot:NoSchedule"]}|compute kubernetes node-pools create 7 --name hipc-dry --flavor medium --label tier=web --taint spot:NoSchedule
+-|POST|7|{"name":"hippius-dry","flavor":"medium","labels":{"tier":"web"},"taints":["spot:NoSchedule"]}|compute kubernetes node-pools create 7 --name hippius-dry --flavor medium --label tier=web --taint spot:NoSchedule
 -|POST|7 12|{}|compute kubernetes operations cancel 7 12
 -|POST|7 12|{}|compute kubernetes operations resume 7 12
 confirmation_required|POST|7 work-1|{}|compute kubernetes nodes delete 7 work-1
@@ -1560,12 +1560,12 @@ confirmation_required|DELETE|hip_dry_run_check|null|cdn lists delete hip_dry_run
 confirmation_required|POST|hip_dry_run_check|{"items":["192.0.2.1"]}|cdn lists items create hip_dry_run_check --items-file @DIR@/items.txt
 confirmation_required|PUT|hip_dry_run_check|{"items":["192.0.2.1"]}|cdn lists items update hip_dry_run_check --items-file @DIR@/items.txt --remove-others
 confirmation_required|DELETE|hip_dry_run_check|{"items":["192.0.2.1"]}|cdn lists items delete hip_dry_run_check --items-file @DIR@/items.txt
-confirmation_required|POST|-|{"subject":"hipc-release-check","description":"release check message\n","priority":"low"}|support tickets create --subject hipc-release-check --priority low --body-file @DIR@/message
+confirmation_required|POST|-|{"subject":"hippius-release-check","description":"release check message\n","priority":"low"}|support tickets create --subject hippius-release-check --priority low --body-file @DIR@/message
 -|POST|7|{"body":"release check message\n","client_msg_id":"3f1c2b9e-8a1d-4c55-9a51-2f0d6c1e7b42"}|support tickets reply 7 --body-file @DIR@/message --client-msg-id 3f1c2b9e-8a1d-4c55-9a51-2f0d6c1e7b42
 -|PATCH|7|{"status":"closed"}|support tickets update 7 --status closed
 confirmation_required|POST|7 3|{"file":{"filename":"message","content_type":"text/plain; charset=utf-8","bytes":22}}|support tickets messages attach 7 3 --file @DIR@/message
--|POST|-|{"name":"hipc-release-check"}|account referrals create --name hipc-release-check
--|PATCH|4|{"name":"hipc-release-check"}|account referrals update 4 --name hipc-release-check
+-|POST|-|{"name":"hippius-release-check"}|account referrals create --name hippius-release-check
+-|PATCH|4|{"name":"hippius-release-check"}|account referrals update 4 --name hippius-release-check
 confirmation_required|POST|-|{"owner_ed25519_pk":"3b6a27bcceb6a42d62a3a8d02a6f0d73653215771de243a63ac048a18b59da29","template":"python-3.12","flavor":"medium"}|sandbox create --template python-3.12 --flavor medium --owner-key-file @DIR@/sandbox-owner.key
 confirmation_required|POST|sbx_0123456789abcdef01234567|{"ttl_seconds":600}|sandbox extend sbx_0123456789abcdef01234567 --ttl 600
 confirmation_required|DELETE|sbx_0123456789abcdef01234567|null|sandbox delete sbx_0123456789abcdef01234567
@@ -1582,12 +1582,12 @@ confirmation_required|DELETE|dz_a1b2c3d4e5f6a7b8 dr_1a2b3c4d5e6f7a8b|null|dns re
 EOF
 }
 
-# The writes `hipc api` holds back, in the columns of `dry_run_table` but with the path
-# under the origin in place of the values: `hipc api` sends the path it is given.
+# The writes `hippius api` holds back, in the columns of `dry_run_table` but with the path
+# under the origin in place of the values: `hippius api` sends the path it is given.
 api_dry_run_table() {
   cat <<'EOF'
 confirmation_required|DELETE|/api/ssh-keys/1/|null|api DELETE /ssh-keys/1/
-confirmation_required|DELETE|/api/cdn/lists/hipc-check/items/|{"items":[]}|api DELETE /cdn/lists/hipc-check/items/ --body-file @DIR@/items.json
+confirmation_required|DELETE|/api/cdn/lists/hippius-check/items/|{"items":[]}|api DELETE /cdn/lists/hippius-check/items/ --body-file @DIR@/items.json
 confirmation_required|POST|/api/objectstore/buckets/|{"rules":[]}|api POST /objectstore/buckets/ --body-file @DIR@/rules.json
 confirmation_required|GET|/api/network/me/|null|api GET /network/me/
 confirmation_required|GET|/api/network/me|null|api GET /network/me
@@ -1598,10 +1598,10 @@ remove_others_required|PUT|/api/cdn/zones/@ZONE@/rules/|{"rules":[]}|api PUT /cd
 remove_others_required|PATCH|/api/accounts/members/12/|{"grants":[]}|api PATCH /accounts/members/12/ --body-file @DIR@/grants.json
 remove_others_required|PUT|/api/cdn/zones/@ZONE@/waf/rules/|{"rules":[]}|api PUT /cdn/zones/@ZONE@/waf/rules/ --body-file @DIR@/rules.json
 remove_others_required|PUT|/api/cdn/zones/@ZONE@/waf/rate-limits/|{"rules":[]}|api PUT /cdn/zones/@ZONE@/waf/rate-limits/ --body-file @DIR@/rules.json
-remove_others_required|PUT|/api/cdn/lists/hipc-check/items/|{"items":[]}|api PUT /cdn/lists/hipc-check/items/ --body-file @DIR@/items.json
-remove_others_required|PATCH|/api/cdn/lists/hipc-check/|{"items":[]}|api PATCH /cdn/lists/hipc-check/ --body-file @DIR@/items.json
+remove_others_required|PUT|/api/cdn/lists/hippius-check/items/|{"items":[]}|api PUT /cdn/lists/hippius-check/items/ --body-file @DIR@/items.json
+remove_others_required|PATCH|/api/cdn/lists/hippius-check/|{"items":[]}|api PATCH /cdn/lists/hippius-check/ --body-file @DIR@/items.json
 remove_others_required|PUT|/api/v1/operator/nodes/n1/storage/|{"rules":[]}|api PUT /v1/operator/nodes/n1/storage/ --body-file @DIR@/rules.json
-public_required|PUT|/api/objectstore/buckets/hipc-dry-run-check/acl/set/|{"grants":[]}|api PUT /objectstore/buckets/hipc-dry-run-check/acl/set/ --body-file @DIR@/grants.json
+public_required|PUT|/api/objectstore/buckets/hippius-dry-run-check/acl/set/|{"grants":[]}|api PUT /objectstore/buckets/hippius-dry-run-check/acl/set/ --body-file @DIR@/grants.json
 public_required|PATCH|/api/registry/me/publicity/|{"public":true}|api PATCH /registry/me/publicity/ --body-file @DIR@/public.json
 reveal_required|POST|/api/agentcore/instances/@UUID@/agent/v1/files/|{"rules":[]}|api POST /agentcore/instances/@UUID@/agent/v1/files/ --body-file @DIR@/rules.json
 EOF
@@ -1622,8 +1622,8 @@ dns_setup_checks() {
   expect_code "dns-setup refuses another provider's fields" usage
   offline "api POST dns-setup --dry-run" 2 --dry-run api POST \
     "/cdn/zones/$MISSING_ZONE/hostnames/cdn.example.com/dns-setup/" --body-file "$dir/dns.json"
-  expect_err "hipc api never sends a DNS setup" \
-    '.error.code == "usage" and (.error.hint | test("hipc cdn hostnames dns-setup"))'
+  expect_err "hippius api never sends a DNS setup" \
+    '.error.code == "usage" and (.error.hint | test("hippius cdn hostnames dns-setup"))'
   offline "dns-setup --debug against a dead origin" 1 --debug cdn hostnames dns-setup \
     "$MISSING_ZONE" cdn.example.com --provider cloudflare --credentials-file "$dir/dns.json" \
     --yes
@@ -1635,7 +1635,7 @@ dns_setup_checks() {
 }
 
 # The App Engine secrets file: one open to others, or a symlink, is refused before anything is
-# sent, stdin is no form of it, `hipc api` never sends a body with `secrets`, and no dry run or
+# sent, stdin is no form of it, `hippius api` never sends a body with `secrets`, and no dry run or
 # refusal prints a value. Offline only: a launch spends, so no row sends one, and none reaches
 # the launch (the redaction of its answers and errors is tested against the local server).
 app_create_checks() {
@@ -1660,11 +1660,11 @@ app_create_checks() {
   expect_code "apps create needs backups for a failover" usage
   offline "api POST apps with secrets --dry-run" 2 --dry-run api POST \
     /compute/app-engine/apps/ --body-file "$dir/app-body.json"
-  expect_err "hipc api never sends an app's secrets" \
+  expect_err "hippius api never sends an app's secrets" \
     '.error.code == "usage" and (.error.hint | test("apps create --secrets-file"))'
   offline "api POST validate with secrets --dry-run" 2 --dry-run api POST \
     /compute/app-engine/validate/ --body-file "$dir/app-body.json"
-  expect_err "hipc api never sends secrets to validate" \
+  expect_err "hippius api never sends secrets to validate" \
     '.error.code == "usage" and (.error.hint | test("app-engine validate"))'
   if grep -qF -e "$FAKE_APP_SECRET" -- "$OUT"/*; then
     result FAIL "no output holds an app secret" "a secret value reached the output"
@@ -1673,7 +1673,7 @@ app_create_checks() {
   fi
 }
 
-# route_of_row <arguments> <method> <values>: sets `path` to the route `hipc schema` lists for
+# route_of_row <arguments> <method> <values>: sets `path` to the route `hippius schema` lists for
 # the command of a `dry_run_table` row, with the row's placeholder values, and its query. A
 # first word starting with `~` is the end of the template, for a command with several routes
 # of one method. Several routes left, or none, leave `path` empty, which fails the row.
@@ -1739,7 +1739,7 @@ dry_run_row() {
 dry_run_checks() {
   echo "== every write under --dry-run, then its refusal (nothing sent) =="
   local dir="$WORK/input"
-  # Owner-only whatever the umask: hipc refuses a secrets file in a directory others can
+  # Owner-only whatever the umask: hippius refuses a secrets file in a directory others can
   # write, and a umask of 002 would make this one group-writable.
   mkdir -m 700 "$dir"
   (umask 077 && printf 'invite-token-for-the-release-check\n' >"$dir/invite")
@@ -1750,7 +1750,7 @@ dry_run_checks() {
   printf '{"public": true}\n' >"$dir/public.json"
   printf '{"Statement": []}\n' >"$dir/policy.json"
   printf '{"allow_origins": ["https://app.example.com"]}\n' >"$dir/cors.json"
-  printf 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8g hipc@check\n' >"$dir/id.pub"
+  printf 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8g hippius@check\n' >"$dir/id.pub"
   printf '{"path": "/"}\n' >"$dir/waf-request.json"
   printf '192.0.2.1 # a documentation address\n' >"$dir/items.txt"
   printf 'release check message\n' >"$dir/message"
@@ -1926,7 +1926,7 @@ dry_run_checks() {
     "GET $(route_ending "$subscribe" GET /subscriptions/)" "POST $(route "$subscribe" POST)"
   # A bucket ACL set needs --remove-others as well as --public.
   offline "api PUT acl/set with --public only" 2 api PUT \
-    /objectstore/buckets/hipc-dry-run-check/acl/set/ --body-file "$dir/grants.json" --public --yes
+    /objectstore/buckets/hippius-dry-run-check/acl/set/ --body-file "$dir/grants.json" --public --yes
   expect_code "acl/set with --public only is remove_others_required" remove_others_required
   offline "api POST network/isolation without --change-isolation" 2 api POST \
     /network/isolation/ --yes
@@ -1934,7 +1934,7 @@ dry_run_checks() {
     change_isolation_required
   offline "api POST network/provision without --yes" 2 api POST /network/provision/
   expect_code "api network provision is confirmation_required" confirmation_required
-  offline "acl update with --public only" 2 s3 buckets acl update hipc-dry-run-check \
+  offline "acl update with --public only" 2 s3 buckets acl update hippius-dry-run-check \
     --policy-file "$dir/policy.json" --public --yes
   expect_code "acl update with --public only is remove_others_required" remove_others_required
   # The token check, then the signed-in user.
@@ -2011,7 +2011,7 @@ refusal_checks() {
   # --reveal is not a confirmation: a create with it still needs --yes, and a rotate with
   # --yes still needs --reveal. A role that is not a lowercase code is usage; which roles exist
   # is the server's to say.
-  offline "hub keys create without --yes" 2 hub keys create --name hipc-dry-run-check \
+  offline "hub keys create without --yes" 2 hub keys create --name hippius-dry-run-check \
     --role read --reveal
   expect_code "hub keys create is confirmation_required" confirmation_required
   offline "hub keys rotate without --yes" 2 hub keys rotate 7 --reveal
@@ -2028,16 +2028,16 @@ refusal_checks() {
   offline "model without its namespace" 2 hub models get llama
   expect_code "a model needs its namespace" usage
   offline "hub keys create with a role that is no code" 2 hub keys create \
-    --name hipc-dry-run-check --role Read --reveal --yes
+    --name hippius-dry-run-check --role Read --reveal --yes
   expect_code "a role that is no code is usage" usage
   offline "membership on hub repositories" 2 --account "$other" hub repositories list
   expect_code "hub repositories refuse a membership" account_scope_unsupported
   offline "membership on a hub delete --dry-run" 2 --account "$other" --dry-run \
-    hub artifacts delete hipc-check/app v1
+    hub artifacts delete hippius-check/app v1
   expect_code "a hub delete dry run refuses a membership" account_scope_unsupported
   offline "repository without its namespace" 2 hub artifacts list app
-  offline "repository with an artifacts part" 2 hub artifacts list hipc-check/artifacts/app
-  offline "artifact reference with a slash" 2 hub artifacts get hipc-check/app v1/x
+  offline "repository with an artifacts part" 2 hub artifacts list hippius-check/artifacts/app
+  offline "artifact reference with a slash" 2 hub artifacts get hippius-check/app v1/x
   offline "membership on billing transactions" 2 --account "$other" billing transactions list
   expect_code "transactions refuse a membership" account_scope_unsupported
   offline "transactions search --dry-run" 0 --dry-run billing transactions list \
@@ -2138,8 +2138,8 @@ refusal_checks() {
   offline "marketing consent that is not a boolean" 2 account marketing-consent update \
     --granted yes
   expect_code "a consent that is not a boolean is usage" usage
-  offline "marketing consent given from hipc" 2 account marketing-consent update --granted true
-  expect_code "giving the consent from hipc is usage" usage
+  offline "marketing consent given from hippius" 2 account marketing-consent update --granted true
+  expect_code "giving the consent from hippius is usage" usage
   offline "membership on s3 sends the header" 0 --account "$other" --dry-run s3 buckets list
   expect_dry_run "account header" ".account_header == \"$other\""
   selector_checks "$other"
@@ -2167,7 +2167,7 @@ refusal_checks() {
   offline "bad bucket name for acl" 2 s3 buckets acl get Bad_Name
   offline "feasibility region not two letters" 2 compute feasibility --flavor small --region FRA
   expect_code "a three-letter region is usage" usage
-  offline "dot segment in hipc api" 2 api GET /ssh-keys/../compute/vms/
+  offline "dot segment in hippius api" 2 api GET /ssh-keys/../compute/vms/
   offline "vms create without a key" 2 compute vms create --flavor small --yes
   offline "--no-wait with --wait-timeout" 2 \
     compute vms create --flavor small --ssh-key-id 1 --no-wait --wait-timeout 5 --yes
@@ -2247,7 +2247,7 @@ refusal_checks() {
     '.error.code == "usage" and (.error.message | test("client.key"))'
   offline "database id not a number" 2 compute databases get x
   expect_err "a numeric id names its list" \
-    '.error.message | test("from .hipc compute databases list.")'
+    '.error.message | test("from .hippius compute databases list.")'
   offline "transactions page token" 2 billing transactions list --page-token x
   offline "transaction id not a UUID" 2 billing transactions get 42
   offline "top-up status id not a UUID" 2 billing top-up-status cs_test_x
@@ -2257,7 +2257,7 @@ refusal_checks() {
   local blank="$WORK/input/blank"
   printf ' \n' >"$blank"
   offline "ticket create with a blank message" 2 \
-    support tickets create --subject hipc-release-check --body-file "$blank" --yes
+    support tickets create --subject hippius-release-check --body-file "$blank" --yes
   expect_code "a blank ticket message is usage" usage
   offline "ticket reply with a blank message" 2 support tickets reply 7 --body-file "$blank"
   expect_code "a blank reply is usage" usage
@@ -2282,39 +2282,39 @@ refusal_checks() {
   expect_requests "a close lists the read, then the PATCH" \
     "GET $(route "support tickets update" GET 7)" "PATCH $(route "support tickets update" PATCH 7)"
   offline "membership on a referral create sends no header" 0 --account "$other" --dry-run \
-    account referrals create --name hipc-release-check
+    account referrals create --name hippius-release-check
   expect_dry_run "a referral create has no account header" '.account_header == null'
   offline "ticket create --dry-run lists its request" 0 --dry-run \
-    support tickets create --subject hipc-release-check --body-file "$WORK/input/message"
+    support tickets create --subject hippius-release-check --body-file "$WORK/input/message"
   expect_requests "ticket create lists the POST" "POST $(route "support tickets create" POST)"
   offline "ticket reply --dry-run lists its request" 0 --dry-run \
     support tickets reply 7 --body-file "$WORK/input/message"
   expect_requests "ticket reply lists the POST" "POST $(route "support tickets reply" POST 7)"
   # A whole-ticket update (`PUT`), which the customer console does not send, is not personal:
-  # `hipc api` refuses it with a membership. The customer's close (`PATCH`) is, so it goes
+  # `hippius api` refuses it with a membership. The customer's close (`PATCH`) is, so it goes
   # out without the header.
   offline "membership on a ticket PUT" 2 --account "$other" \
     api PUT /support/tickets/7/ --body-file "$WORK/input/rules.json" --yes
   expect_code "a ticket PUT refuses a membership" account_scope_unsupported
-  # `hipc api` sends that PATCH with the body given: the server is the guard on which
+  # `hippius api` sends that PATCH with the body given: the server is the guard on which
   # fields of a ticket a customer may change.
-  offline "membership on a ticket PATCH through hipc api" 0 --account "$other" --dry-run \
+  offline "membership on a ticket PATCH through hippius api" 0 --account "$other" --dry-run \
     api PATCH /support/tickets/7/ --body-file "$WORK/input/rules.json"
-  expect_dry_run "a ticket PATCH through hipc api keeps its body and has no account header" \
+  expect_dry_run "a ticket PATCH through hippius api keeps its body and has no account header" \
     '.method == "PATCH" and .account_header == null and .body == {"rules":[]}'
   # A host that never resolves: a regression would fail to connect, and the token is fake.
   capture "plain http origin refused" 2 env HIPPIUS_TOKEN="$FAKE_TOKEN" \
-    "$HIPC" --api-url http://hipc-release-check.invalid auth status
+    "$HIPPIUS" --api-url http://hippius-release-check.invalid auth status
   expect_code "plain http is usage" usage
   # HIPPIUS_TOKEN belongs to the default origin unless HIPPIUS_TOKEN_ORIGIN names another,
   # so --api-url alone cannot send it elsewhere; nothing is sent.
   capture "HIPPIUS_TOKEN withheld from another origin" 1 env HIPPIUS_TOKEN="$FAKE_TOKEN" \
-    "$HIPC" --api-url "$DEAD_ORIGIN" account list
+    "$HIPPIUS" --api-url "$DEAD_ORIGIN" account list
   expect_code "a withheld HIPPIUS_TOKEN is auth" auth
-  # hipc api sends only to the API origin, and never to the account token route.
-  offline "hipc api refuses another origin" 2 --dry-run api GET https://hipc-release-check.invalid/x/
+  # hippius api sends only to the API origin, and never to the account token route.
+  offline "hippius api refuses another origin" 2 --dry-run api GET https://hippius-release-check.invalid/x/
   expect_code "another origin is usage" usage
-  offline "hipc api refuses the account token route" 2 --dry-run api GET /auth/token/ --reveal
+  offline "hippius api refuses the account token route" 2 --dry-run api GET /auth/token/ --reveal
   expect_code "the account token route is usage" usage
 }
 
@@ -2336,14 +2336,14 @@ s3_configure_checks() {
   local created="$WORK/input/created.json"
   printf '{"kind":"master","access_key_id":"hip_RELEASECHECK","secret":"fake-secret"}\n' \
     >"$created"
-  local_write "configure from a token document" 0 s3 configure --aws-profile hipc-release-doc \
+  local_write "configure from a token document" 0 s3 configure --aws-profile hippius-release-doc \
     --from-token-file "$created"
   expect "configure from the document wrote" '.secret_written == true'
   # A literal `$` the AWS CLI would expand. The path is under the work directory, so a
   # regression that writes it as written stays there.
   local literal="$WORK/\$AWS_DIR/config"
   capture "configure refuses a path the AWS CLI expands" 2 env AWS_CONFIG_FILE="$literal" \
-    "$HIPC" s3 configure --access-key-id hip_RELEASECHECK --secret-key-file "$secret" --yes
+    "$HIPPIUS" s3 configure --access-key-id hip_RELEASECHECK --secret-key-file "$secret" --yes
   expect_code "an unexpanded AWS path is usage" usage
   check "nothing at the unexpanded path" "" test ! -e "$literal"
   local_write "logout without --yes" 2 auth logout --local-only
@@ -2416,48 +2416,48 @@ selector_checks() {
   offline "project on the projects list" 2 --project "$project" account projects list
   expect_code "the accounts API refuses a project" project_scope_unsupported
   offline "project on a project create" 2 --project "$project" --dry-run account projects \
-    create --name hipc-release-check
+    create --name hippius-release-check
   expect_code "a project create refuses a project" project_scope_unsupported
   # A stored project is left off a write to a route that names the project in its path,
   # and still refuses a create, which names none (tenet 12). Its own config file keeps the
   # selection out of every other check.
   local stored="$WORK/stored-project.toml"
-  capture "store a project" 0 env HIPPIUS_CONFIG="$stored" "$HIPC" account projects use \
+  capture "store a project" 0 env HIPPIUS_CONFIG="$stored" "$HIPPIUS" account projects use \
     "$project"
   capture "stored project on a budget update" 0 env HIPPIUS_CONFIG="$stored" \
-    HIPPIUS_TOKEN="$FAKE_TOKEN" HIPPIUS_TOKEN_ORIGIN="$DEAD_ORIGIN" "$HIPC" --api-url "$DEAD_ORIGIN" --dry-run account projects \
+    HIPPIUS_TOKEN="$FAKE_TOKEN" HIPPIUS_TOKEN_ORIGIN="$DEAD_ORIGIN" "$HIPPIUS" --api-url "$DEAD_ORIGIN" --dry-run account projects \
     budget update "$project" --monthly-limit 1 --alert-at 50 --block-launches true --yes
   expect_dry_run "a budget update skips the stored project" \
     '.project_header == null and (.requests | all(.project_header == null))'
   capture "stored project on a quota update" 0 env HIPPIUS_CONFIG="$stored" \
-    HIPPIUS_TOKEN="$FAKE_TOKEN" HIPPIUS_TOKEN_ORIGIN="$DEAD_ORIGIN" "$HIPC" --api-url "$DEAD_ORIGIN" --dry-run account projects \
+    HIPPIUS_TOKEN="$FAKE_TOKEN" HIPPIUS_TOKEN_ORIGIN="$DEAD_ORIGIN" "$HIPPIUS" --api-url "$DEAD_ORIGIN" --dry-run account projects \
     quota update "$project" --vms 5 --yes
   expect_dry_run "a quota update skips the stored project" '.project_header == null'
   capture "stored project on a project create" 2 env HIPPIUS_CONFIG="$stored" \
-    HIPPIUS_TOKEN="$FAKE_TOKEN" HIPPIUS_TOKEN_ORIGIN="$DEAD_ORIGIN" "$HIPC" --api-url "$DEAD_ORIGIN" --dry-run account projects \
-    create --name hipc-release-check
+    HIPPIUS_TOKEN="$FAKE_TOKEN" HIPPIUS_TOKEN_ORIGIN="$DEAD_ORIGIN" "$HIPPIUS" --api-url "$DEAD_ORIGIN" --dry-run account projects \
+    create --name hippius-release-check
   expect_code "a project create refuses the stored project" project_scope_unsupported
   # A stored billing account is left off the rename, whose path names the billing account,
   # and off a create, which takes none; `--billing` still refuses the rename (tenet 12).
   local stored_billing="$WORK/stored-billing.toml"
-  capture "store a billing account" 0 env HIPPIUS_CONFIG="$stored_billing" "$HIPC" account \
+  capture "store a billing account" 0 env HIPPIUS_CONFIG="$stored_billing" "$HIPPIUS" account \
     billing-accounts use "$billing"
   capture "stored billing account on its rename" 0 env HIPPIUS_CONFIG="$stored_billing" \
-    HIPPIUS_TOKEN="$FAKE_TOKEN" HIPPIUS_TOKEN_ORIGIN="$DEAD_ORIGIN" "$HIPC" --api-url "$DEAD_ORIGIN" --dry-run account \
-    billing-accounts update "$billing" --name hipc-release-check
+    HIPPIUS_TOKEN="$FAKE_TOKEN" HIPPIUS_TOKEN_ORIGIN="$DEAD_ORIGIN" "$HIPPIUS" --api-url "$DEAD_ORIGIN" --dry-run account \
+    billing-accounts update "$billing" --name hippius-release-check
   expect_dry_run "a rename skips the stored billing account" '.billing_header == null'
   capture "stored billing account on a create" 0 env HIPPIUS_CONFIG="$stored_billing" \
-    HIPPIUS_TOKEN="$FAKE_TOKEN" HIPPIUS_TOKEN_ORIGIN="$DEAD_ORIGIN" "$HIPC" --api-url "$DEAD_ORIGIN" --dry-run account \
-    billing-accounts create --name hipc-release-check
+    HIPPIUS_TOKEN="$FAKE_TOKEN" HIPPIUS_TOKEN_ORIGIN="$DEAD_ORIGIN" "$HIPPIUS" --api-url "$DEAD_ORIGIN" --dry-run account \
+    billing-accounts create --name hippius-release-check
   expect_dry_run "a create skips the stored billing account" '.billing_header == null'
   offline "billing on a billing account rename" 2 --billing "$billing" --dry-run account \
-    billing-accounts update "$billing" --name hipc-release-check
+    billing-accounts update "$billing" --name hippius-release-check
   expect_code "a rename refuses a billing account" billing_scope_unsupported
   offline "billing on a budget update" 2 --billing "$billing" account projects budget update \
     "$project" --monthly-limit 1 --alert-at 50 --block-launches true --yes
   expect_code "a budget update refuses a billing account" billing_scope_unsupported
   offline "membership on a project rename" 0 --account "$other" --dry-run account projects \
-    update "$project" --name hipc-release-check
+    update "$project" --name hippius-release-check
   expect_dry_run "a project rename takes the account header" ".account_header == \"$other\""
   offline "membership on the transfers" 0 --account "$other" --project "$project" --dry-run \
     account project-transfers accept 5
@@ -2485,7 +2485,7 @@ final_checks() {
   local missing
   missing="$(sort -u "$WORK/covered" | comm -13 - <(sort -u "$WORK/paths") | tr '\n' ',')"
   missing="${missing%,}"
-  check "every command in hipc schema was run" "${missing:+missing: $missing}" test -z "$missing"
+  check "every command in hippius schema was run" "${missing:+missing: $missing}" test -z "$missing"
   # The token goes to grep through a pipe, not as an argument: a process's argv is readable
   # by every user on the machine. `printf` is a builtin, so it starts no process, and no
   # file holds the token.

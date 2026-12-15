@@ -1,10 +1,10 @@
-//! `hipc compute app-engine`: the reads of App Engine, the two POSTs that check and fix a
+//! `hippius compute app-engine`: the reads of App Engine, the two POSTs that check and fix a
 //! compose file without launching anything, the launch ([`create`]), the compose and secrets
 //! update ([`update`]), and the guest components upgrade ([`guest`]).
 //!
 //! Every route is under `/api/compute/`, so it is account-scoped and takes a project, and a
 //! billing selection is refused (tenet 12). `GET info/` gates the feature per account: every
-//! other route answers 403 `app-engine-unavailable` outside it, and that refusal names `hipc
+//! other route answers 403 `app-engine-unavailable` outside it, and that refusal names `hippius
 //! compute app-engine get`, which says why; `get` itself gets no such hint.
 //!
 //! The compose's SHA-256 is part of the app's launch measurement, so the file is sent byte for
@@ -45,7 +45,7 @@ use crate::commands::files::write_output_file;
 use crate::commands::{Input, Printed, print_list_with, print_with};
 use crate::context::{Context, Gate};
 
-pub(super) const APPS_LIST_COMMAND: &str = "hipc compute app-engine apps list";
+pub(super) const APPS_LIST_COMMAND: &str = "hippius compute app-engine apps list";
 
 pub(crate) fn run(ctx: &Context<'_>, command: &AppEngine) -> Result<Printed> {
     match command {
@@ -182,7 +182,8 @@ fn send(
 /// may not use App Engine; any other error unchanged.
 fn unavailable_hint(error: Error) -> Error {
     if super::refused_as(&error, 403, "app-engine-unavailable") {
-        error.with_hint("run `hipc compute app-engine get` to see whether the account may use it")
+        error
+            .with_hint("run `hippius compute app-engine get` to see whether the account may use it")
     } else {
         error
     }
@@ -231,19 +232,19 @@ impl Compose {
             .about(format!("{verb} {}", self.name))
     }
 
-    /// Warns about the bytes an editor adds unseen, which hipc sends as they are and which
+    /// Warns about the bytes an editor adds unseen, which hippius sends as they are and which
     /// change the hash: a byte-order mark and a carriage return. It runs before the request,
     /// so the warning stands beside a refusal of the server's that they cause.
     fn warn_of_invisible_bytes(&self, ctx: &Context<'_>) {
         if self.text.starts_with('\u{feff}') {
             ctx.warning(&format!(
-                "{} starts with a byte-order mark, which hipc sends as it is",
+                "{} starts with a byte-order mark, which hippius sends as it is",
                 self.name
             ));
         }
         if self.text.contains('\r') {
             ctx.warning(&format!(
-                "{} holds a carriage return, which hipc sends as it is",
+                "{} holds a carriage return, which hippius sends as it is",
                 self.name
             ));
         }
@@ -328,7 +329,7 @@ fn semantic_changes(fixed: &compute::Fixed) -> Vec<String> {
 /// What an answer's `compose_sha256` must be the SHA-256 of.
 #[derive(Debug, Clone, Copy)]
 enum Hashed<'a> {
-    /// The compose hipc sent, named as a message names it. A mismatch means the server read
+    /// The compose hippius sent, named as a message names it. A mismatch means the server read
     /// other bytes, and a launch would measure something other than the file.
     Sent(&'a str),
     /// The answer's own `fixed_compose`. A match proves only that the two fields agree, not
@@ -363,7 +364,7 @@ fn check_hash(
             Err(response.refused(&match hashed {
                 Hashed::Sent(_) => format!(
                     "the API hashed other bytes than {what}: its `compose_sha256` is {hash}, \
-                     and the SHA-256 hipc computed is `{expected}`"
+                     and the SHA-256 hippius computed is `{expected}`"
                 ),
                 Hashed::Fixed => format!(
                     "the API's `compose_sha256` does not match its {what}: it is {hash}, and \

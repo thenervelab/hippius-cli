@@ -16,7 +16,7 @@ use crate::context::Context;
 use crate::output::{self, Layout, Terminal};
 use crate::spec;
 
-/// Runs `hipc` with these arguments and returns the process exit code.
+/// Runs `hippius` with these arguments and returns the process exit code.
 pub(crate) fn run(args: &[OsString]) -> ExitCode {
     disable_core_dumps();
     let terminal = Terminal::detect();
@@ -36,7 +36,7 @@ pub(crate) fn run(args: &[OsString]) -> ExitCode {
     };
     // A group a first-party extension serves takes any words, which are the extension's, so
     // the output mode is read from argv as for an argv error. The extension's program replaces
-    // `hipc`; what comes back is why it did not run, and `hipc` sent nothing.
+    // `hippius`; what comes back is why it did not run, and `hippius` sent nothing.
     if let Some((extension, group)) = crate::extensions::mounted(&path) {
         let mode = terminal.resolve_from_args(args);
         let refusal = repeated_global(args)
@@ -167,7 +167,7 @@ fn secret_in_argv(args: &[OsString]) -> Option<hippius::Error> {
 /// command line.
 ///
 /// The read is silent: it runs before the command is known, so a warning about the file (a key
-/// this `hipc` does not know) is left to a command that reads the file itself, and `hipc
+/// this `hippius` does not know) is left to a command that reads the file itself, and `hippius
 /// version`, `schema`, and `completions` give none.
 fn holds_a_known_token(line: &str) -> bool {
     if hippius::has_full_prefixed_token(line) {
@@ -192,13 +192,13 @@ fn token_in_argv() -> hippius::Error {
     hippius::Error::usage(
         "the command line holds an API token, so it is not repeated here; treat the token as \
          exposed to anyone who can read this machine's process list or shell history",
-        "pass a token with `hipc auth login --token-file <path>` or `--paste`, never on the \
+        "pass a token with `hippius auth login --token-file <path>` or `--paste`, never on the \
          command line, and replace an exposed one in the console settings",
     )
 }
 
-/// The words of the command `matches` ran, after `hipc`, such as `["compute", "vms",
-/// "create"]`: the path `hipc schema` lists it under.
+/// The words of the command `matches` ran, after `hippius`, such as `["compute", "vms",
+/// "create"]`: the path `hippius schema` lists it under.
 fn command_path(matches: &clap::ArgMatches) -> Vec<String> {
     let mut path = Vec::new();
     let mut at = matches;
@@ -213,7 +213,7 @@ fn command_path(matches: &clap::ArgMatches) -> Vec<String> {
 /// may hold the token (tenet 8), and on Linux marks the process not dumpable: a core handler
 /// that `core_pattern` pipes to (systemd-coredump, apport) is not bound by the limit, and
 /// another process of the same user cannot attach to it or read its memory. Best effort: a
-/// system that refuses either runs `hipc` as before. The hard limit is left alone.
+/// system that refuses either runs `hippius` as before. The hard limit is left alone.
 fn disable_core_dumps() {
     use rustix::process::{Resource, getrlimit, setrlimit};
     let mut limit = getrlimit(Resource::Core);
@@ -228,7 +228,7 @@ fn disable_core_dumps() {
 
 #[cfg(not(panic = "unwind"))]
 compile_error!(
-    "hipc must be built with `panic = \"unwind\"`: `run::guarded` turns a panic into one error \
+    "hippius must be built with `panic = \"unwind\"`: `run::guarded` turns a panic into one error \
      object (tenet 4), and an abort would print nothing"
 );
 
@@ -244,7 +244,7 @@ fn guarded(ctx: &Context<'_>, command: impl FnOnce() -> Result<Printed>) -> Resu
     let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(command));
     std::panic::set_hook(previous);
     ran.unwrap_or_else(|_| {
-        let error = hippius::Error::internal("the command stopped on a bug in `hipc`")
+        let error = hippius::Error::internal("the command stopped on a bug in `hippius`")
             .with_side_effects(ctx.side_effects());
         // After a write that may have been done, the library's hint says to check whether it
         // was before running the command again (tenet 15); a report can wait for that.
@@ -289,7 +289,7 @@ fn execute(ctx: &Context<'_>, command: &Command) -> Result<Printed> {
     match command {
         Command::Version => Ok(Printed::Document(json!({
             "version": env!("CARGO_PKG_VERSION"),
-            "target": env!("HIPC_TARGET"),
+            "target": env!("HIPPIUS_TARGET"),
         }))),
         Command::Status => commands::status(ctx),
         Command::Schema { path } => Ok(Printed::Raw(
@@ -297,7 +297,7 @@ fn execute(ctx: &Context<'_>, command: &Command) -> Result<Printed> {
         )),
         Command::Completions { shell } => {
             let mut script = Vec::new();
-            clap_complete::generate(*shell, &mut Cli::command(), "hipc", &mut script);
+            clap_complete::generate(*shell, &mut Cli::command(), "hippius", &mut script);
             Ok(Printed::Raw(script))
         }
         Command::Mcp(mcp) => commands::mcp::run(ctx, *mcp),
@@ -324,7 +324,7 @@ mod tests {
 
     use super::*;
 
-    /// The process cannot dump core once `hipc` starts: the soft limit is zero.
+    /// The process cannot dump core once `hippius` starts: the soft limit is zero.
     #[test]
     fn core_dumps_are_disabled() {
         use rustix::process::{Resource, getrlimit, setrlimit};
@@ -347,13 +347,13 @@ mod tests {
     /// rather than Rust text and exit 101.
     #[test]
     fn a_panic_is_an_internal_error() {
-        let cli = Cli::try_parse_from(["hipc", "version"]).unwrap();
+        let cli = Cli::try_parse_from(["hippius", "version"]).unwrap();
         let terminal = Terminal::detect();
         let mode = terminal.resolve(&cli.global);
         let ctx = Context::new(&cli.global, &terminal, mode, &[], spec::Asks::Never);
         let error = guarded(&ctx, || panic!("a bug")).unwrap_err();
         assert_eq!(error.code(), Code::Internal);
-        assert_eq!(error.message(), "the command stopped on a bug in `hipc`");
+        assert_eq!(error.message(), "the command stopped on a bug in `hippius`");
         assert!(matches!(error.side_effects(), hippius::SideEffects::None));
         assert!(matches!(
             guarded(&ctx, || Ok(Printed::Raw(Vec::new()))),

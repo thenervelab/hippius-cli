@@ -1,4 +1,4 @@
-//! `hipc hub events` and `hipc hub models`: the namespace's audit events, and the model
+//! `hippius hub events` and `hippius hub models`: the namespace's audit events, and the model
 //! index, both read-only.
 //!
 //! The model index is the catalog the Hub's public model pages read. Swagger lists it beside
@@ -61,7 +61,7 @@ pub(super) fn run(ctx: &Context<'_>, command: &HubModels) -> Result<Printed> {
                 ctx,
                 &client,
                 &Request::to(&hub::MODEL, [model])
-                    .listed_by("hipc hub models list")
+                    .listed_by("hippius hub models list")
                     .about(format!("get the Hub model `{model}`")),
                 page,
             ),
@@ -69,7 +69,7 @@ pub(super) fn run(ctx: &Context<'_>, command: &HubModels) -> Result<Printed> {
                 ctx,
                 &client,
                 &Request::to(&hub::MODEL_VERSION, [model, reference])
-                    .listed_by(format!("hipc hub models get {model}"))
+                    .listed_by(format!("hippius hub models get {model}"))
                     .about(format!(
                         "get the version `{reference}` of the Hub model `{model}`"
                     )),

@@ -1,4 +1,4 @@
-//! The grammar of `hipc auth`.
+//! The grammar of `hippius auth`.
 
 use std::path::PathBuf;
 
@@ -11,7 +11,7 @@ pub(crate) enum Auth {
     /// Sign in through the browser, or store a console API token, in the profile; needs --yes at
     /// another API origin or to replace a stored token
     ///
-    /// At a terminal, hipc auth login starts a device-code browser sign-in (POST
+    /// At a terminal, hippius auth login starts a device-code browser sign-in (POST
     /// /api/auth/device/start/ and POST /api/auth/device/poll/): it prints the verification URL
     /// and a short code on stderr in every output mode, opens the browser when running in a
     /// local desktop terminal (skipped with --no-browser, --no-input, CI, AI_AGENT, over SSH,
@@ -27,13 +27,13 @@ pub(crate) enum Auth {
     /// https://console.hippius.com/dashboard/settings instead, pass --paste at a terminal and
     /// paste it at the prompt, which does not show it, or put it in a file, or pipe it in with
     /// --token-file -; an agent that holds or generates its own 12-word wallet key signs in
-    /// headlessly with hipc auth wallet --phrase-file <path>. Without a flag, the command starts
+    /// headlessly with hippius auth wallet --phrase-file <path>. Without a flag, the command starts
     /// the browser sign-in only
     /// when stdin, stdout, and stderr are terminals, the output is text, and neither CI,
     /// AI_AGENT (unless it is off), nor --no-input is set; otherwise it is refused and asks for
     /// --token-file.
     ///
-    /// An agent asks its user to run hipc auth login in their own terminal rather than handle
+    /// An agent asks its user to run hippius auth login in their own terminal rather than handle
     /// the token itself. For CI, keep the token on the runner as HIPPIUS_TOKEN. The token is
     /// never read from argv, because argv is visible to other users through ps, and never from
     /// HIPPIUS_TOKEN, which is already in use for the invocation that sets it; while
@@ -44,14 +44,14 @@ pub(crate) enum Auth {
     ///
     /// With --extension drive, the token goes into the profile's slot for the drive extension
     /// instead, [profiles.<profile>.extensions.drive], bound to the API origin the run targets; the
-    /// profile's own token is not touched. hipc hands only that token to the extension, never
+    /// profile's own token is not touched. hippius hands only that token to the extension, never
     /// the profile's own. It takes --token-file or --paste, never the browser sign-in, and
     /// needs --yes to replace a different token stored in the slot.
     #[command(after_help = examples(&[
-        "hipc auth login --web",
-        "hipc auth login --no-browser --scopes compute,storage --label devbox",
-        "hipc auth login --token-file token.txt",
-        "hipc auth login --extension drive --token-file token.txt",
+        "hippius auth login --web",
+        "hippius auth login --no-browser --scopes compute,storage --label devbox",
+        "hippius auth login --token-file token.txt",
+        "hippius auth login --extension drive --token-file token.txt",
     ]))]
     Login(LoginArgs),
     /// Check the token against the API (GET /api/accounts/), and name the signed-in user
@@ -59,13 +59,13 @@ pub(crate) enum Auth {
     /// The user comes from GET /api/users/me/. When that read fails the token check still
     /// stands: user is null, and user_error says what failed.
     #[command(after_help = examples(&[
-        "hipc auth status",
+        "hippius auth status",
     ]))]
     Status,
     /// Revoke the stored token the browser sign-in issued (it has a token_id) and remove the
     /// profile's tokens; needs --yes
     ///
-    /// A token hipc auth login --web stored (its profile holds its token_id) is revoked with
+    /// A token hippius auth login --web stored (its profile holds its token_id) is revoked with
     /// POST /api/auth/tokens/revoke-self/, authenticated strictly with the stored profile token
     /// against its bound token origin (never HIPPIUS_TOKEN from the environment), then removed
     /// with its metadata. A token stored with --token-file or --paste may be in use elsewhere,
@@ -73,7 +73,7 @@ pub(crate) enum Auth {
     /// is revoked in the console settings; pass --revoke to revoke it on the server too. If the
     /// token is already invalid on the server (401) or is a legacy account-wide token that
     /// cannot revoke itself (409), the local token is still removed. On a network error or a 5xx
-    /// response, hipc fails closed without deleting the local token; pass --local-only to remove
+    /// response, hippius fails closed without deleting the local token; pass --local-only to remove
     /// the local tokens without contacting the server, with the same warning.
     ///
     /// The logout of the profile's own token also removes its account, project, and billing
@@ -88,14 +88,14 @@ pub(crate) enum Auth {
     /// --extension drive, only that slot is emptied; a copy of the profile's own token there is
     /// removed alone, and --revoke is refused for it, since that would end the profile's token.
     #[command(after_help = examples(&[
-        "hipc auth logout --yes",
-        "hipc auth logout --revoke --yes",
-        "hipc auth logout --local-only --yes",
-        "hipc auth logout --extension drive --yes",
+        "hippius auth logout --yes",
+        "hippius auth logout --revoke --yes",
+        "hippius auth logout --local-only --yes",
+        "hippius auth logout --extension drive --yes",
     ]))]
     Logout(LogoutArgs),
     /// The tokens the config file stores, never their values
-    #[command(subcommand, after_help = examples(&["hipc auth tokens list"]))]
+    #[command(subcommand, after_help = examples(&["hippius auth tokens list"]))]
     Tokens(AuthTokens),
     /// Sign in headlessly with a 12-word wallet phrase, or generate a new wallet key; needs --yes
     /// at another API origin, to replace a stored token, or to overwrite an existing --phrase-file
@@ -108,7 +108,7 @@ pub(crate) enum Auth {
     /// issued API token in the profile. The first verify for a new Substrate address opens a
     /// wallet-only account (is_new true).
     ///
-    /// With --generate, hipc creates a fresh 12-word English BIP-39 phrase from OS CSPRNG and
+    /// With --generate, hippius creates a fresh 12-word English BIP-39 phrase from OS CSPRNG and
     /// writes it atomically with mode 0600 to --phrase-file (creating missing parent directories
     /// with mode 0700, refusing symlinks and unprivate files, and asking for confirmation before
     /// overwriting an existing non-empty file). Neither the 12 words nor the raw API token are
@@ -117,13 +117,13 @@ pub(crate) enum Auth {
     /// profile already stores a different token, or when --generate overwrites an existing
     /// non-empty --phrase-file; --dry-run sends nothing and writes no file.
     #[command(after_help = examples(&[
-        "hipc auth wallet --phrase-file recovery-phrase.txt",
-        "hipc auth wallet --generate --phrase-file new-wallet.key --yes",
+        "hippius auth wallet --phrase-file recovery-phrase.txt",
+        "hippius auth wallet --generate --phrase-file new-wallet.key --yes",
     ]))]
     Wallet(WalletArgs),
 }
 
-/// `hipc auth tokens ...`.
+/// `hippius auth tokens ...`.
 #[derive(Debug, Subcommand)]
 pub(crate) enum AuthTokens {
     /// List every token the config file stores, each profile's own and each extension slot's,
@@ -133,12 +133,12 @@ pub(crate) enum AuthTokens {
     /// extension, or null for the profile's own token), origin, id, label, scopes, and kind:
     /// pat for a scoped personal access token, legacy for an account-wide console token.
     #[command(after_help = examples(&[
-        "hipc auth tokens list",
+        "hippius auth tokens list",
     ]))]
     List,
 }
 
-/// Flags of `hipc auth login`.
+/// Flags of `hippius auth login`.
 #[derive(Debug, Args)]
 pub(crate) struct LoginArgs {
     /// The file holding the token, or - for stdin
@@ -167,9 +167,9 @@ pub(crate) struct LoginArgs {
     /// opt-in). Valid scopes are account, account:read, billing, billing:read, compute,
     /// compute:read, dns, dns:read, read, registry, registry:read, sandbox, sandbox:read, storage,
     /// and storage:read (s3 and s3:read alias storage and storage:read). Note that sandbox:read
-    /// covers hipc sandbox list and hipc sandbox get (and the metadata fetch before direct mTLS
-    /// exec/cp/ls/rm); creating, extending, or destroying sandboxes requires sandbox (never compute
-    /// or read).
+    /// covers hippius sandbox list and hippius sandbox get (and the metadata fetch before direct
+    /// mTLS exec/cp/ls/rm); creating, extending, or destroying sandboxes requires sandbox (never
+    /// compute or read).
     #[arg(
         long,
         value_name = "SCOPE",
@@ -181,7 +181,7 @@ pub(crate) struct LoginArgs {
     /// or dots); starts the browser sign-in
     ///
     /// When omitted, derived from the local hostname sanitized to ASCII letters, digits, dots,
-    /// underscores, and hyphens, or hipc if unavailable. Also spelled --name.
+    /// underscores, and hyphens, or hippius if unavailable. Also spelled --name.
     #[arg(
         long,
         alias = "name",
@@ -207,7 +207,7 @@ impl LoginArgs {
     }
 }
 
-/// Flags of `hipc auth logout`.
+/// Flags of `hippius auth logout`.
 #[derive(Debug, Args)]
 pub(crate) struct LogoutArgs {
     /// Remove the stored token from the local profile without calling the server to revoke it
@@ -222,7 +222,7 @@ pub(crate) struct LogoutArgs {
     pub(crate) extension: Option<String>,
 }
 
-/// Flags of `hipc auth wallet`.
+/// Flags of `hippius auth wallet`.
 #[derive(Debug, Args)]
 pub(crate) struct WalletArgs {
     /// Private file holding the BIP-39 wallet phrase (- for stdin when reading, or destination path

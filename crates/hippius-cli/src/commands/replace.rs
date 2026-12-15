@@ -123,7 +123,7 @@ impl Found {
 /// [`Replace::draft_body`], it sends the read after the question, for the version alone: the flag lets the write remove entries,
 /// not overwrite a list another client published since. With `remove_others` and no version
 /// to send, nothing is read. `current` fails closed: an answer it cannot read is its error
-/// ([`crate::commands::unreadable`]), never an empty list, so a shape `hipc` does not expect
+/// ([`crate::commands::unreadable`]), never an empty list, so a shape `hippius` does not expect
 /// cannot turn the guard off.
 ///
 /// A dry run reads nothing. When a real run would read, its document is the write with

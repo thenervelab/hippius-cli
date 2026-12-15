@@ -105,7 +105,8 @@ pub(super) struct TestDir(PathBuf);
 impl TestDir {
     pub(super) fn new(prefix: &str) -> Self {
         let n = DIR_COUNTER.fetch_add(1, Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!("hipc-{prefix}-{}-{n}", std::process::id()));
+        let path =
+            std::env::temp_dir().join(format!("hippius-{prefix}-{}-{n}", std::process::id()));
         drop(std::fs::remove_dir_all(&path));
         std::fs::create_dir_all(&path).unwrap();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();

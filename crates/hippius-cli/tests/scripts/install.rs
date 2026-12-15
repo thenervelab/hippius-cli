@@ -1,5 +1,5 @@
 //! The curl installer, `scripts/install.sh`, run with `/bin/sh` on a PATH of chosen tools
-//! and a fake `uname`, against a local release server. The tarball holds the `hipc` this test
+//! and a fake `uname`, against a local release server. The tarball holds the `hippius` this test
 //! run built, so the installed binary runs.
 
 use std::os::unix::fs::{PermissionsExt as _, symlink};
@@ -18,14 +18,14 @@ const BASE_TOOLS: [&str; 14] = [
     "tar", "tr",
 ];
 
-/// The tag the server's releases/latest redirects to. It is not the version of the `hipc`
+/// The tag the server's releases/latest redirects to. It is not the version of the `hippius`
 /// in the tarball, so a test can tell the two apart.
 const LATEST: &str = "v9.8.7";
 
-/// The version the `hipc` in every tarball prints.
+/// The version the `hippius` in every tarball prints.
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
-/// The files besides `hipc` in each release tarball.
+/// The files besides `hippius` in each release tarball.
 const LICENSES: [&str; 2] = ["LICENSE-MIT", "LICENSE-APACHE"];
 
 /// A machine to install on: a HOME, and a PATH of only the tools the test chose.
@@ -82,11 +82,11 @@ impl Machine {
     /// sets its own umask.
     fn installer(&self, base: &str, args: &[&str]) -> Command {
         // Without TMPDIR, `mktemp -d` falls back to /tmp, often a small tmpfs. Each run
-        // downloads and unpacks a debug hipc of tens of MB there, so parallel tests filled
+        // downloads and unpacks a debug hippius of tens of MB there, so parallel tests filled
         // it and curl or tar failed mid-write ("Wrote only 512 of 10240 bytes").
         std::fs::create_dir_all(self.tmp()).expect("create the temp directory");
         let mut command = Command::new("/bin/sh");
-        // The installed hipc runs here. Under `cargo llvm-cov` it is instrumented and, with
+        // The installed hippius runs here. Under `cargo llvm-cov` it is instrumented and, with
         // the environment cleared, writes its profile to the working directory.
         command
             .current_dir(self.home.path())
@@ -96,8 +96,8 @@ impl Machine {
             .env("PATH", &self.bin)
             .env("HOME", self.home.path())
             .env("TMPDIR", self.tmp())
-            .env("HIPC_INSTALL_BASE_URL", base)
-            .env("HIPC_INSTALL_ALLOW_BASE_URL", "1");
+            .env("HIPPIUS_INSTALL_BASE_URL", base)
+            .env("HIPPIUS_INSTALL_ALLOW_BASE_URL", "1");
         command
     }
 
@@ -107,41 +107,41 @@ impl Machine {
             .expect("run the installer")
     }
 
-    /// A tarball packed as [`pack`] does, holding `hipc`, and its SHA-256.
-    fn tarball_of(&self, hipc: &Path) -> (Vec<u8>, String) {
-        pack(self.home.path(), hipc)
+    /// A tarball packed as [`pack`] does, holding `hippius`, and its SHA-256.
+    fn tarball_of(&self, hippius: &Path) -> (Vec<u8>, String) {
+        pack(self.home.path(), hippius)
     }
 }
 
-/// A release tarball holding this test run's `hipc`, and its SHA-256. Packed once per test
+/// A release tarball holding this test run's `hippius`, and its SHA-256. Packed once per test
 /// process: the debug binary is tens of MB, and most tests install it.
-fn hipc_tarball() -> (Vec<u8>, String) {
+fn hippius_tarball() -> (Vec<u8>, String) {
     static TARBALL: OnceLock<(Vec<u8>, String)> = OnceLock::new();
     TARBALL
         .get_or_init(|| {
             let dir = TempDir::new();
-            pack(dir.path(), Path::new(env!("CARGO_BIN_EXE_hipc")))
+            pack(dir.path(), Path::new(env!("CARGO_BIN_EXE_hippius")))
         })
         .clone()
 }
 
 /// A gzipped tarball laid out as the release workflow packs it, and its SHA-256: the file
-/// `hipc`, named `hipc`, and the two license files, all at the top. Every test that installs
-/// checks that only `hipc` lands in the install directory. The work is done in `dir`.
-fn pack(dir: &Path, hipc: &Path) -> (Vec<u8>, String) {
+/// `hippius`, named `hippius`, and the two license files, all at the top. Every test that installs
+/// checks that only `hippius` lands in the install directory. The work is done in `dir`.
+fn pack(dir: &Path, hippius: &Path) -> (Vec<u8>, String) {
     let stage = dir.join("stage");
     std::fs::create_dir(&stage).expect("create the staging directory");
-    std::fs::copy(hipc, stage.join("hipc")).expect("copy hipc");
+    std::fs::copy(hippius, stage.join("hippius")).expect("copy hippius");
     for license in LICENSES {
         std::fs::write(stage.join(license), "license text").expect("write a license file");
     }
-    let path = dir.join("hipc.tar.gz");
+    let path = dir.join("hippius.tar.gz");
     let out = Command::new(tool("tar"))
         .arg("-czf")
         .arg(&path)
         .arg("-C")
         .arg(&stage)
-        .arg("hipc")
+        .arg("hippius")
         .args(LICENSES)
         .output()
         .expect("run tar");
@@ -151,7 +151,7 @@ fn pack(dir: &Path, hipc: &Path) -> (Vec<u8>, String) {
         out.status,
         text(&out.stderr)
     );
-    // The staged copy of hipc is as large as the binary; only the tarball is needed.
+    // The staged copy of hippius is as large as the binary; only the tarball is needed.
     std::fs::remove_dir_all(&stage).expect("remove the staging directory");
     let bytes = std::fs::read(&path).expect("read the tarball");
     (bytes, sha256(&path))
@@ -162,7 +162,7 @@ fn pack(dir: &Path, hipc: &Path) -> (Vec<u8>, String) {
 fn release(tag: &str, target: &str, tarball: &[u8], sums: &str) -> Vec<(String, Answer)> {
     vec![
         (
-            format!("/download/{tag}/hipc-{target}.tar.gz"),
+            format!("/download/{tag}/hippius-{target}.tar.gz"),
             Answer::File(tarball.to_vec()),
         ),
         (
@@ -191,7 +191,7 @@ fn latest() -> Vec<(String, Answer)> {
 /// line of `install.sh`, as a release lists it.
 fn sums(sum: &str, target: &str) -> String {
     format!(
-        "{other}  hipc-other.tar.gz\n{sum}  hipc-{target}.tar.gz\n{other}  install.sh\n",
+        "{other}  hippius-other.tar.gz\n{sum}  hippius-{target}.tar.gz\n{other}  install.sh\n",
         other = "0".repeat(64)
     )
 }
@@ -216,10 +216,10 @@ fn entries(dir: &Path) -> Vec<String> {
 #[test]
 fn the_latest_release_installs_to_local_bin_and_prints_the_path_line() {
     let machine = Machine::new("Linux", "x86_64", &["curl", "sha256sum"]);
-    // Another hipc on PATH, as `cargo install` leaves one; it keeps running after this.
-    machine.fake("hipc", "echo hipc 0.0.1");
+    // Another hippius on PATH, as `cargo install` leaves one; it keeps running after this.
+    machine.fake("hippius", "echo hippius 0.0.1");
     let target = "x86_64-unknown-linux-musl";
-    let (tarball, sum) = hipc_tarball();
+    let (tarball, sum) = hippius_tarball();
     let mut routes = latest();
     routes.extend(release(LATEST, target, &tarball, &sums(&sum, target)));
 
@@ -232,12 +232,12 @@ fn the_latest_release_installs_to_local_bin_and_prints_the_path_line() {
     assert!(out.stdout.is_empty(), "the installer writes only to stderr");
     let local_bin = machine.install_dir();
     let installing = format!(
-        "installing hipc {LATEST} for {target} to {} from {base}\n",
+        "installing hippius {LATEST} for {target} to {} from {base}\n",
         local_bin.display()
     );
     assert!(stderr.contains(&installing), "{stderr}");
     assert!(
-        stderr.contains(&format!("installed hipc {VERSION} to ")),
+        stderr.contains(&format!("installed hippius {VERSION} to ")),
         "{stderr}"
     );
     assert!(
@@ -246,16 +246,16 @@ fn the_latest_release_installs_to_local_bin_and_prints_the_path_line() {
     );
     assert!(stderr.contains("is not on PATH; add this line"), "{stderr}");
     let shadowing = format!(
-        "note: {} comes first on PATH and runs instead of {}/hipc\n",
-        machine.bin.join("hipc").display(),
+        "note: {} comes first on PATH and runs instead of {}/hippius\n",
+        machine.bin.join("hippius").display(),
         local_bin.display()
     );
     assert!(stderr.contains(&shadowing), "{stderr}");
     let dir = machine.install_dir();
     // The temporary copy was renamed, not left beside the binary.
-    assert_eq!(entries(&dir), ["hipc"]);
-    let mode = std::fs::metadata(dir.join("hipc"))
-        .expect("hipc")
+    assert_eq!(entries(&dir), ["hippius"]);
+    let mode = std::fs::metadata(dir.join("hippius"))
+        .expect("hippius")
         .permissions()
         .mode();
     assert_eq!(mode & 0o777, 0o755);
@@ -271,7 +271,7 @@ fn the_latest_release_installs_to_local_bin_and_prints_the_path_line() {
 fn a_pinned_version_installs_that_release_without_asking_for_the_latest() {
     let machine = Machine::new("Linux", "aarch64", &["curl", "sha256sum"]);
     let target = "aarch64-unknown-linux-musl";
-    let (tarball, sum) = hipc_tarball();
+    let (tarball, sum) = hippius_tarball();
     // No releases/latest route: asking for it would fail the run with a 404.
     let base = serve(release("v0.12.0", target, &tarball, &sums(&sum, target)));
     let dir = machine.home.path().join("custom bin");
@@ -299,7 +299,7 @@ fn a_pinned_version_installs_that_release_without_asking_for_the_latest() {
         let out = machine
             .installer(&base, args)
             // Trailing slashes still match the PATH entry written without them.
-            .env("HIPC_INSTALL_DIR", format!("{}//", dir.display()))
+            .env("HIPPIUS_INSTALL_DIR", format!("{}//", dir.display()))
             .env("PATH", &paths[i % 3])
             .output()
             .expect("run the installer");
@@ -307,17 +307,17 @@ fn a_pinned_version_installs_that_release_without_asking_for_the_latest() {
         let stderr = text(&out.stderr);
         assert!(out.status.success(), "{args:?}: {stderr}");
         assert!(
-            stderr.contains(&format!("installing hipc v0.12.0 for {target}")),
+            stderr.contains(&format!("installing hippius v0.12.0 for {target}")),
             "{stderr}"
         );
         assert!(!stderr.contains("bin is not on PATH"), "{args:?}: {stderr}");
-        // The hipc on PATH is the one just installed, so nothing shadows it.
+        // The hippius on PATH is the one just installed, so nothing shadows it.
         assert!(
             !stderr.contains("comes first on PATH"),
             "{args:?}: {stderr}"
         );
         // Each run replaced the previous binary in place.
-        assert_eq!(entries(&dir), ["hipc"], "{args:?}");
+        assert_eq!(entries(&dir), ["hippius"], "{args:?}");
     }
 }
 
@@ -325,7 +325,7 @@ fn a_pinned_version_installs_that_release_without_asking_for_the_latest() {
 fn a_home_with_a_trailing_slash_gives_a_clean_install_path() {
     let machine = Machine::new("Linux", "x86_64", &["curl", "sha256sum"]);
     let target = "x86_64-unknown-linux-musl";
-    let (tarball, sum) = hipc_tarball();
+    let (tarball, sum) = hippius_tarball();
     let base = serve(release("v1.0.0", target, &tarball, &sums(&sum, target)));
 
     let out = machine
@@ -337,7 +337,7 @@ fn a_home_with_a_trailing_slash_gives_a_clean_install_path() {
     let stderr = text(&out.stderr);
     assert!(out.status.success(), "{stderr}");
     let installed = format!(
-        "installed hipc {VERSION} to {}/hipc\n",
+        "installed hippius {VERSION} to {}/hippius\n",
         machine.install_dir().display()
     );
     assert!(stderr.contains(&installed), "{stderr}");
@@ -349,19 +349,19 @@ fn a_home_with_a_trailing_slash_gives_a_clean_install_path() {
 fn a_relative_or_tilde_install_dir_is_refused_before_any_download() {
     for (var, dir, message) in [
         (
-            "HIPC_INSTALL_DIR",
+            "HIPPIUS_INSTALL_DIR",
             "relbin",
-            "HIPC_INSTALL_DIR must be an absolute path, not relbin",
+            "HIPPIUS_INSTALL_DIR must be an absolute path, not relbin",
         ),
         (
-            "HIPC_INSTALL_DIR",
+            "HIPPIUS_INSTALL_DIR",
             "./bin",
-            "HIPC_INSTALL_DIR must be an absolute path, not ./bin",
+            "HIPPIUS_INSTALL_DIR must be an absolute path, not ./bin",
         ),
         (
-            "HIPC_INSTALL_DIR",
+            "HIPPIUS_INSTALL_DIR",
             "~/tilde",
-            "HIPC_INSTALL_DIR must not start with a literal ~",
+            "HIPPIUS_INSTALL_DIR must not start with a literal ~",
         ),
         // The default directory is under HOME, so a relative HOME is the same problem.
         (
@@ -397,16 +397,16 @@ fn a_directory_named_hip_in_the_install_dir_is_refused() {
         let machine = Machine::new("Linux", "x86_64", &["curl", "sha256sum"]);
         let dir = machine.install_dir();
         let target = "x86_64-unknown-linux-musl";
-        let (tarball, sum) = hipc_tarball();
+        let (tarball, sum) = hippius_tarball();
         let base = if early {
-            std::fs::create_dir_all(dir.join("hipc")).expect("create a directory named hipc");
+            std::fs::create_dir_all(dir.join("hippius")).expect("create a directory named hippius");
             no_server().to_owned()
         } else {
             machine.replace(
                 "tar",
                 &format!(
                     "mkdir -p '{}' && exec '{}' \"$@\"",
-                    dir.join("hipc").display(),
+                    dir.join("hippius").display(),
                     tool("tar").display()
                 ),
             );
@@ -419,16 +419,20 @@ fn a_directory_named_hip_in_the_install_dir_is_refused() {
         assert_eq!(out.status.code(), Some(1), "{early}: {stderr}");
         assert!(
             stderr.contains(&format!(
-                "{}/hipc is a directory; remove or rename it first; nothing was installed",
+                "{}/hippius is a directory; remove or rename it first; nothing was installed",
                 dir.display()
             )),
             "{early}: {stderr}"
         );
-        assert_eq!(stderr.contains("installing hipc"), !early, "{stderr}");
-        assert!(!stderr.contains("installed hipc"), "{early}: {stderr}");
+        assert_eq!(stderr.contains("installing hippius"), !early, "{stderr}");
+        assert!(!stderr.contains("installed hippius"), "{early}: {stderr}");
         // mv would have moved the copy into it under its temporary name.
-        assert_eq!(entries(&dir), ["hipc"], "{early}");
-        assert_eq!(entries(&dir.join("hipc")), Vec::<String>::new(), "{early}");
+        assert_eq!(entries(&dir), ["hippius"], "{early}");
+        assert_eq!(
+            entries(&dir.join("hippius")),
+            Vec::<String>::new(),
+            "{early}"
+        );
     }
 }
 
@@ -449,13 +453,13 @@ fn a_signal_cleans_up_and_exits_with_its_number() {
         // tar runs from main itself, so its parent is the installer.
         machine.replace("tar", &format!("kill -{signal} $PPID"));
         let target = "x86_64-unknown-linux-musl";
-        let (tarball, sum) = hipc_tarball();
+        let (tarball, sum) = hippius_tarball();
         let base = serve(release("v1.0.0", target, &tarball, &sums(&sum, target)));
         let out = machine.install(&base, &["1.0.0"]);
 
         let stderr = text(&out.stderr);
         assert_eq!(out.status.code(), Some(code), "{signal}: {stderr}");
-        assert!(!stderr.contains("installed hipc"), "{signal}: {stderr}");
+        assert!(!stderr.contains("installed hippius"), "{signal}: {stderr}");
         assert!(!machine.install_dir().exists(), "{signal}");
         // The downloads were under TMPDIR; the EXIT trap removed them.
         assert_eq!(entries(&machine.tmp()), Vec::<String>::new(), "{signal}");
@@ -466,10 +470,10 @@ fn a_signal_cleans_up_and_exits_with_its_number() {
 fn a_tarball_that_does_not_match_sha256sums_installs_nothing() {
     let machine = Machine::new("Linux", "x86_64", &["curl", "sha256sum"]);
     let target = "x86_64-unknown-linux-musl";
-    let (tarball, _) = hipc_tarball();
+    let (tarball, _) = hippius_tarball();
     let dir = machine.install_dir();
     std::fs::create_dir_all(&dir).expect("create the install directory");
-    std::fs::write(dir.join("hipc"), "old").expect("write an old hipc");
+    std::fs::write(dir.join("hippius"), "old").expect("write an old hippius");
 
     for (sums, message) in [
         (sums(&"f".repeat(64), target), "does not match SHA256SUMS"),
@@ -493,16 +497,16 @@ fn a_tarball_that_does_not_match_sha256sums_installs_nothing() {
         let stderr = text(&out.stderr);
         assert_eq!(out.status.code(), Some(1), "{stderr}");
         assert!(stderr.contains(message), "{stderr}");
-        assert_eq!(std::fs::read(dir.join("hipc")).expect("hipc"), b"old");
-        assert_eq!(entries(&dir), ["hipc"]);
+        assert_eq!(std::fs::read(dir.join("hippius")).expect("hippius"), b"old");
+        assert_eq!(entries(&dir), ["hippius"]);
     }
 }
 
-/// A hash-valid tarball whose `hipc` member is a symlink to a file on this machine, alone or
-/// after a regular `hipc` (tar extracts the last one), installs nothing and runs nothing:
+/// A hash-valid tarball whose `hippius` member is a symlink to a file on this machine, alone or
+/// after a regular `hippius` (tar extracts the last one), installs nothing and runs nothing:
 /// the link would make the installer copy and run whatever it points at.
 #[test]
-fn a_tarball_whose_hipc_is_a_symlink_installs_nothing() {
+fn a_tarball_whose_hippius_is_a_symlink_installs_nothing() {
     for duplicate in [false, true] {
         let machine = Machine::new("Linux", "x86_64", &["curl", "sha256sum"]);
         let target = "x86_64-unknown-linux-musl";
@@ -511,14 +515,14 @@ fn a_tarball_whose_hipc_is_a_symlink_installs_nothing() {
         let local = machine.home.path().join("prog");
         std::fs::write(
             &local,
-            format!("#!/bin/sh\ntouch '{}'\necho hipc 0.0.0\n", ran.display()),
+            format!("#!/bin/sh\ntouch '{}'\necho hippius 0.0.0\n", ran.display()),
         )
         .expect("write the local program");
         std::fs::set_permissions(&local, std::fs::Permissions::from_mode(0o755))
             .expect("make it executable");
         let stage = machine.home.path().join("stage");
         std::fs::create_dir(&stage).expect("create the staging directory");
-        let archive = machine.home.path().join("hipc.tar");
+        let archive = machine.home.path().join("hippius.tar");
         let tar = |args: &[&str]| {
             let out = Command::new(tool("tar"))
                 .args(args)
@@ -529,14 +533,14 @@ fn a_tarball_whose_hipc_is_a_symlink_installs_nothing() {
         };
         let archive_arg = archive.to_str().expect("UTF-8");
         if duplicate {
-            std::fs::write(stage.join("hipc"), "regular").expect("write a regular hipc");
-            tar(&["-cf", archive_arg, "hipc"]);
-            std::fs::remove_file(stage.join("hipc")).expect("remove it");
-            symlink(&local, stage.join("hipc")).expect("link hipc");
-            tar(&["-rf", archive_arg, "hipc"]);
+            std::fs::write(stage.join("hippius"), "regular").expect("write a regular hippius");
+            tar(&["-cf", archive_arg, "hippius"]);
+            std::fs::remove_file(stage.join("hippius")).expect("remove it");
+            symlink(&local, stage.join("hippius")).expect("link hippius");
+            tar(&["-rf", archive_arg, "hippius"]);
         } else {
-            symlink(&local, stage.join("hipc")).expect("link hipc");
-            tar(&["-cf", archive_arg, "hipc"]);
+            symlink(&local, stage.join("hippius")).expect("link hippius");
+            tar(&["-cf", archive_arg, "hippius"]);
         }
         let gzip = Command::new(tool("gzip"))
             .arg("-f")
@@ -544,7 +548,7 @@ fn a_tarball_whose_hipc_is_a_symlink_installs_nothing() {
             .output()
             .expect("run gzip");
         assert!(gzip.status.success(), "gzip: {}", text(&gzip.stderr));
-        let gzipped = machine.home.path().join("hipc.tar.gz");
+        let gzipped = machine.home.path().join("hippius.tar.gz");
         let tarball = std::fs::read(&gzipped).expect("read the tarball");
         let base = serve(release(
             "v1.0.0",
@@ -559,7 +563,7 @@ fn a_tarball_whose_hipc_is_a_symlink_installs_nothing() {
         assert_eq!(out.status.code(), Some(1), "{duplicate}: {stderr}");
         assert!(
             stderr.contains(&format!(
-                "the hipc in hipc-{target}.tar.gz is not a regular file; nothing was installed"
+                "the hippius in hippius-{target}.tar.gz is not a regular file; nothing was installed"
             )),
             "{duplicate}: {stderr}"
         );
@@ -575,7 +579,7 @@ fn a_download_that_fails_for_another_reason_than_a_404_does_not_blame_the_releas
     let machine = Machine::new("Linux", "x86_64", &["curl", "sha256sum"]);
     let target = "x86_64-unknown-linux-musl";
     let base = serve(vec![(
-        format!("/download/v1.0.0/hipc-{target}.tar.gz"),
+        format!("/download/v1.0.0/hippius-{target}.tar.gz"),
         Answer::Huge(300 * 1024 * 1024),
     )]);
 
@@ -585,7 +589,7 @@ fn a_download_that_fails_for_another_reason_than_a_404_does_not_blame_the_releas
     assert_eq!(out.status.code(), Some(1), "{stderr}");
     assert!(
         stderr.contains(&format!(
-            "cannot download {base}/download/v1.0.0/hipc-{target}.tar.gz; see the reason above"
+            "cannot download {base}/download/v1.0.0/hippius-{target}.tar.gz; see the reason above"
         )),
         "{stderr}"
     );
@@ -599,9 +603,9 @@ fn a_download_that_fails_for_another_reason_than_a_404_does_not_blame_the_releas
 fn a_release_without_sha256sums_says_so() {
     let machine = Machine::new("Linux", "x86_64", &["curl", "sha256sum"]);
     let target = "x86_64-unknown-linux-musl";
-    let (tarball, _) = hipc_tarball();
+    let (tarball, _) = hippius_tarball();
     let base = serve(vec![(
-        format!("/download/v1.0.0/hipc-{target}.tar.gz"),
+        format!("/download/v1.0.0/hippius-{target}.tar.gz"),
         Answer::File(tarball),
     )]);
 
@@ -621,24 +625,28 @@ fn an_unsupported_machine_is_refused_before_any_download() {
         (
             "Linux",
             "armv7l",
-            "no hipc build for the armv7l architecture",
+            "no hippius build for the armv7l architecture",
         ),
-        ("Linux", "i686", "no hipc build for the i686 architecture"),
-        ("FreeBSD", "amd64", "no hipc build for FreeBSD"),
+        (
+            "Linux",
+            "i686",
+            "no hippius build for the i686 architecture",
+        ),
+        ("FreeBSD", "amd64", "no hippius build for FreeBSD"),
         (
             "MINGW64_NT-10.0",
             "x86_64",
-            "no hipc build for Windows (MINGW64_NT-10.0); run this under WSL",
+            "no hippius build for Windows (MINGW64_NT-10.0); run this under WSL",
         ),
         (
             "MSYS_NT-10.0",
             "x86_64",
-            "no hipc build for Windows (MSYS_NT-10.0); run this under WSL",
+            "no hippius build for Windows (MSYS_NT-10.0); run this under WSL",
         ),
         (
             "CYGWIN_NT-10.0",
             "x86_64",
-            "no hipc build for Windows (CYGWIN_NT-10.0); run this under WSL",
+            "no hippius build for Windows (CYGWIN_NT-10.0); run this under WSL",
         ),
     ] {
         let machine = Machine::new(os, arch, &["curl", "sha256sum"]);
@@ -662,7 +670,7 @@ fn macos_installs_the_arm_build_on_apple_silicon_also_under_rosetta() {
     ] {
         let machine = Machine::new("Darwin", arch, &["curl", "sha256sum"]);
         machine.fake("sysctl", &format!("echo {translated}"));
-        let (tarball, sum) = hipc_tarball();
+        let (tarball, sum) = hippius_tarball();
         let base = serve(release("v1.0.0", target, &tarball, &sums(&sum, target)));
 
         let out = machine.install(&base, &["1.0.0"]);
@@ -689,7 +697,7 @@ fn signed(version: &str, status: u8, bundle: Option<&str>) -> (Machine, Output) 
     );
     machine.replace("cosign", &body);
     let target = "x86_64-unknown-linux-musl";
-    let (tarball, sum) = hipc_tarball();
+    let (tarball, sum) = hippius_tarball();
     let mut routes = release("v1.0.0", target, &tarball, &sums(&sum, target));
     routes.retain(|(p, _)| !p.ends_with("SHA256SUMS.sigstore.json"));
     if let Some(bundle) = bundle {
@@ -743,7 +751,7 @@ fn a_cosign_banner_without_a_version_is_left_to_verify_blob() {
     assert!(
         stderr
             .lines()
-            .all(|line| line.starts_with("hipc-install: ")),
+            .all(|line| line.starts_with("hippius-install: ")),
         "{stderr}"
     );
 }
@@ -753,13 +761,13 @@ fn a_missing_cosign_warns_and_verifies_sha256_by_default_unless_required() {
     let machine = Machine::new("Linux", "x86_64", &["curl", "sha256sum"]);
     std::fs::remove_file(machine.bin.join("cosign")).expect("remove cosign from PATH");
     let target = "x86_64-unknown-linux-musl";
-    let (tarball, sum) = hipc_tarball();
+    let (tarball, sum) = hippius_tarball();
     let base = serve(release("v1.0.0", target, &tarball, &sums(&sum, target)));
 
-    // HIPC_INSTALL_REQUIRE_COSIGN=1 fails closed when cosign is missing, installing nothing.
+    // HIPPIUS_INSTALL_REQUIRE_COSIGN=1 fails closed when cosign is missing, installing nothing.
     let out = machine
         .installer(&base, &["1.0.0"])
-        .env("HIPC_INSTALL_REQUIRE_COSIGN", "1")
+        .env("HIPPIUS_INSTALL_REQUIRE_COSIGN", "1")
         .output()
         .expect("run the installer");
     let stderr = text(&out.stderr);
@@ -770,15 +778,15 @@ fn a_missing_cosign_warns_and_verifies_sha256_by_default_unless_required() {
     );
     assert!(!machine.install_dir().exists());
 
-    // HIPC_INSTALL_REQUIRE_COSIGN=1 and HIPC_INSTALL_REQUIRE_SIGNATURE=1 both override
-    // HIPC_INSTALL_SKIP_SIGNATURE=1.
+    // HIPPIUS_INSTALL_REQUIRE_COSIGN=1 and HIPPIUS_INSTALL_REQUIRE_SIGNATURE=1 both override
+    // HIPPIUS_INSTALL_SKIP_SIGNATURE=1.
     for require_var in [
-        "HIPC_INSTALL_REQUIRE_COSIGN",
-        "HIPC_INSTALL_REQUIRE_SIGNATURE",
+        "HIPPIUS_INSTALL_REQUIRE_COSIGN",
+        "HIPPIUS_INSTALL_REQUIRE_SIGNATURE",
     ] {
         let out = machine
             .installer(&base, &["1.0.0"])
-            .env("HIPC_INSTALL_SKIP_SIGNATURE", "1")
+            .env("HIPPIUS_INSTALL_SKIP_SIGNATURE", "1")
             .env(require_var, "1")
             .output()
             .expect("run the installer");
@@ -786,13 +794,13 @@ fn a_missing_cosign_warns_and_verifies_sha256_by_default_unless_required() {
         assert!(!machine.install_dir().exists(), "{require_var}");
     }
 
-    // Any value that does not turn it off counts, and HIPC_INSTALL_SKIP_SIGNATURE does not
+    // Any value that does not turn it off counts, and HIPPIUS_INSTALL_SKIP_SIGNATURE does not
     // override it.
     for value in ["true", "yes", "on", "2", " ", "Enforce"] {
         let out = machine
             .installer(&base, &["1.0.0"])
-            .env("HIPC_INSTALL_REQUIRE_SIGNATURE", value)
-            .env("HIPC_INSTALL_SKIP_SIGNATURE", "1")
+            .env("HIPPIUS_INSTALL_REQUIRE_SIGNATURE", value)
+            .env("HIPPIUS_INSTALL_SKIP_SIGNATURE", "1")
             .output()
             .expect("run the installer");
         assert_eq!(out.status.code(), Some(1), "{value:?}");
@@ -801,7 +809,7 @@ fn a_missing_cosign_warns_and_verifies_sha256_by_default_unless_required() {
     for value in ["", "0", "false", "NO", "Off"] {
         let out = machine
             .installer(&base, &["1.0.0"])
-            .env("HIPC_INSTALL_REQUIRE_COSIGN", value)
+            .env("HIPPIUS_INSTALL_REQUIRE_COSIGN", value)
             .output()
             .expect("run the installer");
         assert!(out.status.success(), "{value:?}: {}", text(&out.stderr));
@@ -817,25 +825,25 @@ fn a_missing_cosign_warns_and_verifies_sha256_by_default_unless_required() {
     assert!(
         stderr.contains(
             "warning: cosign is not installed; verifying SHA256SUMS over HTTPS without Sigstore \
-             signature check (install cosign 3+ or set HIPC_INSTALL_REQUIRE_COSIGN=1 to enforce \
+             signature check (install cosign 3+ or set HIPPIUS_INSTALL_REQUIRE_COSIGN=1 to enforce \
              signature verification)"
         ),
         "{stderr}"
     );
-    assert!(machine.install_dir().join("hipc").exists());
+    assert!(machine.install_dir().join("hippius").exists());
 
-    // Explicit HIPC_INSTALL_SKIP_SIGNATURE=1 opts out with a warning, even if an older or
-    // broken cosign is on PATH; HIPC_INSTALL_REQUIRE_COSIGN=1 / HIPC_INSTALL_REQUIRE_SIGNATURE=1
+    // Explicit HIPPIUS_INSTALL_SKIP_SIGNATURE=1 opts out with a warning, even if an older or
+    // broken cosign is on PATH; HIPPIUS_INSTALL_REQUIRE_COSIGN=1 / HIPPIUS_INSTALL_REQUIRE_SIGNATURE=1
     // still overrides it.
     let out = machine
         .installer(&base, &["1.0.0"])
-        .env("HIPC_INSTALL_SKIP_SIGNATURE", "1")
+        .env("HIPPIUS_INSTALL_SKIP_SIGNATURE", "1")
         .output()
         .expect("run the installer");
     let stderr = text(&out.stderr);
     assert!(out.status.success(), "{stderr}");
     assert!(
-        stderr.contains("warning: signature not checked: HIPC_INSTALL_SKIP_SIGNATURE=1 is set"),
+        stderr.contains("warning: signature not checked: HIPPIUS_INSTALL_SKIP_SIGNATURE=1 is set"),
         "{stderr}"
     );
 
@@ -845,14 +853,14 @@ fn a_missing_cosign_warns_and_verifies_sha256_by_default_unless_required() {
     );
     let out = machine
         .installer(&base, &["1.0.0"])
-        .env("HIPC_INSTALL_SKIP_SIGNATURE", "1")
-        .env("HIPC_INSTALL_REQUIRE_COSIGN", "1")
+        .env("HIPPIUS_INSTALL_SKIP_SIGNATURE", "1")
+        .env("HIPPIUS_INSTALL_REQUIRE_COSIGN", "1")
         .output()
         .expect("run the installer");
     assert_eq!(out.status.code(), Some(1));
     let out = machine
         .installer(&base, &["1.0.0"])
-        .env("HIPC_INSTALL_SKIP_SIGNATURE", "1")
+        .env("HIPPIUS_INSTALL_SKIP_SIGNATURE", "1")
         .output()
         .expect("run the installer");
     assert!(out.status.success(), "{}", text(&out.stderr));
@@ -931,7 +939,7 @@ fn wget_and_shasum_stand_in_for_curl_and_sha256sum() {
     }
     let machine = Machine::new("Linux", "x86_64", &["wget", "shasum"]);
     let target = "x86_64-unknown-linux-musl";
-    let (tarball, sum) = hipc_tarball();
+    let (tarball, sum) = hippius_tarball();
     let mut routes = latest();
     routes.extend(release(LATEST, target, &tarball, &sums(&sum, target)));
 
@@ -940,10 +948,10 @@ fn wget_and_shasum_stand_in_for_curl_and_sha256sum() {
     let stderr = text(&out.stderr);
     assert!(out.status.success(), "{stderr}");
     assert!(
-        stderr.contains(&format!("installing hipc {LATEST} for {target}")),
+        stderr.contains(&format!("installing hippius {LATEST} for {target}")),
         "{stderr}"
     );
-    assert_eq!(entries(&machine.install_dir()), ["hipc"]);
+    assert_eq!(entries(&machine.install_dir()), ["hippius"]);
 }
 
 #[test]
@@ -1025,7 +1033,7 @@ fn help_exits_zero_and_home_is_needed_only_without_hip_install_dir() {
         "{usage}"
     );
     assert!(
-        usage.contains("Uninstall: remove $HIPC_INSTALL_DIR/hipc"),
+        usage.contains("Uninstall: remove $HIPPIUS_INSTALL_DIR/hippius"),
         "{usage}"
     );
 
@@ -1037,7 +1045,7 @@ fn help_exits_zero_and_home_is_needed_only_without_hip_install_dir() {
     let stderr = text(&out.stderr);
     assert_eq!(out.status.code(), Some(1), "{stderr}");
     assert!(
-        stderr.contains("HOME is not set; set HIPC_INSTALL_DIR"),
+        stderr.contains("HOME is not set; set HIPPIUS_INSTALL_DIR"),
         "{stderr}"
     );
 }
@@ -1066,7 +1074,7 @@ fn a_partial_download_installs_nothing() {
             .env_clear()
             .env("PATH", &machine.bin)
             .env("HOME", machine.home.path())
-            .env("HIPC_INSTALL_BASE_URL", no_server())
+            .env("HIPPIUS_INSTALL_BASE_URL", no_server())
             .output()
             .expect("run the partial installer");
 
@@ -1083,24 +1091,24 @@ fn a_partial_download_installs_nothing() {
 fn a_hip_that_does_not_run_leaves_the_installed_one_in_place() {
     let machine = Machine::new("Linux", "x86_64", &["curl", "sha256sum"]);
     let target = "x86_64-unknown-linux-musl";
-    script(machine.home.path(), "broken-hipc", "exit 126");
-    let (tarball, sum) = machine.tarball_of(&machine.home.path().join("broken-hipc"));
+    script(machine.home.path(), "broken-hippius", "exit 126");
+    let (tarball, sum) = machine.tarball_of(&machine.home.path().join("broken-hippius"));
     let base = serve(release("v1.0.0", target, &tarball, &sums(&sum, target)));
     let dir = machine.install_dir();
     std::fs::create_dir_all(&dir).expect("create the install directory");
-    std::fs::write(dir.join("hipc"), "old").expect("write an old hipc");
+    std::fs::write(dir.join("hippius"), "old").expect("write an old hippius");
 
     let out = machine.install(&base, &["1.0.0"]);
 
     let stderr = text(&out.stderr);
     assert_eq!(out.status.code(), Some(1), "{stderr}");
     assert!(
-        stderr.contains("the downloaded hipc does not run on this machine"),
+        stderr.contains("the downloaded hippius does not run on this machine"),
         "{stderr}"
     );
-    assert_eq!(std::fs::read(dir.join("hipc")).expect("hipc"), b"old");
+    assert_eq!(std::fs::read(dir.join("hippius")).expect("hippius"), b"old");
     // The temporary copy that failed to run is gone too.
-    assert_eq!(entries(&dir), ["hipc"]);
+    assert_eq!(entries(&dir), ["hippius"]);
 }
 
 #[test]
@@ -1114,14 +1122,14 @@ fn an_inherited_base_url_is_ignored_without_the_second_variable() {
 
     let out = machine
         .installer(no_server(), &[])
-        .env_remove("HIPC_INSTALL_ALLOW_BASE_URL")
+        .env_remove("HIPPIUS_INSTALL_ALLOW_BASE_URL")
         .output()
         .expect("run the installer");
 
     let stderr = text(&out.stderr);
     assert_eq!(out.status.code(), Some(1), "{stderr}");
     assert!(
-        stderr.contains("note: ignoring HIPC_INSTALL_BASE_URL"),
+        stderr.contains("note: ignoring HIPPIUS_INSTALL_BASE_URL"),
         "{stderr}"
     );
     let releases = "https://github.com/thenervelab/hippius-cli/releases";
@@ -1206,7 +1214,7 @@ while [ $# -gt 0 ]; do
   if [ "$1" = -O ]; then out=$2; fi
   shift
 done
-echo '  Location: http://evil.example/hipc.tar.gz' >&2
+echo '  Location: http://evil.example/hippius.tar.gz' >&2
 if [ "$out" != /dev/null ]; then echo payload > "$out"; fi"#;
 
 #[test]
@@ -1256,7 +1264,7 @@ fn a_wget_without_the_needed_switches_is_refused() {
 fn an_old_install_dir_is_used_when_the_new_one_is_unset() {
     let machine = Machine::new("Linux", "x86_64", &["curl", "sha256sum"]);
     let target = "x86_64-unknown-linux-musl";
-    let (tarball, sum) = hipc_tarball();
+    let (tarball, sum) = hippius_tarball();
     let base = serve(release("v1.0.0", target, &tarball, &sums(&sum, target)));
     let dir = machine.home.path().join("old bin");
     std::fs::create_dir(&dir).expect("create the old install directory");
@@ -1271,10 +1279,11 @@ fn an_old_install_dir_is_used_when_the_new_one_is_unset() {
     let stderr = text(&out.stderr);
     assert!(out.status.success(), "{stderr}");
     assert!(
-        stderr.contains("note: HIP_INSTALL_DIR is now HIPC_INSTALL_DIR; using HIP_INSTALL_DIR\n"),
+        stderr
+            .contains("note: HIP_INSTALL_DIR is now HIPPIUS_INSTALL_DIR; using HIP_INSTALL_DIR\n"),
         "{stderr}"
     );
-    assert_eq!(entries(&dir), ["hip", "hipc"]);
+    assert_eq!(entries(&dir), ["hip", "hippius"]);
     assert!(!machine.install_dir().exists());
 }
 
@@ -1284,7 +1293,7 @@ fn an_old_install_dir_is_used_when_the_new_one_is_unset() {
 fn an_old_install_dir_without_a_hip_is_ignored() {
     let machine = Machine::new("Linux", "x86_64", &["curl", "sha256sum"]);
     let target = "x86_64-unknown-linux-musl";
-    let (tarball, sum) = hipc_tarball();
+    let (tarball, sum) = hippius_tarball();
     let base = serve(release("v1.0.0", target, &tarball, &sums(&sum, target)));
     let other = machine.home.path().join("another tool");
     std::fs::create_dir(&other).expect("create another tool's directory");
@@ -1300,12 +1309,12 @@ fn an_old_install_dir_without_a_hip_is_ignored() {
     assert!(
         stderr.contains(
             "note: ignoring HIP_INSTALL_DIR: it holds no hip from an earlier install; \
-             set HIPC_INSTALL_DIR to choose where hipc goes\n"
+             set HIPPIUS_INSTALL_DIR to choose where hippius goes\n"
         ),
         "{stderr}"
     );
     assert_eq!(entries(&other), Vec::<String>::new());
-    assert_eq!(entries(&machine.install_dir()), ["hipc"]);
+    assert_eq!(entries(&machine.install_dir()), ["hippius"]);
 }
 
 /// A bad old-name directory is reported under the name it was given by.
@@ -1332,12 +1341,12 @@ fn a_relative_old_install_dir_is_refused_by_its_own_name() {
     assert_eq!(entries(&old), ["hip"]);
 }
 
-/// With both names set, `HIPC_INSTALL_DIR` wins, and the note says so.
+/// With both names set, `HIPPIUS_INSTALL_DIR` wins, and the note says so.
 #[test]
 fn a_new_install_dir_wins_over_the_old_one() {
     let machine = Machine::new("Linux", "x86_64", &["curl", "sha256sum"]);
     let target = "x86_64-unknown-linux-musl";
-    let (tarball, sum) = hipc_tarball();
+    let (tarball, sum) = hippius_tarball();
     let base = serve(release("v1.0.0", target, &tarball, &sums(&sum, target)));
     let old_dir = machine.home.path().join("old bin");
     let new_dir = machine.home.path().join("new bin");
@@ -1345,17 +1354,19 @@ fn a_new_install_dir_wins_over_the_old_one() {
     let out = machine
         .installer(&base, &["1.0.0"])
         .env("HIP_INSTALL_DIR", &old_dir)
-        .env("HIPC_INSTALL_DIR", &new_dir)
+        .env("HIPPIUS_INSTALL_DIR", &new_dir)
         .output()
         .expect("run the installer");
 
     let stderr = text(&out.stderr);
     assert!(out.status.success(), "{stderr}");
     assert!(
-        stderr.contains("note: HIP_INSTALL_DIR is now HIPC_INSTALL_DIR; using HIPC_INSTALL_DIR\n"),
+        stderr.contains(
+            "note: HIP_INSTALL_DIR is now HIPPIUS_INSTALL_DIR; using HIPPIUS_INSTALL_DIR\n"
+        ),
         "{stderr}"
     );
-    assert_eq!(entries(&new_dir), ["hipc"]);
+    assert_eq!(entries(&new_dir), ["hippius"]);
     assert!(!old_dir.exists());
 }
 
@@ -1373,7 +1384,7 @@ fn old_hip_note(path: &Path) -> String {
 fn an_old_hip_binary_gets_a_note_to_remove_it() {
     let machine = Machine::new("Linux", "x86_64", &["curl", "sha256sum"]);
     let target = "x86_64-unknown-linux-musl";
-    let (tarball, sum) = hipc_tarball();
+    let (tarball, sum) = hippius_tarball();
     let base = serve(release("v1.0.0", target, &tarball, &sums(&sum, target)));
 
     let out = machine.install(&base, &["1.0.0"]);
@@ -1414,7 +1425,7 @@ fn an_old_hip_binary_gets_a_note_to_remove_it() {
 fn a_dangling_hip_symlink_gets_the_note_too() {
     let machine = Machine::new("Linux", "x86_64", &["curl", "sha256sum"]);
     let target = "x86_64-unknown-linux-musl";
-    let (tarball, sum) = hipc_tarball();
+    let (tarball, sum) = hippius_tarball();
     let base = serve(release("v1.0.0", target, &tarball, &sums(&sum, target)));
     let dir = machine.install_dir();
     std::fs::create_dir_all(&dir).expect("create the install directory");

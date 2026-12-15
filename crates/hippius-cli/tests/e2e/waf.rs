@@ -1,10 +1,10 @@
-//! `hipc cdn waf` and `hipc cdn lists`: a zone's WAF settings, rules, rate limits, and
+//! `hippius cdn waf` and `hippius cdn lists`: a zone's WAF settings, rules, rate limits, and
 //! versions, and the account's WAF lists.
 
 use hippius::routes::cdn;
 use serde_json::{Value, json};
 
-use crate::common::{Hipc, Home, MEMBER, Reply, Route, Run, Server, draft, route, route_of};
+use crate::common::{Hippius, Home, MEMBER, Reply, Route, Run, Server, draft, route, route_of};
 
 const ZONE: &str = "zab12cd34ef56";
 
@@ -16,17 +16,17 @@ fn waf_route(method: &'static str, suffix: &str, reply: Reply) -> Route {
     )
 }
 
-fn hipc(server: &Server, args: &[&str]) -> Run {
+fn hippius(server: &Server, args: &[&str]) -> Run {
     let mut argv = vec!["cdn"];
     argv.extend(args);
-    Hipc::against(&Home::new(), server).run(&argv)
+    Hippius::against(&Home::new(), server).run(&argv)
 }
 
-/// `hipc cdn <args>` with `input` on stdin.
+/// `hippius cdn <args>` with `input` on stdin.
 fn piped(server: &Server, input: &str, args: &[&str]) -> Run {
     let mut argv = vec!["cdn"];
     argv.extend(args);
-    Hipc::against(&Home::new(), server)
+    Hippius::against(&Home::new(), server)
         .stdin(input.as_bytes())
         .run(&argv)
 }
@@ -61,26 +61,26 @@ fn waf_reads_print_as_the_server_sent_them() {
         ),
     ]);
     assert_eq!(
-        hipc(&server, &["waf", "get", ZONE]).stdout().trim_end(),
+        hippius(&server, &["waf", "get", ZONE]).stdout().trim_end(),
         settings
     );
-    assert_eq!(hipc(&server, &["waf", "status", ZONE]).ok()["nodes"], 2);
+    assert_eq!(hippius(&server, &["waf", "status", ZONE]).ok()["nodes"], 2);
     assert_eq!(
-        hipc(&server, &["waf", "rules", "get", ZONE])
+        hippius(&server, &["waf", "rules", "get", ZONE])
             .stdout()
             .trim_end(),
         rules
     );
     assert_eq!(
-        hipc(&server, &["waf", "rate-limits", "get", ZONE]).ok(),
+        hippius(&server, &["waf", "rate-limits", "get", ZONE]).ok(),
         json!({"rules": []})
     );
     assert_eq!(
-        hipc(&server, &["waf", "versions", "get", ZONE, "3"]).ok()["number"],
+        hippius(&server, &["waf", "versions", "get", ZONE, "3"]).ok()["number"],
         3
     );
     assert_eq!(
-        hipc(&server, &["lists", "get", "blocked_ips"]).ok(),
+        hippius(&server, &["lists", "get", "blocked_ips"]).ok(),
         json!({"items": []})
     );
     assert!(server.requests().iter().all(|r| r.method == "GET"));
@@ -101,11 +101,11 @@ fn version_and_list_lists_read_an_object_or_a_bare_array() {
         route_of(&cdn::LISTS, [], Reply::json(200, r#"[{"name":"a"}]"#)),
     ]);
     assert_eq!(
-        hipc(&server, &["waf", "versions", "list", ZONE]).ok(),
+        hippius(&server, &["waf", "versions", "list", ZONE]).ok(),
         json!({"items": [{"number": 2}, {"number": 1}], "active": 2, "next_page_token": null})
     );
     assert_eq!(
-        hipc(&server, &["lists", "list"]).ok(),
+        hippius(&server, &["lists", "list"]).ok(),
         json!({"items": [{"name": "a"}], "next_page_token": null})
     );
 }
@@ -137,7 +137,7 @@ fn text_mode_escapes_the_control_characters_of_an_outside_request() {
         ),
     ]);
     for command in ["events", "analytics"] {
-        let run = Hipc::against(&Home::new(), &server)
+        let run = Hippius::against(&Home::new(), &server)
             .run(&["--output", "text", "cdn", "waf", command, ZONE]);
         assert_eq!(run.code(), Some(0), "{command}: {}", run.stderr());
         assert!(
@@ -164,8 +164,8 @@ fn analytics_and_events_send_only_the_query_parameters_given() {
             Reply::json(200, r#"{"events":[],"cursor":null}"#),
         ),
     ]);
-    hipc(&server, &["waf", "analytics", ZONE]).ok();
-    hipc(
+    hippius(&server, &["waf", "analytics", ZONE]).ok();
+    hippius(
         &server,
         &[
             "waf",
@@ -182,7 +182,7 @@ fn analytics_and_events_send_only_the_query_parameters_given() {
         ],
     )
     .ok();
-    let doc = hipc(
+    let doc = hippius(
         &server,
         &[
             "waf",
@@ -198,7 +198,7 @@ fn analytics_and_events_send_only_the_query_parameters_given() {
     )
     .ok();
     assert_eq!(doc, json!({"events": [], "cursor": null}));
-    hipc(
+    hippius(
         &server,
         &[
             "waf",
@@ -227,8 +227,8 @@ fn analytics_and_events_send_only_the_query_parameters_given() {
             ),
         ]
     );
-    hipc(&server, &["waf", "analytics", ZONE, "--group-by", "path"]).fails(2, "usage");
-    hipc(&server, &["waf", "events", ZONE, "--action", "drop"]).fails(2, "usage");
+    hippius(&server, &["waf", "analytics", ZONE, "--group-by", "path"]).fails(2, "usage");
+    hippius(&server, &["waf", "events", ZONE, "--action", "drop"]).fails(2, "usage");
     assert_eq!(server.requests().len(), 4);
 }
 
@@ -270,7 +270,7 @@ fn issue_175_waf_windows_and_the_visitor_ip_are_checked_before_anything_is_sent(
             format!("invalid value `2026-10-01T00:00:00` for `--to <DATETIME>`: {time}"),
         ),
     ] {
-        let error = hipc(&server, args).fails(2, "usage");
+        let error = hippius(&server, args).fails(2, "usage");
         assert_eq!(error["message"], message, "{args:?}");
     }
     for command in ["events", "analytics"] {
@@ -287,13 +287,13 @@ fn issue_175_waf_windows_and_the_visitor_ip_are_checked_before_anything_is_sent(
             if dry_run {
                 argv.push("--dry-run");
             }
-            let error = hipc(&server, &argv).fails(2, "usage");
+            let error = hippius(&server, &argv).fails(2, "usage");
             assert_eq!(error["message"], "`--from` is after `--to`");
             assert_eq!(error["hint"], "pass a `--from` on or before `--to`");
         }
     }
     // An offset counts: 01:00+02:00 is 23:00 UTC the day before, so this range is in order.
-    let doc = hipc(
+    let doc = hippius(
         &server,
         &[
             "waf",
@@ -321,7 +321,7 @@ fn waf_update_sends_only_the_settings_given_and_always_needs_yes() {
     let home = Home::new();
     let page = home.file("page.html", b"<p>Blocked: {ref}</p>");
     let page = page.to_str().unwrap();
-    let doc = Hipc::against(&home, &server)
+    let doc = Hippius::against(&home, &server)
         .run(&[
             "cdn",
             "waf",
@@ -363,7 +363,7 @@ fn waf_update_sends_only_the_settings_given_and_always_needs_yes() {
         })
     );
     // One block response field is sent alone in its object.
-    let doc = hipc(
+    let doc = hippius(
         &server,
         &["waf", "update", ZONE, "--block-status", "403", "--dry-run"],
     )
@@ -372,14 +372,14 @@ fn waf_update_sends_only_the_settings_given_and_always_needs_yes() {
     assert_eq!(*body, json!({"block_response": {"status": 403}}));
     // Every change is confirmed: each one publishes a version, and a mode change bills or
     // stops the protection. The refusal names what would change.
-    let error =
-        hipc(&server, &["waf", "update", ZONE, "--mode", "log"]).fails(2, "confirmation_required");
+    let error = hippius(&server, &["waf", "update", ZONE, "--mode", "log"])
+        .fails(2, "confirmation_required");
     assert_eq!(
         error["message"],
         format!(
             "this would update the WAF of the CDN zone `{ZONE}`: set `mode` to `log`, which is \
              billed from the balance while the mode is not `off`, at the price of the tier that \
-             `hipc cdn prices` lists under `waf`, and `--yes` was not passed"
+             `hippius cdn prices` lists under `waf`, and `--yes` was not passed"
         )
     );
     // A tier names the billing even beside `off`: it is the price once the mode is on again.
@@ -389,7 +389,7 @@ fn waf_update_sends_only_the_settings_given_and_always_needs_yes() {
     ] {
         let mut argv = vec!["waf", "update", ZONE];
         argv.extend(args);
-        let error = hipc(&server, &argv).fails(2, "confirmation_required");
+        let error = hippius(&server, &argv).fails(2, "confirmation_required");
         assert!(
             error["message"]
                 .as_str()
@@ -402,16 +402,16 @@ fn waf_update_sends_only_the_settings_given_and_always_needs_yes() {
     for args in [&["--event-sampling", "true"][..], &["--mode", "off"]] {
         let mut argv = vec!["waf", "update", ZONE];
         argv.extend(args);
-        let error = hipc(&server, &argv).fails(2, "confirmation_required");
+        let error = hippius(&server, &argv).fails(2, "confirmation_required");
         assert!(
             !error["message"].as_str().unwrap().contains("billed"),
             "{error}"
         );
     }
-    let error = hipc(&server, &["waf", "update", ZONE, "--yes"]).fails(2, "usage");
+    let error = hippius(&server, &["waf", "update", ZONE, "--yes"]).fails(2, "usage");
     assert_eq!(
         error["message"],
-        "`hipc cdn waf update` was given nothing to change"
+        "`hippius cdn waf update` was given nothing to change"
     );
     assert_eq!(server.requests().len(), 1);
 }
@@ -429,10 +429,10 @@ fn waf_update_aof_shield_and_enum_rate_limit_send_and_confirm() {
     ] {
         let mut argv = vec!["waf", "update", ZONE, "--yes"];
         argv.extend(bad);
-        hipc(&server, &argv).fails(2, "usage");
+        hippius(&server, &argv).fails(2, "usage");
     }
     for shield in ["off", "log"] {
-        let aof_dry = hipc(
+        let aof_dry = hippius(
             &server,
             &[
                 "waf",
@@ -451,7 +451,7 @@ fn waf_update_aof_shield_and_enum_rate_limit_send_and_confirm() {
             json!({"aof_shield": shield, "aof_enum_rate_limit": false})
         );
     }
-    let aof_confirm = hipc(
+    let aof_confirm = hippius(
         &server,
         &[
             "waf",
@@ -481,7 +481,7 @@ fn waf_update_refuses_a_block_body_past_4_kb_or_not_text() {
     let server = Server::start(vec![]);
     let home = Home::new();
     let big = home.file("big.html", &[b'a'; 4097]);
-    let error = Hipc::against(&home, &server)
+    let error = Hippius::against(&home, &server)
         .run(&[
             "cdn",
             "waf",
@@ -496,11 +496,11 @@ fn waf_update_refuses_a_block_body_past_4_kb_or_not_text() {
         error["message"]
             .as_str()
             .unwrap()
-            .ends_with("is larger than 4096 bytes, the most hipc reads for the block page body"),
+            .ends_with("is larger than 4096 bytes, the most hippius reads for the block page body"),
         "{error}"
     );
     let exact = home.file("exact.html", &[b'a'; 4096]);
-    let doc = Hipc::against(&home, &server)
+    let doc = Hippius::against(&home, &server)
         .run(&[
             "cdn",
             "waf",
@@ -519,7 +519,7 @@ fn waf_update_refuses_a_block_body_past_4_kb_or_not_text() {
         4096
     );
     let binary = home.file("binary.html", &[0xff, 0xfe]);
-    let error = Hipc::against(&home, &server)
+    let error = Hippius::against(&home, &server)
         .run(&[
             "cdn",
             "waf",
@@ -607,7 +607,7 @@ fn waf_test_sends_the_request_and_changes_nothing() {
     assert_eq!(server.requests().len(), 1);
 }
 
-/// A test is a POST that changes nothing (`hipc schema`: `read_only`), so a failure is a
+/// A test is a POST that changes nothing (`hippius schema`: `read_only`), so a failure is a
 /// read's: nothing changed, and a retry is safe.
 #[test]
 fn a_failed_test_is_a_read_that_changed_nothing() {
@@ -807,7 +807,7 @@ fn update_check_fails_on_an_invalid_list_and_on_an_answer_that_may_have_publishe
         assert_eq!(error["side_effects"], "partial", "{answer}");
         assert_eq!(
             error["hint"],
-            format!("run `hipc cdn waf rules get {ZONE}` to see what is published"),
+            format!("run `hippius cdn waf rules get {ZONE}` to see what is published"),
             "{answer}"
         );
     }
@@ -841,7 +841,7 @@ fn rules_update_that_drops_moves_or_changes_a_rule_is_refused() {
     assert_eq!(
         error["hint"],
         format!(
-            "run `hipc cdn waf rules update {ZONE} --rules-file - --yes --remove-others` to \
+            "run `hippius cdn waf rules update {ZONE} --rules-file - --yes --remove-others` to \
              remove {r2}"
         )
     );
@@ -1081,7 +1081,7 @@ fn rule_files_refuse_unknown_keys_and_other_shapes() {
         assert_eq!(error["message"], custom_shape, "{shape}");
         assert_eq!(
             error["hint"],
-            "write the rules as `{\"rules\": [...]}`, the shape `hipc cdn waf rules get` prints"
+            "write the rules as `{\"rules\": [...]}`, the shape `hippius cdn waf rules get` prints"
         );
     }
     let error = piped(
@@ -1200,7 +1200,7 @@ fn rules_update_dry_run_names_the_read_and_an_unreadable_answer_is_internal() {
             error["message"],
             format!(
                 "cannot get the WAF rate limits of the CDN zone `{ZONE}`: the API answered with \
-                 a shape `hipc` does not read"
+                 a shape `hippius` does not read"
             )
         );
         assert_eq!(
@@ -1217,7 +1217,7 @@ fn rollback_needs_yes_and_sends_an_empty_object() {
         [&ZONE, &3],
         Reply::json(201, r#"{"number":8}"#),
     )]);
-    let error = hipc(&server, &["waf", "versions", "rollback", ZONE, "3"])
+    let error = hippius(&server, &["waf", "versions", "rollback", ZONE, "3"])
         .fails(2, "confirmation_required");
     assert_eq!(
         error["message"],
@@ -1227,7 +1227,7 @@ fn rollback_needs_yes_and_sends_an_empty_object() {
         )
     );
     assert_eq!(
-        hipc(
+        hippius(
             &server,
             &["waf", "versions", "rollback", ZONE, "3", "--yes"]
         )
@@ -1235,12 +1235,12 @@ fn rollback_needs_yes_and_sends_an_empty_object() {
         8
     );
     assert_eq!(server.only_request().json(), json!({}));
-    hipc(
+    hippius(
         &server,
         &["waf", "versions", "rollback", ZONE, "x", "--yes"],
     )
     .fails(2, "usage");
-    hipc(&server, &["waf", "versions", "get", ZONE, "../1"]).fails(2, "usage");
+    hippius(&server, &["waf", "versions", "get", ZONE, "../1"]).fails(2, "usage");
     assert_eq!(server.requests().len(), 1);
 }
 
@@ -1378,7 +1378,7 @@ fn lists_create_update_and_delete() {
         })
     );
     // A list costs nothing, so neither a create nor a description change asks.
-    let doc = hipc(
+    let doc = hippius(
         &server,
         &[
             "lists",
@@ -1394,15 +1394,15 @@ fn lists_create_update_and_delete() {
         draft(&doc)["body"],
         json!({"name": "bad_ips", "kind": "country"})
     );
-    hipc(
+    hippius(
         &server,
         &["lists", "update", "bad_ips", "--description", "x"],
     )
     .ok();
     assert_eq!(server.requests()[1].json(), json!({"description": "x"}));
-    hipc(&server, &["lists", "delete", "bad_ips"]).fails(2, "confirmation_required");
+    hippius(&server, &["lists", "delete", "bad_ips"]).fails(2, "confirmation_required");
     assert_eq!(
-        hipc(&server, &["lists", "delete", "bad_ips", "--yes"]).ok(),
+        hippius(&server, &["lists", "delete", "bad_ips", "--yes"]).ok(),
         json!({"name": "bad_ips", "deleted": true})
     );
     assert_eq!(server.requests().len(), 3);
@@ -1430,11 +1430,11 @@ fn list_names_and_descriptions_are_checked_without_a_request() {
         ],
         &["lists", "update", "ok"],
     ] {
-        hipc(&server, bad).fails(2, "usage");
+        hippius(&server, bad).fails(2, "usage");
     }
-    hipc(&server, &["lists", "get", &"a".repeat(32), "--dry-run"]).ok();
+    hippius(&server, &["lists", "get", &"a".repeat(32), "--dry-run"]).ok();
     let wide = "é".repeat(256);
-    hipc(
+    hippius(
         &server,
         &["lists", "update", "ok", "--description", &wide, "--dry-run"],
     )
@@ -1478,7 +1478,7 @@ fn list_items_add_and_remove_send_the_items_in_the_body() {
         ],
     );
     assert_eq!(add.ok(), json!({"items": ["1.2.3.4"]}));
-    // `hipc api` cannot send a body on DELETE; this command sends one itself.
+    // `hippius api` cannot send a body on DELETE; this command sends one itself.
     piped(
         &server,
         "1.2.3.4\n",
@@ -1555,7 +1555,7 @@ fn an_item_file_with_no_item_or_not_text_is_refused() {
     }
     let home = Home::new();
     let binary = home.file("items.txt", &[0xff]);
-    let error = Hipc::against(&home, &server)
+    let error = Hippius::against(&home, &server)
         .run(&[
             "cdn",
             "lists",
@@ -1603,7 +1603,7 @@ fn list_items_update_is_refused_when_it_drops_an_item() {
     );
     assert_eq!(
         error["hint"],
-        "run `hipc cdn lists items update bad_ips --items-file - --yes --remove-others` to \
+        "run `hippius cdn lists items update bad_ips --items-file - --yes --remove-others` to \
          remove `198.51.100.0/24`"
     );
     update("203.0.113.7\n198.51.100.0/24\n192.0.2.1\n", &["--yes"]).ok();
@@ -1642,7 +1642,7 @@ fn list_items_update_is_refused_when_it_drops_an_item() {
         .fails(1, "internal");
         assert_eq!(
             error["message"],
-            "cannot get the WAF list `bad_ips`: the API answered with a shape `hipc` does not read"
+            "cannot get the WAF list `bad_ips`: the API answered with a shape `hippius` does not read"
         );
     }
 }
@@ -1650,7 +1650,7 @@ fn list_items_update_is_refused_when_it_drops_an_item() {
 #[test]
 fn estimate_sends_waf_zones_by_tier() {
     let server = Server::start(vec![route_of(&cdn::ESTIMATE, [], Reply::json(201, "{}"))]);
-    hipc(
+    hippius(
         &server,
         &["estimate", "--waf", "standard=2", "--waf", "advanced=0"],
     )
@@ -1659,7 +1659,7 @@ fn estimate_sends_waf_zones_by_tier() {
         server.only_request().body,
         br#"{"waf":{"standard":2,"advanced":0}}"#
     );
-    let error = hipc(
+    let error = hippius(
         &server,
         &["estimate", "--waf", "standard=1", "--waf", "standard=2"],
     )
@@ -1675,9 +1675,9 @@ fn estimate_sends_waf_zones_by_tier() {
         "standard=1000001",
         "advanced=x",
     ] {
-        hipc(&server, &["estimate", "--waf", bad]).fails(2, "usage");
+        hippius(&server, &["estimate", "--waf", bad]).fails(2, "usage");
     }
-    hipc(
+    hippius(
         &server,
         &["estimate", "--waf", "advanced=1000000", "--dry-run"],
     )
@@ -1726,7 +1726,7 @@ fn a_rules_update_racing_another_publish_is_a_conflict() {
         assert_eq!(
             error["hint"],
             format!(
-                "run `hipc cdn waf {command} update {ZONE} --rules-file - --yes` again, which \
+                "run `hippius cdn waf {command} update {ZONE} --rules-file - --yes` again, which \
                  reads the rules again and checks the file against them"
             )
         );
@@ -1752,7 +1752,7 @@ fn a_rules_update_racing_another_publish_is_a_conflict() {
         assert_eq!(
             error["hint"],
             format!(
-                "run `hipc cdn waf {command} update {ZONE} --rules-file - --yes --remove-others` \
+                "run `hippius cdn waf {command} update {ZONE} --rules-file - --yes --remove-others` \
                  again, which reads the rules again"
             )
         );
@@ -1848,7 +1848,7 @@ fn a_membership_sends_the_account_header_on_every_route() {
         let mut argv = vec!["cdn"];
         argv.extend(args);
         argv.push("--yes");
-        Hipc::against(&home, &server)
+        Hippius::against(&home, &server)
             .env("HIPPIUS_ACCOUNT", MEMBER)
             .stdin(input.as_bytes())
             .run(&argv)
@@ -1877,13 +1877,13 @@ fn every_command_dry_runs_without_a_request_or_a_token() {
         let mut argv = vec!["cdn"];
         argv.extend(args);
         argv.push("--dry-run");
-        let doc = Hipc::tokenless(&home, &server)
+        let doc = Hippius::tokenless(&home, &server)
             .stdin(input.as_bytes())
             .run(&argv)
             .ok();
         assert_eq!(doc["dry_run"], true, "{args:?}");
     }
-    let no_token = |args: &[&str]| Hipc::tokenless(&Home::new(), &server).run(args);
+    let no_token = |args: &[&str]| Hippius::tokenless(&Home::new(), &server).run(args);
     no_token(&["cdn", "lists", "list"]).fails(1, "auth");
     no_token(&["cdn", "waf", "versions", "rollback", ZONE, "1", "--yes"]).fails(1, "auth");
     assert!(server.requests().is_empty());

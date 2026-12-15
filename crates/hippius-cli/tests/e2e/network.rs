@@ -1,4 +1,4 @@
-//! `hipc network`: the summary, the peers with their rename and remove, the groups, the
+//! `hippius network`: the summary, the peers with their rename and remove, the groups, the
 //! policies, and the VPC networks with their resources and routers. Every route acts in
 //! the selected account, so a membership sends `X-Hippius-Account`, and the network is
 //! account-wide, so a project or a billing account is refused. A list is read whole.
@@ -7,7 +7,7 @@ use hippius::routes::network;
 use serde_json::{Value, json};
 
 use crate::common::{
-    BILLING, Hipc, Home, MEMBER, PROJECT, Reply, Server, one_request_dry_run, route, route_of,
+    BILLING, Hippius, Home, MEMBER, PROJECT, Reply, Server, one_request_dry_run, route, route_of,
 };
 
 /// A peer; swagger documents no answer body, and types the peer id as a string.
@@ -42,7 +42,7 @@ pub(crate) const COMMANDS: [&[&str]; 11] = [
 #[test]
 fn get_with_yes_prints_the_summary() {
     let server = Server::start(vec![route_of(&network::ME, [], Reply::json(200, SUMMARY))]);
-    let doc = Hipc::against(&Home::new(), &server)
+    let doc = Hippius::against(&Home::new(), &server)
         .run(&["network", "get", "--yes"])
         .ok();
     assert_eq!(doc, serde_json::from_str::<Value>(SUMMARY).unwrap());
@@ -54,7 +54,7 @@ fn get_with_yes_prints_the_summary() {
 #[test]
 fn get_without_yes_is_refused_and_sends_nothing() {
     let server = Server::start(vec![]);
-    let error = Hipc::against(&Home::new(), &server)
+    let error = Hippius::against(&Home::new(), &server)
         .run(&["network", "get"])
         .fails(2, "confirmation_required");
     assert_eq!(
@@ -75,7 +75,7 @@ fn a_failed_get_says_it_may_have_created_the_network() {
         Reply::json(502, r#"{"detail":"bad gateway"}"#),
     )]);
     let home = Home::new();
-    let error = Hipc::against(&home, &server)
+    let error = Hippius::against(&home, &server)
         .run(&["network", "get", "--yes"])
         .fails(1, "unavailable");
     assert_eq!(error["side_effects"], "partial");
@@ -85,7 +85,7 @@ fn a_failed_get_says_it_may_have_created_the_network() {
         [],
         Reply::json(403, r#"{"detail":"suspended"}"#),
     )]);
-    let error = Hipc::against(&home, &suspended)
+    let error = Hippius::against(&home, &suspended)
         .run(&["network", "get", "--yes"])
         .fails(1, "permission");
     assert_eq!(error["side_effects"], "none");
@@ -102,12 +102,12 @@ fn a_stored_selection_is_skipped_on_reads_and_a_stored_project_refused_on_get() 
     ]);
     for (group, id) in [("projects", PROJECT), ("billing-accounts", BILLING)] {
         let home = Home::new();
-        Hipc::new(&home).run(&["account", group, "use", id]).ok();
-        Hipc::against(&home, &server)
+        Hippius::new(&home).run(&["account", group, "use", id]).ok();
+        Hippius::against(&home, &server)
             .run(&["network", "peers", "list"])
             .ok();
         for extra in ["--yes", "--dry-run"] {
-            let run = Hipc::against(&home, &server).run(&["network", "get", extra]);
+            let run = Hippius::against(&home, &server).run(&["network", "get", extra]);
             if group == "projects" {
                 run.fails(2, "project_scope_unsupported");
             } else {
@@ -152,7 +152,7 @@ fn every_list_prints_the_envelope() {
     let home = Home::new();
     for (args, path) in lists {
         let server = Server::start(vec![route("GET", path, Reply::json(200, r#"[{"id":1}]"#))]);
-        let doc = Hipc::against(&home, &server).run(args).ok();
+        let doc = Hippius::against(&home, &server).run(args).ok();
         assert_eq!(
             doc,
             json!({"items": [{"id": 1}], "next_page_token": null}),
@@ -163,7 +163,7 @@ fn every_list_prints_the_envelope() {
             path,
             Reply::json(200, r#"{"count":1,"next":null,"results":[{"id":2}]}"#),
         )]);
-        let doc = Hipc::against(&home, &paged).run(args).ok();
+        let doc = Hippius::against(&home, &paged).run(args).ok();
         assert_eq!(
             doc,
             json!({"count": 1, "items": [{"id": 2}], "next_page_token": null}),
@@ -185,7 +185,7 @@ fn a_list_split_into_pages_is_internal_and_no_list_takes_page_flags() {
         ),
     )]);
     let home = Home::new();
-    let error = Hipc::against(&home, &server)
+    let error = Hippius::against(&home, &server)
         .run(&["network", "peers", "list"])
         .fails(1, "internal");
     assert!(
@@ -196,7 +196,7 @@ fn a_list_split_into_pages_is_internal_and_no_list_takes_page_flags() {
         "{error}"
     );
     for flag in ["--limit", "--page-token", "--all"] {
-        Hipc::new(&home)
+        Hippius::new(&home)
             .run(&["network", "peers", "list", flag, "2"])
             .fails(2, "usage");
     }
@@ -209,7 +209,7 @@ fn an_answer_that_is_not_a_list_is_internal() {
         [],
         Reply::json(200, r#"{"groups":[]}"#),
     )]);
-    Hipc::against(&Home::new(), &server)
+    Hippius::against(&Home::new(), &server)
         .run(&["network", "groups", "list"])
         .fails(1, "internal");
 }
@@ -221,16 +221,16 @@ fn peers_get_prints_the_peer_and_a_missing_one_names_the_list() {
         route_of(&network::PEER, [&13], Reply::not_found()),
     ]);
     let home = Home::new();
-    let doc = Hipc::against(&home, &server)
+    let doc = Hippius::against(&home, &server)
         .run(&["network", "peers", "get", "12"])
         .ok();
     assert_eq!(doc, serde_json::from_str::<Value>(PEER).unwrap());
-    let error = Hipc::against(&home, &server)
+    let error = Hippius::against(&home, &server)
         .run(&["network", "peers", "get", "13"])
         .fails(1, "not_found");
     assert_eq!(
         error["hint"],
-        "run `hipc network peers list` to see what exists"
+        "run `hippius network peers list` to see what exists"
     );
 }
 
@@ -241,12 +241,12 @@ fn a_missing_vpc_network_names_the_list() {
         [&9],
         Reply::not_found(),
     )]);
-    let error = Hipc::against(&Home::new(), &server)
+    let error = Hippius::against(&Home::new(), &server)
         .run(&["network", "vpcs", "routers", "list", "9"])
         .fails(1, "not_found");
     assert_eq!(
         error["hint"],
-        "run `hipc network vpcs list` to see what exists"
+        "run `hippius network vpcs list` to see what exists"
     );
 }
 
@@ -261,7 +261,7 @@ fn an_id_that_could_change_the_route_is_usage() {
         for (args, words) in [
             (
                 vec!["network", "peers", "get", id],
-                "a peer id is 1 to 64 letters, digits, `-`, and `_`, from `hipc network peers list`",
+                "a peer id is 1 to 64 letters, digits, `-`, and `_`, from `hippius network peers list`",
             ),
             (
                 vec!["network", "peers", "delete", id, "--yes"],
@@ -274,14 +274,16 @@ fn an_id_that_could_change_the_route_is_usage() {
             (
                 vec!["network", "vpcs", "resources", "list", id],
                 "a VPC network id is 1 to 64 letters, digits, `-`, and `_`, from \
-                 `hipc network vpcs list`",
+                 `hippius network vpcs list`",
             ),
             (
                 vec!["network", "vpcs", "routers", "list", id],
                 "a VPC network id is 1 to 64",
             ),
         ] {
-            let error = Hipc::against(&home, &server).run(&args).fails(2, "usage");
+            let error = Hippius::against(&home, &server)
+                .run(&args)
+                .fails(2, "usage");
             assert!(
                 error["message"].as_str().unwrap().contains(words),
                 "{args:?}: {error}"
@@ -295,7 +297,7 @@ fn an_id_that_could_change_the_route_is_usage() {
         [&widest],
         Reply::json(200, PEER),
     )]);
-    Hipc::against(&home, &ok)
+    Hippius::against(&home, &ok)
         .run(&["network", "peers", "get", &widest])
         .ok();
     assert!(server.requests().is_empty());
@@ -314,7 +316,7 @@ fn update_with_yes_sends_the_name_trimmed() {
     )]);
     let home = Home::new();
     for name in ["build Box", "  build Box ", "\tbuild Box\n"] {
-        let doc = Hipc::against(&home, &server)
+        let doc = Hippius::against(&home, &server)
             .run(&["network", "peers", "update", "12", "--name", name, "--yes"])
             .ok();
         assert_eq!(
@@ -340,7 +342,7 @@ fn update_with_yes_sends_the_name_trimmed() {
             [&12],
             Reply::json(200, reply),
         )]);
-        let doc = Hipc::against(&home, &unidentified)
+        let doc = Hippius::against(&home, &unidentified)
             .run(&[
                 "network",
                 "peers",
@@ -358,7 +360,7 @@ fn update_with_yes_sends_the_name_trimmed() {
         [&12],
         Reply::json(200, r#"{"id":"12","name":"build box"}"#),
     )]);
-    Hipc::against(&home, &lowered)
+    Hippius::against(&home, &lowered)
         .run(&[
             "network",
             "peers",
@@ -387,7 +389,7 @@ fn a_rename_answer_without_the_new_name_is_internal_and_partial() {
     ];
     // Not the default `internal` hint on a body without the name: running the rename
     // again would send a PATCH whose effect is unknown, so the hint reads the peer instead.
-    let check = "run `hipc network peers get 12` to see the peer's name, and report \
+    let check = "run `hippius network peers get 12` to see the peer's name, and report \
                  what it prints at `https://github.com/thenervelab/hippius-cli/issues`";
     // A rename answered 2xx was done, so running it again is not the fix.
     let report = hippius::CHECK_FIRST_HINT;
@@ -420,7 +422,7 @@ fn a_rename_answer_without_the_new_name_is_internal_and_partial() {
             [&12],
             Reply::json(status, reply),
         )]);
-        let run = Hipc::against(&home, &server).run(&args);
+        let run = Hippius::against(&home, &server).run(&args);
         let error = run.fails(1, "internal");
         assert_eq!(
             error["message"],
@@ -454,7 +456,7 @@ fn a_peer_name_outside_one_line_of_255_characters_is_usage() {
     let home = Home::new();
     let long = "a".repeat(256);
     for name in ["", "   ", "two\nlines", "tab\there", long.as_str()] {
-        let error = Hipc::against(&home, &server)
+        let error = Hippius::against(&home, &server)
             .run(&["network", "peers", "update", "12", "--name", name, "--yes"])
             .fails(2, "usage");
         assert!(
@@ -473,7 +475,7 @@ fn a_peer_name_outside_one_line_of_255_characters_is_usage() {
     // The limit counts the trimmed value, which is what is sent.
     let padded = format!(" {widest}\n");
     for name in [widest.as_str(), padded.as_str()] {
-        Hipc::against(&home, &server)
+        Hippius::against(&home, &server)
             .run(&["network", "peers", "update", "12", "--name", name, "--yes"])
             .ok();
     }
@@ -484,7 +486,7 @@ fn a_peer_name_outside_one_line_of_255_characters_is_usage() {
     }
 }
 
-/// The delete answers 204, so hipc prints its own document.
+/// The delete answers 204, so hippius prints its own document.
 #[test]
 fn delete_with_yes_prints_what_was_removed() {
     let server = Server::start(vec![route_of(
@@ -492,7 +494,7 @@ fn delete_with_yes_prints_what_was_removed() {
         [&12],
         Reply::json(204, ""),
     )]);
-    let doc = Hipc::against(&Home::new(), &server)
+    let doc = Hippius::against(&Home::new(), &server)
         .run(&["network", "peers", "delete", "12", "--yes"])
         .ok();
     assert_eq!(doc, json!({"id": "12", "deleted": true}));
@@ -516,7 +518,7 @@ fn update_and_delete_without_yes_are_refused_and_send_nothing() {
              passed",
         ),
     ] {
-        let error = Hipc::against(&home, &server)
+        let error = Hippius::against(&home, &server)
             .run(&args)
             .fails(2, "confirmation_required");
         assert_eq!(error["message"], action);
@@ -578,7 +580,7 @@ fn dry_runs_list_the_exact_request_and_send_nothing() {
         ),
     ];
     for (args, request) in cases {
-        let doc = Hipc::tokenless(&home, &server)
+        let doc = Hippius::tokenless(&home, &server)
             .env_remove("HIPPIUS_TOKEN")
             .run(&[&["--dry-run"], args].concat())
             .dry_ok();
@@ -609,7 +611,7 @@ fn a_membership_sends_the_account_header_everywhere() {
     ]);
     let home = Home::new();
     for args in COMMANDS {
-        Hipc::against(&home, &server)
+        Hippius::against(&home, &server)
             .run(&[&["--account", MEMBER], args].concat())
             .ok();
     }
@@ -637,7 +639,7 @@ fn a_project_or_a_billing_account_is_refused() {
         ("--billing", BILLING, "billing_scope_unsupported"),
     ] {
         for args in COMMANDS {
-            Hipc::against(&home, &server)
+            Hippius::against(&home, &server)
                 .run(&[&[flag, id], args].concat())
                 .fails(2, code);
         }
@@ -662,7 +664,7 @@ fn a_failed_delete_says_what_may_have_happened() {
         ),
     ]);
     let home = Home::new();
-    let error = Hipc::against(&home, &server)
+    let error = Hippius::against(&home, &server)
         .run(&["network", "peers", "delete", "12", "--yes"])
         .fails(1, "permission");
     assert_eq!(error["side_effects"], "none");
@@ -673,7 +675,7 @@ fn a_failed_delete_says_what_may_have_happened() {
             .starts_with("cannot remove the peer `12` from the private network"),
         "{error}"
     );
-    let error = Hipc::against(&home, &server)
+    let error = Hippius::against(&home, &server)
         .run(&["network", "peers", "delete", "13", "--yes"])
         .fails(1, "unavailable");
     assert_eq!(error["side_effects"], "partial");

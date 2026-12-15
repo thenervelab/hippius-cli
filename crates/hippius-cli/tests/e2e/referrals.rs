@@ -1,11 +1,13 @@
-//! `hipc account referrals`: the signed-in user's referral links (list, create, rename) and
+//! `hippius account referrals`: the signed-in user's referral links (list, create, rename) and
 //! their analytics. The routes act as the signed-in user, so no selector header is sent,
 //! and no command is confirmed, since none spends.
 
 use hippius::routes::account;
 use serde_json::{Value, json};
 
-use crate::common::{BILLING, Hipc, Home, MEMBER, PROJECT, Reply, Server, draft, route, route_of};
+use crate::common::{
+    BILLING, Hippius, Home, MEMBER, PROJECT, Reply, Server, draft, route, route_of,
+};
 
 /// One link, in the shape swagger gives an entry of `GET /api/referral-codes/`.
 const LINK: &str = concat!(
@@ -28,7 +30,7 @@ fn list_prints_the_links_as_the_envelope() {
         [],
         Reply::json(200, &format!("[{LINK},{OTHER_LINK}]")),
     )]);
-    let doc = Hipc::against(&Home::new(), &server)
+    let doc = Hippius::against(&Home::new(), &server)
         .run(&["account", "referrals", "list"])
         .ok();
     assert_eq!(
@@ -47,7 +49,7 @@ fn list_prints_the_links_as_the_envelope() {
         [],
         Reply::json(200, "[]"),
     )]);
-    let doc = Hipc::against(&Home::new(), &empty)
+    let doc = Hippius::against(&Home::new(), &empty)
         .run(&["account", "referrals", "list"])
         .ok();
     assert_eq!(doc, json!({"items": [], "next_page_token": null}));
@@ -65,11 +67,11 @@ fn a_list_of_more_than_one_code_prints_with_a_warning_in_text_mode() {
         [],
         Reply::json(200, &body),
     )]);
-    let doc = Hipc::against(&Home::new(), &server)
+    let doc = Hippius::against(&Home::new(), &server)
         .run(&["account", "referrals", "list"])
         .ok();
     assert_eq!(doc["items"].as_array().unwrap().len(), 2);
-    let run = Hipc::against(&Home::new(), &server).run(&[
+    let run = Hippius::against(&Home::new(), &server).run(&[
         "--output",
         "text",
         "account",
@@ -99,7 +101,7 @@ fn an_empty_or_missing_code_beside_the_current_one_is_not_a_second_code() {
                 [],
                 Reply::json(200, &body),
             )]);
-            let run = Hipc::against(&Home::new(), &server).run(&[
+            let run = Hippius::against(&Home::new(), &server).run(&[
                 "--output",
                 "text",
                 "account",
@@ -120,7 +122,7 @@ fn create_needs_no_yes_and_sends_only_the_name() {
         [],
         Reply::json(201, LINK),
     )]);
-    let doc = Hipc::against(&Home::new(), &server)
+    let doc = Hippius::against(&Home::new(), &server)
         .run(&["account", "referrals", "create", "--name", "telegram"])
         .ok();
     assert_eq!(doc, serde_json::from_str::<Value>(LINK).unwrap());
@@ -138,7 +140,7 @@ fn a_name_in_use_is_a_conflict() {
             r#"{"detail":"You already have an entry with this name"}"#,
         ),
     )]);
-    let error = Hipc::against(&Home::new(), &server)
+    let error = Hippius::against(&Home::new(), &server)
         .run(&["account", "referrals", "create", "--name", "telegram"])
         .fails(1, "conflict");
     assert_eq!(error["side_effects"], "none");
@@ -156,7 +158,7 @@ fn a_name_outside_one_line_of_64_characters_is_usage() {
             vec!["account", "referrals", "update", "4"],
         ] {
             let args = [command, vec!["--name", name]].concat();
-            let error = Hipc::new(&home).run(&args).fails(2, "usage");
+            let error = Hippius::new(&home).run(&args).fails(2, "usage");
             assert!(
                 error["message"].as_str().unwrap().contains(
                     if name.trim().is_empty() || name.len() > 64 {
@@ -175,7 +177,7 @@ fn a_name_outside_one_line_of_64_characters_is_usage() {
         Reply::json(201, LINK),
     )]);
     let widest = "é".repeat(64);
-    Hipc::against(&home, &server)
+    Hippius::against(&home, &server)
         .run(&["account", "referrals", "create", "--name", &widest])
         .ok();
     assert_eq!(server.only_request().json()["name"], widest);
@@ -188,7 +190,7 @@ fn update_renames_the_link_and_sends_only_the_name() {
         [&4],
         Reply::json(200, LINK),
     )]);
-    let doc = Hipc::against(&Home::new(), &server)
+    let doc = Hippius::against(&Home::new(), &server)
         .run(&["account", "referrals", "update", "4", "--name", "discord"])
         .ok();
     assert_eq!(doc["id"], 4);
@@ -203,16 +205,16 @@ fn update_of_a_missing_link_names_the_list_and_a_bad_id_is_usage() {
         Reply::not_found(),
     )]);
     let home = Home::new();
-    let error = Hipc::against(&home, &server)
+    let error = Hippius::against(&home, &server)
         .run(&["account", "referrals", "update", "9", "--name", "discord"])
         .fails(1, "not_found");
     assert_eq!(
         error["hint"],
-        "run `hipc account referrals list` to see what exists"
+        "run `hippius account referrals list` to see what exists"
     );
     assert_eq!(error["side_effects"], "none");
     for id in ["../4", "x", "-1"] {
-        let error = Hipc::new(&home)
+        let error = Hippius::new(&home)
             .run(&["account", "referrals", "update", "--name", "d", "--", id])
             .fails(2, "usage");
         assert!(
@@ -223,7 +225,7 @@ fn update_of_a_missing_link_names_the_list_and_a_bad_id_is_usage() {
             "{error}"
         );
     }
-    Hipc::new(&home)
+    Hippius::new(&home)
         .run(&["account", "referrals", "update", "4"])
         .fails(2, "usage");
 }
@@ -233,8 +235,8 @@ fn update_of_a_missing_link_names_the_list_and_a_bad_id_is_usage() {
 fn create_and_update_dry_runs_show_the_body_and_send_nothing() {
     let server = Server::start(vec![]);
     let home = Home::new();
-    let hipc = || Hipc::tokenless(&home, &server);
-    let doc = hipc()
+    let hippius = || Hippius::tokenless(&home, &server);
+    let doc = hippius()
         .run(&["--dry-run", "account", "referrals", "create", "--name", "x"])
         .ok();
     assert_eq!(draft(&doc)["method"], "POST");
@@ -243,7 +245,7 @@ fn create_and_update_dry_runs_show_the_body_and_send_nothing() {
         format!("{}/api/referral-codes/", server.url())
     );
     assert_eq!(draft(&doc)["body"], json!({"name": "x"}));
-    let doc = hipc()
+    let doc = hippius()
         .run(&[
             "--dry-run",
             "account",
@@ -280,11 +282,11 @@ fn analytics_prints_the_answer_and_refresh_adds_the_query() {
         ),
     ]);
     let home = Home::new();
-    let doc = Hipc::against(&home, &server)
+    let doc = Hippius::against(&home, &server)
         .run(&["account", "referrals", "analytics"])
         .ok();
     assert_eq!(doc, serde_json::from_str::<Value>(ANALYTICS).unwrap());
-    Hipc::against(&home, &server)
+    Hippius::against(&home, &server)
         .run(&["account", "referrals", "analytics", "--refresh"])
         .ok();
     let targets: Vec<String> = server.requests().into_iter().map(|r| r.target).collect();
@@ -326,7 +328,7 @@ fn a_selection_sends_every_referral_command_without_a_selector_header() {
     ];
     for (flag, value) in selections {
         for args in commands {
-            Hipc::against(&home, &server)
+            Hippius::against(&home, &server)
                 .run(&[&[flag, value], args].concat())
                 .ok();
         }

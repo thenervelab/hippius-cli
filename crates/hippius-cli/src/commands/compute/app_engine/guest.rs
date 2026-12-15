@@ -1,4 +1,4 @@
-//! `hipc compute app-engine guest-components update`: read the guest components, and when a
+//! `hippius compute app-engine guest-components update`: read the guest components, and when a
 //! newer release is offered, `POST .../guest-upgrade/` onto it.
 //!
 //! The order (tenet 5): argv, with `--not-before` checked against the local clock; the dry
@@ -12,7 +12,7 @@
 //! before the question, and nothing is posted.
 //!
 //! `--not-before` must fall between now and 30 days ahead. Swagger documents only the upper
-//! bound ("at most 30 days ahead"); refusing a past time is hipc's own choice, since such a
+//! bound ("at most 30 days ahead"); refusing a past time is hippius's own choice, since such a
 //! time is a typo, not a schedule. The local clock decides, since nothing has been sent that
 //! could give the API's; a clock that is off lets the API refuse the post with its own 400
 //! `guest-not-before-invalid`. The window is checked once, when the command starts: a time
@@ -200,7 +200,7 @@ fn upgrade_post(upgrade: &Upgrade<'_>, action: &str) -> Request {
         .listed_by(APPS_LIST_COMMAND)
 }
 
-/// The 202. A body hipc cannot read is `partial`: the upgrade was accepted.
+/// The 202. A body hippius cannot read is `partial`: the upgrade was accepted.
 fn accepted(ctx: &Context<'_>, vm_id: &str, response: &Response) -> Result<Printed> {
     let scheduled = response
         .document()
@@ -306,11 +306,11 @@ fn already_in_flight(ctx: &Context<'_>, vm_id: &str) -> Error {
 }
 
 fn reread(vm_id: &str) -> String {
-    format!("run `hipc compute app-engine guest-components get {vm_id}` and read it again")
+    format!("run `hippius compute app-engine guest-components get {vm_id}` and read it again")
 }
 
 /// What `read` offers. `update_available: false` is current even when the numbers differ.
-/// A newest release with no `release` hipc can name is internal: the post would skip the
+/// A newest release with no `release` hippius can name is internal: the post would skip the
 /// check that catches a race. Nothing here is posted.
 fn offer(read: &GuestComponents) -> Result<Offer> {
     if read.update_available == Some(false) {

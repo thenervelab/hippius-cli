@@ -1,10 +1,10 @@
-//! `hipc hub events list` and `hipc hub models`: the namespace's audit events, read
+//! `hippius hub events list` and `hippius hub models`: the namespace's audit events, read
 //! whole, and the model index, which needs no token and pages by `total`.
 
 use hippius::routes::hub;
 use serde_json::{Value, json};
 
-use crate::common::{Hipc, Home, MEMBER, Reply, Server, TOKEN, draft, route_of};
+use crate::common::{Hippius, Home, MEMBER, Reply, Server, TOKEN, draft, route_of};
 
 /// A model row in the shape the Hub's model pages read.
 const MODEL: &str = concat!(
@@ -37,7 +37,7 @@ fn events_list_is_read_whole_as_an_envelope() {
         [],
         Reply::json(200, r#"[{"id":1,"type":"push","repository":"acme/app"}]"#),
     )]);
-    let doc = Hipc::against(&Home::new(), &server)
+    let doc = Hippius::against(&Home::new(), &server)
         .run(&["hub", "events", "list"])
         .ok();
     assert_eq!(
@@ -57,7 +57,7 @@ fn events_list_is_read_whole_as_an_envelope() {
             r#"{"count":2,"next":"http://x/api/registry/events/?page=2","results":[{"id":1}]}"#,
         ),
     )]);
-    Hipc::against(&Home::new(), &server)
+    Hippius::against(&Home::new(), &server)
         .run(&["hub", "events", "list"])
         .fails(1, "internal");
 }
@@ -72,7 +72,7 @@ fn events_list_without_a_project_hints_at_provision() {
             r#"{"detail":"You must call /api/registry/provision/ first."}"#,
         ),
     )]);
-    let error = Hipc::against(&Home::new(), &server)
+    let error = Hippius::against(&Home::new(), &server)
         .run(&["hub", "events", "list"])
         .fails(1, "permission");
     assert!(
@@ -93,7 +93,8 @@ fn models_list_prints_one_page_and_the_next_from_the_total() {
         [],
         Reply::json(200, &models_page(1, 2, 5, 2)),
     )]);
-    let run = Hipc::against(&Home::new(), &server).run(&["hub", "models", "list", "--limit", "2"]);
+    let run =
+        Hippius::against(&Home::new(), &server).run(&["hub", "models", "list", "--limit", "2"]);
     let doc = run.ok();
     assert_eq!(doc["next_page_token"], "2");
     assert_eq!(doc["total"], 5);
@@ -120,7 +121,7 @@ fn models_list_in_text_escapes_the_control_characters_of_a_row() {
         ),
     )]);
     let run =
-        Hipc::against(&Home::new(), &server).run(&["--output", "text", "hub", "models", "list"]);
+        Hippius::against(&Home::new(), &server).run(&["--output", "text", "hub", "models", "list"]);
     assert_eq!(run.code(), Some(0), "{}", run.stderr());
     let shown = run.stdout();
     assert!(!shown.contains(['\u{1b}', '\u{7}']), "{shown}");
@@ -153,7 +154,7 @@ fn models_list_last_page_has_no_next() {
         let server = Server::start(vec![route_of(&hub::MODELS, [], Reply::json(200, &body))]);
         let mut argv = vec!["hub", "models", "list"];
         argv.extend(args);
-        let doc = Hipc::against(&Home::new(), &server).run(&argv).ok();
+        let doc = Hippius::against(&Home::new(), &server).run(&argv).ok();
         assert_eq!(doc["next_page_token"], Value::Null, "{body}");
     }
 }
@@ -162,7 +163,7 @@ fn models_list_last_page_has_no_next() {
 #[test]
 fn models_list_all_follows_the_total() {
     let server = Server::start(vec![route_each_page()]);
-    let doc = Hipc::against(&Home::new(), &server)
+    let doc = Hippius::against(&Home::new(), &server)
         .run(&["hub", "models", "list", "--all", "--limit", "2"])
         .ok();
     assert_eq!(doc.as_array().unwrap().len(), 5);
@@ -195,7 +196,7 @@ fn route_each_page() -> crate::common::Route {
 fn models_list_reads_its_numbers_as_strings_or_floats() {
     let body = format!(r#"{{"page":"2","page_size":2.0,"total":"5","results":[{MODEL},{MODEL}]}}"#);
     let server = Server::start(vec![route_of(&hub::MODELS, [], Reply::json(200, &body))]);
-    let doc = Hipc::against(&Home::new(), &server)
+    let doc = Hippius::against(&Home::new(), &server)
         .run(&["hub", "models", "list", "--page-token", "2", "--limit", "2"])
         .ok();
     assert_eq!(doc["next_page_token"], "3");
@@ -207,7 +208,7 @@ fn models_list_reads_its_numbers_as_strings_or_floats() {
 fn models_list_reads_a_next_link_and_refuses_a_page_it_cannot_place() {
     let body = format!(r#"{{"next":"http://x/api/models/?page=4","results":[{MODEL}]}}"#);
     let server = Server::start(vec![route_of(&hub::MODELS, [], Reply::json(200, &body))]);
-    let doc = Hipc::against(&Home::new(), &server)
+    let doc = Hippius::against(&Home::new(), &server)
         .run(&["hub", "models", "list"])
         .ok();
     assert_eq!(doc["next_page_token"], "4");
@@ -219,7 +220,7 @@ fn models_list_reads_a_next_link_and_refuses_a_page_it_cannot_place() {
         format!("[{MODEL}]"),
     ] {
         let server = Server::start(vec![route_of(&hub::MODELS, [], Reply::json(200, &body))]);
-        let error = Hipc::against(&Home::new(), &server)
+        let error = Hippius::against(&Home::new(), &server)
             .run(&["hub", "models", "list"])
             .fails(1, "internal");
         assert!(
@@ -283,7 +284,7 @@ fn models_list_refuses_a_page_size_of_0_and_a_page_it_did_not_ask_for() {
     ];
     for (flags, body, message) in cases {
         let server = Server::start(vec![route_of(&hub::MODELS, [], Reply::json(200, &body))]);
-        let error = Hipc::against(&Home::new(), &server)
+        let error = Hippius::against(&Home::new(), &server)
             .run(&[&["hub", "models", "list"][..], flags].concat())
             .fails(1, "internal");
         assert!(
@@ -310,7 +311,7 @@ fn models_list_refuses_a_page_size_of_0_and_a_page_it_did_not_ask_for() {
         [],
         Reply::json(200, &models_page(1, 0, 0, 0)),
     )]);
-    let doc = Hipc::against(&Home::new(), &server)
+    let doc = Hippius::against(&Home::new(), &server)
         .run(&["hub", "models", "list"])
         .ok();
     assert_eq!(doc["next_page_token"], Value::Null);
@@ -331,7 +332,7 @@ fn models_get_pages_its_versions_by_total() {
         )
     };
     let server = Server::start(vec![pages()]);
-    let doc = Hipc::against(&Home::new(), &server)
+    let doc = Hippius::against(&Home::new(), &server)
         .run(&["hub", "models", "get", "acme/llama", "--limit", "2"])
         .ok();
     assert_eq!(doc["items"].as_array().unwrap().len(), 2);
@@ -341,7 +342,7 @@ fn models_get_pages_its_versions_by_total() {
         "/api/models/acme/llama/?page_size=2"
     );
     let server = Server::start(vec![pages()]);
-    let doc = Hipc::against(&Home::new(), &server)
+    let doc = Hippius::against(&Home::new(), &server)
         .run(&[
             "hub",
             "models",
@@ -367,7 +368,7 @@ fn models_get_pages_its_versions_by_total() {
         [&"acme/llama"],
         Reply::json(200, r#"{"page":1,"page_size":2,"total":0}"#),
     )]);
-    let error = Hipc::against(&Home::new(), &server)
+    let error = Hippius::against(&Home::new(), &server)
         .run(&["hub", "models", "get", "acme/llama"])
         .fails(1, "internal");
     assert_eq!(
@@ -411,14 +412,14 @@ fn models_need_no_token_and_send_one_when_configured() {
     ];
     for args in commands {
         let server = Server::start(routes());
-        Hipc::tokenless(&Home::new(), &server).run(args).ok();
+        Hippius::tokenless(&Home::new(), &server).run(args).ok();
         assert_eq!(
             server.only_request().header("authorization"),
             None,
             "{args:?}"
         );
         let server = Server::start(routes());
-        Hipc::against(&Home::new(), &server).run(args).ok();
+        Hippius::against(&Home::new(), &server).run(args).ok();
         assert_eq!(
             server.only_request().header("authorization"),
             Some(format!("Token {TOKEN}").as_str()),
@@ -441,18 +442,18 @@ fn models_formats_and_a_version_print_the_answer_as_sent() {
         ),
     ]);
     let home = Home::new();
-    let doc = Hipc::against(&home, &server)
+    let doc = Hippius::against(&home, &server)
         .run(&["hub", "models", "formats"])
         .ok();
     assert_eq!(doc, serde_json::from_str::<Value>(formats).unwrap());
-    let doc = Hipc::against(&home, &server)
+    let doc = Hippius::against(&home, &server)
         .run(&["hub", "models", "get", "acme/llama"])
         .ok();
     // The versions print as a list, their paging beside the items.
     assert_eq!(doc["total"], 1);
     assert_eq!(doc["items"][0]["repo"], "llama");
     assert_eq!(doc["next_page_token"], Value::Null);
-    let run = Hipc::against(&home, &server).run(&[
+    let run = Hippius::against(&home, &server).run(&[
         "hub",
         "models",
         "get",
@@ -471,19 +472,19 @@ fn a_missing_model_names_where_to_look() {
         route_of(&hub::MODEL, [&"acme/llama/v9"], Reply::not_found()),
     ]);
     let home = Home::new();
-    let error = Hipc::against(&home, &server)
+    let error = Hippius::against(&home, &server)
         .run(&["hub", "models", "get", "acme/gone"])
         .fails(1, "not_found");
     assert_eq!(
         error["hint"],
-        "run `hipc hub models list` to see what exists"
+        "run `hippius hub models list` to see what exists"
     );
-    let error = Hipc::against(&home, &server)
+    let error = Hippius::against(&home, &server)
         .run(&["hub", "models", "get", "acme/llama", "--reference", "v9"])
         .fails(1, "not_found");
     assert_eq!(
         error["hint"],
-        "run `hipc hub models get acme/llama` to see what exists"
+        "run `hippius hub models get acme/llama` to see what exists"
     );
 }
 
@@ -538,7 +539,7 @@ fn bad_model_names_and_references_are_usage() {
         &["hub", "models", "formats", "--limit", "2"],
         &["hub", "events", "list", "--all"],
     ] {
-        let error = Hipc::against(&Home::new(), &server)
+        let error = Hippius::against(&Home::new(), &server)
             .run(args)
             .fails(2, "usage");
         if args[2] == "get" && !args.contains(&"--reference") {
@@ -558,7 +559,7 @@ fn bad_model_names_and_references_are_usage() {
         [&"my-team/llama-3.1_q4"],
         Reply::json(200, &versions_page(1, 100, 0, 0)),
     )]);
-    Hipc::against(&Home::new(), &server)
+    Hippius::against(&Home::new(), &server)
         .run(&["hub", "models", "get", "my-team/llama-3.1_q4"])
         .ok();
 }
@@ -580,7 +581,7 @@ fn reads_dry_run_name_one_get_and_send_nothing() {
             "/api/models/acme/llama/v1/",
         ),
     ] {
-        let doc = Hipc::new(&Home::new())
+        let doc = Hippius::new(&Home::new())
             .env("HIPPIUS_API_URL", base)
             .run(&[&["--dry-run"][..], args].concat())
             .ok();
@@ -611,7 +612,7 @@ fn events_and_models_refuse_a_membership_before_sending() {
             "--dry-run",
         ],
     ] {
-        Hipc::against(&Home::new(), &server)
+        Hippius::against(&Home::new(), &server)
             .env("HIPPIUS_ACCOUNT", MEMBER)
             .run(args)
             .fails(2, "account_scope_unsupported");

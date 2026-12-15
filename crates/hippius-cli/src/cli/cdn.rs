@@ -1,4 +1,4 @@
-//! The grammar of `hipc cdn`, apart from its WAF and lists.
+//! The grammar of `hippius cdn`, apart from its WAF and lists.
 
 use std::cmp::Ordering;
 use std::path::PathBuf;
@@ -18,27 +18,27 @@ pub(crate) enum Cdn {
     /// The CDN price list in force: per GB served by region, per request, per custom hostname, and
     /// the WAF tiers; needs no token
     #[command(after_help = examples(&[
-        "hipc cdn prices",
+        "hippius cdn prices",
     ]))]
     Prices,
     /// The serving regions, their health, and the CDN's own domain
     #[command(after_help = examples(&[
-        "hipc cdn regions",
+        "hippius cdn regions",
     ]))]
     Regions,
     /// What a month of traffic would cost at today's prices; needs a token
     ///
-    /// Changes nothing. Unlike hipc cdn prices, it needs a token.
+    /// Changes nothing. Unlike hippius cdn prices, it needs a token.
     #[command(after_help = examples(&[
-        "hipc cdn estimate --traffic FR=100",
-        "hipc cdn estimate --traffic FR=100 --traffic US=50 --requests 1000000 --custom-hostnames 1",
+        "hippius cdn estimate --traffic FR=100",
+        "hippius cdn estimate --traffic FR=100 --traffic US=50 --requests 1000000 --custom-hostnames 1",
     ]))]
     Estimate(CdnEstimate),
     /// List, create, update, and delete zones
     #[command(subcommand)]
     #[command(after_help = examples(&[
-        "hipc cdn zones list",
-        "hipc cdn zones create --name site --bucket photos --public --yes",
+        "hippius cdn zones list",
+        "hippius cdn zones create --name site --bucket photos --public --yes",
     ]))]
     Zones(CdnZones),
     /// A zone's monthly spend cap, in credits (1 credit = $1)
@@ -50,35 +50,35 @@ pub(crate) enum Cdn {
     /// or the next month starts.
     #[command(subcommand)]
     #[command(after_help = examples(&[
-        "hipc cdn cap get zab12cd34ef56",
-        "hipc cdn cap update zab12cd34ef56 --monthly-cap 50 --yes",
+        "hippius cdn cap get zab12cd34ef56",
+        "hippius cdn cap update zab12cd34ef56 --monthly-cap 50 --yes",
     ]))]
     Cap(CdnCap),
     /// A zone's custom hostnames, and the DNS records each one needs
     #[command(subcommand)]
     #[command(after_help = examples(&[
-        "hipc cdn hostnames create zab12cd34ef56 cdn.example.com --yes",
-        "hipc cdn hostnames verify zab12cd34ef56 cdn.example.com",
+        "hippius cdn hostnames create zab12cd34ef56 cdn.example.com --yes",
+        "hippius cdn hostnames verify zab12cd34ef56 cdn.example.com",
     ]))]
     Hostnames(CdnHostnames),
     /// Purge cached copies of a zone, and follow each purge's progress across the nodes
     #[command(subcommand)]
     #[command(after_help = examples(&[
-        "hipc cdn purges create zab12cd34ef56 --everything",
-        "hipc cdn purges get zab12cd34ef56 9",
+        "hippius cdn purges create zab12cd34ef56 --everything",
+        "hippius cdn purges get zab12cd34ef56 9",
     ]))]
     Purges(CdnPurges),
     /// A zone's cache rules: the ordered list whose first match sets the cache behavior
     #[command(subcommand)]
     #[command(after_help = examples(&[
-        "hipc cdn rules get zab12cd34ef56",
-        "hipc cdn rules update zab12cd34ef56 --rules-file cdn-rules.json --yes",
+        "hippius cdn rules get zab12cd34ef56",
+        "hippius cdn rules update zab12cd34ef56 --rules-file cdn-rules.json --yes",
     ]))]
     Rules(CdnRules),
     /// A zone's traffic over a window, as a series and totals
     #[command(after_help = examples(&[
-        "hipc cdn stats zab12cd34ef56",
-        "hipc cdn stats zab12cd34ef56 --step 1h --region FR",
+        "hippius cdn stats zab12cd34ef56",
+        "hippius cdn stats zab12cd34ef56 --step 1h --region FR",
     ]))]
     Stats(CdnStats),
     /// A zone's web application firewall: its settings, custom rules, rate limits, and
@@ -87,17 +87,17 @@ pub(crate) enum Cdn {
     /// A request the WAF blocks or rate-limits is never billed and does not count toward the
     /// zone's spend cap.
     #[command(subcommand, after_help = examples_with_guide(&[
-        "hipc cdn waf get zab12cd34ef56",
-        "hipc cdn waf update zab12cd34ef56 --mode log --yes",
-        "hipc cdn waf rules get zab12cd34ef56",
+        "hippius cdn waf get zab12cd34ef56",
+        "hippius cdn waf update zab12cd34ef56 --mode log --yes",
+        "hippius cdn waf rules get zab12cd34ef56",
     ], "/use/cdn/firewall"))]
     Waf(CdnWaf),
     /// The account's WAF lists of IP addresses and networks, AS numbers, or countries, which
     /// WAF rules name
     #[command(subcommand, after_help = examples_with_guide(&[
-        "hipc cdn lists list",
-        "hipc cdn lists create blocked_ips --kind ip --items-file items.txt",
-        "hipc cdn lists items create blocked_ips --items-file items.txt --yes",
+        "hippius cdn lists list",
+        "hippius cdn lists create blocked_ips --kind ip --items-file items.txt",
+        "hippius cdn lists items create blocked_ips --items-file items.txt --yes",
     ], "/use/cdn/firewall"))]
     Lists(CdnLists),
 }
@@ -168,12 +168,12 @@ fn region_gb(value: &str) -> Result<RegionGb, String> {
 pub(crate) enum CdnZones {
     /// The zones of the account, and the server's beta flag (beta)
     #[command(after_help = examples(&[
-        "hipc cdn zones list",
+        "hippius cdn zones list",
     ]))]
     List,
     /// One zone, with its hostnames, cap, and origin
     #[command(after_help = examples(&[
-        "hipc cdn zones get zab12cd34ef56",
+        "hippius cdn zones get zab12cd34ef56",
     ]))]
     Get(ZoneTarget),
     /// Create a zone serving a bucket or a prefix of it; spends money: needs --yes and --public
@@ -183,8 +183,8 @@ pub(crate) enum CdnZones {
     /// Use a prefix that holds only what should be published. A new zone answers 421 for a few
     /// seconds before it serves.
     #[command(after_help = examples(&[
-        "hipc cdn zones create --name site --bucket photos --public --yes",
-        "hipc cdn zones create --name site --bucket photos --prefix site/ --public --yes",
+        "hippius cdn zones create --name site --bucket photos --public --yes",
+        "hippius cdn zones create --name site --bucket photos --prefix site/ --public --yes",
     ]))]
     Create(ZoneCreate),
     /// Change a zone: only the flags given are sent; needs --yes, and --public with --bucket or
@@ -193,16 +193,16 @@ pub(crate) enum CdnZones {
     /// A new --bucket or --prefix purges the whole zone, and publishes that prefix if the bucket is
     /// private, so it needs --public too. --cors-file replaces the whole CORS policy.
     #[command(after_help = examples(&[
-        "hipc cdn zones update zab12cd34ef56 --name shop --yes",
-        "hipc cdn zones update zab12cd34ef56 --prefix public/ --public --yes",
-        "hipc cdn zones update zab12cd34ef56 --cors-file cors.json --yes",
+        "hippius cdn zones update zab12cd34ef56 --name shop --yes",
+        "hippius cdn zones update zab12cd34ef56 --prefix public/ --public --yes",
+        "hippius cdn zones update zab12cd34ef56 --cors-file cors.json --yes",
     ]))]
     Update(ZoneUpdate),
     /// Delete a zone; needs --yes
     ///
     /// Its hostnames stop serving and billing stops.
     #[command(after_help = examples(&[
-        "hipc cdn zones delete zab12cd34ef56 --yes",
+        "hippius cdn zones delete zab12cd34ef56 --yes",
     ]))]
     Delete(ZoneTarget),
 }
@@ -264,7 +264,7 @@ pub(crate) struct ZoneSettings {
     /// /, such as site/
     #[arg(long, value_parser = zone_prefix)]
     pub(crate) prefix: Option<String>,
-    /// The region whose nodes fetch from the bucket, a code from hipc cdn regions
+    /// The region whose nodes fetch from the bucket, a code from hippius cdn regions
     #[arg(long, value_name = "REGION")]
     pub(crate) shield_region: Option<String>,
     /// The file served for / and every path ending in /, such as index.html
@@ -301,7 +301,7 @@ pub(crate) struct ZoneSettings {
 pub(crate) enum CdnCap {
     /// The cap, and what the zone spent this month, in base units and in credits
     #[command(after_help = examples(&[
-        "hipc cdn cap get zab12cd34ef56",
+        "hippius cdn cap get zab12cd34ef56",
     ]))]
     Get(ZoneTarget),
     /// Set the monthly spend cap; needs --yes when it raises the cap, or when the cap in force
@@ -312,8 +312,8 @@ pub(crate) enum CdnCap {
     /// is confirmed, and so is any change it cannot compare. Lowering the cap, or keeping it, is
     /// not.
     #[command(after_help = examples(&[
-        "hipc cdn cap update zab12cd34ef56 --monthly-cap 10",
-        "hipc cdn cap update zab12cd34ef56 --monthly-cap 50 --yes",
+        "hippius cdn cap update zab12cd34ef56 --monthly-cap 10",
+        "hippius cdn cap update zab12cd34ef56 --monthly-cap 50 --yes",
     ]))]
     Update {
         #[command(flatten)]
@@ -329,7 +329,7 @@ pub(crate) enum CdnCap {
 pub(crate) enum CdnHostnames {
     /// The zone's hostnames: its default one and the custom ones
     #[command(after_help = examples(&[
-        "hipc cdn hostnames list zab12cd34ef56",
+        "hippius cdn hostnames list zab12cd34ef56",
     ]))]
     List(ZoneTarget),
     // The three records, and the DNS only setting at Cloudflare, are those of the docs'
@@ -338,10 +338,10 @@ pub(crate) enum CdnHostnames {
     ///
     /// It is billed monthly, and serves once the DNS records in the answer are published. The
     /// answer holds three: the hostname's CNAME, a _hippius-cdn TXT record, and an
-    /// _acme-challenge CNAME for the certificate. hipc cdn hostnames dns-setup writes them at
+    /// _acme-challenge CNAME for the certificate. hippius cdn hostnames dns-setup writes them at
     /// Cloudflare or Route 53; at Cloudflare both CNAME records must be DNS only, not proxied.
     #[command(after_help = examples(&[
-        "hipc cdn hostnames create zab12cd34ef56 cdn.example.com --yes",
+        "hippius cdn hostnames create zab12cd34ef56 cdn.example.com --yes",
     ]))]
     Create {
         #[command(flatten)]
@@ -352,7 +352,7 @@ pub(crate) enum CdnHostnames {
     },
     /// Check the hostname's DNS records now, instead of waiting for the next check
     #[command(after_help = examples(&[
-        "hipc cdn hostnames verify zab12cd34ef56 cdn.example.com",
+        "hippius cdn hostnames verify zab12cd34ef56 cdn.example.com",
     ]))]
     Verify {
         #[command(flatten)]
@@ -370,17 +370,17 @@ pub(crate) enum CdnHostnames {
     /// "...", "session_token": "...", "hosted_zone_id": "..."}, allowed
     /// route53:ListResourceRecordSets and ChangeResourceRecordSets on the hosted zone (and
     /// ListHostedZones without hosted_zone_id). zone_id, session_token, and hosted_zone_id are
-    /// optional. A record that conflicts with one the zone has is refused by the server; hipc
+    /// optional. A record that conflicts with one the zone has is refused by the server; hippius
     /// does not overwrite it.
     #[command(after_help = examples(&[DNS_SETUP_EXAMPLE]))]
     DnsSetup(DnsSetup),
     /// A Domain Connect link that publishes the hostname's DNS records at its DNS provider
     ///
-    /// Open the URL in a browser and approve the records there; hipc does not wait. The
-    /// hostname serves once its records are published: hipc cdn hostnames list shows its
+    /// Open the URL in a browser and approve the records there; hippius does not wait. The
+    /// hostname serves once its records are published: hippius cdn hostnames list shows its
     /// status. The server answers 404 when the provider has no Domain Connect template.
     #[command(after_help = examples(&[
-        "hipc cdn hostnames domain-connect zab12cd34ef56 cdn.example.com",
+        "hippius cdn hostnames domain-connect zab12cd34ef56 cdn.example.com",
     ]))]
     DomainConnect {
         #[command(flatten)]
@@ -393,7 +393,7 @@ pub(crate) enum CdnHostnames {
     ///
     /// It stops serving and billing.
     #[command(after_help = examples(&[
-        "hipc cdn hostnames delete zab12cd34ef56 cdn.example.com --yes",
+        "hippius cdn hostnames delete zab12cd34ef56 cdn.example.com --yes",
     ]))]
     Delete {
         #[command(flatten)]
@@ -405,7 +405,7 @@ pub(crate) enum CdnHostnames {
 }
 
 const DNS_SETUP_EXAMPLE: &str = concat!(
-    "hipc cdn hostnames dns-setup zab12cd34ef56 cdn.example.com --provider cloudflare ",
+    "hippius cdn hostnames dns-setup zab12cd34ef56 cdn.example.com --provider cloudflare ",
     "--credentials-file cloudflare.json --yes"
 );
 
@@ -469,24 +469,24 @@ pub(crate) enum CdnPurges {
     ///
     /// Give exactly one of --everything, --path, or --prefix.
     #[command(after_help = examples(&[
-        "hipc cdn purges create zab12cd34ef56 --everything",
-        "hipc cdn purges create zab12cd34ef56 --path /index.html --path /app.js",
-        "hipc cdn purges create zab12cd34ef56 --prefix /img/",
+        "hippius cdn purges create zab12cd34ef56 --everything",
+        "hippius cdn purges create zab12cd34ef56 --path /index.html --path /app.js",
+        "hippius cdn purges create zab12cd34ef56 --prefix /img/",
     ]))]
     Create(CdnPurge),
     /// The zone's purges
     #[command(after_help = examples(&[
-        "hipc cdn purges list zab12cd34ef56",
+        "hippius cdn purges list zab12cd34ef56",
     ]))]
     List(ZoneTarget),
     /// One purge: pending until every node has applied it, then done
     #[command(after_help = examples(&[
-        "hipc cdn purges get zab12cd34ef56 9",
+        "hippius cdn purges get zab12cd34ef56 9",
     ]))]
     Get {
         #[command(flatten)]
         zone: ZoneTarget,
-        /// The purge id that hipc cdn purges create printed
+        /// The purge id that hippius cdn purges create printed
         #[arg(value_parser = number(PURGE_ID))]
         purge_id: u64,
     },
@@ -496,7 +496,7 @@ pub(crate) enum CdnPurges {
 pub(crate) enum CdnRules {
     /// The zone's cache rules
     #[command(after_help = examples(&[
-        "hipc cdn rules get zab12cd34ef56",
+        "hippius cdn rules get zab12cd34ef56",
     ]))]
     Get(ZoneTarget),
     /// Replace the whole rule list with a file's; needs --yes, and --remove-others to drop or
@@ -507,8 +507,8 @@ pub(crate) enum CdnRules {
     /// written whole, after a read unless --remove-others is passed: a change someone else
     /// makes before the write is lost.
     #[command(after_help = examples(&[
-        "hipc cdn rules update zab12cd34ef56 --rules-file cdn-rules.json --yes",
-        "hipc cdn rules update zab12cd34ef56 --rules-file cdn-rules.json --remove-others --yes",
+        "hippius cdn rules update zab12cd34ef56 --rules-file cdn-rules.json --yes",
+        "hippius cdn rules update zab12cd34ef56 --rules-file cdn-rules.json --remove-others --yes",
     ]))]
     Update {
         #[command(flatten)]
@@ -546,7 +546,7 @@ pub(crate) struct CdnStats {
     /// The length of one point of the series
     #[arg(long, value_enum)]
     pub(crate) step: Option<StatsStep>,
-    /// One serving region, a code from hipc cdn regions
+    /// One serving region, a code from hippius cdn regions
     ///
     /// Without it, every region.
     #[arg(long, value_name = "REGION")]
@@ -614,7 +614,7 @@ const PATH_CHARACTERS: &str = "-._~!$&'()*+,;=:@/";
 
 /// Whether `value` is a percent-encoded path: every byte is a letter, a digit, one of
 /// [`PATH_CHARACTERS`], or a `%` followed by two hex digits. Swagger says a purge list
-/// holds "percent-encoded paths". `hipc` refuses a byte that needs encoding rather than
+/// holds "percent-encoded paths". `hippius` refuses a byte that needs encoding rather than
 /// encode it, because whether `%20` in the input is already encoded cannot be told.
 fn is_percent_encoded(value: &str) -> bool {
     let bytes = value.as_bytes();
@@ -767,7 +767,8 @@ mod tests {
                 "--monthly-cap",
             ],
         ] {
-            let parse = |value| Cli::try_parse_from(["hipc"].iter().chain(command).chain([&value]));
+            let parse =
+                |value| Cli::try_parse_from(["hippius"].iter().chain(command).chain([&value]));
             assert!(parse("100000").is_ok(), "{command:?}");
             let error = parse("0").expect_err("a cap of 0").to_string();
             assert!(error.contains(range), "{command:?}: {error}");

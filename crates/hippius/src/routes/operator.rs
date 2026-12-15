@@ -1,4 +1,4 @@
-//! The operator API: the nodes an operator runs for the network. No command sends it; `hipc
+//! The operator API: the nodes an operator runs for the network. No command sends it; `hippius
 //! api` reaches it with the caller's own account only.
 
 use crate::routes::{Guard, Route, RouteFlag};

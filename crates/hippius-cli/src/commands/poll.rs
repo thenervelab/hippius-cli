@@ -139,7 +139,7 @@ pub(crate) fn paced(interval: Duration) -> Duration {
 /// have it: the release build (`.github/actions/release-build`) fails when its binary holds
 /// the name.
 #[cfg(debug_assertions)]
-const TEST_POLL_INTERVAL_MS: &str = "HIPC_TEST_POLL_INTERVAL_MS";
+const TEST_POLL_INTERVAL_MS: &str = "HIPPIUS_TEST_POLL_INTERVAL_MS";
 
 /// The pause [`TEST_POLL_INTERVAL_MS`] asks for: none when it is unset or not a whole number
 /// of milliseconds above zero. Zero is refused because a zero pause skips the deadline check

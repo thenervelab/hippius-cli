@@ -1,4 +1,4 @@
-//! What each command does to the server, for `hipc schema` (`TENETS.md` tenet 7).
+//! What each command does to the server, for `hippius schema` (`TENETS.md` tenet 7).
 //!
 //! The parser says which commands exist. This table says what they do. A test walks the
 //! parser and fails when a command has no row here, so a new command cannot ship without
@@ -91,13 +91,13 @@ const VERBS: [&str; 64] = [
 ];
 
 /// The verbs tenet 2 lists after [`VERBS`]: the first-party extensions' words, on the shelf
-/// so an extension's leaves end in a shelf verb, though no `hipc` command uses them yet. The
+/// so an extension's leaves end in a shelf verb, though no `hippius` command uses them yet. The
 /// conformance kit (`extensions/conformance/contract-v1.json`) holds an extension to the shelf.
 #[cfg(test)]
 const EXTENSION_VERBS: [&str; 5] = ["upload", "download", "move", "search", "sync"];
 
-/// `schema_version` in the `hipc schema` document. Bump it when a field of a document `hipc`
-/// prints is renamed, removed, or changes meaning (tenet 15). 2: `hipc api`'s route flags
+/// `schema_version` in the `hippius schema` document. Bump it when a field of a document `hippius`
+/// prints is renamed, removed, or changes meaning (tenet 15). 2: `hippius api`'s route flags
 /// moved into `guards`, `--change-isolation` got its own code, and the dry runs and `auth
 /// status` lost `target` and `ok`. 3: a dry run holds its requests only in `requests`, the
 /// VM and Kubernetes backups lists and the database events and refusals print the list
@@ -149,12 +149,12 @@ impl Spec {
 }
 
 impl Asks {
-    /// Whether the command can ask at all: `confirmation` or `reveal` in `hipc schema`.
+    /// Whether the command can ask at all: `confirmation` or `reveal` in `hippius schema`.
     fn asks(self) -> bool {
         self != Self::Never
     }
 
-    /// When it asks, if only sometimes: `confirmation_when` or `reveal_when` in `hipc
+    /// When it asks, if only sometimes: `confirmation_when` or `reveal_when` in `hippius
     /// schema`.
     fn when(self) -> Option<&'static str> {
         match self {
@@ -165,7 +165,7 @@ impl Asks {
 }
 
 /// An exit-2 refusal of a write, beside the confirmation and `--reveal`, that the flag of
-/// `code` gets past, except where `when` says it does not. For `hipc api` these are the
+/// `code` gets past, except where `when` says it does not. For `hippius api` these are the
 /// flags its routes need beyond `--yes`.
 #[derive(Debug)]
 struct Guard {
@@ -224,11 +224,11 @@ const UNDO: Spec = Spec {
     ..READ_ONLY
 };
 
-/// When `hipc api` refuses for each flag it needs beyond `--yes`, said from the route rows
+/// When `hippius api` refuses for each flag it needs beyond `--yes`, said from the route rows
 /// (`cli::api::rules`), in the order of `RouteFlag::ALL`.
 static API_GUARD_WHEN: LazyLock<Vec<String>> = LazyLock::new(api_guard_when);
 
-/// The flags `hipc api` needs beyond `--yes`, each refused with the code
+/// The flags `hippius api` needs beyond `--yes`, each refused with the code
 /// `RouteFlag::code` gives it, on the routes its rule names.
 static API_GUARDS: LazyLock<Vec<Guard>> = LazyLock::new(api_guards);
 
@@ -273,23 +273,23 @@ const RUNNER_CAP_RAISED: &str = "`--monthly-cap` is higher than the limit's \
 
 /// When `cdn cap update` asks: it reads the cap in force first.
 const CDN_CAP_RAISED: &str = "`--monthly-cap` is higher than the cap's `monthly_cap` in base \
-     units, or, when that is not a digit string, its `monthly_cap_credits`, or hipc cannot \
+     units, or, when that is not a digit string, its `monthly_cap_credits`, or hippius cannot \
      compare the two";
 
 /// When `compute runners settings update` asks: it reads the settings in force first.
 const RUNNER_SETTINGS_SPEND_MORE: &str = "against the settings it reads first, `--enabled` \
      or `--allow-public-repos` is `true` where the setting is not, `--max-concurrent` is higher \
      than `max_concurrent` or is `0` where `max_concurrent` is not, or an `--allowed-size` is \
-     not in `allowed_sizes`; a setting hipc cannot compare counts as higher";
+     not in `allowed_sizes`; a setting hippius cannot compare counts as higher";
 
 /// When `billing auto-reload update` asks: it reads the setting in force first.
 const RELOAD_CHARGES_MORE: &str = "the update leaves auto-reload on, and the setting it reads \
      first is off, is in a state other than `armed`, has a lower \
      `threshold`, `target`, or `monthly_cap` (`null` is no cap, the highest), or holds one of \
-     those in a shape hipc cannot compare";
+     those in a shape hippius cannot compare";
 
-/// What a support text must not hold, as `hipc schema` says it for `support tickets create`
-/// and `reply` and for `hipc api` under `/api/support/`: what `commands::support::secret_in`
+/// What a support text must not hold, as `hippius schema` says it for `support tickets create`
+/// and `reply` and for `hippius api` under `/api/support/`: what `commands::support::secret_in`
 /// finds. A macro, so both rows are one literal each.
 macro_rules! support_secret {
     () => {
@@ -323,11 +323,11 @@ const NOT_DEFAULT_ORIGIN: &str = "the API origin is not `https://api.hippius.com
 const NOTIFICATION_ALERT_OFF: &str = "`--email-enabled`, `--low-credit-alerts`, \
      `--zero-balance-alerts`, or `--file-status-updates` is `false`";
 
-/// When `hipc api` refuses whatever the flags, a dry run included: the routes whose row or
+/// When `hippius api` refuses whatever the flags, a dry run included: the routes whose row or
 /// guard table entry refuses them, said from the rows (`cli::api::rules`), and the support
 /// check. A refusal listed for one write method holds for every write method with no rule of
 /// its own. A curated command is the one path to each refused effect. It lists refused
-/// requests only; what `hipc api` sends that a curated command refuses or never sends, the
+/// requests only; what `hippius api` sends that a curated command refuses or never sends, the
 /// data-loss resume and a ticket `PATCH` with any body, is in its help.
 static API_REFUSED_WHEN: LazyLock<String> = LazyLock::new(api_refused_when);
 
@@ -350,7 +350,7 @@ fn api_refused_when() -> String {
     )
 }
 
-/// When `hipc api` asks: on every write, and on a read of a route whose row `provisions`,
+/// When `hippius api` asks: on every write, and on a read of a route whose row `provisions`,
 /// named from the rows in every form the route tables match. A write to a route no command
 /// lists is confirmed as any write is, with a warning.
 static API_CONFIRMATION: LazyLock<String> = LazyLock::new(api_confirmation);
@@ -361,12 +361,12 @@ fn api_confirmation() -> String {
         "the method is not `GET` or `HEAD`, or the request is {}, whose read may create \
          something, with or without the trailing slash or a format suffix, and under any API \
          version; a write to a route \
-         no command lists in its `routes` also warns that `hipc` does not know it",
+         no command lists in its `routes` also warns that `hippius` does not know it",
         hippius::phrase::join(&rules::provisioning_reads(Voice::Schema), "or")
     )
 }
 
-/// When `hipc api` needs `--reveal`: on a route whose answer `hipc` knows holds a secret, and
+/// When `hippius api` needs `--reveal`: on a route whose answer `hippius` knows holds a secret, and
 /// on a `GET` of a route it does not know, whose answer may hold one (tenet 9). The Agent
 /// Core agent proxy is a secret route of its own, on every method but `HEAD` (#100).
 const API_REVEAL_WHEN: &str = "the route answers with a secret, or the request is a `GET` of a \
@@ -409,14 +409,14 @@ pub(crate) fn row(path: &[String]) -> hippius::Result<Spec> {
     let words: Vec<&str> = path.iter().map(String::as_str).collect();
     spec(&words).ok_or_else(|| {
         hippius::Error::internal(format!(
-            "`hipc` has no schema row for {}",
-            hippius::phrase::quote(format!("hipc {}", path.join(" ")))
+            "`hippius` has no schema row for {}",
+            hippius::phrase::quote(format!("hippius {}", path.join(" ")))
         ))
     })
 }
 
 /// Whether `command` returns one page and follows the rest with `--all`, as tenet 6 has every
-/// list the server pages do, and as `hipc api` does: exactly the commands that take `--all`.
+/// list the server pages do, and as `hippius api` does: exactly the commands that take `--all`.
 fn pages(command: &clap::Command) -> bool {
     command
         .get_arguments()
@@ -429,7 +429,7 @@ fn command_paths(command: &clap::Command) -> Vec<Vec<String>> {
         for sub in command.get_subcommands() {
             let mut path = prefix.to_vec();
             path.push(sub.get_name().to_owned());
-            // A group an extension serves is the extension's, not a command of `hipc`.
+            // A group an extension serves is the extension's, not a command of `hippius`.
             if crate::extensions::mounted(&path).is_some() {
                 continue;
             }
@@ -467,7 +467,7 @@ fn arg_entry(arg: &clap::Arg) -> Value {
         .and_then(<[_]>::first)
         .filter(|_| takes_value)
         .map(ToString::to_string);
-    // No argument of `hipc` has more than one default; a spec test holds that, so the first
+    // No argument of `hippius` has more than one default; a spec test holds that, so the first
     // is the default.
     let default = arg
         .get_default_values()
@@ -602,7 +602,7 @@ fn nearest<'a>(word: &str, names: &[&'a str]) -> Option<(Nearness, &'a str)> {
 const MAX_DEEPER: usize = 3;
 
 /// The paths under `command`, deeper than its own subcommands, whose last name is the one
-/// nearest to `word`, with its [`Nearness`], as `compute vms` is for `vms` under `hipc`: `None`
+/// nearest to `word`, with its [`Nearness`], as `compute vms` is for `vms` under `hippius`: `None`
 /// when no name is near, or when the nearest name ends more than [`MAX_DEEPER`] paths.
 fn deeper(command: &clap::Command, word: &str) -> Option<(Nearness, Vec<Vec<String>>)> {
     let mut groups: Vec<Vec<String>> = Vec::new();
@@ -637,7 +637,7 @@ pub(crate) fn held(command: &clap::Command) -> String {
 
 /// The command paths nearest to `word`, a name `command` does not hold, each from the root:
 /// `path` is where `command` stands, and a path found is a command `command` holds or one
-/// deeper, as `compute vms` is for `vm` under `hipc` ([`nearest`], [`deeper`]); at a tie, the
+/// deeper, as `compute vms` is for `vm` under `hippius` ([`nearest`], [`deeper`]); at a tie, the
 /// one `command` holds. `None` when no name is near.
 pub(crate) fn near_commands(
     command: &clap::Command,
@@ -676,7 +676,7 @@ pub(crate) fn near_commands(
 fn resolve(root: &clap::Command, words: &[String]) -> hippius::Result<Vec<String>> {
     let quote = |text: &str| hippius::phrase::quote(text);
     let shown = |prefix: &str, path: &[String]| {
-        let mut line = vec!["hipc", prefix];
+        let mut line = vec!["hippius", prefix];
         line.retain(|word| !word.is_empty());
         line.extend(path.iter().map(String::as_str));
         quote(&line.join(" "))
@@ -723,7 +723,7 @@ fn resolve(root: &clap::Command, words: &[String]) -> hippius::Result<Vec<String
     Ok(path)
 }
 
-/// Adds to a dry run's document whether the real run asks for `--yes`, as `hipc schema` says
+/// Adds to a dry run's document whether the real run asks for `--yes`, as `hippius schema` says
 /// it in `row`, the command's: `confirmation`, and `confirmation_when` when that depends on
 /// what the real run reads or is given. A dry run sends nothing, so it cannot say more than
 /// the schema: a spend cap that asks only for a raise cannot know the cap in force. The caller
@@ -743,7 +743,7 @@ pub(crate) fn add_confirmation(row: &Spec, document: &mut Value) {
     }
 }
 
-/// The `hipc schema` document, with only the commands under `prefix` when it names a
+/// The `hippius schema` document, with only the commands under `prefix` when it names a
 /// command path, such as `["compute", "app-engine"]`. Every other field is the same with or
 /// without a prefix, so a filtered document has the shape of the whole one and the same
 /// `schema_version`.
@@ -755,7 +755,7 @@ pub(crate) fn schema(prefix: &[String]) -> hippius::Result<Value> {
     // Unbuilt, so a command holds only its own arguments: clap copies the global flags into
     // every subcommand, and adds `--help`, only when it builds the command for a parse.
     let root = Cli::command();
-    // A path into a group an extension serves names no command of `hipc`: the extension's
+    // A path into a group an extension serves names no command of `hippius`: the extension's
     // commands are its own, and `extensions` names it, with its commands when it is installed.
     let prefix = match crate::extensions::mounted(prefix) {
         Some(_) => prefix.to_vec(),
@@ -861,9 +861,9 @@ mod tests {
             }
         }
         let mut all = Vec::new();
-        sizes(&Cli::command(), "hipc", &mut all);
+        sizes(&Cli::command(), "hippius", &mut all);
         let lonely: Vec<_> = all.into_iter().filter(|(_, size)| *size == 1).collect();
-        // The exceptions of tenet 2. The grammar is `hipc support tickets` by design, and
+        // The exceptions of tenet 2. The grammar is `hippius support tickets` by design, and
         // `support` holds the `tickets` group, not one command. The others hold only `list`,
         // because a list is `<noun> list`, and fill when their writes land (`compute
         // kubernetes backups` holds `list` alone until the backup writes are added, `hub
@@ -874,10 +874,10 @@ mod tests {
         assert_eq!(
             lonely,
             [
-                one("hipc auth tokens"),
-                one("hipc hub events"),
-                one("hipc compute kubernetes backups"),
-                one("hipc support"),
+                one("hippius auth tokens"),
+                one("hippius hub events"),
+                one("hippius compute kubernetes backups"),
+                one("hippius support"),
             ]
         );
     }
@@ -988,13 +988,13 @@ mod tests {
             .filter(|verb| NOUN_LEAVES.contains(verb))
             .collect();
         assert!(both.is_empty(), "both a verb and a noun: {both:?}");
-        // An extension's verb moves to the shelf proper when a `hipc` command first uses it.
+        // An extension's verb moves to the shelf proper when a `hippius` command first uses it.
         let core: Vec<&str> = EXTENSION_VERBS
             .iter()
             .copied()
             .filter(|verb| used.contains(*verb) || VERBS.contains(verb))
             .collect();
-        assert!(core.is_empty(), "used by hipc, so on VERBS: {core:?}");
+        assert!(core.is_empty(), "used by hippius, so on VERBS: {core:?}");
     }
 
     /// TENETS 2: a noun leaf changes nothing, but for the two the tenet names, so a new noun
@@ -1018,9 +1018,9 @@ mod tests {
             .find(|line| line.starts_with("A group exists because"))
             .expect("tenet 2 has the noun leaves");
         for named in [
-            "the one exception among the resources is `hipc compute kubernetes clusters \
+            "the one exception among the resources is `hippius compute kubernetes clusters \
              kubeconfig <cluster_id>`",
-            "`hipc api` is a noun too",
+            "`hippius api` is a noun too",
         ] {
             assert!(tenet.contains(named), "tenet 2 does not say: {named}");
         }
@@ -1043,7 +1043,7 @@ mod tests {
     }
 
     /// The conformance kit's contract file, which an extension's CI checks the extension
-    /// against without building `hipc`, holds `hipc`'s own error table, error object fields,
+    /// against without building `hippius`, holds `hippius`'s own error table, error object fields,
     /// verb shelf, and noun leaves, so the kit cannot drift from the binary. On a change, write
     /// the document this test prints into `extensions/conformance/contract-v1.json`.
     #[test]
@@ -1141,7 +1141,7 @@ mod tests {
                     "the update leaves auto-reload on, and the setting it reads first is off, \
                      is in a state other than `armed`, has a lower \
                      `threshold`, `target`, or `monthly_cap` (`null` is no cap, the highest), \
-                     or holds one of those in a shape hipc cannot compare"
+                     or holds one of those in a shape hippius cannot compare"
                 ),
                 (
                     "billing profile update".to_owned(),
@@ -1159,7 +1159,7 @@ mod tests {
                     "against the settings it reads first, `--enabled` or `--allow-public-repos` \
                      is `true` where the setting is not, `--max-concurrent` is higher than \
                      `max_concurrent` or is `0` where `max_concurrent` is not, or an \
-                     `--allowed-size` is not in `allowed_sizes`; a setting hipc cannot compare \
+                     `--allowed-size` is not in `allowed_sizes`; a setting hippius cannot compare \
                      counts as higher"
                 ),
                 (
@@ -1172,7 +1172,7 @@ mod tests {
                 (
                     "cdn cap update".to_owned(),
                     "`--monthly-cap` is higher than the cap's `monthly_cap` in base units, or, \
-                     when that is not a digit string, its `monthly_cap_credits`, or hipc cannot \
+                     when that is not a digit string, its `monthly_cap_credits`, or hippius cannot \
                      compare the two"
                 ),
                 ("cdn waf rules update".to_owned(), WAF_CHECK),
@@ -1189,7 +1189,7 @@ mod tests {
                      `/api/network/me/` or a `GET` or `HEAD` of `/api/network/topology/`, whose \
                      read may create something, with or without the trailing slash or a format \
                      suffix, and under any API version; a write to a route no command lists in \
-                     its `routes` also warns that `hipc` does not know it"
+                     its `routes` also warns that `hippius` does not know it"
                 ),
             ]
         );
@@ -1208,7 +1208,7 @@ mod tests {
     /// when a flag is added or removed: `--reveal` is what `reveal` asks for, apart from `hub
     /// namespace create`, which omits any legacy robot secret from stdout by default and keeps
     /// `--reveal` as an opt-in without refusing with `reveal_required`. `pagination` is read
-    /// from the flags ([`pages`]): a list pages with `--page-token`, or is `hipc api`, which
+    /// from the flags ([`pages`]): a list pages with `--page-token`, or is `hippius api`, which
     /// has `--all` and no `--page-token`.
     #[test]
     fn reveal_and_pagination_follow_the_flags_each_command_takes() {
@@ -1224,8 +1224,8 @@ mod tests {
         }
     }
 
-    /// `--all` means one thing to an agent reading `hipc schema`, "follow every page" (tenets
-    /// 3 and 6), so exactly the paged lists and `hipc api` take it; a purge of a whole zone is
+    /// `--all` means one thing to an agent reading `hippius schema`, "follow every page" (tenets
+    /// 3 and 6), so exactly the paged lists and `hippius api` take it; a purge of a whole zone is
     /// `--everything`. A unit goes in the value name (`--storage-cap <BYTES>`, `--traffic
     /// REGION=GB`), never in the flag name, global flags included: no flag is named a unit or
     /// ends in one.
@@ -1274,7 +1274,7 @@ mod tests {
     }
 
     /// A command's help says `needs --yes` exactly when the schema says it is confirmed, so
-    /// a person reading `--help` learns what an agent reads from `hipc schema`.
+    /// a person reading `--help` learns what an agent reads from `hippius schema`.
     #[test]
     fn the_help_says_needs_yes_exactly_when_the_command_is_confirmed() {
         let root = Cli::command();
@@ -1344,7 +1344,7 @@ mod tests {
         }
     }
 
-    /// `hipc api` needs `--reveal` only on the routes that return a secret, and
+    /// `hippius api` needs `--reveal` only on the routes that return a secret, and
     /// the schema says so, as it says when the command is confirmed.
     #[test]
     fn a_conditional_reveal_says_when() {
@@ -1397,8 +1397,8 @@ mod tests {
         assert_eq!(presign["reveal_when"], Value::Null);
     }
 
-    /// Only `hipc api` and the three support writes, which refuse a text that holds a token, have
-    /// a refusal whatever the flags; `hipc api`'s guards are the flags of every
+    /// Only `hippius api` and the three support writes, which refuse a text that holds a token,
+    /// have a refusal whatever the flags; `hippius api`'s guards are the flags of every
     /// `RouteFlag`, each with the code it refuses with, and the schema prints them as
     /// `guards`, with no separate `route_flags`.
     #[test]
@@ -1452,7 +1452,7 @@ mod tests {
             "the request is a `POST` of `/api/network/isolation/`; each rule holds for every \
              write method of its route that has no rule of its own"
         );
-        // Every route a guard of `hipc api` names is said with its condition, and the write
+        // Every route a guard of `hippius api` names is said with its condition, and the write
         // methods a route documents as doing something else are named as needing none.
         assert_eq!(
             api["guards"][1]["when"],
@@ -1814,7 +1814,7 @@ mod tests {
                 walk(sub, &format!("{path} {}", sub.get_name()));
             }
         }
-        walk(&Cli::command(), "hipc");
+        walk(&Cli::command(), "hippius");
     }
 
     /// Hidden arguments and hidden values stay out of the schema, as they stay out of the
@@ -1909,7 +1909,7 @@ mod tests {
         assert_eq!(error.code(), Code::Internal);
         assert_eq!(
             error.message(),
-            "`hipc` has no schema row for `hipc compute nope`"
+            "`hippius` has no schema row for `hippius compute nope`"
         );
     }
 
@@ -1956,7 +1956,7 @@ mod tests {
 
     #[test]
     fn resolve_names_each_command_by_its_own_name() {
-        let root = clap::Command::new("hipc").subcommand(
+        let root = clap::Command::new("hippius").subcommand(
             clap::Command::new("hub").subcommand(
                 clap::Command::new("keys")
                     .alias("ci-keys")
@@ -1980,59 +1980,62 @@ mod tests {
         };
         let (message, hint) = refusal(&["compute", "vm"]);
         assert!(
-            message.starts_with("`hipc compute` has no command `vm`; it holds `prices`, "),
+            message.starts_with("`hippius compute` has no command `vm`; it holds `prices`, "),
             "{message}"
         );
         assert!(message.contains("`app-engine`"), "{message}");
         assert!(message.ends_with(", and `kubernetes`"), "{message}");
-        assert_eq!(hint, "run `hipc schema compute vms`");
+        assert_eq!(hint, "run `hippius schema compute vms`");
 
         // Not near any name at its place, but the name of one deeper group.
         let (message, hint) = refusal(&["vms"]);
         assert!(
-            message.starts_with("`hipc` has no command `vms`; it holds `version`, `status`,"),
+            message.starts_with("`hippius` has no command `vms`; it holds `version`, `status`,"),
             "{message}"
         );
-        assert_eq!(hint, "run `hipc schema compute vms`");
+        assert_eq!(hint, "run `hippius schema compute vms`");
         // A deeper name that starts with the word beats one at this place that does not.
         let (_, hint) = refusal(&["app"]);
         assert_eq!(
             hint,
-            "run `hipc schema compute apps` or `hipc schema compute app-engine apps`"
+            "run `hippius schema compute apps` or `hippius schema compute app-engine apps`"
         );
         // At the same nearness, the name at this place wins; case does not count.
-        assert_eq!(refusal(&["COMPUTE"]).1, "run `hipc schema compute`");
-        assert_eq!(refusal(&["s4"]).1, "run `hipc schema s3`");
+        assert_eq!(refusal(&["COMPUTE"]).1, "run `hippius schema compute`");
+        assert_eq!(refusal(&["s4"]).1, "run `hippius schema s3`");
         // A word that starts with a name is not that name.
         assert_eq!(
             refusal(&["compute vms"]).1,
-            "run `hipc schema` with one of the commands it holds"
+            "run `hippius schema` with one of the commands it holds"
         );
 
         // A name that ends many paths suggests none of them.
         assert!(
             refusal(&[""])
                 .0
-                .starts_with("`hipc` has no command with an empty name; it holds `version`,")
+                .starts_with("`hippius` has no command with an empty name; it holds `version`,")
         );
         for word in ["list", "zzzz", ""] {
             assert_eq!(
                 refusal(&[word]).1,
-                "run `hipc schema` with one of the commands it holds",
+                "run `hippius schema` with one of the commands it holds",
                 "{word}"
             );
         }
         assert_eq!(
             refusal(&["compute", "zzzz"]).1,
-            "run `hipc schema compute` with one of the commands it holds"
+            "run `hippius schema compute` with one of the commands it holds"
         );
 
         let (message, hint) = refusal(&["s3", "buckets", "create", "x"]);
         assert_eq!(
             message,
-            "`hipc s3 buckets create` has no command `x`: it is a command, not a group"
+            "`hippius s3 buckets create` has no command `x`: it is a command, not a group"
         );
-        assert_eq!(hint, "run `hipc schema s3 buckets create` for that command");
+        assert_eq!(
+            hint,
+            "run `hippius schema s3 buckets create` for that command"
+        );
     }
 
     #[test]
@@ -2082,7 +2085,7 @@ mod tests {
 
     /// Every route a command lists is a row of `hippius::routes`, and a command takes the page
     /// flags exactly when one of its routes is a list the server pages, but for a `get` that
-    /// searches a paged list for one row. `hipc api` pages
+    /// searches a paged list for one row. `hippius api` pages
     /// whatever route it is given, and lists only routes no other command lists.
     #[test]
     fn every_listed_route_is_a_row_that_pages_as_its_command_does() {
@@ -2112,7 +2115,7 @@ mod tests {
                 assert!(listed.iter().all(|route| !curated.contains(route)));
                 continue;
             }
-            // `hipc hub repositories get` reads a paged list for one row, page by page until
+            // `hippius hub repositories get` reads a paged list for one row, page by page until
             // it finds the name, so it takes no page flags.
             let paged = listed.iter().any(|endpoint| endpoint.paging().is_some())
                 && parts != ["hub", "repositories", "get"];
@@ -2121,7 +2124,7 @@ mod tests {
     }
 
     /// Every row of `hippius::routes` is a route some command lists, so "a route no command
-    /// lists in its `routes`", which is how `hipc schema` says when `hipc api` asks for
+    /// lists in its `routes`", which is how `hippius schema` says when `hippius api` asks for
     /// `--reveal` or warns, is exactly a route the client has no row for.
     #[test]
     fn every_row_is_a_route_some_command_lists() {
@@ -2174,9 +2177,9 @@ mod tests {
         );
     }
 
-    /// The whole `hipc schema` document, which `hipc` wholly owns (tenet 7), so a change to any
-    /// row, argument, help line, route, or code shows as one diff to review. Refresh it with
-    /// `INSTA_UPDATE=always cargo test -p hippius-cli --bin hipc spec::`, then read the diff.
+    /// The whole `hippius schema` document, which `hippius` wholly owns (tenet 7), so a change to
+    /// any row, argument, help line, route, or code shows as one diff to review. Refresh it with
+    /// `INSTA_UPDATE=always cargo test -p hippius-cli --bin hippius spec::`, then read the diff.
     #[test]
     fn the_schema_document_is_its_snapshot() {
         let document = schema(&[]).unwrap();

@@ -1,10 +1,10 @@
-//! What `hipc api` holds back, said from the library's route rows and guard table
-//! (`hippius::api_routes`), so its help, its flags' help, and its row in `hipc schema` name
+//! What `hippius api` holds back, said from the library's route rows and guard table
+//! (`hippius::api_routes`), so its help, its flags' help, and its row in `hippius schema` name
 //! every guarded route and cannot drift from the rule that applies.
 //!
-//! The same rule is written in two voices ([`Voice`]): `hipc schema` quotes each literal in
+//! The same rule is written in two voices ([`Voice`]): `hippius schema` quotes each literal in
 //! backticks and names the whole path, and the help is plain text that names the path as
-//! `hipc api` takes it, without `/api`.
+//! `hippius api` takes it, without `/api`.
 
 use hippius::routes::Guard;
 use hippius::{Method, RouteFlag};
@@ -13,7 +13,7 @@ use hippius::{Method, RouteFlag};
 const WRITES: [Method; 4] = [Method::Post, Method::Put, Method::Patch, Method::Delete];
 
 /// Routes the help leaves out: staff and operator routes no customer command sends. Their
-/// guards still apply, and `hipc schema` names them.
+/// guards still apply, and `hippius schema` names them.
 const UNLISTED: [&str; 1] = [hippius::routes::operator::NODE_STORAGE_UPDATE
     .endpoint()
     .template()];
@@ -21,9 +21,9 @@ const UNLISTED: [&str; 1] = [hippius::routes::operator::NODE_STORAGE_UPDATE
 /// How a rule is written.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Voice {
-    /// For `hipc schema`: literals in backticks, the whole path.
+    /// For `hippius schema`: literals in backticks, the whole path.
     Schema,
-    /// For the help: plain text, the path as `hipc api` takes it, staff routes left out.
+    /// For the help: plain text, the path as `hippius api` takes it, staff routes left out.
     Help,
 }
 
@@ -58,7 +58,7 @@ impl Voice {
     }
 }
 
-/// Every route `hipc api` holds a rule for, each once, in the order the library lists them.
+/// Every route `hippius api` holds a rule for, each once, in the order the library lists them.
 fn templates() -> Vec<&'static str> {
     let mut templates: Vec<&'static str> = Vec::new();
     for (_, template, _) in hippius::api_routes() {
@@ -114,7 +114,7 @@ fn methods_phrase(voice: Voice, methods: &[Method]) -> String {
         .join(" or ")
 }
 
-/// The routes `hipc api` never sends whatever the flags, each as "<methods> of <path>", and
+/// The routes `hippius api` never sends whatever the flags, each as "<methods> of <path>", and
 /// those it refuses for a key of the body, as "<methods> of <path> ... whose body sets
 /// `<key>`" with what that counts.
 pub(crate) fn refused(voice: Voice) -> Vec<String> {
@@ -360,7 +360,7 @@ mod tests {
         assert_eq!(methods_phrase(Voice::Help, &[Get, Head]), "GET or HEAD");
     }
 
-    /// The help names a route as `hipc api` takes it and leaves out an operator route, which
+    /// The help names a route as `hippius api` takes it and leaves out an operator route, which
     /// the schema names whole.
     #[test]
     fn the_help_and_the_schema_name_a_route_in_their_own_voice() {

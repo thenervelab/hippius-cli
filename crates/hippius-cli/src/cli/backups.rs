@@ -1,4 +1,4 @@
-//! The grammar of `hipc compute backups`.
+//! The grammar of `hippius compute backups`.
 
 use std::path::PathBuf;
 
@@ -31,14 +31,14 @@ pub(crate) enum Backups {
     /// Whether backups are offered, the intervals, how long old backups are kept, the largest disk
     /// backed up, and the price per GB-month stored
     #[command(after_help = examples(&[
-        "hipc compute backups options",
+        "hippius compute backups options",
     ]))]
     Options,
     /// Read, set, or turn off a VM's backup policy
     #[command(subcommand)]
     #[command(after_help = examples(&[
-        "hipc compute backups policy get vm-1a2b",
-        "hipc compute backups policy update vm-1a2b --interval 3600 --yes",
+        "hippius compute backups policy get vm-1a2b",
+        "hippius compute backups policy update vm-1a2b --interval 3600 --yes",
     ]))]
     Policy(BackupPolicy),
     /// Every backup a VM still holds, newest first, with its size, whether a restore can use it
@@ -47,25 +47,26 @@ pub(crate) enum Backups {
     /// A reboot makes the earlier backups unrestorable, or class rollback: a restore to a rollback
     /// point needs --accept-rollback.
     #[command(after_help = examples(&[
-        "hipc compute backups list vm-1a2b",
+        "hippius compute backups list vm-1a2b",
     ]))]
     List(VmTarget),
     /// Overwrite a VM's disk with one of its backups; needs --yes
     ///
     /// Everything written after that backup is lost. The backup is downloaded while the VM runs,
     /// then the VM stops for a few minutes while its disk is swapped, and returns to the power
-    /// state it had. Before the confirmation, hipc reads the VM's name, which the question names,
-    /// and sends it as the server's confirm check, so --yes is the only confirmation to give;
+    /// state it had. Before the confirmation, hippius reads the VM's name, which the question
+    /// names, and sends it as the server's confirm check, so --yes is the only confirmation to
+    /// give;
     /// --dry-run reads nothing, shows a placeholder there, and lists the read in requests. The
     /// command returns once the restore has started; restore-status shows its progress.
     #[command(after_help = examples(&[
-        "hipc compute backups restore vm-1a2b --run-id run-20261027 --yes",
+        "hippius compute backups restore vm-1a2b --run-id run-20261027 --yes",
     ]))]
     Restore(BackupRestore),
     /// The latest restore of a VM and its progress: pending, staging, stopping, activating,
     /// verifying, or settling, then done, failed, or reverted (the VM is back as it was)
     #[command(after_help = examples(&[
-        "hipc compute backups restore-status vm-1a2b",
+        "hippius compute backups restore-status vm-1a2b",
     ]))]
     RestoreStatus(VmTarget),
     /// Download and SHA-256 verify a VM backup's encrypted artifacts for offline recovery
@@ -74,11 +75,11 @@ pub(crate) enum Backups {
     /// private mode-0700 directory, streams and verifies the exact byte size and SHA-256 of every
     /// artifact into mode-0600 files without exposing presigned URLs on stdout, and with
     /// --reconstruct-luks-image applies incremental qcow2 v3 overlays onto full.raw in safe Rust
-    /// so customer-keyed M2 volumes can be opened offline with hipc compute seal derive-luks-key
+    /// so customer-keyed M2 volumes can be opened offline with hippius compute seal derive-luks-key
     /// and cryptsetup open.
     #[command(after_help = examples(&[
-        "hipc compute backups export vm-1a2b run-20261214 --out-dir backup-export",
-        "hipc compute backups export vm-1a2b run-20261214 --out-dir backup-export --reconstruct-luks-image vm-1a2b.luks.img",
+        "hippius compute backups export vm-1a2b run-20261214 --out-dir backup-export",
+        "hippius compute backups export vm-1a2b run-20261214 --out-dir backup-export --reconstruct-luks-image vm-1a2b.luks.img",
     ]))]
     Export(BackupExport),
 }
@@ -88,18 +89,18 @@ pub(crate) enum BackupPolicy {
     /// A VM's backup policy: enabled, interval_s, state, the latest restore point, the bytes
     /// stored, and the failover mode
     #[command(after_help = examples(&[
-        "hipc compute backups policy get vm-1a2b",
+        "hippius compute backups policy get vm-1a2b",
     ]))]
     Get(VmTarget),
     /// Turn a VM's backups on, or change their interval; spends money: needs --yes
     ///
-    /// Stored bytes are billed per GB-hour from the balance, at the price hipc compute backups
+    /// Stored bytes are billed per GB-hour from the balance, at the price hippius compute backups
     /// options shows. The first backup is a full copy of the disk; later ones copy what changed. A
     /// reboot makes the earlier backups unrestorable, so a full backup follows each boot. Backups
     /// need a VM launched from a golden image.
     #[command(after_help = examples(&[
-        "hipc compute backups policy update vm-1a2b --interval 3600 --yes",
-        "hipc compute backups policy update vm-1a2b --interval 900 --failover auto --yes",
+        "hippius compute backups policy update vm-1a2b --interval 3600 --yes",
+        "hippius compute backups policy update vm-1a2b --interval 900 --failover auto --yes",
     ]))]
     Update(BackupPolicyUpdate),
     /// Turn a VM's backups off; needs --yes
@@ -107,7 +108,7 @@ pub(crate) enum BackupPolicy {
     /// No new backup is taken. The backups already taken are kept 7 days, billed while kept, then
     /// deleted.
     #[command(after_help = examples(&[
-        "hipc compute backups policy delete vm-1a2b --yes",
+        "hippius compute backups policy delete vm-1a2b --yes",
     ]))]
     Delete(VmTarget),
 }
@@ -118,9 +119,9 @@ pub(crate) struct BackupPolicyUpdate {
     pub(crate) vm: VmTarget,
     /// Seconds between backups, the most data a restore could lose: 900, 3600, 21600, or 86400
     ///
-    /// The server owns the intervals: these are its own when this hipc was built, and hipc compute
-    /// backups options lists them. After the question, the options are read, and an interval
-    /// they do not list is refused before anything is sent.
+    /// The server owns the intervals: these are its own when this hippius was built, and hippius
+    /// compute backups options lists them. After the question, the options are read, and an
+    /// interval they do not list is refused before anything is sent.
     #[arg(long, value_name = "SECONDS", value_parser = backup_interval)]
     pub(crate) interval: u32,
     /// The failover: auto restarts the VM on another server from its latest backup if its server
@@ -132,7 +133,7 @@ pub(crate) struct BackupPolicyUpdate {
 }
 
 /// A backup interval: a whole number of seconds above 0. Which intervals exist is the
-/// server's to say (owner decision D5): `hipc compute backups options` lists them.
+/// server's to say (owner decision D5): `hippius compute backups options` lists them.
 pub(crate) fn backup_interval(value: &str) -> Result<u32, String> {
     whole_number(value)
         .and_then(|seconds| u32::try_from(seconds).ok())
@@ -162,7 +163,7 @@ impl FailoverMode {
 pub(crate) struct BackupRestore {
     #[command(flatten)]
     pub(crate) vm: VmTarget,
-    /// The backup's run_id from hipc compute backups list, one marked restorable
+    /// The backup's run_id from hippius compute backups list, one marked restorable
     #[arg(long, value_name = "RUN_ID", value_parser = point_id)]
     pub(crate) run_id: String,
     /// Allow a point from before the VM's last reboot (class rollback), which the server refuses
@@ -175,7 +176,7 @@ pub(crate) struct BackupRestore {
 pub(crate) struct BackupExport {
     #[command(flatten)]
     pub(crate) vm: VmTarget,
-    /// The backup's run_id from hipc compute backups list
+    /// The backup's run_id from hippius compute backups list
     #[arg(value_name = "RUN_ID", value_parser = point_id)]
     pub(crate) run_id: String,
     /// Private local directory (created with mode 0700 if absent) to save verified artifacts in

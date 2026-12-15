@@ -1,4 +1,4 @@
-//! `hipc s3 plans`, `subscription`, `buckets`, `tokens`, and `configure`.
+//! `hippius s3 plans`, `subscription`, `buckets`, `tokens`, and `configure`.
 
 use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
 
@@ -6,7 +6,7 @@ use hippius::routes::s3;
 use serde_json::json;
 
 use crate::common::{
-    BILLING, Hipc, Home, MEMBER, PROJECT, Reply, Server, command, draft, permission_bits_apply,
+    BILLING, Hippius, Home, MEMBER, PROJECT, Reply, Server, command, draft, permission_bits_apply,
     route, route_of,
 };
 
@@ -29,7 +29,7 @@ fn created() -> String {
 fn plans_are_the_catalog_object_and_need_no_token() {
     let body = r#"{"plans":[{"code":"pro"}],"pay_as_you_go":{"price_per_tb_month":6}}"#;
     let server = Server::start(vec![route_of(&s3::PLANS, [], Reply::json(200, body))]);
-    let doc = Hipc::tokenless(&Home::new(), &server)
+    let doc = Hippius::tokenless(&Home::new(), &server)
         .run(&["s3", "plans"])
         .ok();
     assert_eq!(doc["pay_as_you_go"]["price_per_tb_month"], 6);
@@ -55,11 +55,11 @@ fn subscription_routes_send_the_account_header_for_a_membership() {
         ),
     ]);
     let home = Home::new();
-    Hipc::against(&home, &server)
+    Hippius::against(&home, &server)
         .env("HIPPIUS_ACCOUNT", MEMBER)
         .run(&["s3", "subscription", "get"])
         .ok();
-    let error = Hipc::against(&home, &server)
+    let error = Hippius::against(&home, &server)
         .env("HIPPIUS_ACCOUNT", MEMBER)
         .run(&["s3", "subscription", "subscribe", "--plan", "pro", "--yes"])
         .fails(1, "owner_only");
@@ -83,7 +83,7 @@ fn subscribe_sends_plan_and_rail_and_change_sends_plan_only() {
         ),
     ]);
     let home = Home::new();
-    Hipc::against(&home, &server)
+    Hippius::against(&home, &server)
         .run(&[
             "s3",
             "subscription",
@@ -93,7 +93,7 @@ fn subscribe_sends_plan_and_rail_and_change_sends_plan_only() {
             "--yes",
         ])
         .ok();
-    Hipc::against(&home, &server)
+    Hippius::against(&home, &server)
         .run(&[
             "s3",
             "subscription",
@@ -137,7 +137,7 @@ fn a_plan_code_is_sent_as_given_and_the_server_judges_it() {
     ]);
     let home = Home::new();
     let subscribe = |plan: &str| {
-        Hipc::against(&home, &server).run(&[
+        Hippius::against(&home, &server).run(&[
             "s3",
             "subscription",
             "subscribe",
@@ -148,7 +148,7 @@ fn a_plan_code_is_sent_as_given_and_the_server_judges_it() {
     };
     subscribe("team").ok();
     assert_eq!(server.only_request().json()["plan"], "team");
-    let error = Hipc::against(&home, &server)
+    let error = Hippius::against(&home, &server)
         .run(&["s3", "subscription", "change", "--plan", "gold", "--yes"])
         .fails(1, "validation");
     assert!(
@@ -161,7 +161,7 @@ fn a_plan_code_is_sent_as_given_and_the_server_judges_it() {
     let methods: Vec<String> = server.requests().iter().map(|r| r.method.clone()).collect();
     assert_eq!(methods, ["POST", "PATCH"]);
 
-    let doc = Hipc::against(&home, &server)
+    let doc = Hippius::against(&home, &server)
         .run(&[
             "s3",
             "subscription",
@@ -219,31 +219,31 @@ fn a_card_checkout_and_a_cancel_note_only_in_text_mode() {
         "card",
         "--yes",
     ];
-    let json_run = Hipc::against(&home, &server).run(&card);
+    let json_run = Hippius::against(&home, &server).run(&card);
     assert_eq!(json_run.stderr(), "");
-    // The one field hipc adds: the command that goes on with the flow.
+    // The one field hippius adds: the command that goes on with the flow.
     assert_eq!(
         json_run.json(),
         json!({
             "checkout_url": "https://checkout.example/s3",
             "intent_id": "i-2",
-            "next_step": format!("hipc --api-url {} s3 subscription checkout i-2", server.url())
+            "next_step": format!("hippius --api-url {} s3 subscription checkout i-2", server.url())
         })
     );
     assert_eq!(server.requests()[0].json()["rail"], "card");
     let mut text = vec!["--output", "text"];
     text.extend(card);
-    let text_run = Hipc::against(&home, &server).run(&text);
+    let text_run = Hippius::against(&home, &server).run(&text);
     assert!(
         text_run.stderr().contains("`checkout_url` in the output")
             && text_run.stderr().contains(&format!(
-                "`hipc --api-url {} s3 subscription checkout i-2`",
+                "`hippius --api-url {} s3 subscription checkout i-2`",
                 server.url()
             )),
         "{}",
         text_run.stderr()
     );
-    let cancel = Hipc::against(&home, &server).run(&[
+    let cancel = Hippius::against(&home, &server).run(&[
         "--output",
         "text",
         "s3",
@@ -260,7 +260,7 @@ fn a_card_checkout_and_a_cancel_note_only_in_text_mode() {
         "{}",
         cancel.stderr()
     );
-    let quiet = Hipc::against(&home, &server).run(&[
+    let quiet = Hippius::against(&home, &server).run(&[
         "--output",
         "text",
         "--quiet",
@@ -275,7 +275,7 @@ fn a_card_checkout_and_a_cancel_note_only_in_text_mode() {
 #[test]
 fn a_bodyless_checkout_says_nothing_was_bought() {
     let server = Server::start(vec![route_of(&s3::SUBSCRIBE, [], Reply::json(202, "{}"))]);
-    let run = Hipc::against(&Home::new(), &server).run(&[
+    let run = Hippius::against(&Home::new(), &server).run(&[
         "--output",
         "text",
         "s3",
@@ -301,7 +301,7 @@ fn subscription_writes_need_yes_and_send_nothing_without_it() {
         &["s3", "subscription", "change", "--plan", "pro"],
         &["s3", "subscription", "cancel"],
     ] {
-        Hipc::against(&Home::new(), &server)
+        Hippius::against(&Home::new(), &server)
             .run(args)
             .fails(2, "confirmation_required");
     }
@@ -321,7 +321,7 @@ fn cancel_maps_the_chain_errors() {
             [],
             Reply::json(status, "{}"),
         )]);
-        Hipc::against(&Home::new(), &server)
+        Hippius::against(&Home::new(), &server)
             .run(&["s3", "subscription", "cancel", "--yes"])
             .fails(1, code);
     }
@@ -339,20 +339,20 @@ fn buckets_list_create_and_delete() {
         route_of(&s3::BUCKET_DELETE, [&"logs"], Reply::json(204, "")),
     ]);
     let home = Home::new();
-    let list = Hipc::against(&home, &server)
+    let list = Hippius::against(&home, &server)
         .run(&["s3", "buckets", "list"])
         .ok();
     assert_eq!(
         list,
         json!({"items": [{"name": "photos"}], "next_page_token": null})
     );
-    Hipc::against(&home, &server)
+    Hippius::against(&home, &server)
         .run(&["s3", "buckets", "create", "logs", "--yes"])
         .ok();
-    Hipc::against(&home, &server)
+    Hippius::against(&home, &server)
         .run(&["s3", "buckets", "create", "logs", "--region", "eu", "--yes"])
         .ok();
-    let deleted = Hipc::against(&home, &server)
+    let deleted = Hippius::against(&home, &server)
         .run(&["s3", "buckets", "delete", "logs", "--yes"])
         .ok();
     assert_eq!(deleted, json!({"name": "logs", "deleted": true}));
@@ -376,7 +376,7 @@ fn bucket_acl_prints_the_policy_as_sent_and_names_its_url_under_debug() {
         Reply::json(200, ACL),
     )]);
     let home = Home::new();
-    let acl = Hipc::against(&home, &server)
+    let acl = Hippius::against(&home, &server)
         .run(&["s3", "buckets", "acl", "get", "photos"])
         .ok();
     assert_eq!(
@@ -384,7 +384,7 @@ fn bucket_acl_prints_the_policy_as_sent_and_names_its_url_under_debug() {
         serde_json::from_str::<serde_json::Value>(ACL).expect("a JSON fixture")
     );
     let run =
-        Hipc::against(&home, &server).run(&["s3", "buckets", "acl", "get", "photos", "--debug"]);
+        Hippius::against(&home, &server).run(&["s3", "buckets", "acl", "get", "photos", "--debug"]);
     assert_eq!(run.code(), Some(0), "{}", run.stderr());
     assert_eq!(
         run.stderr(),
@@ -393,7 +393,7 @@ fn bucket_acl_prints_the_policy_as_sent_and_names_its_url_under_debug() {
             server.url()
         )
     );
-    let dry = Hipc::against(&home, &server)
+    let dry = Hippius::against(&home, &server)
         .run(&["s3", "buckets", "acl", "get", "photos", "--dry-run"])
         .ok();
     assert_eq!(draft(&dry)["method"], "GET");
@@ -412,12 +412,12 @@ fn bucket_acl_refuses_a_bad_name_and_maps_its_errors() {
     ]);
     let home = Home::new();
     for name in ["Logs", "a", "../x", "a..b", "a/b", "a?b"] {
-        Hipc::against(&home, &server)
+        Hippius::against(&home, &server)
             .run(&["s3", "buckets", "acl", "get", name])
             .fails(2, "usage");
     }
     // The message names every rule, the `..` one included.
-    let error = Hipc::against(&home, &server)
+    let error = Hippius::against(&home, &server)
         .run(&["s3", "buckets", "acl", "get", "a..b"])
         .fails(2, "usage");
     assert_eq!(
@@ -427,14 +427,14 @@ fn bucket_acl_refuses_a_bad_name_and_maps_its_errors() {
          `..`, such as `my-bucket.2`"
     );
     assert!(server.requests().is_empty());
-    let error = Hipc::against(&home, &server)
+    let error = Hippius::against(&home, &server)
         .run(&["s3", "buckets", "acl", "get", "gone"])
         .fails(1, "not_found");
     assert_eq!(
         error["hint"],
-        "run `hipc s3 buckets list` to see what exists"
+        "run `hippius s3 buckets list` to see what exists"
     );
-    Hipc::against(&home, &server)
+    Hippius::against(&home, &server)
         .run(&["s3", "buckets", "acl", "get", "odd"])
         .fails(1, "validation");
 }
@@ -446,7 +446,7 @@ fn bucket_acl_with_a_membership_sends_the_account_header() {
         [&"photos"],
         Reply::json(200, ACL),
     )]);
-    Hipc::against(&Home::new(), &server)
+    Hippius::against(&Home::new(), &server)
         .env("HIPPIUS_ACCOUNT", MEMBER)
         .run(&["s3", "buckets", "acl", "get", "photos"])
         .ok();
@@ -465,7 +465,7 @@ fn bucket_acl_list_is_an_envelope_of_the_account_view() {
         r#""actions":["read"],"prefixes":["public/"]}]}]"#
     );
     let server = Server::start(vec![route_of(&s3::ACLS, [], Reply::json(200, view))]);
-    let doc = Hipc::against(&Home::new(), &server)
+    let doc = Hippius::against(&Home::new(), &server)
         .env("HIPPIUS_ACCOUNT", MEMBER)
         .run(&["s3", "buckets", "acl", "list"])
         .ok();
@@ -484,7 +484,7 @@ const POLICY: &str = concat!(
 );
 
 /// `acl update` replaces the bucket policy, which can publish the bucket, so it needs
-/// `--public`, then `--remove-others`, then `--yes`, as `hipc api` does on the same route. A dry
+/// `--public`, then `--remove-others`, then `--yes`, as `hippius api` does on the same route. A dry
 /// run needs none of them.
 #[test]
 fn bucket_acl_update_needs_public_then_remove_others_then_yes() {
@@ -496,7 +496,7 @@ fn bucket_acl_update_needs_public_then_remove_others_then_yes() {
     let home = Home::new();
     let policy = home.file("policy.json", POLICY.as_bytes());
     let policy = policy.to_str().unwrap();
-    let hipc = |extra: &[&str]| {
+    let hippius = |extra: &[&str]| {
         let update = [
             "s3",
             "buckets",
@@ -506,20 +506,20 @@ fn bucket_acl_update_needs_public_then_remove_others_then_yes() {
             "--policy-file",
             policy,
         ];
-        Hipc::against(&home, &server).run(&[&update[..], extra].concat())
+        Hippius::against(&home, &server).run(&[&update[..], extra].concat())
     };
     let sent = json!({
         "policy": serde_json::from_str::<serde_json::Value>(POLICY).expect("a JSON fixture")
     });
 
-    let error = hipc(&["--yes"]).fails(2, "public_required");
+    let error = hippius(&["--yes"]).fails(2, "public_required");
     assert_eq!(
         error["message"],
         "the policy may make the bucket `photos` readable by anyone, and `--public` was not \
          passed"
     );
-    hipc(&["--yes", "--remove-others"]).fails(2, "public_required");
-    let error = hipc(&["--yes", "--public"]).fails(2, "remove_others_required");
+    hippius(&["--yes", "--remove-others"]).fails(2, "public_required");
+    let error = hippius(&["--yes", "--public"]).fails(2, "remove_others_required");
     assert_eq!(
         error["message"],
         "the policy replaces the whole policy of the bucket `photos`, removing every statement \
@@ -530,7 +530,7 @@ fn bucket_acl_update_needs_public_then_remove_others_then_yes() {
         hint.ends_with("--yes --public --remove-others` to replace it whole"),
         "{hint}"
     );
-    let error = hipc(&["--public", "--remove-others"]).fails(2, "confirmation_required");
+    let error = hippius(&["--public", "--remove-others"]).fails(2, "confirmation_required");
     assert_eq!(
         error["message"],
         format!(
@@ -538,14 +538,14 @@ fn bucket_acl_update_needs_public_then_remove_others_then_yes() {
              `{policy}`, which can make it readable by anyone, and `--yes` was not passed"
         )
     );
-    let dry = hipc(&["--dry-run"]).ok();
+    let dry = hippius(&["--dry-run"]).ok();
     assert_eq!(draft(&dry)["method"], "PUT");
     assert_eq!(draft(&dry)["body"], sent);
     // The write is the one request: the current policy is not read first.
     assert_eq!(dry["requests"].as_array().map(Vec::len), Some(1));
     assert!(server.requests().is_empty());
 
-    let doc = hipc(&["--public", "--remove-others", "--yes"]).ok();
+    let doc = hippius(&["--public", "--remove-others", "--yes"]).ok();
     assert_eq!(doc, json!({"bucket": "photos", "updated": true}));
     assert_eq!(server.only_request().json(), sent);
 }
@@ -561,7 +561,7 @@ fn bucket_acl_update_answered_with_no_body_prints_what_it_did() {
     )]);
     let home = Home::new();
     let policy = home.file("policy.json", POLICY.as_bytes());
-    let doc = Hipc::against(&home, &server)
+    let doc = Hippius::against(&home, &server)
         .env("HIPPIUS_ACCOUNT", MEMBER)
         .run(&[
             "s3",
@@ -598,7 +598,7 @@ const UNBLOCK_HINT: &str = concat!(
     "--public-access-block-configuration BlockPublicAcls=true,IgnorePublicAcls=true,",
     "BlockPublicPolicy=false,RestrictPublicBuckets=false --endpoint-url https://s3.hippius.com`, ",
     "then this command again; `<master-profile>` is an AWS profile with the account's S3 master ",
-    "token, written by `hipc s3 configure --aws-profile <master-profile>`, as a sub token is ",
+    "token, written by `hippius s3 configure --aws-profile <master-profile>`, as a sub token is ",
     "refused (`https://docs.hippius.com/storage/s3/advanced#make-a-bucket-or-object-public`)"
 );
 
@@ -608,7 +608,7 @@ fn acl_update_failing_with(reply: Reply, code: &str) -> serde_json::Value {
     let server = Server::start(vec![route_of(&s3::BUCKET_ACL_SET, [&"photos"], reply)]);
     let home = Home::new();
     let policy = home.file("policy.json", POLICY.as_bytes());
-    Hipc::against(&home, &server)
+    Hippius::against(&home, &server)
         .run(&[
             "s3",
             "buckets",
@@ -699,7 +699,7 @@ fn bucket_acl_update_refuses_a_bad_name_or_a_policy_that_is_not_an_object() {
     let good = home.file("policy.json", POLICY.as_bytes());
     let good = good.to_str().unwrap();
     let update = |name: &str, file: &str| {
-        Hipc::against(&home, &server).run(&[
+        Hippius::against(&home, &server).run(&[
             "s3",
             "buckets",
             "acl",
@@ -746,14 +746,14 @@ fn bucket_acl_update_refuses_a_bad_name_or_a_policy_that_is_not_an_object() {
 fn bucket_writes_need_yes_and_valid_names() {
     let server = Server::start(vec![]);
     let home = Home::new();
-    Hipc::against(&home, &server)
+    Hippius::against(&home, &server)
         .run(&["s3", "buckets", "create", "logs"])
         .fails(2, "confirmation_required");
-    Hipc::against(&home, &server)
+    Hippius::against(&home, &server)
         .run(&["s3", "buckets", "delete", "logs"])
         .fails(2, "confirmation_required");
     for name in ["Logs", "a", "../x", "a..b", "a/b"] {
-        Hipc::against(&home, &server)
+        Hippius::against(&home, &server)
             .run(&["s3", "buckets", "delete", name, "--yes"])
             .fails(2, "usage");
     }
@@ -775,14 +775,14 @@ fn bucket_delete_errors_map_to_their_codes() {
         ),
         route_of(&s3::BUCKET_DELETE, [&"gone"], Reply::not_found()),
     ]);
-    let error = Hipc::against(&Home::new(), &server)
+    let error = Hippius::against(&Home::new(), &server)
         .run(&["s3", "buckets", "delete", "busy", "--yes"])
         .fails(1, "conflict");
     assert_eq!(error["details"]["zones"], json!(["z"]));
-    Hipc::against(&Home::new(), &server)
+    Hippius::against(&Home::new(), &server)
         .run(&["s3", "buckets", "delete", "full", "--yes"])
         .fails(1, "validation");
-    Hipc::against(&Home::new(), &server)
+    Hippius::against(&Home::new(), &server)
         .run(&["s3", "buckets", "delete", "gone", "--yes"])
         .fails(1, "not_found");
 }
@@ -795,7 +795,7 @@ fn tokens_list_both_kinds_with_a_preview_and_no_secret() {
             [],
             Reply::json(
                 200,
-                // A server that leaks a secret into a listing: hipc must not print it.
+                // A server that leaks a secret into a listing: hippius must not print it.
                 &format!(
                     concat!(
                         r#"[{{"id":"m","access_key_id":"hip_M","last4":"wxyz","#,
@@ -821,7 +821,7 @@ fn tokens_list_both_kinds_with_a_preview_and_no_secret() {
             ),
         ),
     ]);
-    let run = Hipc::against(&Home::new(), &server).run(&["s3", "tokens", "list"]);
+    let run = Hippius::against(&Home::new(), &server).run(&["s3", "tokens", "list"]);
     assert!(!run.stdout().contains(SECRET));
     let doc = run.ok();
     assert_eq!(
@@ -851,7 +851,7 @@ fn tokens_list_both_kinds_with_a_preview_and_no_secret() {
 #[test]
 fn tokens_list_dry_run_describes_both_collections() {
     let server = Server::start(vec![]);
-    let doc = Hipc::against(&Home::new(), &server)
+    let doc = Hippius::against(&Home::new(), &server)
         .run(&["s3", "tokens", "list", "--dry-run"])
         .ok();
     let urls: Vec<&str> = doc["requests"]
@@ -873,7 +873,7 @@ fn tokens_list_dry_run_describes_both_collections() {
 #[test]
 fn create_without_reveal_sends_nothing_even_with_yes() {
     let server = Server::start(vec![]);
-    let error = Hipc::against(&Home::new(), &server)
+    let error = Hippius::against(&Home::new(), &server)
         .run(&["s3", "tokens", "create", "--kind", "master", "--yes"])
         .fails(2, "reveal_required");
     assert!(error["hint"].as_str().unwrap().contains("--reveal"));
@@ -883,10 +883,10 @@ fn create_without_reveal_sends_nothing_even_with_yes() {
 #[test]
 fn reveal_is_checked_before_the_confirmation() {
     let server = Server::start(vec![]);
-    Hipc::against(&Home::new(), &server)
+    Hippius::against(&Home::new(), &server)
         .run(&["s3", "tokens", "create", "--kind", "master"])
         .fails(2, "reveal_required");
-    Hipc::against(&Home::new(), &server)
+    Hippius::against(&Home::new(), &server)
         .run(&["s3", "tokens", "create", "--kind", "master", "--reveal"])
         .fails(2, "confirmation_required");
     assert!(server.requests().is_empty());
@@ -899,7 +899,7 @@ fn create_with_reveal_prints_the_secret_on_stdout_only_in_snake_case() {
         [],
         Reply::json(201, &created()),
     )]);
-    let run = Hipc::against(&Home::new(), &server).run(&[
+    let run = Hippius::against(&Home::new(), &server).run(&[
         "s3", "tokens", "create", "--kind", "master", "--name", "ci", "--reveal", "--yes",
     ]);
     let doc = run.ok();
@@ -931,7 +931,7 @@ fn a_master_token_create_with_a_project_is_refused_without_a_request() {
             extra,
         ]
         .concat();
-        Hipc::against(&Home::new(), &server)
+        Hippius::against(&Home::new(), &server)
             .run(&argv)
             .fails(2, "project_scope_unsupported");
     }
@@ -941,7 +941,7 @@ fn a_master_token_create_with_a_project_is_refused_without_a_request() {
 #[test]
 fn create_dry_run_needs_neither_reveal_nor_yes() {
     let server = Server::start(vec![]);
-    let doc = Hipc::against(&Home::new(), &server)
+    let doc = Hippius::against(&Home::new(), &server)
         .run(&[
             "s3",
             "tokens",
@@ -968,7 +968,7 @@ fn a_sub_key_sends_every_flag_given_and_nothing_else() {
         [],
         Reply::json(201, &created()),
     )]);
-    Hipc::against(&Home::new(), &server)
+    Hippius::against(&Home::new(), &server)
         .run(&[
             "s3",
             "tokens",
@@ -1024,7 +1024,7 @@ fn a_sub_key_flag_on_a_master_key_is_usage() {
             "s3", "tokens", "create", "--kind", "master", "--reveal", "--yes",
         ];
         args.extend_from_slice(flags);
-        let error = Hipc::against(&Home::new(), &server)
+        let error = Hippius::against(&Home::new(), &server)
             .run(&args)
             .fails(2, "usage");
         assert!(
@@ -1083,13 +1083,13 @@ fn issue_175_token_times_and_addresses_are_checked_before_anything_is_sent() {
             let mut args = vec!["s3", "tokens", "create"];
             args.extend_from_slice(flags);
             args.extend(last);
-            let error = Hipc::against(&Home::new(), &server)
+            let error = Hippius::against(&Home::new(), &server)
                 .run(&args)
                 .fails(2, "usage");
             assert_eq!(error["message"], message, "{args:?}");
         }
     }
-    let doc = Hipc::against(&Home::new(), &server)
+    let doc = Hippius::against(&Home::new(), &server)
         .run(&[
             "s3",
             "tokens",
@@ -1116,7 +1116,7 @@ fn a_rejected_sub_key_is_validation() {
         [],
         Reply::json(400, r#"{"bucket_names":["This field is required."]}"#),
     )]);
-    let error = Hipc::against(&Home::new(), &server)
+    let error = Hippius::against(&Home::new(), &server)
         .run(&[
             "s3", "tokens", "create", "--kind", "sub", "--reveal", "--yes",
         ])
@@ -1138,7 +1138,7 @@ fn revoke_posts_to_the_kinds_collection_with_an_empty_body() {
             r#"{"status":"revoked","secret":"s3cr3t","old":{"secret":"s3cr3t"}}"#,
         ),
     )]);
-    let doc = Hipc::against(&Home::new(), &server)
+    let doc = Hippius::against(&Home::new(), &server)
         .run(&["s3", "tokens", "revoke", "--kind", "sub", ID, "--yes"])
         .ok();
     assert_eq!(doc, json!({"id": ID, "status": "revoked", "old": {}}));
@@ -1151,7 +1151,7 @@ fn revoke_posts_to_the_kinds_collection_with_an_empty_body() {
 fn revoke_with_an_empty_answer_still_names_the_id() {
     let path = format!("/api/objectstore/master-tokens/{ID}/revoke/");
     let server = Server::start(vec![route("POST", &path, Reply::json(200, ""))]);
-    let doc = Hipc::against(&Home::new(), &server)
+    let doc = Hippius::against(&Home::new(), &server)
         .run(&["s3", "tokens", "revoke", "--kind", "master", ID, "--yes"])
         .ok();
     assert_eq!(doc, json!({"id": ID}));
@@ -1165,22 +1165,22 @@ fn token_ids_must_be_uuids_and_revoke_needs_yes() {
         "../../accounts",
         "0f8fad5b-d9cb-469f-a165-70867728950",
     ] {
-        Hipc::against(&Home::new(), &server)
+        Hippius::against(&Home::new(), &server)
             .run(&["s3", "tokens", "revoke", "--kind", "sub", id, "--yes"])
             .fails(2, "usage");
-        Hipc::against(&Home::new(), &server)
+        Hippius::against(&Home::new(), &server)
             .run(&[
                 "s3", "tokens", "rotate", "--kind", "sub", id, "--reveal", "--yes",
             ])
             .fails(2, "usage");
     }
-    Hipc::against(&Home::new(), &server)
+    Hippius::against(&Home::new(), &server)
         .run(&["s3", "tokens", "revoke", "--kind", "sub", ID])
         .fails(2, "confirmation_required");
     assert!(server.requests().is_empty());
 }
 
-/// The refusal of each token write names a token, the noun of `hipc s3 tokens` (tenet 15),
+/// The refusal of each token write names a token, the noun of `hippius s3 tokens` (tenet 15),
 /// and a bad id is not a token id.
 #[test]
 fn token_writes_name_a_token() {
@@ -1199,19 +1199,19 @@ fn token_writes_name_a_token() {
             &*format!("this would rotate the S3 `sub` token `{ID}`, and `--yes` was not passed"),
         ),
     ] {
-        let error = Hipc::against(&Home::new(), &server)
+        let error = Hippius::against(&Home::new(), &server)
             .run(args)
             .fails(2, "confirmation_required");
         assert_eq!(error["message"], message);
     }
-    let error = Hipc::against(&Home::new(), &server)
+    let error = Hippius::against(&Home::new(), &server)
         .run(&["s3", "tokens", "revoke", "--kind", "sub", "abc", "--yes"])
         .fails(2, "usage");
     assert_eq!(
         error["message"],
-        "invalid value `abc` for `<TOKEN_ID>`: a token id is a UUID, from `hipc s3 tokens list`"
+        "invalid value `abc` for `<TOKEN_ID>`: a token id is a UUID, from `hippius s3 tokens list`"
     );
-    let error = Hipc::against(&Home::new(), &server)
+    let error = Hippius::against(&Home::new(), &server)
         .run(&[
             "s3", "tokens", "create", "--kind", "master", "--ip", "1.2.3.4",
         ])
@@ -1227,11 +1227,11 @@ fn token_writes_name_a_token() {
 fn rotate_needs_reveal_and_prints_the_new_token() {
     let path = format!("/api/objectstore/master-tokens/{ID}/rotate/");
     let server = Server::start(vec![route("POST", &path, Reply::json(201, &created()))]);
-    Hipc::against(&Home::new(), &server)
+    Hippius::against(&Home::new(), &server)
         .run(&["s3", "tokens", "rotate", "--kind", "master", ID, "--yes"])
         .fails(2, "reveal_required");
     assert!(server.requests().is_empty());
-    let run = Hipc::against(&Home::new(), &server).run(&[
+    let run = Hippius::against(&Home::new(), &server).run(&[
         "s3", "tokens", "rotate", "--kind", "master", ID, "--reveal", "--yes",
     ]);
     let doc = run.ok();
@@ -1242,7 +1242,7 @@ fn rotate_needs_reveal_and_prints_the_new_token() {
         &format!("/api/objectstore/sub-tokens/{ID}/rotate/"),
         Reply::json(409, r#"{"error":"The token is revoked"}"#),
     )]);
-    Hipc::against(&Home::new(), &revoked)
+    Hippius::against(&Home::new(), &revoked)
         .run(&[
             "s3", "tokens", "rotate", "--kind", "sub", ID, "--reveal", "--yes",
         ])
@@ -1258,7 +1258,7 @@ fn s3_account_routes_need_a_token() {
         &["s3", "tokens", "list"],
         &["s3", "subscription", "get"],
     ] {
-        Hipc::tokenless(&Home::new(), &server)
+        Hippius::tokenless(&Home::new(), &server)
             .run(args)
             .fails(1, "auth");
     }
@@ -1285,7 +1285,7 @@ fn configure_writes_a_profile_for_s3_hippius_com_and_keeps_other_profiles() {
         b"[work]\naws_access_key_id = AKIAWORK\n",
     );
     let secret = home.file("secret", format!("{SECRET}\n").as_bytes());
-    let run = Hipc::new(&home).run(&[
+    let run = Hippius::new(&home).run(&[
         "s3",
         "configure",
         "--access-key-id",
@@ -1310,11 +1310,11 @@ fn configure_writes_a_profile_for_s3_hippius_com_and_keeps_other_profiles() {
     assert_eq!(mode(&aws.join("credentials")), 0o600);
 }
 
-/// `hipc s3 configure`, run by `/bin/sh` after `setup`, with the secret key in `secret`.
+/// `hippius s3 configure`, run by `/bin/sh` after `setup`, with the secret key in `secret`.
 fn configure_under_sh(home: &Home, setup: &str, secret: &std::path::Path) -> std::process::Output {
-    let hipc = command(home);
+    let hippius = command(home);
     let mut shell = std::process::Command::new("/bin/sh");
-    for (name, value) in hipc.get_envs() {
+    for (name, value) in hippius.get_envs() {
         match value {
             Some(value) => shell.env(name, value),
             None => shell.env_remove(name),
@@ -1322,7 +1322,7 @@ fn configure_under_sh(home: &Home, setup: &str, secret: &std::path::Path) -> std
     }
     shell
         .args(["-c", &format!("{setup}; exec \"$0\" \"$@\"")])
-        .arg(hipc.get_program())
+        .arg(hippius.get_program())
         .args([
             "--json",
             "s3",
@@ -1392,7 +1392,7 @@ fn configure_says_when_it_waits_for_another_runs_lock() {
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped())
             .spawn()
-            .expect("spawn hipc");
+            .expect("spawn hippius");
         let stderr = child.stderr.take().expect("a piped stderr");
         let (told, first_line) = std::sync::mpsc::channel();
         let reader = std::thread::spawn(move || {
@@ -1420,7 +1420,7 @@ fn configure_says_when_it_waits_for_another_runs_lock() {
             assert_eq!(
                 line.expect("a note before the wait"),
                 format!(
-                    "note: waiting for another run of hipc to finish with the AWS credentials \
+                    "note: waiting for another run of hippius to finish with the AWS credentials \
                      file `{}`\n",
                     aws.join("credentials").display()
                 )
@@ -1449,7 +1449,7 @@ fn configure_over_an_existing_profile_needs_yes_and_then_replaces_the_secret() {
         if yes {
             args.push("--yes");
         }
-        Hipc::new(&home).run(&args)
+        Hippius::new(&home).run(&args)
     };
     run(&first, false).ok();
     run(&second, false).fails(2, "confirmation_required");
@@ -1480,7 +1480,7 @@ fn configure_over_an_existing_profile_needs_yes_and_then_replaces_the_secret() {
 }
 
 /// The AWS CLI expands `$VAR` and then a leading `~` in both variables (botocore 1.35.0,
-/// `configloader.py` `raw_config_parse`), and `hipc` does not, so such a path is refused
+/// `configloader.py` `raw_config_parse`), and `hippius` does not, so such a path is refused
 /// rather than written under the working directory as `./~/...`. Nothing is
 /// written, in the working directory or at the expanded path.
 #[test]
@@ -1494,7 +1494,7 @@ fn configure_refuses_an_aws_path_the_aws_cli_would_expand() {
         ("AWS_SHARED_CREDENTIALS_FILE", "${HOME}/.aws/credentials"),
         ("AWS_SHARED_CREDENTIALS_FILE", "/tmp/$USER/credentials"),
         // Set but empty: botocore reads `""` as the path, not as unset, so the default
-        // `~/.aws/` that hipc would write is not where the AWS CLI looks.
+        // `~/.aws/` that hippius would write is not where the AWS CLI looks.
         ("AWS_CONFIG_FILE", ""),
         ("AWS_SHARED_CREDENTIALS_FILE", ""),
     ] {
@@ -1504,7 +1504,7 @@ fn configure_refuses_an_aws_path_the_aws_cli_would_expand() {
         } else {
             "AWS_CONFIG_FILE"
         };
-        let error = Hipc::new(&home)
+        let error = Hippius::new(&home)
             .current_dir(home.path())
             .env(variable, value)
             .env(other, &literal(&home))
@@ -1523,15 +1523,15 @@ fn configure_refuses_an_aws_path_the_aws_cli_would_expand() {
             (
                 format!(
                     "`{variable}` is set but empty, which the AWS CLI reads as a path to no \
-                     file, so `hipc` would write a file the AWS CLI does not read"
+                     file, so `hippius` would write a file the AWS CLI does not read"
                 ),
                 format!("unset `{variable}`, or set it to the file's path"),
             )
         } else {
             (
                 format!(
-                    "`{variable}` is `{value}`, which the AWS CLI expands and `hipc` does not, \
-                     so `hipc` would write a file the AWS CLI does not read"
+                    "`{variable}` is `{value}`, which the AWS CLI expands and `hippius` does not, \
+                     so `hippius` would write a file the AWS CLI does not read"
                 ),
                 format!("set `{variable}` to the path with `~` and every `$` variable written out"),
             )
@@ -1552,7 +1552,7 @@ fn configure_refuses_an_aws_path_the_aws_cli_would_expand() {
     // A `~` that does not start the path is a plain character to the AWS CLI too.
     let home = Home::new();
     let config = home.path().join("a~b");
-    Hipc::new(&home)
+    Hippius::new(&home)
         .env("AWS_CONFIG_FILE", config.to_str().unwrap())
         .env("AWS_SHARED_CREDENTIALS_FILE", &literal(&home))
         .stdin(SECRET.as_bytes())
@@ -1574,7 +1574,7 @@ fn configure_reads_the_secret_from_stdin_and_honors_the_aws_variables() {
     let home = Home::new();
     let config = home.path().join("alt-config");
     let credentials = home.path().join("alt-credentials");
-    let doc = Hipc::new(&home)
+    let doc = Hippius::new(&home)
         .env("AWS_CONFIG_FILE", config.to_str().unwrap())
         .env("AWS_SHARED_CREDENTIALS_FILE", credentials.to_str().unwrap())
         .stdin(b"from-stdin\n")
@@ -1645,7 +1645,7 @@ fn configure_refuses_bad_input_and_writes_nothing() {
         ],
         &["s3", "configure", "--access-key-id", "hip_K"],
     ] {
-        Hipc::new(&home).run(args).fails(2, "usage");
+        Hippius::new(&home).run(args).fails(2, "usage");
     }
     assert!(!home.path().join(".aws").exists());
 }
@@ -1664,7 +1664,7 @@ fn configure_takes_the_key_pair_from_a_token_document() {
         "--from-token-file",
         file.to_str().unwrap(),
     ];
-    let run = Hipc::new(&home).run(&args);
+    let run = Hippius::new(&home).run(&args);
     assert_eq!(run.ok()["secret_written"], true);
     assert!(!run.stdout().contains(SECRET) && !run.stderr().contains(SECRET));
     let credentials = home.path().join(".aws").join("credentials");
@@ -1676,10 +1676,12 @@ fn configure_takes_the_key_pair_from_a_token_document() {
             ))
     );
     // The profile exists now, so it needs `--yes`; the file still holds the secret.
-    Hipc::new(&home)
+    Hippius::new(&home)
         .run(&args)
         .fails(2, "confirmation_required");
-    Hipc::new(&home).run(&[&args[..], &["--yes"]].concat()).ok();
+    Hippius::new(&home)
+        .run(&[&args[..], &["--yes"]].concat())
+        .ok();
 }
 
 /// `--from-token-file` takes a file, never stdin: a one-time secret piped from a create would
@@ -1691,7 +1693,7 @@ fn configure_refuses_a_token_document_on_stdin() {
     let home = Home::new();
     let secret = home.file("secret", b"ok");
     // An existing profile, which would need `--yes`.
-    Hipc::new(&home)
+    Hippius::new(&home)
         .run(&[
             "s3",
             "configure",
@@ -1709,7 +1711,7 @@ fn configure_refuses_a_token_document_on_stdin() {
     ] {
         let mut args = vec!["s3", "configure", "--from-token-file", "-"];
         args.extend(extra);
-        let run = Hipc::new(&home).stdin(stdin.as_bytes()).run(&args);
+        let run = Hippius::new(&home).stdin(stdin.as_bytes()).run(&args);
         let error = run.fails(2, "usage");
         assert!(
             error["message"]
@@ -1751,7 +1753,7 @@ fn configure_refuses_a_token_document_without_a_key_pair() {
     ];
     for (document, problem) in cases {
         let file = home.file("doc.json", document.as_bytes());
-        let run = Hipc::new(&home).run(&[
+        let run = Hippius::new(&home).run(&[
             "s3",
             "configure",
             "--from-token-file",
@@ -1767,7 +1769,7 @@ fn configure_refuses_a_token_document_without_a_key_pair() {
             assert!(hint.contains("--reveal"), "{error}");
         } else {
             // The hint names the JSON output, which is what the flag reads.
-            assert!(hint.contains("hipc --json s3 tokens"), "{error}");
+            assert!(hint.contains("hippius --json s3 tokens"), "{error}");
         }
     }
     let secret = home.file("secret", b"ok");
@@ -1792,7 +1794,7 @@ fn configure_refuses_a_token_document_without_a_key_pair() {
             secret.to_str().unwrap(),
         ],
     ] {
-        Hipc::new(&home).run(args).fails(2, "usage");
+        Hippius::new(&home).run(args).fails(2, "usage");
     }
     assert!(!home.path().join(".aws").exists());
 }
@@ -1801,7 +1803,7 @@ fn configure_refuses_a_token_document_without_a_key_pair() {
 fn configure_dry_run_writes_nothing() {
     let home = Home::new();
     let secret = home.file("secret", b"ok");
-    let doc = Hipc::new(&home)
+    let doc = Hippius::new(&home)
         .run(&[
             "s3",
             "configure",
@@ -1894,10 +1896,10 @@ fn text_configure(secret: &str) -> [&str; 9] {
 fn configure_of_an_aws_file_with_one_link_does_not_warn() {
     let (home, _credentials, _config, secret) = aws_files(b"new-secret\n");
     let secret = secret.to_str().unwrap();
-    let run = Hipc::new(&home).run(&text_configure(secret));
+    let run = Hippius::new(&home).run(&text_configure(secret));
     assert_eq!(run.code(), Some(0), "{}", run.stderr());
     assert_eq!(run.stderr(), CONFIGURE_NOTE, "one link");
-    let doc = Hipc::new(&home).run(&[
+    let doc = Hippius::new(&home).run(&[
         "--json",
         "s3",
         "configure",
@@ -1918,7 +1920,7 @@ fn configure_warns_when_the_credentials_file_has_another_hard_link() {
     std::fs::hard_link(&credentials, &copy).unwrap();
     let old = std::fs::read(&copy).unwrap();
     let secret = secret.to_str().unwrap();
-    let run = Hipc::new(&home).run(&text_configure(secret));
+    let run = Hippius::new(&home).run(&text_configure(secret));
     assert_eq!(run.code(), Some(0), "{}", run.stderr());
     assert_eq!(
         run.stderr(),
@@ -1932,7 +1934,7 @@ fn configure_warns_when_the_credentials_file_has_another_hard_link() {
     let kept = std::fs::read_to_string(&copy).unwrap();
     assert!(written.contains("other-secret"), "{written}");
     assert!(!kept.contains("other-secret"), "{kept}");
-    let run = Hipc::new(&home).run(&text_configure(secret));
+    let run = Hippius::new(&home).run(&text_configure(secret));
     assert_eq!(
         run.stderr(),
         CONFIGURE_NOTE,
@@ -1947,7 +1949,7 @@ fn configure_warns_when_the_config_file_has_another_hard_link() {
     let copy = home.path().join("config-copy");
     std::fs::hard_link(&config, &copy).unwrap();
     let old = std::fs::read(&copy).unwrap();
-    let run = Hipc::new(&home).run(&text_configure(secret.to_str().unwrap()));
+    let run = Hippius::new(&home).run(&text_configure(secret.to_str().unwrap()));
     assert_eq!(run.code(), Some(0), "{}", run.stderr());
     assert_eq!(
         run.stderr(),
@@ -1990,7 +1992,7 @@ fn a_failed_credentials_write_lists_the_config_link_warning_beside_the_error() {
     std::fs::write(cred_dir.join(".credentials.lock"), b"").unwrap();
     std::fs::set_permissions(&cred_dir, std::fs::Permissions::from_mode(0o500)).unwrap();
     let secret = home.file("secret", b"other-secret\n");
-    let run = Hipc::new(&home)
+    let run = Hippius::new(&home)
         .env("AWS_CONFIG_FILE", config.to_str().unwrap())
         .env("AWS_SHARED_CREDENTIALS_FILE", credentials.to_str().unwrap())
         .run(&[
@@ -2034,7 +2036,7 @@ fn configure_warns_for_both_hard_linked_aws_files() {
     std::fs::hard_link(&config, home.path().join("config-copy")).unwrap();
     std::fs::hard_link(&credentials, home.path().join("credentials-copy")).unwrap();
     let secret = secret.to_str().unwrap();
-    let run = Hipc::new(&home).run(&text_configure(secret));
+    let run = Hippius::new(&home).run(&text_configure(secret));
     assert_eq!(run.code(), Some(0), "{}", run.stderr());
     assert_eq!(
         run.stderr(),
@@ -2047,7 +2049,7 @@ fn configure_warns_for_both_hard_linked_aws_files() {
 
     std::fs::hard_link(&config, home.path().join("config-json")).unwrap();
     std::fs::hard_link(&credentials, home.path().join("credentials-json")).unwrap();
-    let run = Hipc::new(&home).run(&[
+    let run = Hippius::new(&home).run(&[
         "--json",
         "s3",
         "configure",
@@ -2087,11 +2089,11 @@ fn configure_dry_run_does_not_warn_about_a_hard_link() {
         secret.to_str().unwrap(),
         "--dry-run",
     ];
-    let doc = Hipc::new(&home).run(&dry).ok();
+    let doc = Hippius::new(&home).run(&dry).ok();
     assert!(doc.get("warnings").is_none(), "{doc}");
     assert_eq!(doc["secret_written"], false);
     let text_dry: Vec<&str> = ["--output", "text"].into_iter().chain(dry).collect();
-    let run = Hipc::new(&home).run(&text_dry);
+    let run = Hippius::new(&home).run(&text_dry);
     assert_eq!(run.code(), Some(0), "{}", run.stderr());
     assert_eq!(run.stderr(), "");
     assert!(!run.stdout().contains("hard link"));
@@ -2176,9 +2178,9 @@ fn configure_dry_run_refuses_what_the_real_run_refuses() {
         let dir = aws(&home);
         let variables = setup(&home, &dir);
         let run = |extra: &[&str]| {
-            let mut hipc = Hipc::new(&home);
+            let mut hippius = Hippius::new(&home);
             for (name, value) in &variables {
-                hipc = hipc.env(name, value);
+                hippius = hippius.env(name, value);
             }
             let mut args = vec![
                 "s3",
@@ -2189,7 +2191,7 @@ fn configure_dry_run_refuses_what_the_real_run_refuses() {
                 secret.to_str().unwrap(),
             ];
             args.extend(extra);
-            hipc.run(&args).fails(2, "usage")
+            hippius.run(&args).fails(2, "usage")
         };
         let dry = run(&["--dry-run"]);
         assert!(
@@ -2252,7 +2254,7 @@ fn these_s3_commands_have_a_dry_run_that_sends_nothing() {
     for (args, method, path) in cases {
         let mut full = args.to_vec();
         full.push("--dry-run");
-        let doc = Hipc::against(&home, &server).run(&full).ok();
+        let doc = Hippius::against(&home, &server).run(&full).ok();
         assert_eq!(draft(&doc)["method"], method, "{args:?}");
         assert_eq!(
             draft(&doc)["url"],
@@ -2271,7 +2273,7 @@ fn every_scope_type_has_its_wire_name() {
         ("multi-bucket", "multi_bucket"),
         ("global", "global"),
     ] {
-        let doc = Hipc::against(&Home::new(), &server)
+        let doc = Hippius::against(&Home::new(), &server)
             .run(&[
                 "s3",
                 "tokens",
@@ -2292,7 +2294,7 @@ fn configure_without_home_or_with_a_file_for_a_directory_is_refused() {
     let home = Home::new();
     let secret = home.file("secret", b"ok");
     let path = secret.to_str().unwrap();
-    Hipc::new(&home)
+    Hippius::new(&home)
         .env_remove("HOME")
         .run(&[
             "s3",
@@ -2305,7 +2307,7 @@ fn configure_without_home_or_with_a_file_for_a_directory_is_refused() {
         .fails(2, "usage");
     let not_a_dir = home.file("plain", b"");
     let inside = not_a_dir.join("config");
-    let error = Hipc::new(&home)
+    let error = Hippius::new(&home)
         .env("AWS_CONFIG_FILE", inside.to_str().unwrap())
         .run(&[
             "s3",
@@ -2330,7 +2332,7 @@ fn configure_refuses_a_symlinked_aws_directory_and_writes_nothing() {
     let real = home.path().join("dotfiles");
     std::fs::create_dir(&real).expect("mkdir dotfiles");
     std::os::unix::fs::symlink(&real, home.path().join(".aws")).expect("symlink .aws");
-    let error = Hipc::new(&home)
+    let error = Hippius::new(&home)
         .run(&[
             "s3",
             "configure",
@@ -2355,7 +2357,7 @@ fn buckets_list_takes_the_live_object_shape_and_keeps_its_totals() {
         r#""total_size_bytes":99000000000000000000,"main_account_id":"m"}"#
     );
     let server = Server::start(vec![route_of(&s3::BUCKETS, [], Reply::json(200, body))]);
-    let run = Hipc::against(&Home::new(), &server).run(&["s3", "buckets", "list"]);
+    let run = Hippius::against(&Home::new(), &server).run(&["s3", "buckets", "list"]);
     let doc = run.ok();
     assert_eq!(doc["items"], json!([{"name": "a"}, {"name": "b"}]));
     assert_eq!(doc["next_page_token"], serde_json::Value::Null);
@@ -2367,7 +2369,7 @@ fn buckets_list_takes_the_live_object_shape_and_keeps_its_totals() {
         [],
         Reply::json(200, r#"{"count":0}"#),
     )]);
-    Hipc::against(&Home::new(), &odd)
+    Hippius::against(&Home::new(), &odd)
         .run(&["s3", "buckets", "list"])
         .fails(1, "internal");
 }
@@ -2375,7 +2377,7 @@ fn buckets_list_takes_the_live_object_shape_and_keeps_its_totals() {
 #[test]
 fn buckets_list_with_a_membership_sends_the_account_header() {
     let server = Server::start(vec![route_of(&s3::BUCKETS, [], Reply::json(200, "[]"))]);
-    Hipc::against(&Home::new(), &server)
+    Hippius::against(&Home::new(), &server)
         .env("HIPPIUS_ACCOUNT", MEMBER)
         .run(&["s3", "buckets", "list"])
         .ok();
@@ -2393,7 +2395,7 @@ fn subscribe_404_and_409_map_to_their_codes() {
             [],
             Reply::json(status, r#"{"error":"no"}"#),
         )]);
-        let error = Hipc::against(&Home::new(), &server)
+        let error = Hippius::against(&Home::new(), &server)
             .run(&["s3", "subscription", "subscribe", "--plan", "pro", "--yes"])
             .fails(1, code);
         assert_eq!(error["side_effects"], "none");
@@ -2425,7 +2427,7 @@ fn tokens_list_follows_every_page_of_the_sub_keys() {
             ),
         ),
     ]);
-    let doc = Hipc::against(&Home::new(), &server)
+    let doc = Hippius::against(&Home::new(), &server)
         .run(&["s3", "tokens", "list"])
         .ok();
     let ids: Vec<&str> = doc["items"]
@@ -2454,7 +2456,7 @@ fn tokens_list_refuses_a_next_link_that_loops() {
             ),
         ),
     ]);
-    let error = Hipc::against(&Home::new(), &server)
+    let error = Hippius::against(&Home::new(), &server)
         .run(&["s3", "tokens", "list"])
         .fails(1, "internal");
     assert!(
@@ -2492,7 +2494,7 @@ fn tokens_list_refuses_a_page_that_is_not_the_one_asked() {
             ),
         ),
     ]);
-    let error = Hipc::against(&Home::new(), &server)
+    let error = Hippius::against(&Home::new(), &server)
         .run(&["s3", "tokens", "list"])
         .fails(1, "internal");
     assert_eq!(
@@ -2508,7 +2510,7 @@ fn tokens_list_refuses_a_page_that_is_not_the_one_asked() {
 
 /// `--status` goes to the sub-token route as one `status`, and the master tokens, whose route
 /// takes no filter, are kept by their own `status`: one without a status, or with another,
-/// is left out. The sub tokens are the server's answer, unfiltered by hipc.
+/// is left out. The sub tokens are the server's answer, unfiltered by hippius.
 #[test]
 fn tokens_list_status_filters_both_kinds() {
     let server = Server::start(vec![
@@ -2529,7 +2531,7 @@ fn tokens_list_status_filters_both_kinds() {
             Reply::json(200, r#"[{"id":"s1","status":"active"}]"#),
         ),
     ]);
-    let doc = Hipc::against(&Home::new(), &server)
+    let doc = Hippius::against(&Home::new(), &server)
         .run(&["s3", "tokens", "list", "--status", "active"])
         .ok();
     let ids: Vec<&str> = doc["items"]
@@ -2562,7 +2564,7 @@ fn tokens_list_status_filters_both_kinds() {
         ),
         route_of(&s3::SUB_TOKENS, [], Reply::json(200, "[]")),
     ]);
-    let doc = Hipc::against(&Home::new(), &server)
+    let doc = Hippius::against(&Home::new(), &server)
         .run(&[
             "s3",
             "tokens",
@@ -2615,7 +2617,7 @@ fn tokens_list_status_is_sent_on_every_page() {
             ),
         ),
     ]);
-    let doc = Hipc::against(&Home::new(), &server)
+    let doc = Hippius::against(&Home::new(), &server)
         .run(&["s3", "tokens", "list", "--status", "revoked,active"])
         .ok();
     let ids: Vec<&str> = doc["items"]
@@ -2649,7 +2651,7 @@ fn tokens_list_refuses_a_status_it_does_not_know() {
         ("", "a value is required"),
         ("active,", "a value is required"),
     ] {
-        let error = Hipc::against(&Home::new(), &server)
+        let error = Hippius::against(&Home::new(), &server)
             .run(&["s3", "tokens", "list", "--status", status])
             .fails(2, "usage");
         let shown = error["message"].as_str().unwrap();
@@ -2671,7 +2673,7 @@ fn tokens_list_dry_run_shows_the_status_on_the_sub_token_request() {
         &["--status", "active,expired,active", "--status", "expired"],
     ] {
         let args = [&["s3", "tokens", "list"][..], flags, &["--dry-run"]].concat();
-        let doc = Hipc::against(&Home::new(), &server).run(&args).ok();
+        let doc = Hippius::against(&Home::new(), &server).run(&args).ok();
         let urls: Vec<&str> = doc["requests"]
             .as_array()
             .unwrap()
@@ -2700,7 +2702,7 @@ fn an_s3_subscribe_503_with_retry_after_did_nothing() {
         [],
         Reply::json(503, r#"{"error":"Chain unreachable"}"#).header("Retry-After", "2"),
     )]);
-    let error = Hipc::against(&Home::new(), &server)
+    let error = Hippius::against(&Home::new(), &server)
         .run(&["s3", "subscription", "subscribe", "--plan", "pro", "--yes"])
         .fails(1, "unavailable");
     assert_eq!(error["side_effects"], "none");
@@ -2731,7 +2733,7 @@ fn an_s3_subscribe_502_503_or_timeout_may_have_bought_the_plan() {
         (Reply::never(), "timeout"),
     ] {
         let server = Server::start(vec![route_of(&s3::SUBSCRIBE, [], reply)]);
-        let error = Hipc::against(&Home::new(), &server)
+        let error = Hippius::against(&Home::new(), &server)
             .run(&subscribe)
             .fails(1, code);
         assert_eq!(error["side_effects"], "partial", "{error}");
@@ -2747,7 +2749,7 @@ fn checkout_shows_a_card_checkout_and_sends_the_membership_header() {
         [&"pi_1"],
         Reply::json(200, r#"{"intent_id":"pi_1","status":"fulfilling"}"#),
     )]);
-    let doc = Hipc::against(&Home::new(), &server)
+    let doc = Hippius::against(&Home::new(), &server)
         .env("HIPPIUS_ACCOUNT", MEMBER)
         .run(&["s3", "subscription", "checkout", "pi_1"])
         .ok();
@@ -2756,7 +2758,7 @@ fn checkout_shows_a_card_checkout_and_sends_the_membership_header() {
         server.only_request().header("x-hippius-account"),
         Some(MEMBER)
     );
-    let dry = Hipc::against(&Home::new(), &server)
+    let dry = Hippius::against(&Home::new(), &server)
         .run(&["s3", "subscription", "checkout", "pi_1", "--dry-run"])
         .ok();
     assert_eq!(draft(&dry)["method"], "GET");
@@ -2839,7 +2841,7 @@ fn buckets_usage_reads_pages_and_follows_all_with_account_and_project_headers() 
     ]);
     let home = Home::new();
 
-    let one = Hipc::against(&home, &server)
+    let one = Hippius::against(&home, &server)
         .env("HIPPIUS_ACCOUNT", MEMBER)
         .env("HIPPIUS_PROJECT", PROJECT)
         .run(&[
@@ -2869,7 +2871,7 @@ fn buckets_usage_reads_pages_and_follows_all_with_account_and_project_headers() 
         "/api/objectstore/buckets/usage/?from=2026-12-14&to=2026-12-15&bucket=customer-a-backups&limit=1"
     );
 
-    let all = Hipc::against(&home, &server)
+    let all = Hippius::against(&home, &server)
         .run(&[
             "s3",
             "buckets",
@@ -2906,7 +2908,7 @@ fn buckets_usage_dry_run_and_text_table_render_without_dropping_fields() {
     )]);
     let home = Home::new();
 
-    let dry = Hipc::tokenless(&home, &server)
+    let dry = Hippius::tokenless(&home, &server)
         .run(&[
             "--account",
             MEMBER,
@@ -2939,7 +2941,7 @@ fn buckets_usage_dry_run_and_text_table_render_without_dropping_fields() {
     assert_eq!(draft(&dry)["billing_header"], serde_json::Value::Null);
     assert!(server.requests().is_empty());
 
-    let text_run = Hipc::against(&home, &server).run(&[
+    let text_run = Hippius::against(&home, &server).run(&[
         "--output",
         "text",
         "s3",
@@ -2976,7 +2978,7 @@ fn buckets_usage_refuses_bad_dates_reversed_or_long_ranges_billing_and_malformed
     for extra in [&[][..], &["--dry-run"][..]] {
         let mut args = vec!["--billing", BILLING, "s3", "buckets", "usage"];
         args.extend_from_slice(extra);
-        Hipc::against(&home, &server)
+        Hippius::against(&home, &server)
             .run(&args)
             .fails(2, "billing_scope_unsupported");
     }
@@ -3030,7 +3032,7 @@ fn buckets_usage_refuses_bad_dates_reversed_or_long_ranges_billing_and_malformed
         &["s3", "buckets", "usage", "--page-token", "a b"],
         &["s3", "buckets", "usage", "--page-token", "tok2", "--all"],
     ] {
-        Hipc::against(&home, &server).run(bad).fails(2, "usage");
+        Hippius::against(&home, &server).run(bad).fails(2, "usage");
     }
     assert!(server.requests().is_empty());
 
@@ -3046,7 +3048,7 @@ fn buckets_usage_refuses_bad_dates_reversed_or_long_ranges_billing_and_malformed
             [],
             Reply::json(200, body),
         )]);
-        Hipc::against(&home, &bad_srv)
+        Hippius::against(&home, &bad_srv)
             .run(&["s3", "buckets", "usage"])
             .fails(1, "internal");
     }

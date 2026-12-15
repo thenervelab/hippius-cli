@@ -1,4 +1,4 @@
-//! The check that each command sends only to the routes `hipc schema` lists for it, made on
+//! The check that each command sends only to the routes `hippius schema` lists for it, made on
 //! every request a watched run sends, so the exported routes cannot fall behind the code.
 
 use std::process::Stdio;
@@ -8,13 +8,13 @@ use serde_json::Value;
 
 use super::{Home, Recorded, command};
 
-/// One command of `hipc schema`: its path, and the method and template of each of its routes.
+/// One command of `hippius schema`: its path, and the method and template of each of its routes.
 struct Listed {
     path: Vec<String>,
     routes: Vec<(String, String)>,
 }
 
-/// What `hipc schema` says, read once per test binary.
+/// What `hippius schema` says, read once per test binary.
 struct Schema {
     /// Every command, the longest paths first.
     commands: Vec<Listed>,
@@ -30,8 +30,8 @@ fn schema() -> &'static Schema {
             .arg("schema")
             .stdout(Stdio::piped())
             .output()
-            .expect("run `hipc schema`");
-        assert!(output.status.success(), "`hipc schema` failed");
+            .expect("run `hippius schema`");
+        assert!(output.status.success(), "`hippius schema` failed");
         let schema: Value = serde_json::from_slice(&output.stdout).expect("the schema is JSON");
         let text = |value: &Value| value.as_str().expect("a string").to_owned();
         let mut listed: Vec<Listed> = schema["commands"]
@@ -100,8 +100,8 @@ fn command_of(args: &[&str]) -> Option<&'static Listed> {
     })
 }
 
-/// Fails when `request`, which the run of `args` sent, is not to one of the routes `hipc
-/// schema` lists for the command. `hipc api` sends to the route it is given, so its requests
+/// Fails when `request`, which the run of `args` sent, is not to one of the routes `hippius
+/// schema` lists for the command. `hippius api` sends to the route it is given, so its requests
 /// are not checked.
 pub(super) fn assert_listed(args: &[&str], request: &Recorded) {
     let Some(command) = command_of(args) else {
@@ -120,7 +120,7 @@ pub(super) fn assert_listed(args: &[&str], request: &Recorded) {
     });
     assert!(
         listed,
-        "`hipc {}` sent {} {}, which its `routes` in `hipc schema` do not list: {:?}",
+        "`hippius {}` sent {} {}, which its `routes` in `hippius schema` do not list: {:?}",
         command.path.join(" "),
         request.method,
         request.target,

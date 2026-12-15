@@ -1,10 +1,10 @@
-//! Narrow typed views of an answer: the few fields `hipc` decides on, each named and typed in
+//! Narrow typed views of an answer: the few fields `hippius` decides on, each named and typed in
 //! one place beside its route, and read from the answer's `Value`.
 //!
 //! A view is never printed: the document is the server's `Value`, as it came (tenets 3 and
 //! 15). A view refuses no field it does not know, so a field the server adds changes nothing.
 //! It uses neither `#[serde(flatten)]` nor an untagged or internally tagged enum: with
-//! `serde_json`'s `arbitrary_precision`, which `hipc` needs to print a server number unrounded,
+//! `serde_json`'s `arbitrary_precision`, which `hippius` needs to print a server number unrounded,
 //! those buffer a number as a private map and fail to read it
 //! (<https://github.com/serde-rs/json/issues/559>).
 //!

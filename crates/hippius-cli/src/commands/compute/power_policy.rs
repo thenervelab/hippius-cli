@@ -1,4 +1,4 @@
-//! `hipc compute vms power-policy`: what a power-off from inside the VM does.
+//! `hippius compute vms power-policy`: what a power-off from inside the VM does.
 
 use hippius::routes::compute::{self, Vm};
 use hippius::{Client, Request, Response, Result, phrase, view_of};
@@ -52,7 +52,7 @@ fn power_policy(response: &Response, vm_id: &VmId, sent: Option<GuestPoweroff>) 
     Ok(Value::Object(policy))
 }
 
-/// `hipc compute vms power-policy`: the read is the VM's, since swagger has no read of its own.
+/// `hippius compute vms power-policy`: the read is the VM's, since swagger has no read of its own.
 pub(super) fn power_policy_command(
     ctx: &Context<'_>,
     client: &Client,
@@ -77,9 +77,9 @@ pub(super) fn power_policy_command(
 /// `PUT /api/compute/vms/{vm_id}/power-policy/`, then the policy the answer holds.
 ///
 /// Not confirmed: it spends nothing, setting the other value undoes it, and it only decides what
-/// happens when the guest powers itself off; `hipc compute vms start` changes more unasked (tenet
-/// 5). Swagger says `stop` is "exactly like a stop", so a VM shut down from inside is still billed
-/// as a stopped VM; only a delete ends the bill, which a text-mode note says, as the `stop`
+/// happens when the guest powers itself off; `hippius compute vms start` changes more unasked
+/// (tenet 5). Swagger says `stop` is "exactly like a stop", so a VM shut down from inside is still
+/// billed as a stopped VM; only a delete ends the bill, which a text-mode note says, as the `stop`
 /// command's help does. Swagger: the server applies it without a reboot and reads
 /// `on_guest_poweroff_pending` until it acknowledges, so a pending answer gets a note
 /// ([`note_pending`]).

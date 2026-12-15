@@ -1,4 +1,4 @@
-//! Stdio framing for `hipc mcp`: auto-detects newline-delimited JSON-RPC 2.0 lines (`2024-11-05`
+//! Stdio framing for `hippius mcp`: auto-detects newline-delimited JSON-RPC 2.0 lines (`2024-11-05`
 //! through `2025-11-25` MCP stdio transport) and `Content-Length: <N>\r\n\r\n` frames on each
 //! inbound message, replying in the same framing.
 

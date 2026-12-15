@@ -1,4 +1,4 @@
-//! Every byte `hipc` writes to stdout and stderr goes through this module
+//! Every byte `hippius` writes to stdout and stderr goes through this module
 //! (`TENETS.md` tenets 3 and 4).
 //!
 //! Success: the document on stdout. stderr holds only what a caller asked for or can use:
@@ -11,12 +11,12 @@
 //! changes how a line reads (`changes_how_text_reads`: bidi, zero-width, fillers):
 //! a value cannot move the cursor, recolor the terminal, or disguise a name. JSON writes
 //! the same characters as `\uXXXX`, except in an error's `message` and `hint`, which hold
-//! the text-mode escapes, so they read exactly as the text-mode lines do (tenet 15). `hipc
+//! the text-mode escapes, so they read exactly as the text-mode lines do (tenet 15). `hippius
 //! api` prints the body byte for byte on a pipe in JSON mode (tenet 7), and escaped
 //! whenever a person may read it (tenet 15).
 //!
 //! Output is written with `write_all`, not `println!`: `println!` panics when the reader
-//! has closed the pipe, which would turn `hipc ... | head -1` into exit 101 and a panic
+//! has closed the pipe, which would turn `hippius ... | head -1` into exit 101 and a panic
 //! message.
 
 use std::ffi::{OsStr, OsString};
@@ -48,7 +48,7 @@ pub(crate) enum Mode {
     reason = "each bool is one independent fact about the process, read once at start"
 )]
 pub(crate) struct Terminal {
-    /// A program, not a person, runs `hipc`, as `CI` or `AI_AGENT` says (`is_automation`).
+    /// A program, not a person, runs `hippius`, as `CI` or `AI_AGENT` says (`is_automation`).
     automation: bool,
     stdin_tty: bool,
     stdout_tty: bool,
@@ -72,7 +72,7 @@ impl Terminal {
 
     /// Whether a person can answer a prompt: the output mode is text, stdin, stdout, and
     /// stderr are terminals, no CI or agent variable is set, and `--no-input` was not
-    /// passed (tenets 5 and 15). JSON mode never prompts, so an agent that runs `hipc
+    /// passed (tenets 5 and 15). JSON mode never prompts, so an agent that runs `hippius
     /// --json` inside a pty gets a refusal, not a hang, and a prompt never goes to a stderr
     /// redirected to a file, where nobody would see it while the process waits.
     pub(crate) fn can_prompt(&self, mode: Mode, no_input: bool) -> bool {
@@ -88,9 +88,9 @@ impl Terminal {
         matches!(mode, Mode::Text) || self.stdout_tty
     }
 
-    /// Whether `hipc` takes its reader to be a program: stdout is not a terminal, or a CI or
+    /// Whether `hippius` takes its reader to be a program: stdout is not a terminal, or a CI or
     /// agent variable is set (tenet 3). This one rule picks JSON for `--output auto` and
-    /// the launch answer without a wait for `hipc compute vms create`.
+    /// the launch answer without a wait for `hippius compute vms create`.
     pub(crate) fn reader_is_program(&self) -> bool {
         self.automation || !self.stdout_tty
     }
@@ -159,7 +159,7 @@ impl Terminal {
     }
 }
 
-/// Whether the environment, `CI` and `AI_AGENT`, says a program runs `hipc` (tenets 3
+/// Whether the environment, `CI` and `AI_AGENT`, says a program runs `hippius` (tenets 3
 /// and 15).
 ///
 /// `CI` counts when it is set to any value, empty and `false` included. `AI_AGENT` counts
@@ -167,7 +167,7 @@ impl Terminal {
 /// consumer rule of <https://github.com/agentsmd/agents.md/issues/136>. A value that is not
 /// UTF-8 cannot be one of those words, so it counts.
 ///
-/// The variable is an unauthenticated hint, so it may only make `hipc` stricter: it picks
+/// The variable is an unauthenticated hint, so it may only make `hippius` stricter: it picks
 /// JSON, refuses prompts, and launches a VM without the wait, and never confirms
 /// or reveals anything. `CLAUDECODE` is not read: an editor extension sets it in its
 /// integrated terminal, where a person types. The generic `AGENT` is not read either:
@@ -217,7 +217,7 @@ pub(crate) fn raw(mode: Mode, bytes: &[u8], done: SideEffects) -> ExitCode {
     stdout(mode, bytes, done)
 }
 
-/// Prints a server body for `hipc api`: the bytes on a pipe in JSON mode, and otherwise
+/// Prints a server body for `hippius api`: the bytes on a pipe in JSON mode, and otherwise
 /// (text mode, or any mode when stdout is a terminal) the text with every control
 /// character but line breaks and tabs, and every character `changes_how_text_reads`
 /// names, escaped. Invalid UTF-8 prints as U+FFFD there.
@@ -228,7 +228,7 @@ pub(crate) fn body(terminal: &Terminal, mode: Mode, bytes: &[u8], done: SideEffe
     stdout(mode, escape_body(mode, bytes).as_bytes(), done)
 }
 
-/// Writes captured command `stdout` in text mode before printing a non-zero `hipc sandbox exec`
+/// Writes captured command `stdout` in text mode before printing a non-zero `hippius sandbox exec`
 /// failure on stderr; does nothing in JSON mode, where `stdout` stays empty on failure and
 /// `error.details` carries the full exec document. When writing stdout fails for any reason other
 /// than a closed pipe, replaces `failure` with an `internal` error naming both the write failure
@@ -379,7 +379,7 @@ fn token_shaped(word: &str) -> bool {
 /// failure (`error:` and `hint:` in text mode, one object in JSON mode), with a hint that
 /// names the help of the command the caller was typing.
 ///
-/// A command line that stops before a subcommand (`hipc`, `hipc --json`, `hipc compute
+/// A command line that stops before a subcommand (`hippius`, `hippius --json`, `hippius compute
 /// --debug`) is `a subcommand is required`, whichever of clap's two kinds says so. In text
 /// mode it gets the long help of that command after its `error:` and `hint:` lines and a
 /// blank line: the person who typed it wants the list of commands (tenet 4).
@@ -390,7 +390,7 @@ pub(crate) fn clap_error(mode: Mode, error: &clap::Error, args: &[OsString]) -> 
     }
     let (path, mut command) = typed_command(args);
     // Under a group an extension serves, the words are the extension's: while it is not
-    // installed, one that clap read as a global flag of `hipc` (`--output out.pdf`) is not the
+    // installed, one that clap read as a global flag of `hippius` (`--output out.pdf`) is not the
     // caller's mistake to fix yet, so the refusal is the one any call of the group gets, naming
     // the extension to install.
     let words: Vec<&str> = path.split(' ').skip(1).collect();
@@ -416,11 +416,11 @@ pub(crate) fn clap_error(mode: Mode, error: &clap::Error, args: &[OsString]) -> 
     .into_iter()
     .any(|kind| matches!(error.get(kind), Some(ContextValue::String(word)) if token_shaped(word)));
     if refuses_a_word && quotes_a_token {
-        // No `hipc auth` command takes a word, so the token goes to a login there; elsewhere
+        // No `hippius auth` command takes a word, so the token goes to a login there; elsewhere
         // the word may be a value the command takes, whose form its help gives.
-        let auth = path == "hipc auth" || path.starts_with("hipc auth ");
+        let auth = path == "hippius auth" || path.starts_with("hippius auth ");
         let hint = if auth {
-            "pass the token with `hipc auth login --token-file <path>` or `--paste`, never \
+            "pass the token with `hippius auth login --token-file <path>` or `--paste`, never \
              on the command line"
                 .to_owned()
         } else {
@@ -479,21 +479,21 @@ fn unknown_subcommand(error: &clap::Error) -> Option<&str> {
     }
 }
 
-/// The hint for an unknown subcommand `word` under `path` (`hipc compute`), `group` being
-/// that command: the help of the nearest command, there or deeper (`hipc vm` gets `hipc
+/// The hint for an unknown subcommand `word` under `path` (`hippius compute`), `group` being
+/// that command: the help of the nearest command, there or deeper (`hippius vm` gets `hippius
 /// compute vms`), or of the two or three as near; `None` when no name is near.
 fn nearest_hint(path: &str, group: &clap::Command, word: &str) -> Option<String> {
     let words: Vec<String> = path.split(' ').skip(1).map(str::to_owned).collect();
     let near = crate::spec::near_commands(group, &words, word)?;
     let near: Vec<String> = near
         .iter()
-        .map(|path| format!("`hipc {} --help`", path.join(" ")))
+        .map(|path| format!("`hippius {} --help`", path.join(" ")))
         .collect();
     Some(format!("run {}", hippius::phrase::join(&near, "or")))
 }
 
-/// clap says a subcommand is missing in two ways: `hipc` and `hipc compute` alone show help
-/// (`arg_required_else_help`), and a command line with only flags (`hipc --json`) is
+/// clap says a subcommand is missing in two ways: `hippius` and `hippius compute` alone show help
+/// (`arg_required_else_help`), and a command line with only flags (`hippius --json`) is
 /// `MissingSubcommand`.
 fn is_missing_subcommand(error: &clap::Error) -> bool {
     matches!(
@@ -614,18 +614,18 @@ fn is_range(word: &str) -> bool {
     })
 }
 
-/// `hipc` and the subcommands of `args` that clap knows, as far as they go: the command
+/// `hippius` and the subcommands of `args` that clap knows, as far as they go: the command
 /// whose `--help` covers what the caller was typing, as its path and as the command. A flag
 /// is skipped, with its value when it takes one as the next word (`--profile s3`), and so is
 /// a leaf's argument. In a group, a word that names none of its subcommands ends the walk:
 /// it is the unknown subcommand clap refused, so a later word that names a command, such as
-/// `api` in `hipc vm create --name api`, does not move the path.
+/// `api` in `hippius vm create --name api`, does not move the path.
 fn typed_command(args: &[OsString]) -> (String, clap::Command) {
-    // Built, so the help of a subcommand names its full path: `Usage: hipc compute ...`, and
+    // Built, so the help of a subcommand names its full path: `Usage: hippius compute ...`, and
     // every subcommand holds the global flags, so their values are skipped at any depth.
     let root = crate::cli::parse_command();
     let mut command = &root;
-    let mut path = vec!["hipc".to_owned()];
+    let mut path = vec!["hippius".to_owned()];
     let mut value_next = false;
     for word in args.iter().skip(1).filter_map(|word| word.to_str()) {
         if word == "--" {
@@ -788,7 +788,7 @@ fn render(mode: Mode, document: &Value, layout: Layout) -> String {
 
 /// Writes a success document to stdout.
 ///
-/// A reader that closed its end of the pipe (`hipc ... | head -1`) has chosen to stop
+/// A reader that closed its end of the pipe (`hippius ... | head -1`) has chosen to stop
 /// reading. That is not this command's failure, so a broken pipe is still exit 0. Any
 /// other failure means the document did not arrive: it becomes an `internal` error on
 /// stderr, which is a different stream and may still work. Its `side_effects` is `done`:
@@ -809,14 +809,14 @@ fn stdout(mode: Mode, bytes: &[u8], done: SideEffects) -> ExitCode {
 }
 
 /// Writes `bytes` on stdout and flushes them at once, for a line a command prints before it
-/// ends, such as where `hipc sandbox forward` listens: a piped stdout would hold it otherwise.
+/// ends, such as where `hippius sandbox forward` listens: a piped stdout would hold it otherwise.
 pub(crate) fn write_line(bytes: &[u8]) -> io::Result<()> {
     write_stdout(bytes)
 }
 
-/// A stdout that was closed when `hipc` started is not an error here: the Rust runtime
+/// A stdout that was closed when `hippius` started is not an error here: the Rust runtime
 /// reopens a closed fd 0, 1 or 2 on `/dev/null` before `main`, so the document is
-/// discarded as `hipc > /dev/null` would discard it, and nothing can tell the two apart.
+/// discarded as `hippius > /dev/null` would discard it, and nothing can tell the two apart.
 fn write_stdout(bytes: &[u8]) -> io::Result<()> {
     let mut stdout = io::stdout().lock();
     stdout.write_all(bytes)?;
@@ -1037,7 +1037,7 @@ mod tests {
     /// printed document does; a failure with nothing done prints nothing on stdout.
     #[test]
     fn a_failure_prints_what_was_done_without_a_server_next_step() {
-        let done = json!({"vm_id": "v1", "next_step": "hipc compute vms delete v1 --yes"});
+        let done = json!({"vm_id": "v1", "next_step": "hippius compute vms delete v1 --yes"});
         let error = Error::internal("the wait failed").after_write(done);
         assert_eq!(done_on_failure(&error), Some(json!({"vm_id": "v1"})));
         assert_eq!(done_on_failure(&Error::internal("x")), None);
@@ -1150,32 +1150,32 @@ mod tests {
 
     #[test]
     fn json_flag_is_folded_into_the_mode() {
-        let cli = Cli::try_parse_from(["hipc", "--json", "version"]).unwrap();
+        let cli = Cli::try_parse_from(["hippius", "--json", "version"]).unwrap();
         assert!(is_json(TTY.resolve(&cli.global)));
-        let cli = Cli::try_parse_from(["hipc", "--output", "text", "version"]).unwrap();
+        let cli = Cli::try_parse_from(["hippius", "--output", "text", "version"]).unwrap();
         assert!(!is_json(PIPE.resolve(&cli.global)));
     }
 
     #[test]
     fn raw_argv_scan_finds_the_mode_of_a_rejected_command_line() {
         assert!(is_json(
-            TTY.resolve_from_args(&args(&["hipc", "--bogus", "--json"]))
+            TTY.resolve_from_args(&args(&["hippius", "--bogus", "--json"]))
         ));
         assert!(is_json(
-            TTY.resolve_from_args(&args(&["hipc", "--output=json"]))
+            TTY.resolve_from_args(&args(&["hippius", "--output=json"]))
         ));
         assert!(!is_json(
-            PIPE.resolve_from_args(&args(&["hipc", "--output", "text"]))
+            PIPE.resolve_from_args(&args(&["hippius", "--output", "text"]))
         ));
         assert!(!is_json(
-            TTY.resolve_from_args(&args(&["hipc", "--", "--json"]))
+            TTY.resolve_from_args(&args(&["hippius", "--", "--json"]))
         ));
-        let unknown = TTY.resolve_from_args(&args(&["hipc", "--output", "bogus"]));
+        let unknown = TTY.resolve_from_args(&args(&["hippius", "--output", "bogus"]));
         assert!(!is_json(unknown));
         assert!(is_json(
-            PIPE.resolve_from_args(&args(&["hipc", "--output"]))
+            PIPE.resolve_from_args(&args(&["hippius", "--output"]))
         ));
-        let flag_after = TTY.resolve_from_args(&args(&["hipc", "--output", "--json"]));
+        let flag_after = TTY.resolve_from_args(&args(&["hippius", "--output", "--json"]));
         assert!(is_json(flag_after));
     }
 
@@ -1183,13 +1183,13 @@ mod tests {
     fn raw_argv_scan_takes_a_non_utf8_word_as_the_output_value() {
         use std::os::unix::ffi::OsStringExt as _;
         let words = vec![
-            OsString::from("hipc"),
+            OsString::from("hippius"),
             OsString::from("--output"),
             OsString::from_vec(vec![0xff]),
             OsString::from("text"),
         ];
         assert!(is_json(PIPE.resolve_from_args(&words)));
-        let words = vec![OsString::from("hipc"), OsString::from_vec(vec![0xff])];
+        let words = vec![OsString::from("hippius"), OsString::from_vec(vec![0xff])];
         assert!(is_json(PIPE.resolve_from_args(&words)));
     }
 
@@ -1231,7 +1231,7 @@ mod tests {
         let mut parser = Cli::command();
         let mut accepted = 0;
         for line in &lines {
-            let mut argv = vec!["hipc"];
+            let mut argv = vec!["hippius"];
             argv.extend(line);
             let parsed = parser
                 .try_get_matches_from_mut(&argv)
@@ -1270,44 +1270,47 @@ mod tests {
         let cases: [(&[&str], &str); 16] = [
             // A range inside a literal is not quoted a second time.
             (
-                &["hipc", "version", "a 1..2 b"],
+                &["hippius", "version", "a 1..2 b"],
                 "unexpected argument `a 1..2 b` found",
             ),
             (
-                &["hipc", "billing", "transactions", "list", "--limit", "0"],
+                &["hippius", "billing", "transactions", "list", "--limit", "0"],
                 "invalid value `0` for `--limit <LIMIT>`: 0 is not in `1..=500`",
             ),
             // An apostrophe inside a refused word stays; the quotes around it change.
             (
-                &["hipc", "version", "don't"],
+                &["hippius", "version", "don't"],
                 "unexpected argument `don't` found",
             ),
             (
-                &["hipc", "completions"],
+                &["hippius", "completions"],
                 "the following required arguments were not provided: `<SHELL>`",
             ),
             (
-                &["hipc", "compute", "vms", "create"],
+                &["hippius", "compute", "vms", "create"],
                 "the following required arguments were not provided: `--flavor <FLAVOR>` and \
                  `<--ssh-key-id <ID>|--ssh-public-key-file <PATH>>`",
             ),
             (
-                &["hipc", "completions", "tcsh"],
+                &["hippius", "completions", "tcsh"],
                 "invalid value `tcsh` for `<SHELL>` \
                  [possible values: `bash`, `elvish`, `fish`, `powershell`, `zsh`]",
             ),
             (
-                &["hipc", "compute", "vms", "create", "--os-disk-tier"],
+                &["hippius", "compute", "vms", "create", "--os-disk-tier"],
                 "a value is required for `--os-disk-tier <TIER>` but none was supplied \
                  [possible values: `nvme`, `ssd`, `hdd`]",
             ),
-            (&["hipc", "--bogus"], "unexpected argument `--bogus` found"),
             (
-                &["hipc", "version", "extra"],
+                &["hippius", "--bogus"],
+                "unexpected argument `--bogus` found",
+            ),
+            (
+                &["hippius", "version", "extra"],
                 "unexpected argument `extra` found",
             ),
             (
-                &["hipc", "--json", "--output", "text", "version"],
+                &["hippius", "--json", "--output", "text", "version"],
                 "the argument `--json` cannot be used with `--output <OUTPUT>`",
             ),
             // What the caller typed is kept whole: a blank line, or clap's own `Usage:` or
@@ -1315,12 +1318,12 @@ mod tests {
             // The line breaks read `\n` here because `quote` and `text::escape` share one
             // escape dialect: the message holds what the stderr line shows.
             (
-                &["hipc", "version", "a\n\nb"],
+                &["hippius", "version", "a\n\nb"],
                 "unexpected argument `a\\n\\nb` found",
             ),
             (
                 &[
-                    "hipc",
+                    "hippius",
                     "billing",
                     "transactions",
                     "list",
@@ -1331,18 +1334,18 @@ mod tests {
                  invalid digit found in string",
             ),
             (
-                &["hipc", "version", "'q' x\n\n  tip: y"],
+                &["hippius", "version", "'q' x\n\n  tip: y"],
                 "unexpected argument `'q' x\\n\\n  tip: y` found",
             ),
-            (&["hipc", "a\n\nb"], "unrecognized subcommand `a\\n\\nb`"),
+            (&["hippius", "a\n\nb"], "unrecognized subcommand `a\\n\\nb`"),
             (
-                &["hipc", "compute", "vms", "get", "a\n\n/b"],
+                &["hippius", "compute", "vms", "get", "a\n\n/b"],
                 "invalid value `a\\n\\n/b` for `<VM_ID>`: a VM id is 1 to 64 letters, digits, \
                  `-`, and `_`",
             ),
             // clap's own tip after a blank line is left out; the hint replaces it.
             (
-                &["hipc", "--yse", "version"],
+                &["hippius", "--yse", "version"],
                 "unexpected argument `--yse` found",
             ),
         ];
@@ -1352,19 +1355,19 @@ mod tests {
     }
 
     /// Both of clap's ways of saying a subcommand is missing are one message, with or
-    /// without flags before the stop (`hipc --json` once got clap's own text).
+    /// without flags before the stop (`hippius --json` once got clap's own text).
     #[test]
     fn a_command_line_that_stops_before_its_subcommand_is_missing_one() {
         for argv in [
-            &["hipc"][..],
-            &["hipc", "compute"],
-            &["hipc", "--json"],
-            &["hipc", "--profile", "work"],
-            &["hipc", "compute", "--debug"],
+            &["hippius"][..],
+            &["hippius", "compute"],
+            &["hippius", "--json"],
+            &["hippius", "--profile", "work"],
+            &["hippius", "compute", "--debug"],
         ] {
             assert!(is_missing_subcommand(&clap_error(argv)), "{argv:?}");
         }
-        for argv in [&["hipc", "--bogus"][..], &["hipc", "completions"]] {
+        for argv in [&["hippius", "--bogus"][..], &["hippius", "completions"]] {
             assert!(!is_missing_subcommand(&clap_error(argv)), "{argv:?}");
         }
     }
@@ -1372,32 +1375,38 @@ mod tests {
     #[test]
     fn the_help_hint_names_the_command_the_caller_was_typing() {
         let cases: [(&[&str], &str); 14] = [
-            (&["hipc", "--bogus"], "hipc"),
+            (&["hippius", "--bogus"], "hippius"),
             (
-                &["hipc", "compute", "vms", "get", "--bogus"],
-                "hipc compute vms get",
+                &["hippius", "compute", "vms", "get", "--bogus"],
+                "hippius compute vms get",
             ),
-            (&["hipc", "--profile", "work", "s3", "nope"], "hipc s3"),
             (
-                &["hipc", "cdn", "zones", "get", "list"],
-                "hipc cdn zones get",
+                &["hippius", "--profile", "work", "s3", "nope"],
+                "hippius s3",
             ),
-            (&["hipc", "api", "--", "compute"], "hipc api"),
-            (&["hipc", "drive", "plans", "x"], "hipc drive plans"),
+            (
+                &["hippius", "cdn", "zones", "get", "list"],
+                "hippius cdn zones get",
+            ),
+            (&["hippius", "api", "--", "compute"], "hippius api"),
+            (&["hippius", "drive", "plans", "x"], "hippius drive plans"),
             // A flag's value is not a subcommand, however it is spelled.
             (
-                &["hipc", "--profile", "s3", "compute", "nope"],
-                "hipc compute",
+                &["hippius", "--profile", "s3", "compute", "nope"],
+                "hippius compute",
             ),
-            (&["hipc", "--profile=s3", "compute"], "hipc compute"),
-            (&["hipc", "compute", "--profile", "vms"], "hipc compute"),
+            (&["hippius", "--profile=s3", "compute"], "hippius compute"),
+            (
+                &["hippius", "compute", "--profile", "vms"],
+                "hippius compute",
+            ),
             // A word a group does not hold ends the path, whatever follows it.
-            (&["hipc", "vm", "create", "--name", "api"], "hipc"),
-            (&["hipc", "nope", "compute"], "hipc"),
-            (&["hipc", "compute", "vm", "list"], "hipc compute"),
+            (&["hippius", "vm", "create", "--name", "api"], "hippius"),
+            (&["hippius", "nope", "compute"], "hippius"),
+            (&["hippius", "compute", "vm", "list"], "hippius compute"),
             // A short flag takes no value here.
-            (&["hipc", "-h", "compute"], "hipc compute"),
-            (&["hipc", "-hq", "compute"], "hipc compute"),
+            (&["hippius", "-h", "compute"], "hippius compute"),
+            (&["hippius", "-hq", "compute"], "hippius compute"),
         ];
         for (argv, command) in cases {
             assert_eq!(typed_command(&args(argv)).0, command, "{argv:?}");
@@ -1406,14 +1415,14 @@ mod tests {
 
     #[test]
     fn failure_is_one_json_line_or_a_paragraph_with_the_hint() {
-        let error = Error::usage("bad flag", "run `hipc --help`");
+        let error = Error::usage("bad flag", "run `hippius --help`");
         let json = render_failure(Mode::Json, &error, &[]);
         assert_eq!(json.lines().count(), 1);
         let parsed: Value = serde_json::from_str(&json).unwrap();
         assert_eq!(parsed["error"]["code"], "usage");
         assert_eq!(
             render_failure(Mode::Text, &error, &[]),
-            "error: bad flag\nhint: run `hipc --help`\n"
+            "error: bad flag\nhint: run `hippius --help`\n"
         );
         assert_eq!(
             render_failure(

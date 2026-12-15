@@ -1,11 +1,11 @@
-//! `hipc compute backups`: a VM's backup policy, its backups, and restoring its disk from one
+//! `hippius compute backups`: a VM's backup policy, its backups, and restoring its disk from one
 //! of them.
 
 use hippius::routes::compute;
 use serde_json::{Value, json};
 
 use crate::common::{
-    Hipc, Home, MEMBER, Recorded, Reply, Run, Server, VM, draft, parsed, route_each, route_of,
+    Hippius, Home, MEMBER, Recorded, Reply, Run, Server, VM, draft, parsed, route_each, route_of,
 };
 
 const POINT: &str = "run_7c1d";
@@ -49,17 +49,17 @@ const RESTORE: &str = concat!(
     r#""usable":false}}"#
 );
 
-fn hipc(server: &Server, args: &[&str]) -> Run {
+fn hippius(server: &Server, args: &[&str]) -> Run {
     let mut argv = vec!["compute", "backups"];
     argv.extend(args);
-    Hipc::against(&Home::new(), server).run(&argv)
+    Hippius::against(&Home::new(), server).run(&argv)
 }
 
-/// `hipc compute backups` in text mode.
+/// `hippius compute backups` in text mode.
 fn text(server: &Server, args: &[&str]) -> Run {
     let mut argv = vec!["--output", "text", "compute", "backups"];
     argv.extend(args);
-    Hipc::against(&Home::new(), server).run(&argv)
+    Hippius::against(&Home::new(), server).run(&argv)
 }
 
 /// Exit 0 with a key-value block, not a JSON document, on stdout.
@@ -91,7 +91,7 @@ fn the_reads_print_the_object_as_sent_in_json_and_text() {
         (&["restore-status", VM], RESTORE, "eta_s"),
     ];
     for (args, body, field) in &reads[..2] {
-        assert_eq!(hipc(&server, args).ok(), parsed(body), "{args:?}");
+        assert_eq!(hippius(&server, args).ok(), parsed(body), "{args:?}");
         assert_text(&text(&server, args), field);
     }
     // The list is the envelope of `restore_points`, with the answer's other fields beside it.
@@ -103,10 +103,10 @@ fn the_reads_print_the_object_as_sent_in_json_and_text() {
         .shift_remove("restore_points");
     envelope["items"] = points;
     envelope["next_page_token"] = Value::Null;
-    assert_eq!(hipc(&server, &["list", VM]).ok(), envelope);
+    assert_eq!(hippius(&server, &["list", VM]).ok(), envelope);
     assert_text(&text(&server, &["list", VM]), "run_7c1d");
     let (args, body, field) = reads[2];
-    assert_eq!(hipc(&server, args).ok(), parsed(body), "{args:?}");
+    assert_eq!(hippius(&server, args).ok(), parsed(body), "{args:?}");
     assert_text(&text(&server, args), field);
     let path = |suffix: &str| format!("/api/compute/vms/{VM}/{suffix}");
     let once = [
@@ -134,7 +134,7 @@ fn a_backups_list_without_points_is_empty_and_a_bad_one_is_internal() {
             Reply::json(200, answer),
         )]);
         assert_eq!(
-            hipc(&server, &["list", VM]).ok(),
+            hippius(&server, &["list", VM]).ok(),
             json!({"state": "disabled", "items": [], "next_page_token": null})
         );
     }
@@ -147,7 +147,7 @@ fn a_backups_list_without_points_is_empty_and_a_bad_one_is_internal() {
             [&VM],
             Reply::json(200, answer),
         )]);
-        hipc(&server, &["list", VM]).fails(1, "internal");
+        hippius(&server, &["list", VM]).fails(1, "internal");
     }
 }
 
@@ -169,7 +169,7 @@ fn the_reads_map_their_failures() {
             &["list", VM],
             &["restore-status", VM],
         ] {
-            let error = hipc(&server, args).fails(1, code);
+            let error = hippius(&server, args).fails(1, code);
             assert_eq!(error["retryable"], retryable, "{status} {args:?}");
             assert_eq!(error["side_effects"], "none", "{status} {args:?}");
         }
@@ -183,7 +183,7 @@ fn policy_update_needs_yes_and_says_stored_backups_are_billed() {
         [&VM],
         Reply::json(201, POLICY),
     )]);
-    let error = hipc(&server, &["policy", "update", VM, "--interval", "900"])
+    let error = hippius(&server, &["policy", "update", VM, "--interval", "900"])
         .fails(2, "confirmation_required");
     assert_eq!(
         error["message"],
@@ -198,7 +198,7 @@ fn policy_update_needs_yes_and_says_stored_backups_are_billed() {
         "--failover",
         "auto",
     ];
-    let error = hipc(&server, &args).fails(2, "confirmation_required");
+    let error = hippius(&server, &args).fails(2, "confirmation_required");
     let message = error["message"].as_str().expect("the message is a string");
     assert!(
         message.contains(
@@ -217,7 +217,7 @@ fn policy_update_needs_yes_and_says_stored_backups_are_billed() {
         "--failover",
         "manual",
     ];
-    let error = hipc(&server, &args).fails(2, "confirmation_required");
+    let error = hippius(&server, &args).fails(2, "confirmation_required");
     let message = error["message"].as_str().expect("the message is a string");
     assert!(
         message.contains("every 3600 seconds, with failover `manual`, and"),
@@ -243,7 +243,7 @@ fn policy_update_sends_the_interval_and_the_failover_only_when_passed() {
             ),
         ]);
         let args = ["policy", "update", VM, "--interval", "86400", "--yes"];
-        assert_eq!(hipc(&server, &args).ok(), parsed(POLICY));
+        assert_eq!(hippius(&server, &args).ok(), parsed(POLICY));
         let requests = server.requests();
         assert_eq!(requests[0].path(), "/api/compute/backup-options/");
         let request = &requests[1];
@@ -283,7 +283,7 @@ fn policy_update_sends_the_interval_and_the_failover_only_when_passed() {
             mode,
             "--yes",
         ];
-        hipc(&server, &args).ok();
+        hippius(&server, &args).ok();
     }
     assert_eq!(
         puts(),
@@ -308,7 +308,7 @@ fn policy_update_refuses_an_interval_that_is_not_seconds_with_zero_requests() {
         let mut argv = vec!["policy", "update", VM];
         argv.extend(extra);
         argv.push("--yes");
-        hipc(&server, &argv).fails(2, "usage");
+        hippius(&server, &argv).fails(2, "usage");
     };
     for interval in ["0", "15m", "", "-900", "+900", "900.0", "4294967296"] {
         update(&["--interval", interval]);
@@ -320,7 +320,7 @@ fn policy_update_refuses_an_interval_that_is_not_seconds_with_zero_requests() {
 }
 
 /// The intervals are the server's (owner decision D5): one its options list is sent even when
-/// this hipc does not know it, and one they do not list is refused after the question and the
+/// this hippius does not know it, and one they do not list is refused after the question and the
 /// read, before the PUT. A dry run lists the read and reads nothing.
 #[test]
 fn policy_update_checks_the_interval_against_the_server_options() {
@@ -336,13 +336,13 @@ fn policy_update_checks_the_interval_against_the_server_options() {
             Reply::json(200, POLICY),
         ),
     ]);
-    hipc(
+    hippius(
         &server,
         &["policy", "update", VM, "--interval", "600", "--yes"],
     )
     .ok();
     assert_eq!(server.requests()[1].json(), json!({ "interval_s": 600 }));
-    let error = hipc(
+    let error = hippius(
         &server,
         &["policy", "update", VM, "--interval", "3600", "--yes"],
     )
@@ -353,10 +353,10 @@ fn policy_update_checks_the_interval_against_the_server_options() {
     );
     assert_eq!(
         error["hint"],
-        "run `hipc compute backups options` to see them"
+        "run `hippius compute backups options` to see them"
     );
     assert_eq!(server.requests().len(), 3, "the read, and no PUT");
-    let doc = hipc(
+    let doc = hippius(
         &server,
         &["policy", "update", VM, "--interval", "3600", "--dry-run"],
     )
@@ -364,7 +364,7 @@ fn policy_update_checks_the_interval_against_the_server_options() {
     assert_eq!(doc["requests"][0]["method"], "GET");
     assert_eq!(draft(&doc)["method"], "PUT");
     assert_eq!(server.requests().len(), 3);
-    let error = Hipc::against(
+    let error = Hippius::against(
         &Home::new(),
         &Server::start(vec![route_of(
             &compute::BACKUP_OPTIONS,
@@ -415,7 +415,7 @@ fn policy_update_maps_the_documented_refusals() {
             ),
         ]);
         let args = ["policy", "update", VM, "--interval", "900", "--yes"];
-        let error = hipc(&server, &args).fails(1, code);
+        let error = hippius(&server, &args).fails(1, code);
         assert_eq!(error["http_status"], status, "{slug}");
         assert_eq!(error["details"], parsed(&body), "{slug}");
         // A 5xx to the PUT may have changed the policy, so a retry is not offered.
@@ -432,13 +432,13 @@ fn policy_delete_needs_yes_and_names_the_vm_on_204() {
         [&VM],
         Reply::json(204, ""),
     )]);
-    let error = hipc(&server, &["policy", "delete", VM]).fails(2, "confirmation_required");
+    let error = hippius(&server, &["policy", "delete", VM]).fails(2, "confirmation_required");
     assert_eq!(
         error["message"],
         format!("this would turn off the backups of the VM `{VM}`, and `--yes` was not passed")
     );
     assert!(server.requests().is_empty());
-    let doc = hipc(&server, &["policy", "delete", VM, "--yes"]).ok();
+    let doc = hippius(&server, &["policy", "delete", VM, "--yes"]).ok();
     assert_eq!(doc, json!({ "vm_id": VM, "enabled": false }));
     let request = server.only_request();
     assert_eq!(request.method, "DELETE");
@@ -452,7 +452,7 @@ fn policy_delete_needs_yes_and_names_the_vm_on_204() {
         [&VM],
         Reply::json(200, r#"{"enabled":false,"state":"disabled"}"#),
     )]);
-    let doc = hipc(&with_body, &["policy", "delete", VM, "--yes"]).ok();
+    let doc = hippius(&with_body, &["policy", "delete", VM, "--yes"]).ok();
     assert_eq!(doc["state"], "disabled");
 }
 
@@ -468,7 +468,7 @@ fn policy_delete_maps_its_failures() {
             [&VM],
             Reply::json(status, r#"{"error":"x"}"#),
         )]);
-        let error = hipc(&server, &["policy", "delete", VM, "--yes"]).fails(1, code);
+        let error = hippius(&server, &["policy", "delete", VM, "--yes"]).fails(1, code);
         assert_eq!(error["side_effects"], effects, "{status}");
         assert_eq!(error["retryable"], false, "{status}");
     }
@@ -484,14 +484,14 @@ fn restore_server(status: u16, body: &str) -> Server {
 
 /// A confirmed restore of [`POINT`].
 fn restore(server: &Server) -> Run {
-    hipc(server, &["restore", VM, "--run-id", POINT, "--yes"])
+    hippius(server, &["restore", VM, "--run-id", POINT, "--yes"])
 }
 
 #[test]
 fn restore_without_yes_writes_nothing_and_names_the_vm_it_would_overwrite() {
     let server = restore_server(202, RESTORE);
     let error =
-        hipc(&server, &["restore", VM, "--run-id", POINT]).fails(2, "confirmation_required");
+        hippius(&server, &["restore", VM, "--run-id", POINT]).fails(2, "confirmation_required");
     // The question names the VM read just before it, so the name the server checks is one
     // the person saw.
     assert_eq!(
@@ -502,7 +502,7 @@ fn restore_without_yes_writes_nothing_and_names_the_vm_it_would_overwrite() {
         )
     );
     let args = ["restore", VM, "--run-id", POINT, "--accept-rollback"];
-    let error = hipc(&server, &args).fails(2, "confirmation_required");
+    let error = hippius(&server, &args).fails(2, "confirmation_required");
     let message = error["message"].as_str().expect("the message is a string");
     assert!(
         message.contains(&format!(
@@ -539,7 +539,7 @@ fn restore_reads_the_vm_name_then_posts_it_as_confirm() {
         "--accept-rollback",
         "--yes",
     ];
-    hipc(&rollback, &args).ok();
+    hippius(&rollback, &args).ok();
     assert_eq!(
         rollback.requests()[1].json(),
         json!({
@@ -618,7 +618,7 @@ fn restore_confirms_the_name_the_sending_run_read() {
         route_of(&compute::BACKUP_RESTORE, [&VM], Reply::json(202, RESTORE)),
     ]);
     let error =
-        hipc(&server, &["restore", VM, "--run-id", POINT]).fails(2, "confirmation_required");
+        hippius(&server, &["restore", VM, "--run-id", POINT]).fails(2, "confirmation_required");
     assert!(
         error["message"].as_str().unwrap().contains("`db-1`"),
         "{error}"
@@ -637,7 +637,7 @@ fn restore_confirms_the_name_the_sending_run_read() {
 #[test]
 fn restore_dry_run_reads_nothing_and_shows_a_placeholder_name() {
     let server = Server::start(vec![]);
-    let doc = hipc(&server, &["restore", VM, "--run-id", POINT, "--dry-run"]).dry_ok();
+    let doc = hippius(&server, &["restore", VM, "--run-id", POINT, "--dry-run"]).dry_ok();
     let vms = format!("{}/api/compute/vms/{VM}/", server.url());
     let post = json!({
         "method": "POST",
@@ -670,7 +670,7 @@ fn restore_dry_run_reads_nothing_and_shows_a_placeholder_name() {
         "--accept-rollback",
         "--dry-run",
     ];
-    let doc = hipc(&server, &args).dry_ok();
+    let doc = hippius(&server, &args).dry_ok();
     assert_eq!(draft(&doc)["body"]["accept_rollback"], true);
     assert_eq!(doc["requests"][1]["body"], draft(&doc)["body"]);
     let run = text(&server, &["restore", VM, "--run-id", POINT, "--dry-run"]);
@@ -705,12 +705,12 @@ fn policy_update_and_delete_dry_runs_send_nothing() {
         "auto",
         "--dry-run",
     ];
-    let doc = hipc(&server, &args).dry_ok();
+    let doc = hippius(&server, &args).dry_ok();
     assert_eq!(
         draft(&doc),
         &write("PUT", json!({ "interval_s": 900, "failover_mode": "auto" }))
     );
-    let doc = hipc(&server, &["policy", "delete", VM, "--dry-run"]).dry_ok();
+    let doc = hippius(&server, &["policy", "delete", VM, "--dry-run"]).dry_ok();
     assert_eq!(draft(&doc), &write("DELETE", Value::Null));
     assert!(server.requests().is_empty());
 }
@@ -777,10 +777,10 @@ fn bad_ids_and_points_are_usage_with_zero_requests() {
             &["restore-status", id],
             &["restore", VM, "--run-id", id, "--yes"],
         ] {
-            hipc(&server, args).fails(2, "usage");
+            hippius(&server, args).fails(2, "usage");
         }
     }
-    hipc(&server, &["restore", VM, "--yes"]).fails(2, "usage");
+    hippius(&server, &["restore", VM, "--yes"]).fails(2, "usage");
     assert!(server.requests().is_empty());
 }
 
@@ -808,7 +808,7 @@ fn a_membership_sends_the_header_on_every_route() {
     let member = |args: &[&str]| {
         let mut argv = vec!["compute", "backups"];
         argv.extend(args);
-        Hipc::against(&home, &server)
+        Hippius::against(&home, &server)
             .env("HIPPIUS_ACCOUNT", MEMBER)
             .run(&argv)
     };
@@ -856,7 +856,7 @@ fn a_membership_sends_the_header_on_every_route() {
 #[test]
 fn restore_checks_the_token_before_the_question() {
     let server = restore_server(202, RESTORE);
-    Hipc::tokenless(&Home::new(), &server)
+    Hippius::tokenless(&Home::new(), &server)
         .run(&["compute", "backups", "restore", VM, "--run-id", POINT])
         .fails(1, "auth");
     // The token is checked before the read that names the VM, so nothing goes out.

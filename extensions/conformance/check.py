@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check a hipc extension binary against hipc extension contract v1.
+"""Check a hippius extension binary against hippius extension contract v1.
 
 Usage: python3 check.py BINARY [--contract PATH]
 
@@ -7,7 +7,7 @@ BINARY is the extension program, such as ./dist/hipc-drive/hipc-drive. The scrip
 about a dozen times, each with a clean environment, a temporary HOME, stdin closed, and a
 sentinel token in HIPPIUS_TOKEN, and checks what it prints and how it exits:
 
-- `__hipc metadata` and `__hipc schema`: their shape, and every leaf's last word on hipc's
+- `__hipc metadata` and `__hipc schema`: their shape, and every leaf's last word on hippius's
   verb shelf (or a noun leaf that only reads).
 - The JSON error object and exit code of each refusal the contract fixes: an unknown
   command, `files delete` without `--yes`, `key import` with no terminal and at a terminal
@@ -20,7 +20,7 @@ sentinel token in HIPPIUS_TOKEN, and checks what it prints and how it exits:
 No case needs the network: each refusal must come before any request. The runs point the
 proxy variables at a closed local port, so a run that does try to connect fails rather than
 reach a server; a handoff run must ignore them anyway. contract-v1.json beside this script
-holds hipc's error table and verb shelf; hipc's own tests keep it equal to the binary's.
+holds hippius's error table and verb shelf; hippius's own tests keep it equal to the binary's.
 
 Exit status: 0 when every check passes, 1 when one fails, 2 on a usage error. Python 3.10 or
 later, standard library only.
@@ -260,7 +260,7 @@ class Checker:
                 if effect != "read":
                     problems.append(f"{where}: a noun leaf must only read")
             elif word not in verbs:
-                problems.append(f"{where}: {word!r} is not on hipc's verb shelf")
+                problems.append(f"{where}: {word!r} is not on hippius's verb shelf")
             if effect == "delete" and command.get("confirmation") is not True:
                 problems.append(f"{where}: a delete must need --yes")
         missing = groups - seen
@@ -338,7 +338,7 @@ class Checker:
             problems.append(f"fields {list(error)}, expected {fields}")
         code = error.get("code")
         if code not in self.codes:
-            problems.append(f"code {code!r} is not in hipc's table")
+            problems.append(f"code {code!r} is not in hippius's table")
         if not nonempty_str(error.get("message")):
             problems.append("message is not a non-empty string")
         for field in ("hint", "request_id"):
@@ -491,7 +491,7 @@ def main(argv: list[str]) -> int:
     if contract.get("contract") != 1:
         print(f"check.py: {args.contract} is not contract 1", file=sys.stderr)
         return 2
-    with tempfile.TemporaryDirectory(prefix="hipc-conformance-") as home:
+    with tempfile.TemporaryDirectory(prefix="hippius-conformance-") as home:
         os.chmod(home, 0o700)
         checker = Checker(binary, contract, Path(home))
         checker.run_all()

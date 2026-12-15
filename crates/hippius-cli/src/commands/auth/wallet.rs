@@ -1,4 +1,4 @@
-//! Headless dual-signature wallet sign-in (`hipc auth wallet`): optional 12-word BIP-39
+//! Headless dual-signature wallet sign-in (`hippius auth wallet`): optional 12-word BIP-39
 //! generation (`--generate`) into a mode-`0600` private file, BIP-44 (`m/44'/60'/0'/0/0`) EIP-191
 //! and raw Substrate `sr25519` challenge-response against `POST /api/auth/mnemonic/` and
 //! `POST /api/auth/verify/`, and non-secret profile token storage.
@@ -20,10 +20,11 @@ use crate::commands::{self, Input, Printed, object};
 use crate::context::{Confirmed, Context, DryRun, Question, Write, WritePlan};
 
 const FLAG: &str = "--phrase-file";
-const GENERATED_EVM_PLACEHOLDER: &str = "<the Ethereum address of the wallet key hipc generates>";
-const GENERATED_SS58_PLACEHOLDER: &str = "<the SS58 address of the wallet key hipc generates>";
+const GENERATED_EVM_PLACEHOLDER: &str =
+    "<the Ethereum address of the wallet key hippius generates>";
+const GENERATED_SS58_PLACEHOLDER: &str = "<the SS58 address of the wallet key hippius generates>";
 
-/// Runs `hipc auth wallet`.
+/// Runs `hippius auth wallet`.
 pub(super) fn login_wallet(ctx: &Context<'_>, args: &WalletArgs) -> Result<Printed> {
     if args.generate && args.phrase_file == Path::new("-") {
         return Err(Error::usage(
@@ -245,7 +246,39 @@ fn exchange_wallet_challenge(
     })
 }
 
-fn scrub_verify_error(err: Error) -> Error {
+fn collect_token_strings(val: &Value, out: &mut Vec<Zeroizing<String>>) {
+    match val {
+        Value::Object(fields) => {
+            for (k, v) in fields {
+                if k == "token"
+                    && let Some(s) = v.as_str()
+                    && !s.is_empty()
+                {
+                    out.push(Zeroizing::new(s.to_owned()));
+                } else {
+                    collect_token_strings(v, out);
+                }
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                collect_token_strings(item, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn scrub_verify_error(mut err: Error) -> Error {
+    let mut tokens: Vec<Zeroizing<String>> = Vec::new();
+    if let Some(details) = err.details() {
+        collect_token_strings(details, &mut tokens);
+    }
+    if !tokens.is_empty() {
+        let refs: Vec<&str> = tokens.iter().map(|s| s.as_str()).collect();
+        let redactions = hippius::redactions(refs);
+        err = err.redacted_all(&redactions);
+    }
     err.with_details_kept(|details| Some(without_field(details, "token")))
 }
 

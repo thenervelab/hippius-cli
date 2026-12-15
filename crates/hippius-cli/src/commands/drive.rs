@@ -1,4 +1,4 @@
-//! `hipc drive`: the Drive catalog and the Drive plan.
+//! `hippius drive`: the Drive catalog and the Drive plan.
 //!
 //! Drive is not part of a shared account, so every subscription route refuses a
 //! membership before anything is sent. The catalog is public: with a membership it is sent
@@ -119,7 +119,7 @@ fn change_request(args: &DriveChange) -> Result<(Request, Gate<'static>)> {
     Ok((request, gate))
 }
 
-/// What a Drive plan cancel leaves, for its question and `hipc api`'s.
+/// What a Drive plan cancel leaves, for its question and `hippius api`'s.
 pub(crate) const CANCELLED: &str = "the plan stays until the end of the period paid for, with \
                                     no refund, and then a Google, GitHub, or Apple account goes \
                                     back to Free Drive, and a wallet-only account is left with \
@@ -168,7 +168,7 @@ mod tests {
     /// is the same refusal, before the config is read.
     #[test]
     fn an_extension_group_is_refused_here_too() {
-        let cli = Cli::try_parse_from(["hipc", "version"]).unwrap();
+        let cli = Cli::try_parse_from(["hippius", "version"]).unwrap();
         let terminal = Terminal::detect();
         let ctx = Context::new(
             &cli.global,
@@ -187,7 +187,9 @@ mod tests {
             assert_eq!(error.code(), hippius::Code::ExtensionMissing);
             assert_eq!(
                 error.message(),
-                format!("`hipc drive {group}` needs the drive extension, which is not installed")
+                format!(
+                    "`hippius drive {group}` needs the drive extension, which is not installed"
+                )
             );
         }
     }

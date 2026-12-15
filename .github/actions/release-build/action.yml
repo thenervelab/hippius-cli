@@ -1,6 +1,6 @@
 name: Release build
 description: >-
-  Builds hipc for one release target, as a binary for the tarball or as a PyPI wheel, the way
+  Builds hippius for one release target, as a binary for the tarball or as a PyPI wheel, the way
   every release build does. release.yml (the tarballs and the wheels) and release-check.yml
   (the rehearsal of both) all build through this, so the recipe is written once.
 
@@ -13,7 +13,7 @@ inputs:
     required: true
   package:
     description: >-
-      `tarball` builds target/<target>/release/hipc, checks that a Linux binary is static,
+      `tarball` builds target/<target>/release/hippius, checks that a Linux binary is static,
       and runs it where the runner can. `wheel` builds the PyPI wheel into
       packaging/pypi/wheels.
     required: true
@@ -77,11 +77,11 @@ runs:
       env:
         TARGET: ${{ inputs.target }}
       run: |
-        file "target/${TARGET}/release/hipc"
-        file "target/${TARGET}/release/hipc" | grep -Eq 'statically linked|static-pie linked'
+        file "target/${TARGET}/release/hippius"
+        file "target/${TARGET}/release/hippius" | grep -Eq 'statically linked|static-pie linked'
 
     - name: No test seam
-      # A debug build reads HIPC_TEST_POLL_INTERVAL_MS, which the test suite sets to shorten
+      # A debug build reads HIPPIUS_TEST_POLL_INTERVAL_MS, which the test suite sets to shorten
       # every wait (crates/hippius-cli/src/commands/poll.rs). The code that reads it is
       # compiled only with debug assertions, so a release binary that holds the name was
       # built with them on and would honour it. A missing binary fails too (grep exits 2).
@@ -91,9 +91,9 @@ runs:
         TARGET: ${{ inputs.target }}
       run: |
         status=0
-        grep -qF HIPC_TEST_POLL_INTERVAL_MS "target/${TARGET}/release/hipc" || status=$?
+        grep -qF HIPPIUS_TEST_POLL_INTERVAL_MS "target/${TARGET}/release/hippius" || status=$?
         if [ "${status}" -eq 0 ]; then
-          echo "::error::the release binary reads HIPC_TEST_POLL_INTERVAL_MS: it was built with debug assertions"
+          echo "::error::the release binary reads HIPPIUS_TEST_POLL_INTERVAL_MS: it was built with debug assertions"
           exit 1
         fi
         [ "${status}" -eq 1 ]
@@ -106,7 +106,7 @@ runs:
       env:
         TARGET: ${{ inputs.target }}
       run: |
-        bin="target/${TARGET}/release/hipc"
+        bin="target/${TARGET}/release/hippius"
         "${bin}" --version
         "${bin}" version
         "${bin}" schema > /dev/null
@@ -118,7 +118,7 @@ runs:
       with:
         python-version: '3.13'
 
-    # One binary-only wheel: maturin compiles hipc again from the same commit, toolchain and
+    # One binary-only wheel: maturin compiles hippius again from the same commit, toolchain and
     # musl-gcc as the tarball's build, so the wheel's binary is built the same way but is not
     # that file. No Docker image: a Linux wheel holds a static musl binary, so it carries both
     # a manylinux and a musllinux tag and installs on glibc and musl systems alike.

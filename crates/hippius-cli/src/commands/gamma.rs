@@ -1,4 +1,4 @@
-//! `hipc billing gamma`: the Bittensor gamma of subnet 75 as a payment, through
+//! `hippius billing gamma`: the Bittensor gamma of subnet 75 as a payment, through
 //! `/api/billing/gamma/`.
 //!
 //! Gamma sits in a deposit on Bittensor keyed by a hotkey. A hotkey is linked to the account
@@ -45,15 +45,15 @@ fn with_gamma_hint(error: Error) -> Error {
              `--project`, or `--billing`, and without a stored selection, or with `--account self`"
         }
         Some("gamma_hotkey_not_found") => {
-            "the hotkey is not linked to this account: `hipc billing gamma get` lists the linked \
+            "the hotkey is not linked to this account: `hippius billing gamma get` lists the linked \
              hotkeys"
         }
         Some("gamma_page_not_found") => {
-            "the page is past the end of the list: run `hipc billing gamma conversions list` \
+            "the page is past the end of the list: run `hippius billing gamma conversions list` \
              again without `--page-token`"
         }
         Some("gamma_conversion_not_found") => {
-            "this account has no such conversion: `hipc billing gamma conversions list` lists \
+            "this account has no such conversion: `hippius billing gamma conversions list` lists \
              them"
         }
         _ => return error,
@@ -203,12 +203,12 @@ fn convert(ctx: &Context<'_>, hotkey: &str, amount: &str) -> Result<Printed> {
                 SideEffects::Partial,
             )
             .with_hint(
-                "run `hipc billing gamma conversions list` to find it before converting again",
+                "run `hippius billing gamma conversions list` to find it before converting again",
             ));
         };
         ctx.note(&format!(
             "the conversion is pending: the balance grows once the spend is in a finalized \
-             block; `hipc billing gamma conversions get {id}` follows it"
+             block; `hippius billing gamma conversions get {id}` follows it"
         ));
         Ok(body)
     })

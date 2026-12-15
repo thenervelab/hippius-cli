@@ -19,7 +19,7 @@ routes! {
         .own_account()
         .guard(Guard::Refused {
             why: "it reads no current plan first, so it could start a second paid Hub subscription",
-            hint: "run `hipc hub subscription subscribe`, which refuses a second plan and \
+            hint: "run `hippius hub subscription subscribe`, which refuses a second plan and \
                    replaces one only with `--replace`",
         });
 
@@ -46,7 +46,7 @@ routes! {
     NAMESPACE: 0 = Route::get("/api/registry/me/").own_account();
 
     /// Makes the namespace public or private. Without `public` set to `false` the server may
-    /// read the body as a toggle, so `hipc api` needs `--public`, and its refusal names who
+    /// read the body as a toggle, so `hippius api` needs `--public`, and its refusal names who
     /// can pull rather than a bucket.
     PUBLICITY_UPDATE: 0 = Route::patch("/api/registry/me/publicity/")
         .own_account()
@@ -145,7 +145,7 @@ pub struct KeyCreateBody<'a> {
     pub expires_days: Option<u32>,
 }
 
-/// One plan of [`PLANS`], as far as `hipc` decides on it.
+/// One plan of [`PLANS`], as far as `hippius` decides on it.
 #[derive(Debug, Default, Deserialize)]
 pub struct Plan {
     /// The plan's id.
@@ -159,7 +159,7 @@ pub struct Plan {
     pub price_credits: Option<Number>,
 }
 
-/// One row of [`SUBSCRIPTIONS`], as far as `hipc` decides on it.
+/// One row of [`SUBSCRIPTIONS`], as far as `hippius` decides on it.
 #[derive(Debug, Default, Deserialize)]
 pub struct PlanSubscription {
     /// Whether it is active.
@@ -173,7 +173,7 @@ pub struct PlanSubscription {
     pub subscription_id: Option<u64>,
 }
 
-/// A key of [`KEY_CREATE`]'s answer, as far as `hipc` decides on it.
+/// A key of [`KEY_CREATE`]'s answer, as far as `hippius` decides on it.
 #[derive(Debug, Default, Deserialize)]
 pub struct Key {
     /// The key's id, which the rotate takes.
@@ -181,7 +181,7 @@ pub struct Key {
     pub id: Option<u64>,
 }
 
-/// One repository of [`REPOSITORIES`], as far as `hipc` decides on it.
+/// One repository of [`REPOSITORIES`], as far as `hippius` decides on it.
 #[derive(Debug, Default, Deserialize)]
 pub struct Repository {
     /// The repository's name.

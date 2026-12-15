@@ -106,13 +106,13 @@ fn no_token_names_the_profile_and_file_and_who_signs_in() {
     );
     let hint = error.hint().unwrap();
     assert_eq!(hint, no_token_hint("default"));
-    assert!(hint.starts_with("ask the user to run `hipc auth login` in their own terminal"));
+    assert!(hint.starts_with("ask the user to run `hippius auth login` in their own terminal"));
     assert!(hint.ends_with("which signs in through their browser"));
     assert!(!hint.contains("access"), "{hint}");
     // Another profile is named, so the login stores the token where the run looks.
     assert!(
         no_token_hint("work")
-            .starts_with("ask the user to run `hipc auth login --profile work` in their own")
+            .starts_with("ask the user to run `hippius auth login --profile work` in their own")
     );
 }
 
@@ -385,7 +385,7 @@ fn follow_compares_origins_and_refuses_unusable_links() {
     );
 }
 
-/// A request built from a route keeps its target as `hipc api` takes it, so a hint names
+/// A request built from a route keeps its target as `hippius api` takes it, so a hint names
 /// the route as a caller types it, and goes to the route's whole path.
 #[test]
 fn a_route_request_goes_to_its_path_and_names_it_without_the_base() {
@@ -401,7 +401,7 @@ fn a_route_request_goes_to_its_path_and_names_it_without_the_base() {
 }
 
 /// A request built from a route takes what its row says of it: a read whose row provisions
-/// is a write, as `hipc api` treats the same path, and its paging.
+/// is a write, as `hippius api` treats the same path, and its paging.
 #[test]
 fn a_route_request_takes_access_and_paging_from_its_row() {
     use crate::routes::{compute, network};
@@ -456,7 +456,7 @@ fn paths_join_under_api_once_and_queries_are_encoded() {
 }
 
 /// The account token route is never sent, on any method: the refusal comes before the
-/// secret check, so `hipc api` names it rather than ask for a `--reveal` that leads to it.
+/// secret check, so `hippius api` names it rather than ask for a `--reveal` that leads to it.
 #[test]
 fn the_account_token_route_is_refused_before_the_secret_check() {
     let c = client(Selection::Own);
@@ -485,7 +485,7 @@ fn the_account_token_route_is_refused_before_the_secret_check() {
             assert_eq!(error.code(), Code::Usage, "{method} {path}");
             assert_eq!(
                 error.message(),
-                format!("`hipc api` does not send `{method} /api/auth/token/`: {why}"),
+                format!("`hippius api` does not send `{method} /api/auth/token/`: {why}"),
                 "{method} {path}"
             );
             assert_eq!(
@@ -538,14 +538,14 @@ fn a_full_url_on_another_origin_is_refused() {
         .unwrap_err();
     assert_eq!(
         error.message(),
-        "the URL is not on the API origin `https://api.hippius.com`: `hipc` sends only \
+        "the URL is not on the API origin `https://api.hippius.com`: `hippius` sends only \
          there; it is not repeated here, in case it is a secret"
     );
     // A short one is quoted.
     let error = c.resolve(&Request::get("https://e.co/")).unwrap_err();
     assert_eq!(
         error.message(),
-        "`https://e.co/` is not on the API origin `https://api.hippius.com`: `hipc` sends only \
+        "`https://e.co/` is not on the API origin `https://api.hippius.com`: `hippius` sends only \
          there"
     );
     for url in [
@@ -602,7 +602,7 @@ fn issue_115_a_full_url_on_the_api_origin_outside_api_is_refused() {
                 error.hint(),
                 Some(
                     "start the URL's path with `/api/`, or pass the path alone, such as \
-                     `/compute/vms/`, which `hipc` sends under `/api`"
+                     `/compute/vms/`, which `hippius` sends under `/api`"
                 ),
                 "{method} {url}"
             );
@@ -1131,7 +1131,7 @@ fn a_cluster_secrets_read_is_left_to_the_kubeconfig_command() {
             assert_eq!(
                 error.message(),
                 format!(
-                    "`hipc api` does not send `{method} \
+                    "`hippius api` does not send `{method} \
                      /api/kubernetes/clusters/<cluster_id>/secrets/`: its answer holds the \
                      cluster's sealed kubeconfig"
                 ),
@@ -1140,7 +1140,7 @@ fn a_cluster_secrets_read_is_left_to_the_kubeconfig_command() {
             assert_eq!(
                 error.hint(),
                 Some(
-                    "run `hipc compute kubernetes clusters kubeconfig`, which opens the \
+                    "run `hippius compute kubernetes clusters kubeconfig`, which opens the \
                      kubeconfig with the cluster key file and writes it to a new file"
                 ),
                 "{method} {target}"
@@ -1164,12 +1164,12 @@ fn a_refusal_names_the_method_sent_and_the_route_of_its_guard() {
     };
     assert_eq!(
         message(Method::Head, "/kubernetes/clusters/7/secrets/", None),
-        "`hipc api` does not send `HEAD /api/kubernetes/clusters/<cluster_id>/secrets/`: \
+        "`hippius api` does not send `HEAD /api/kubernetes/clusters/<cluster_id>/secrets/`: \
          its answer holds the cluster's sealed kubeconfig"
     );
     assert_eq!(
         message(Method::Put, "/registry/subscribe/", None),
-        "`hipc api` does not send `PUT /api/registry/subscribe/`: it reads no current plan \
+        "`hippius api` does not send `PUT /api/registry/subscribe/`: it reads no current plan \
          first, so it could start a second paid Hub subscription"
     );
     assert_eq!(
@@ -1178,12 +1178,12 @@ fn a_refusal_names_the_method_sent_and_the_route_of_its_guard() {
             "/compute/app-engine/apps/v1/compose/",
             Some(r#"{"secrets":{}}"#)
         ),
-        "`hipc api` does not send `PATCH /api/compute/app-engine/apps/<vm_id>/compose/` \
+        "`hippius api` does not send `PATCH /api/compute/app-engine/apps/<vm_id>/compose/` \
          with `secrets`: the body holds the app's secret values"
     );
     assert_eq!(
         message(Method::Delete, "/auth/token/", None),
-        "`hipc api` does not send `DELETE /api/auth/token/`: the route hands out the \
+        "`hippius api` does not send `DELETE /api/auth/token/`: the route hands out the \
          account's API token"
     );
 }
@@ -1521,7 +1521,7 @@ fn attempt() -> Attempt<'static> {
         member: false,
         project: false,
         billing: false,
-        listed_by: Some("hipc compute vms list"),
+        listed_by: Some("hippius compute vms list"),
         token: TokenFrom::Stored,
     }
 }
@@ -1861,13 +1861,13 @@ fn a_deprecated_route_is_one_warning_with_the_dates_its_headers_hold() {
         warning(Some("@1782864000"), Some("Fri, 01 Jan 2027 00:00:00 GMT")).as_deref(),
         Some(
             "the API marks `GET /api/compute/vms/` as deprecated as of 2026-07-01, and it \
-             may stop answering on 2027-01-01: a newer `hipc` may send another route"
+             may stop answering on 2027-01-01: a newer `hippius` may send another route"
         )
     );
     assert_eq!(
         warning(Some("true"), None).as_deref(),
         Some(
-            "the API marks `GET /api/compute/vms/` as deprecated: a newer `hipc` may send \
+            "the API marks `GET /api/compute/vms/` as deprecated: a newer `hippius` may send \
              another route"
         )
     );
@@ -1888,7 +1888,9 @@ fn a_client_keeps_one_deprecation_warning_per_route_until_taken() {
     c.note_deprecation(Method::Get, "/api/accounts/", &none);
     c.note_deprecation(Method::Get, "/api/unknown/x/", &deprecated);
     let marks = |route: &str| {
-        format!("the API marks `GET {route}` as deprecated: a newer `hipc` may send another route")
+        format!(
+            "the API marks `GET {route}` as deprecated: a newer `hippius` may send another route"
+        )
     };
     assert_eq!(
         c.take_deprecation_warnings(),
@@ -1897,7 +1899,7 @@ fn a_client_keeps_one_deprecation_warning_per_route_until_taken() {
     assert_eq!(c.take_deprecation_warnings(), Vec::<String>::new());
 }
 
-/// A `410 Gone` hints to upgrade `hipc`, whatever its body says, unless it may have been
+/// A `410 Gone` hints to upgrade `hippius`, whatever its body says, unless it may have been
 /// done.
 #[test]
 fn a_retired_route_hints_to_upgrade() {
@@ -1940,7 +1942,7 @@ fn retry_and_side_effects_follow_the_method_and_status() {
     }
     assert_eq!(answer(false, 429, "").to_json()["error"]["retryable"], true);
     let auth = answer(false, 401, "");
-    assert!(auth.hint().unwrap().contains("hipc auth login"));
+    assert!(auth.hint().unwrap().contains("hippius auth login"));
     let redirect = answer(false, 302, "").to_string();
     assert!(redirect.contains("https://elsewhere/"), "{redirect}");
     let nowhere = status_error(&StatusAnswer {
@@ -2592,22 +2594,22 @@ fn non_sandbox_insufficient_scope_hints_validate_required_scope_slug() {
     // none named when they hold the scope, else all of them and the scope after them
     // (hippius-cli#166).
     for (scope, token, login) in [
-        ("dns", TokenFrom::Stored, "`hipc auth login --web` "),
-        ("dns", TokenFrom::Variable, "`hipc auth login --web`"),
+        ("dns", TokenFrom::Stored, "`hippius auth login --web` "),
+        ("dns", TokenFrom::Variable, "`hippius auth login --web`"),
         (
             "storage:read",
             TokenFrom::Stored,
-            "`hipc auth login --web` ",
+            "`hippius auth login --web` ",
         ),
         (
             "account",
             TokenFrom::Stored,
-            "`hipc auth login --web --scopes billing,compute,dns,read,registry,storage,account`",
+            "`hippius auth login --web --scopes billing,compute,dns,read,registry,storage,account`",
         ),
         (
             "account:read",
             TokenFrom::Variable,
-            "`hipc auth login --web --scopes \
+            "`hippius auth login --web --scopes \
              billing,compute,dns,read,registry,storage,account:read`",
         ),
     ] {
@@ -2665,7 +2667,7 @@ fn active_account_and_public_exposure_hints_parse_how_to_activate_and_reject_uns
             plain_active.hint(),
             Some(
                 "activate the account with a `$1` deposit via x402 USDC, Gamma, TAO, or hAlpha \
-                 (`$5` minimum by card): run `hipc billing top-up --method x402 --amount 1 --yes` \
+                 (`$5` minimum by card): run `hippius billing top-up --method x402 --amount 1 --yes` \
                  (see `https://docs.hippius.com/llms.txt`)"
             )
         );
@@ -2679,7 +2681,7 @@ fn active_account_and_public_exposure_hints_parse_how_to_activate_and_reject_uns
             custom_active.hint(),
             Some(
                 "activate the account with a `$2.5` deposit via x402 USDC, Gamma, TAO, or hAlpha \
-                 (`$10` minimum by card): run `hipc billing top-up --method x402 --amount 2.5 \
+                 (`$10` minimum by card): run `hippius billing top-up --method x402 --amount 2.5 \
                  --yes` (see `https://docs.hippius.com/free-tier`)"
             )
         );
@@ -2689,8 +2691,8 @@ fn active_account_and_public_exposure_hints_parse_how_to_activate_and_reject_uns
             plain_exposure.hint(),
             Some(
                 "public buckets, public Hub repos, and custom CDN domains unlock at `$5` in total \
-                 payments, or `7` days after the first `$1` payment: run `hipc billing free-tier` \
-                 or `hipc billing top-up --method x402 --amount 5 --yes` (see \
+                 payments, or `7` days after the first `$1` payment: run `hippius billing free-tier` \
+                 or `hippius billing top-up --method x402 --amount 5 --yes` (see \
                  `https://docs.hippius.com/llms.txt`)"
             )
         );
@@ -2704,8 +2706,8 @@ fn active_account_and_public_exposure_hints_parse_how_to_activate_and_reject_uns
             custom_exposure.hint(),
             Some(
                 "public buckets, public Hub repos, and custom CDN domains unlock at `$10` in \
-                 total payments, or `14` days after the first `$2` payment: run `hipc billing \
-                 free-tier` or `hipc billing top-up --method x402 --amount 10 --yes` (see \
+                 total payments, or `14` days after the first `$2` payment: run `hippius billing \
+                 free-tier` or `hippius billing top-up --method x402 --amount 10 --yes` (see \
                  `https://docs.hippius.com/llms.txt`)"
             )
         );

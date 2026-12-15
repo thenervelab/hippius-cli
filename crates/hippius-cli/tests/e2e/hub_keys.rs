@@ -1,4 +1,4 @@
-//! `hipc hub keys`: the namespace's scoped CI keys. A create and a
+//! `hippius hub keys`: the namespace's scoped CI keys. A create and a
 //! rotate print a one-time secret, so they need `--reveal` before anything is sent; a list
 //! never prints one. Every write needs `--yes`, and `/api/registry/` refuses a membership.
 
@@ -6,7 +6,7 @@ use hippius::routes::hub;
 use serde_json::{Value, json};
 
 use crate::common::{
-    Hipc, Home, MEMBER, Reply, Server, docker_logins, draft, hub_provision_hint, route, route_of,
+    Hippius, Home, MEMBER, Reply, Server, docker_logins, draft, hub_provision_hint, route, route_of,
 };
 
 /// A key row as the list answers it, in the shape `hippius-hub registry keys list` reads.
@@ -22,7 +22,7 @@ const ISSUED: &str = concat!(
     r#""docker_login_cmd":"docker login registry.hippius.com -u robot$acme+ci"}"#
 );
 
-/// [`ISSUED`] as `hipc` prints it.
+/// [`ISSUED`] as `hippius` prints it.
 fn issued_as_printed() -> Value {
     json!({
         "id": 7,
@@ -46,7 +46,7 @@ fn list_prints_every_key_with_a_null_secret_and_no_secret_field() {
         r#""robot_secret":"leaked_secret_4"},{"id":8,"name":"pull","role":"read"}]"#
     );
     let server = keys_list(Reply::json(200, rows));
-    let run = Hipc::against(&Home::new(), &server).run(&["hub", "keys", "list"]);
+    let run = Hippius::against(&Home::new(), &server).run(&["hub", "keys", "list"]);
     assert_eq!(
         run.ok(),
         json!({
@@ -68,7 +68,7 @@ fn list_prints_every_key_with_a_null_secret_and_no_secret_field() {
 fn list_reads_a_last_page_and_refuses_a_next_link() {
     let page = format!(r#"{{"count":1,"next":null,"previous":null,"results":[{ROW}]}}"#);
     let server = keys_list(Reply::json(200, &page));
-    let doc = Hipc::against(&Home::new(), &server)
+    let doc = Hippius::against(&Home::new(), &server)
         .run(&["hub", "keys", "list"])
         .ok();
     assert_eq!(doc["count"], 1);
@@ -78,7 +78,7 @@ fn list_reads_a_last_page_and_refuses_a_next_link() {
     let paged =
         format!(r#"{{"count":2,"next":"http://x/api/registry/keys/?page=2","results":[{ROW}]}}"#);
     let server = keys_list(Reply::json(200, &paged));
-    Hipc::against(&Home::new(), &server)
+    Hippius::against(&Home::new(), &server)
         .run(&["hub", "keys", "list"])
         .fails(1, "internal");
 }
@@ -89,7 +89,7 @@ fn list_reads_a_last_page_and_refuses_a_next_link() {
 fn list_keeps_a_key_whose_name_reads_as_a_flag() {
     let rows = r#"[{"id":7,"name":"-push","login":"robot$acme+-push","role":"push"}]"#;
     let server = keys_list(Reply::json(200, rows));
-    let doc = Hipc::against(&Home::new(), &server)
+    let doc = Hippius::against(&Home::new(), &server)
         .run(&["hub", "keys", "list"])
         .ok();
     assert_eq!(doc["items"][0]["name"], "-push");
@@ -97,7 +97,7 @@ fn list_keeps_a_key_whose_name_reads_as_a_flag() {
 }
 
 /// A row's `docker login` command under a command key is dropped whatever it holds, and the
-/// row gets the command `hipc` builds for its `login`, in JSON and in text.
+/// row gets the command `hippius` builds for its `login`, in JSON and in text.
 #[test]
 fn list_drops_every_command_field_the_server_sends() {
     let built = "docker login registry.hippius.com -u 'robot$acme+ci' --password-stdin";
@@ -116,7 +116,7 @@ fn list_drops_every_command_field_the_server_sends() {
             "command": command,
         }]);
         let server = keys_list(Reply::json(200, &rows.to_string()));
-        let run = Hipc::against(&Home::new(), &server).run(&["hub", "keys", "list"]);
+        let run = Hippius::against(&Home::new(), &server).run(&["hub", "keys", "list"]);
         assert!(!run.stdout().contains("leaked_secret"), "{}", run.stdout());
         assert_eq!(
             run.ok()["items"][0],
@@ -128,8 +128,8 @@ fn list_drops_every_command_field_the_server_sends() {
             }),
             "{command}"
         );
-        let run =
-            Hipc::against(&Home::new(), &server).run(&["--output", "text", "hub", "keys", "list"]);
+        let run = Hippius::against(&Home::new(), &server)
+            .run(&["--output", "text", "hub", "keys", "list"]);
         assert!(!run.stdout().contains("leaked_secret"), "{}", run.stdout());
         assert!(!run.stderr().contains("leaked_secret"), "{}", run.stderr());
         assert!(run.stdout().contains(built), "{}", run.stdout());
@@ -148,7 +148,7 @@ fn list_refuses_a_row_with_any_other_docker_login_command() {
     for row in rows {
         let rows = json!([row]).to_string();
         let server = keys_list(Reply::json(200, &rows));
-        let run = Hipc::against(&Home::new(), &server).run(&["hub", "keys", "list"]);
+        let run = Hippius::against(&Home::new(), &server).run(&["hub", "keys", "list"]);
         assert_eq!(run.stdout(), "");
         let error = run.fails(1, "internal");
         assert!(!run.stderr().contains("leaked_secret"), "{}", run.stderr());
@@ -168,7 +168,7 @@ fn list_refuses_a_row_with_any_other_docker_login_command() {
         "description": "-path -project",
     }]);
     let server = keys_list(Reply::json(200, &rows.to_string()));
-    let doc = Hipc::against(&Home::new(), &server)
+    let doc = Hippius::against(&Home::new(), &server)
         .run(&["hub", "keys", "list"])
         .ok();
     assert_eq!(
@@ -188,7 +188,7 @@ fn list_without_a_project_hints_at_namespace_create() {
         403,
         r#"{"detail":"You must call /api/registry/provision/ first."}"#,
     ));
-    let error = Hipc::against(&Home::new(), &server)
+    let error = Hippius::against(&Home::new(), &server)
         .run(&["hub", "keys", "list"])
         .fails(1, "permission");
     assert_eq!(error["hint"], hub_provision_hint(&server));
@@ -201,11 +201,11 @@ fn create_sends_the_name_and_role_and_prints_the_secret_once() {
         [],
         Reply::json(201, ISSUED),
     )]);
-    let run = Hipc::against(&Home::new(), &server).run(&[
+    let run = Hippius::against(&Home::new(), &server).run(&[
         "hub", "keys", "create", "--name", "ci", "--role", "push", "--reveal", "--yes",
     ]);
     // The secret goes on stdout and nowhere else (tenet 9): `ok` checks stderr is empty.
-    // The server's login command is replaced by the one `hipc` builds, which reads the
+    // The server's login command is replaced by the one `hippius` builds, which reads the
     // secret from stdin.
     assert_eq!(run.ok(), issued_as_printed());
     assert_eq!(
@@ -221,7 +221,7 @@ fn create_sends_the_expiry_in_days_as_a_number() {
         [],
         Reply::json(201, ISSUED),
     )]);
-    Hipc::against(&Home::new(), &server)
+    Hippius::against(&Home::new(), &server)
         .run(&[
             "hub",
             "keys",
@@ -247,7 +247,7 @@ fn create_sends_the_expiry_in_days_as_a_number() {
 fn every_role_is_sent_as_the_hub_client_spells_it() {
     let home = Home::new();
     for role in ["read", "push", "push-delete", "admin"] {
-        let doc = Hipc::new(&home)
+        let doc = Hippius::new(&home)
             .run(&[
                 "--dry-run",
                 "hub",
@@ -292,7 +292,9 @@ fn bad_flags_are_usage_and_send_nothing() {
         (&["--name=-push", "--role", "read"], "a key name is"),
     ] {
         let args = [&create[..], extra].concat();
-        let error = Hipc::tokenless(&home, &server).run(&args).fails(2, "usage");
+        let error = Hippius::tokenless(&home, &server)
+            .run(&args)
+            .fails(2, "usage");
         assert!(
             error["message"].as_str().unwrap().contains(words),
             "{args:?}: {error}"
@@ -302,12 +304,14 @@ fn bad_flags_are_usage_and_send_nothing() {
         &["hub", "keys", "rotate", "x", "--reveal", "--yes"][..],
         &["hub", "keys", "delete", "../7", "--yes"],
     ] {
-        let error = Hipc::tokenless(&home, &server).run(args).fails(2, "usage");
+        let error = Hippius::tokenless(&home, &server)
+            .run(args)
+            .fails(2, "usage");
         assert!(
             error["message"]
                 .as_str()
                 .unwrap()
-                .contains("a key id is a whole number, from `hipc hub keys list`"),
+                .contains("a key id is a whole number, from `hippius hub keys list`"),
             "{error}"
         );
     }
@@ -327,7 +331,7 @@ fn create_and_rotate_without_reveal_are_refused_and_send_nothing() {
         &["hub", "keys", "create", "--name", "ci", "--role", "read"],
         &["hub", "keys", "rotate", "7", "--yes"],
     ] {
-        let error = Hipc::against(&home, &server)
+        let error = Hippius::against(&home, &server)
             .run(args)
             .fails(2, "reveal_required");
         assert!(
@@ -335,7 +339,7 @@ fn create_and_rotate_without_reveal_are_refused_and_send_nothing() {
             "{error}"
         );
         // Before the token check too.
-        Hipc::tokenless(&home, &server)
+        Hippius::tokenless(&home, &server)
             .run(args)
             .fails(2, "reveal_required");
     }
@@ -361,7 +365,7 @@ fn writes_without_yes_are_refused_and_name_the_key() {
         ),
         (&["hub", "keys", "delete", "7"], "delete the Hub key `7`"),
     ] {
-        let error = Hipc::against(&home, &server)
+        let error = Hippius::against(&home, &server)
             .run(args)
             .fails(2, "confirmation_required");
         assert_eq!(error["hint"], "pass `--yes` to confirm");
@@ -369,7 +373,9 @@ fn writes_without_yes_are_refused_and_name_the_key() {
             error["message"].as_str().unwrap().contains(action),
             "{error}"
         );
-        Hipc::tokenless(&home, &server).run(args).fails(1, "auth");
+        Hippius::tokenless(&home, &server)
+            .run(args)
+            .fails(1, "auth");
     }
     assert!(server.requests().is_empty());
 }
@@ -381,7 +387,7 @@ fn rotate_posts_no_body_and_prints_the_new_secret() {
         [&7],
         Reply::json(201, ISSUED),
     )]);
-    let doc = Hipc::against(&Home::new(), &server)
+    let doc = Hippius::against(&Home::new(), &server)
         .run(&["hub", "keys", "rotate", "7", "--reveal", "--yes"])
         .ok();
     assert_eq!(doc["secret"], "hub_key_secret_value");
@@ -426,7 +432,7 @@ fn create_and_rotate_drop_the_server_login_command_and_refuse_any_other() {
             path,
             Reply::json(201, &answer.to_string()),
         )]);
-        let doc = Hipc::against(&Home::new(), &server).run(&args).ok();
+        let doc = Hippius::against(&Home::new(), &server).run(&args).ok();
         let mut expected = issued_as_printed();
         let fields = expected.as_object_mut().unwrap();
         fields.shift_remove("name");
@@ -444,7 +450,7 @@ fn create_and_rotate_drop_the_server_login_command_and_refuse_any_other() {
             path,
             Reply::json(201, &answer.to_string()),
         )]);
-        let run = Hipc::against(&Home::new(), &server).run(&args);
+        let run = Hippius::against(&Home::new(), &server).run(&args);
         assert_eq!(run.stdout(), "");
         assert!(
             !run.stderr().contains("hub_key_secret_value"),
@@ -456,14 +462,14 @@ fn create_and_rotate_drop_the_server_login_command_and_refuse_any_other() {
             error["message"],
             format!(
                 "{what} holds a `docker login` command, which may pass the secret where it could \
-                 be copied into a shell history, so `hipc` printed none of it; {done}"
+                 be copied into a shell history, so `hippius` printed none of it; {done}"
             )
         );
         assert_eq!(error["side_effects"], "partial");
         assert_eq!(
             error["hint"],
             format!(
-                "run `hipc --api-url {} hub keys rotate 7 --reveal --yes` to issue a new secret, \
+                "run `hippius --api-url {} hub keys rotate 7 --reveal --yes` to issue a new secret, \
                  and if it is refused too, report the refused answer at \
                  `https://github.com/thenervelab/hippius-cli/issues`",
                 server.url()
@@ -477,7 +483,7 @@ fn create_and_rotate_drop_the_server_login_command_and_refuse_any_other() {
         [],
         Reply::json(201, &answer.to_string()),
     )]);
-    let error = Hipc::against(&Home::new(), &server)
+    let error = Hippius::against(&Home::new(), &server)
         .run(&[
             "hub", "keys", "create", "--name", "ci", "--role", "push", "--reveal", "--yes",
         ])
@@ -495,14 +501,14 @@ fn create_and_rotate_drop_the_server_login_command_and_refuse_any_other() {
 fn a_login_that_starts_with_a_dash_is_refused() {
     let row = r#"[{"id":7,"login":"--password=x"}]"#;
     let server = keys_list(Reply::json(200, row));
-    let run = Hipc::against(&Home::new(), &server).run(&["hub", "keys", "list"]);
+    let run = Hippius::against(&Home::new(), &server).run(&["hub", "keys", "list"]);
     assert_eq!(run.stdout(), "");
     assert!(!run.stderr().contains("password=x"), "{}", run.stderr());
     let error = run.fails(1, "internal");
     assert_eq!(
         error["message"],
         "the API answered a login that starts with `-`, which `docker login -u` would read as a \
-         flag, so `hipc` printed none of the answer"
+         flag, so `hippius` printed none of the answer"
     );
     assert_eq!(error["side_effects"], "none");
     let server = Server::start(vec![route_of(
@@ -513,7 +519,7 @@ fn a_login_that_starts_with_a_dash_is_refused() {
             r#"{"id":7,"login":"-x","secret":"hub_key_secret_value"}"#,
         ),
     )]);
-    let run = Hipc::against(&Home::new(), &server)
+    let run = Hippius::against(&Home::new(), &server)
         .run(&["hub", "keys", "rotate", "7", "--reveal", "--yes"]);
     assert_eq!(run.stdout(), "");
     let error = run.fails(1, "internal");
@@ -538,10 +544,13 @@ fn a_missing_key_names_the_list() {
         &["hub", "keys", "rotate", "8", "--reveal", "--yes"][..],
         &["hub", "keys", "delete", "8", "--yes"],
     ] {
-        let error = Hipc::against(&home, &server)
+        let error = Hippius::against(&home, &server)
             .run(args)
             .fails(1, "not_found");
-        assert_eq!(error["hint"], "run `hipc hub keys list` to see what exists");
+        assert_eq!(
+            error["hint"],
+            "run `hippius hub keys list` to see what exists"
+        );
     }
 }
 
@@ -552,7 +561,7 @@ fn delete_answers_the_id_when_the_server_sends_no_body() {
         [&7],
         Reply::bytes(204, "application/json", b""),
     )]);
-    let doc = Hipc::against(&Home::new(), &server)
+    let doc = Hippius::against(&Home::new(), &server)
         .run(&["hub", "keys", "delete", "7", "--yes"])
         .ok();
     assert_eq!(doc, json!({"id": 7, "deleted": true}));
@@ -567,12 +576,12 @@ fn delete_prints_a_body_without_its_secret() {
         [&7],
         Reply::json(200, r#"{"id":7,"revoked":true,"secret":"leaked_secret"}"#),
     )]);
-    let doc = Hipc::against(&Home::new(), &server)
+    let doc = Hippius::against(&Home::new(), &server)
         .run(&["hub", "keys", "delete", "7", "--yes"])
         .ok();
     assert_eq!(doc, json!({"id": 7, "revoked": true}));
     // The list's filter applies: a password key in any case and a command key are dropped,
-    // and a body with any other `docker login` command gives way to `hipc`'s own document,
+    // and a body with any other `docker login` command gives way to `hippius`'s own document,
     // since the key is deleted either way.
     for (body, printed) in [
         (
@@ -590,7 +599,7 @@ fn delete_prints_a_body_without_its_secret() {
             Reply::json(200, &body.to_string()),
         )]);
         let run =
-            Hipc::against(&Home::new(), &server).run(&["hub", "keys", "delete", "7", "--yes"]);
+            Hippius::against(&Home::new(), &server).run(&["hub", "keys", "delete", "7", "--yes"]);
         assert!(!run.stderr().contains("leaked_secret"), "{}", run.stderr());
         assert_eq!(run.ok(), printed);
     }
@@ -639,7 +648,7 @@ fn dry_runs_list_one_request_and_send_nothing() {
             Value::Null,
         ),
     ] {
-        let doc = Hipc::new(&home)
+        let doc = Hippius::new(&home)
             .env("HIPPIUS_API_URL", base)
             .run(&[&["--dry-run"][..], args].concat())
             .ok();
@@ -678,7 +687,7 @@ fn every_key_command_refuses_a_membership_before_sending() {
         &["hub", "keys", "delete", "7", "--yes"],
         &["hub", "keys", "delete", "7", "--dry-run"],
     ] {
-        Hipc::against(&Home::new(), &server)
+        Hippius::against(&Home::new(), &server)
             .env("HIPPIUS_ACCOUNT", MEMBER)
             .run(args)
             .fails(2, "account_scope_unsupported");
@@ -687,7 +696,7 @@ fn every_key_command_refuses_a_membership_before_sending() {
 }
 
 /// `get` prints the key as the list prints a row: a preview with `secret: null`, every
-/// secret-like key and server command field dropped, and the command `hipc` builds.
+/// secret-like key and server command field dropped, and the command `hippius` builds.
 #[test]
 fn get_prints_a_preview_with_a_null_secret() {
     let body = concat!(
@@ -696,7 +705,7 @@ fn get_prints_a_preview_with_a_null_secret() {
         r#""robot":{"password":"leaked_secret"}}"#
     );
     let server = Server::start(vec![route_of(&hub::KEY, [&7], Reply::json(200, body))]);
-    let run = Hipc::against(&Home::new(), &server).run(&["hub", "keys", "get", "7"]);
+    let run = Hippius::against(&Home::new(), &server).run(&["hub", "keys", "get", "7"]);
     assert_eq!(
         run.ok(),
         json!({
@@ -719,12 +728,12 @@ fn get_prints_a_preview_with_a_null_secret() {
 fn get_refuses_an_answer_with_any_other_docker_login_command() {
     let body = r#"{"id":7,"help":"docker login -u r -p leaked_secret"}"#;
     let server = Server::start(vec![route_of(&hub::KEY, [&7], Reply::json(200, body))]);
-    let run = Hipc::against(&Home::new(), &server).run(&["hub", "keys", "get", "7"]);
+    let run = Hippius::against(&Home::new(), &server).run(&["hub", "keys", "get", "7"]);
     assert!(!run.stderr().contains("leaked_secret"), "{}", run.stderr());
     let error = run.fails(1, "internal");
     assert_eq!(
         error["message"],
-        "the Hub key `7` holds a `docker login` command, which may pass the secret, and `hipc` \
+        "the Hub key `7` holds a `docker login` command, which may pass the secret, and `hippius` \
          does not print a key secret"
     );
 }
@@ -732,12 +741,15 @@ fn get_refuses_an_answer_with_any_other_docker_login_command() {
 #[test]
 fn get_of_a_missing_key_names_the_list_and_bad_ids_are_usage() {
     let server = Server::start(vec![route_of(&hub::KEY, [&8], Reply::not_found())]);
-    let error = Hipc::against(&Home::new(), &server)
+    let error = Hippius::against(&Home::new(), &server)
         .run(&["hub", "keys", "get", "8"])
         .fails(1, "not_found");
-    assert_eq!(error["hint"], "run `hipc hub keys list` to see what exists");
+    assert_eq!(
+        error["hint"],
+        "run `hippius hub keys list` to see what exists"
+    );
     for id in ["x", "-1", "7/rotate", ""] {
-        Hipc::against(&Home::new(), &server)
+        Hippius::against(&Home::new(), &server)
             .run(&["hub", "keys", "get", id])
             .fails(2, "usage");
     }
@@ -748,13 +760,13 @@ fn get_of_a_missing_key_names_the_list_and_bad_ids_are_usage() {
 fn get_dry_runs_and_refuses_a_membership() {
     let server = Server::start(vec![]);
     let base = server.url();
-    let doc = Hipc::new(&Home::new())
+    let doc = Hippius::new(&Home::new())
         .env("HIPPIUS_API_URL", base)
         .run(&["--dry-run", "hub", "keys", "get", "7"])
         .ok();
     assert_eq!(draft(&doc)["method"], "GET");
     assert_eq!(draft(&doc)["url"], format!("{base}/api/registry/keys/7/"));
-    Hipc::against(&Home::new(), &server)
+    Hippius::against(&Home::new(), &server)
         .env("HIPPIUS_ACCOUNT", MEMBER)
         .run(&["hub", "keys", "get", "7"])
         .fails(2, "account_scope_unsupported");

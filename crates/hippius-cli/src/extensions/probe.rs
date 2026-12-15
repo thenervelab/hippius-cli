@@ -1,8 +1,8 @@
-//! What an installed extension says about itself, for `hipc schema` (contract v1, amendments
+//! What an installed extension says about itself, for `hippius schema` (contract v1, amendments
 //! F and G): its `__hipc metadata` and `__hipc schema` documents.
 //!
 //! Each is read from a child started with no input, the scrubbed environment and no token, a
-//! cap on what it may print, and a deadline after which it is killed: `hipc schema` touches no
+//! cap on what it may print, and a deadline after which it is killed: `hippius schema` touches no
 //! network and must not hang on a broken install. Anything unexpected leaves the extension's
 //! entry as the stub, with a `problem` that says which document failed.
 
@@ -42,7 +42,7 @@ const OTHER_METADATA: &str =
 const NO_SCHEMA: &str = "it did not print a `__hipc schema` document whose commands \
      are under its groups: it failed, printed something else, or took too long";
 
-/// The fields of an installed extension's `hipc schema` entry: `installed`, `path`,
+/// The fields of an installed extension's `hippius schema` entry: `installed`, `path`,
 /// `version`, `contract`, and `commands`, the extension's commands under `within` (a path
 /// below its parent, such as `["files"]`; `None` reads no command), or, when it does not
 /// answer as contract v1 says, why not.
@@ -51,7 +51,7 @@ pub(crate) fn describe(
     program: &Path,
     within: Option<&[String]>,
 ) -> Result<Map<String, Value>, &'static str> {
-    // One deadline for both documents, so `hipc schema` waits at most that long in all.
+    // One deadline for both documents, so `hippius schema` waits at most that long in all.
     let until = Instant::now() + DEADLINE;
     let metadata = document(program, "metadata", until).ok_or(NO_METADATA)?;
     let groups: Vec<&str> = extension.groups.iter().map(|(group, _)| *group).collect();

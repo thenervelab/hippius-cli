@@ -1,4 +1,4 @@
-//! The secret values `hipc compute app-engine apps create` and `apps update` send once, read
+//! The secret values `hippius compute app-engine apps create` and `apps update` send once, read
 //! from a private file.
 //!
 //! Swagger (`compute_app-engine_apps_create`) takes `secrets`, a map of name to string, in the
@@ -141,7 +141,7 @@ pub(crate) fn quote_name(name: &str) -> String {
     if is_secret_name(name) {
         format!("`{name}`")
     } else {
-        "a secret whose name hipc does not print".to_owned()
+        "a secret whose name hippius does not print".to_owned()
     }
 }
 
@@ -161,7 +161,8 @@ mod tests {
     const FLAG: &str = "--secrets-file";
 
     fn dir(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("hipc-secrets-{name}-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("hippius-secrets-{name}-{}", std::process::id()));
         drop(std::fs::remove_dir_all(&dir));
         std::fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
         std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
@@ -249,11 +250,11 @@ mod tests {
             ),
             (
                 r#"{"A":"s3cr3t","port":1}"#,
-                "sets a secret whose name hipc does not print to something other",
+                "sets a secret whose name hippius does not print to something other",
             ),
             (
                 r#"{"s3cr3t value":null}"#,
-                "sets a secret whose name hipc does not print to something other",
+                "sets a secret whose name hippius does not print to something other",
             ),
         ] {
             let error = refused(text);
@@ -309,7 +310,10 @@ mod tests {
             "a`b",
             &"A".repeat(129),
         ] {
-            assert_eq!(quote_name(name), "a secret whose name hipc does not print");
+            assert_eq!(
+                quote_name(name),
+                "a secret whose name hippius does not print"
+            );
         }
     }
 }

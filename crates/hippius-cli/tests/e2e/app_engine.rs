@@ -1,4 +1,4 @@
-//! `hipc compute app-engine`: the reads, and the compose validate and fix. The compose goes
+//! `hippius compute app-engine`: the reads, and the compose validate and fix. The compose goes
 //! byte for byte as the JSON string `compose`, a file that is not UTF-8 or is too large is
 //! refused before anything is sent, and an answer's `compose_sha256` must be the SHA-256 of the
 //! bytes it hashed.
@@ -8,7 +8,9 @@ use std::os::unix::fs::PermissionsExt as _;
 use hippius::routes::compute;
 use serde_json::{Value, json};
 
-use crate::common::{BILLING, Hipc, Home, MEMBER, PROJECT, Reply, Server, draft, route, route_of};
+use crate::common::{
+    BILLING, Hippius, Home, MEMBER, PROJECT, Reply, Server, draft, route, route_of,
+};
 
 const VALIDATE: &str = "/api/compute/app-engine/validate/";
 const FIX: &str = "/api/compute/app-engine/fix/";
@@ -21,14 +23,14 @@ const FIXED: &str = "x-hippius:\n  secrets: []\nservices:\n  web:\n    image: ng
 /// `sha256sum` of [`FIXED`].
 const FIXED_SHA256: &str = "29231ebeed6e968cf76a4fa1f76c1f53ce69a9c847bacd11710e80402c8ad52b";
 
-fn hipc(home: &Home, server: &Server, args: &[&str]) -> crate::common::Run {
-    Hipc::against(home, server).run(args)
+fn hippius(home: &Home, server: &Server, args: &[&str]) -> crate::common::Run {
+    Hippius::against(home, server).run(args)
 }
 
 fn text(home: &Home, server: &Server, args: &[&str]) -> crate::common::Run {
     let mut all = vec!["--output", "text"];
     all.extend(args);
-    Hipc::against(home, server).run(&all)
+    Hippius::against(home, server).run(&all)
 }
 
 fn validated(sha256: &str) -> String {
@@ -67,7 +69,7 @@ fn get_reads_the_limits_and_says_when_the_account_may_not_use_it() {
         [],
         Reply::json(200, on),
     )]);
-    let doc = hipc(&home, &server, &["compute", "app-engine", "get"]).ok();
+    let doc = hippius(&home, &server, &["compute", "app-engine", "get"]).ok();
     assert_eq!(doc["max_compose_bytes"], 65536);
     let run = text(&home, &server, &["compute", "app-engine", "get"]);
     assert_eq!(run.code(), Some(0));
@@ -90,7 +92,7 @@ fn get_reads_the_limits_and_says_when_the_account_may_not_use_it() {
         )]);
         // `enabled: false` is an answer, not a failure: exit 0, and JSON mode stays quiet.
         assert_eq!(
-            hipc(&home, &server, &["compute", "app-engine", "get"]).ok()["enabled"],
+            hippius(&home, &server, &["compute", "app-engine", "get"]).ok()["enabled"],
             false
         );
         let run = text(&home, &server, &["compute", "app-engine", "get"]);
@@ -108,7 +110,7 @@ fn apps_list_is_an_envelope() {
         [],
         Reply::json(200, r#"[{"vm_id":"vm-1a2b","status":"running"}]"#),
     )]);
-    let doc = hipc(&home, &server, &["compute", "app-engine", "apps", "list"]).ok();
+    let doc = hippius(&home, &server, &["compute", "app-engine", "apps", "list"]).ok();
     assert_eq!(
         doc,
         json!({"items": [{"vm_id": "vm-1a2b", "status": "running"}], "next_page_token": null})
@@ -118,7 +120,7 @@ fn apps_list_is_an_envelope() {
         [],
         Reply::json(200, "[]"),
     )]);
-    let doc = hipc(&home, &server, &["compute", "app-engine", "apps", "list"]).ok();
+    let doc = hippius(&home, &server, &["compute", "app-engine", "apps", "list"]).ok();
     assert_eq!(doc, json!({"items": [], "next_page_token": null}));
 }
 
@@ -179,7 +181,7 @@ fn every_command_sends_the_account_and_the_project() {
     ];
     for words in commands {
         let args = [&["--project", PROJECT, "compute", "app-engine"][..], words].concat();
-        Hipc::against(&home, &server)
+        Hippius::against(&home, &server)
             .env("HIPPIUS_ACCOUNT", MEMBER)
             .run(&args)
             .ok();
@@ -233,17 +235,17 @@ fn a_billing_selection_is_refused_and_a_stored_one_is_skipped() {
     ] {
         let mut all = vec!["--billing", BILLING];
         all.extend(args);
-        hipc(&home, &server, &all).fails(2, "billing_scope_unsupported");
+        hippius(&home, &server, &all).fails(2, "billing_scope_unsupported");
     }
     assert!(server.requests().is_empty());
 
     // Validate is a POST that changes nothing, so a stored billing account is skipped as on
     // a read, not refused as on a write. The test server rebuilds each request it gets from
     // its method alone, which would read the POST as a write, so the dry run shows it.
-    Hipc::new(&home)
+    Hippius::new(&home)
         .run(&["account", "billing-accounts", "use", BILLING])
         .ok();
-    let doc = hipc(
+    let doc = hippius(
         &home,
         &server,
         &[
@@ -257,7 +259,7 @@ fn a_billing_selection_is_refused_and_a_stored_one_is_skipped() {
     )
     .ok();
     assert_eq!(draft(&doc)["billing_header"], Value::Null, "{doc}");
-    hipc(&home, &server, &["compute", "app-engine", "apps", "list"]).ok();
+    hippius(&home, &server, &["compute", "app-engine", "apps", "list"]).ok();
     assert_eq!(server.only_request().header("x-hippius-billing"), None);
 }
 
@@ -311,7 +313,7 @@ fn the_app_reads_print_the_answer_with_their_text_mode_asides() {
     ];
     for (words, field, aside) in cases {
         let args = [&base[..], words, &["vm-1a2b"]].concat();
-        let doc = hipc(&home, &server, &args).ok();
+        let doc = hippius(&home, &server, &args).ok();
         assert!(doc.get(field).is_some(), "{doc}");
         let run = text(&home, &server, &args);
         assert_eq!(run.code(), Some(0));
@@ -336,7 +338,7 @@ fn apps_get_warns_that_the_verify_command_comes_from_the_api() {
         Reply::json(200, with),
     )]);
     assert_eq!(
-        hipc(&home, &server, &args).ok(),
+        hippius(&home, &server, &args).ok(),
         serde_json::from_str::<Value>(with).unwrap()
     );
     let run = text(&home, &server, &args);
@@ -373,9 +375,9 @@ fn every_app_read_names_the_list_when_the_app_is_missing() {
         ["guest-components", "update-status"],
     ] {
         let args = [&["compute", "app-engine"][..], &words, &["vm-9z9z"]].concat();
-        let error = hipc(&home, &server, &args).fails(1, "not_found");
+        let error = hippius(&home, &server, &args).fails(1, "not_found");
         assert_eq!(
-            error["hint"], "run `hipc compute app-engine apps list` to see what exists",
+            error["hint"], "run `hippius compute app-engine apps list` to see what exists",
             "{words:?}"
         );
     }
@@ -429,7 +431,7 @@ fn a_missing_app_names_the_list_and_an_unavailable_engine_names_get() {
             Reply::json(404, unavailable),
         ),
     ]);
-    let error = hipc(
+    let error = hippius(
         &home,
         &server,
         &["compute", "app-engine", "apps", "get", "vm-1a2b"],
@@ -437,13 +439,13 @@ fn a_missing_app_names_the_list_and_an_unavailable_engine_names_get() {
     .fails(1, "not_found");
     assert_eq!(
         error["hint"],
-        "run `hipc compute app-engine apps list` to see what exists"
+        "run `hippius compute app-engine apps list` to see what exists"
     );
     let error =
-        hipc(&home, &server, &["compute", "app-engine", "apps", "list"]).fails(1, "permission");
+        hippius(&home, &server, &["compute", "app-engine", "apps", "list"]).fails(1, "permission");
     assert_eq!(
         error["hint"],
-        "run `hipc compute app-engine get` to see whether the account may use it"
+        "run `hippius compute app-engine get` to see whether the account may use it"
     );
     assert_eq!(error["details"]["error"], "app-engine-unavailable");
     // The slug in `code`, which compute bodies may carry in place of `error`, is the same gate.
@@ -453,14 +455,14 @@ fn a_missing_app_names_the_list_and_an_unavailable_engine_names_get() {
         Reply::json(403, r#"{"code":"app-engine-unavailable"}"#),
     )]);
     let error =
-        hipc(&home, &in_code, &["compute", "app-engine", "apps", "list"]).fails(1, "permission");
+        hippius(&home, &in_code, &["compute", "app-engine", "apps", "list"]).fails(1, "permission");
     assert_eq!(
         error["hint"],
-        "run `hipc compute app-engine get` to see whether the account may use it"
+        "run `hippius compute app-engine get` to see whether the account may use it"
     );
     // The engine's code on another status is not its gate, so no hint names `get`.
     let runtime_args = ["compute", "app-engine", "apps", "runtime", "vm-1a2b"];
-    let error = hipc(&home, &server, &runtime_args).fails(1, "not_found");
+    let error = hippius(&home, &server, &runtime_args).fails(1, "not_found");
     assert_eq!(error["details"]["error"], "app-engine-unavailable");
     assert!(
         !error["hint"].to_string().contains("app-engine get"),
@@ -472,7 +474,7 @@ fn a_missing_app_names_the_list_and_an_unavailable_engine_names_get() {
         [&"vm-1a2b"],
         Reply::json(403, r#"{"error":"forbidden"}"#),
     )]);
-    let error = hipc(&home, &server, &runtime_args).fails(1, "permission");
+    let error = hippius(&home, &server, &runtime_args).fails(1, "permission");
     assert_eq!(error["details"]["error"], "forbidden");
     assert!(
         !error["hint"].to_string().contains("app-engine get"),
@@ -484,7 +486,7 @@ fn a_missing_app_names_the_list_and_an_unavailable_engine_names_get() {
         [],
         Reply::json(403, unavailable),
     )]);
-    let error = hipc(&home, &server, &["compute", "app-engine", "get"]).fails(1, "permission");
+    let error = hippius(&home, &server, &["compute", "app-engine", "get"]).fails(1, "permission");
     assert_eq!(error["details"]["error"], "app-engine-unavailable");
     assert!(error["hint"].is_null(), "{error}");
 }
@@ -493,7 +495,7 @@ fn a_missing_app_names_the_list_and_an_unavailable_engine_names_get() {
 fn a_vm_id_that_is_not_an_id_is_refused_before_anything_is_sent() {
     let home = Home::new();
     let server = Server::start(vec![]);
-    let error = hipc(
+    let error = hippius(
         &home,
         &server,
         &["compute", "app-engine", "apps", "get", "vm/1"],
@@ -533,7 +535,7 @@ fn validate_sends_the_exact_bytes_and_nothing_else() {
         "--compose-file",
         compose,
     ];
-    let doc = hipc(&home, &server, &args).ok();
+    let doc = hippius(&home, &server, &args).ok();
     assert_eq!(doc["issues"], json!([]));
     let request = server.only_request();
     assert_eq!(request.json(), json!({ "compose": raw }));
@@ -546,8 +548,8 @@ fn validate_sends_the_exact_bytes_and_nothing_else() {
 
 fn marked_warnings(compose: &str) -> String {
     format!(
-        "warning: the compose file `{compose}` starts with a byte-order mark, which hipc sends \
-         as it is\nwarning: the compose file `{compose}` holds a carriage return, which hipc \
+        "warning: the compose file `{compose}` starts with a byte-order mark, which hippius sends \
+         as it is\nwarning: the compose file `{compose}` holds a carriage return, which hippius \
          sends as it is\n"
     )
 }
@@ -609,7 +611,7 @@ fn a_marked_compose_warns_before_it_is_sent() {
     assert_eq!(run.code(), Some(0));
     assert_eq!(run.stderr(), marked_warnings(compose));
     // JSON mode has no warnings.
-    let run = hipc(
+    let run = hippius(
         &home,
         &server,
         &["compute", "app-engine", "fix", "--compose-file", compose],
@@ -626,14 +628,14 @@ fn validate_reads_stdin_for_a_dash_and_checks_the_hash() {
         [],
         Reply::json(200, &validated(&COMPOSE_SHA256.to_uppercase())),
     )]);
-    let doc = Hipc::against(&home, &server)
+    let doc = Hippius::against(&home, &server)
         .stdin(COMPOSE.as_bytes())
         .run(&["compute", "app-engine", "validate", "--compose-file", "-"])
         .ok();
     assert_eq!(doc["services"][0]["name"], "web");
     assert_eq!(server.only_request().json()["compose"], COMPOSE);
     // The hash is of the bytes read from stdin: other bytes there do not match the answer.
-    let error = Hipc::against(&home, &server)
+    let error = Hippius::against(&home, &server)
         .stdin(FIXED.as_bytes())
         .run(&["compute", "app-engine", "validate", "--compose-file", "-"])
         .fails(1, "internal");
@@ -641,7 +643,7 @@ fn validate_reads_stdin_for_a_dash_and_checks_the_hash() {
         error["message"],
         format!(
             "cannot validate the compose from stdin: the API hashed other bytes than the \
-             compose from stdin: its `compose_sha256` is `{}`, and the SHA-256 hipc computed \
+             compose from stdin: its `compose_sha256` is `{}`, and the SHA-256 hippius computed \
              is `{FIXED_SHA256}`",
             COMPOSE_SHA256.to_uppercase()
         )
@@ -662,7 +664,7 @@ fn validate_refuses_an_answer_that_hashed_other_bytes() {
             [],
             Reply::json(200, &answer),
         )]);
-        let error = hipc(
+        let error = hippius(
             &home,
             &server,
             &[
@@ -679,7 +681,7 @@ fn validate_refuses_an_answer_that_hashed_other_bytes() {
             format!(
                 "cannot validate the compose file `{compose}`: the API hashed other bytes than \
                  the compose file `{compose}`: its `compose_sha256` is {quoted}, and the \
-                 SHA-256 hipc computed is `{COMPOSE_SHA256}`"
+                 SHA-256 hippius computed is `{COMPOSE_SHA256}`"
             )
         );
         // The check is on a POST that changes nothing, so nothing was done.
@@ -695,7 +697,7 @@ fn validate_refuses_an_answer_that_hashed_other_bytes() {
             [],
             Reply::json(200, answer),
         )]);
-        let error = hipc(
+        let error = hippius(
             &home,
             &server,
             &[
@@ -747,7 +749,7 @@ fn validate_refuses_a_file_it_cannot_send_unchanged_before_anything_is_sent() {
     ];
     for (file, message, hint) in cases {
         for leaf in ["validate", "fix"] {
-            let error = hipc(
+            let error = hippius(
                 &home,
                 &server,
                 &["compute", "app-engine", leaf, "--compose-file", &file],
@@ -796,7 +798,7 @@ fn a_compose_that_is_a_symlink_or_not_a_regular_file_is_refused() {
                 if dry_run {
                     args.insert(0, "--dry-run");
                 }
-                let run = hipc(&home, &server, &args);
+                let run = hippius(&home, &server, &args);
                 assert_eq!(run.stdout(), "", "{file}");
                 let error = run.fails(2, "usage");
                 assert_eq!(error["message"], format!("`{file}` {why}"));
@@ -817,7 +819,7 @@ fn a_compose_from_a_stdin_path_names_the_dash() {
     let home = Home::new();
     let server = Server::start(vec![]);
     for file in ["/dev/stdin", "/dev/fd/0"] {
-        let run = Hipc::against(&home, &server)
+        let run = Hippius::against(&home, &server)
             .stdin(COMPOSE.as_bytes())
             .run(&["compute", "app-engine", "validate", "--compose-file", file]);
         let error = run.fails(2, "usage");
@@ -835,7 +837,7 @@ fn a_compose_from_a_stdin_path_names_the_dash() {
     assert!(server.requests().is_empty());
 }
 
-/// `hipc` refuses a stdin path before it reads stdin, so a stdin larger than a pipe holds is
+/// `hippius` refuses a stdin path before it reads stdin, so a stdin larger than a pipe holds is
 /// still being written when it exits: the harness takes that closed pipe as the refusal it
 /// is, not as a failure of its own.
 #[test]
@@ -843,7 +845,7 @@ fn a_refusal_before_stdin_is_read_leaves_the_rest_unwritten() {
     let home = Home::new();
     let server = Server::start(vec![]);
     let large = vec![b'#'; 8 << 20];
-    let run = Hipc::against(&home, &server).stdin(&large).run(&[
+    let run = Hippius::against(&home, &server).stdin(&large).run(&[
         "compute",
         "app-engine",
         "validate",
@@ -885,7 +887,7 @@ fn a_refused_compose_lists_every_issue() {
         "--compose-file",
         compose,
     ];
-    let error = hipc(&home, &server, &args).fails(1, "validation");
+    let error = hippius(&home, &server, &args).fails(1, "validation");
     assert_eq!(error["details"]["issues"], refused["issues"]);
     assert_eq!(error["http_status"], 400);
 
@@ -950,7 +952,7 @@ fn fix_prints_the_answer_and_warns_of_what_alters_what_runs() {
         Reply::json(200, &fixed(FIXED_SHA256, &extra)),
     )]);
     let args = ["compute", "app-engine", "fix", "--compose-file", compose];
-    let doc = hipc(&home, &server, &args).ok();
+    let doc = hippius(&home, &server, &args).ok();
     assert_eq!(doc["fixed_compose"], FIXED);
     assert_eq!(server.only_request().json(), json!({ "compose": COMPOSE }));
 
@@ -1005,9 +1007,9 @@ fn fix_writes_the_fixed_compose_to_a_new_private_file() {
     assert_eq!(mode, 0o600);
 
     // The file exists now, so a repeat stops before anything is sent; so does the compose
-    // file itself, which hipc never overwrites.
+    // file itself, which hippius never overwrites.
     for target in [out, compose] {
-        let error = hipc(
+        let error = hippius(
             &home,
             &server,
             &[
@@ -1025,11 +1027,11 @@ fn fix_writes_the_fixed_compose_to_a_new_private_file() {
             error["message"]
                 .as_str()
                 .unwrap()
-                .contains("hipc never overwrites it"),
+                .contains("hippius never overwrites it"),
             "{error}"
         );
     }
-    let error = hipc(
+    let error = hippius(
         &home,
         &server,
         &[
@@ -1085,7 +1087,7 @@ fn fix_writes_nothing_from_an_answer_it_cannot_trust() {
             [],
             Reply::json(200, answer),
         )]);
-        let error = hipc(
+        let error = hippius(
             &home,
             &server,
             &[
@@ -1105,7 +1107,7 @@ fn fix_writes_nothing_from_an_answer_it_cannot_trust() {
         );
         assert!(!output.exists());
         // Without `--output-file` the answer is not printed either.
-        let run = hipc(
+        let run = hippius(
             &home,
             &server,
             &["compute", "app-engine", "fix", "--compose-file", compose],
@@ -1129,7 +1131,7 @@ fn dry_runs_show_the_compose_and_write_nothing() {
         if leaf == "fix" {
             args.extend(["--output-file", output.to_str().unwrap()]);
         }
-        let doc = hipc(&home, &server, &args).ok();
+        let doc = hippius(&home, &server, &args).ok();
         assert_eq!(draft(&doc)["method"], "POST");
         assert_eq!(draft(&doc)["url"], format!("{}{route}", server.url()));
         assert_eq!(draft(&doc)["body"], json!({ "compose": COMPOSE }));

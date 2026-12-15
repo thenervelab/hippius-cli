@@ -153,13 +153,13 @@ impl SandboxOwnerKey {
                     path.display()
                 ),
                 "pass `--owner-key-file <path>` to name the key that launched the sandbox; the \
-                 first `hipc sandbox create` that runs on this machine writes this file",
+                 first `hippius sandbox create` that runs on this machine writes this file",
             ));
         };
         Self::parse_bytes(&bytes, "--owner-key-file")
     }
 
-    /// Loads the owner key a `hipc sandbox create --dry-run` names: the `explicit`
+    /// Loads the owner key a `hippius sandbox create --dry-run` names: the `explicit`
     /// (`--owner-key-file`) key, or `~/.config/hippius/sandbox_owner.key` when it exists. `None`
     /// when no key file exists yet: a real launch would generate one, so a dry run cannot know
     /// its public key. Generates, writes, and creates nothing.
@@ -178,7 +178,7 @@ impl SandboxOwnerKey {
             .transpose()
     }
 
-    /// Loads the owner key for `hipc sandbox create`:
+    /// Loads the owner key for `hippius sandbox create`:
     /// - If `explicit` (`--owner-key-file`) is given, loads that existing key file.
     /// - Otherwise loads `~/.config/hippius/sandbox_owner.key`, and if missing, generates a fresh
     ///   key and writes it with mode `0600` under an exclusive lock.
@@ -2113,13 +2113,13 @@ fn agent_client_mistake(detail: &str) -> Option<(Failure, Option<&'static str>)>
     if detail.contains("No such file or directory") {
         Some((
             Failure::NotFound,
-            Some("run `hipc sandbox ls <sandbox_id> <directory>` to see what exists"),
+            Some("run `hippius sandbox ls <sandbox_id> <directory>` to see what exists"),
         ))
     } else if detail.contains("Directory not empty") {
         Some((
             Failure::Validation,
             Some(
-                "delete the files inside the directory first, or run `hipc sandbox exec \
+                "delete the files inside the directory first, or run `hippius sandbox exec \
                  <sandbox_id> -- rm -r <path>`",
             ),
         ))
@@ -2127,14 +2127,14 @@ fn agent_client_mistake(detail: &str) -> Option<(Failure, Option<&'static str>)>
         Some((
             Failure::Validation,
             Some(
-                "name a regular file; to copy a directory, pack it with `hipc sandbox exec \
+                "name a regular file; to copy a directory, pack it with `hippius sandbox exec \
                  <sandbox_id> -- tar -czf <archive> <directory>` and copy the archive",
             ),
         ))
     } else if detail.contains("Not a directory") {
         Some((
             Failure::Validation,
-            Some("run `hipc sandbox ls <sandbox_id> <directory>` to see what exists"),
+            Some("run `hippius sandbox ls <sandbox_id> <directory>` to see what exists"),
         ))
     } else {
         None

@@ -23,7 +23,7 @@ TEST_KEY_SIGN_SEED="CwwNDg8QERITFBUWFxgZGhscHR4fICEiIyQlJicoKSo="
 TEST_KEY_BOX_SEED="AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA="
 
 # write_test_cluster_key <file>: writes the test vector as a cluster key file. The caller
-# sets umask 077 first, so the new file is 0600, as hipc requires.
+# sets umask 077 first, so the new file is 0600, as hippius requires.
 write_test_cluster_key() {
   printf '{"version":1,"kind":"hippius-k8s-cluster-key",' >"$1"
   printf '"sign_secret_key":"%s","sign_public_key":"%s",' \
@@ -32,7 +32,7 @@ write_test_cluster_key() {
     "$TEST_KEY_BOX_SEED" "B6N8vBQgk8i3VdwbEOhstCY3StFqqFPtC9/AsrhtHHw=" >>"$1"
 }
 
-# schema_route <hipc> <command path> <method> [value...]: each route that `hipc schema` lists
+# schema_route <hippius> <command path> <method> [value...]: each route that `hippius schema` lists
 # for the command (`compute vms get`) with that method and one placeholder per value, one per
 # line in the schema's order, with the values in its placeholders in order. A script reads a
 # route from the binary under test this way rather than keep its own copy of the path, so a
@@ -42,13 +42,13 @@ schema_route() {
   schema_route_ending "$1" "$2" "$3" "" "${@:4}"
 }
 
-# schema_route_ending <hipc> <command path> <method> <ending> [value...]: as schema_route,
+# schema_route_ending <hippius> <command path> <method> <ending> [value...]: as schema_route,
 # only the routes whose template ends with <ending>, such as `/secrets/` or `{cluster_id}/`,
 # for a command that sends to several routes with one method.
 schema_route_ending() {
-  local hipc="$1" command_words
+  local hippius="$1" command_words
   read -r -a command_words <<<"$2"
-  "$hipc" schema "${command_words[@]}" </dev/null 2>/dev/null |
+  "$hippius" schema "${command_words[@]}" </dev/null 2>/dev/null |
     jq -r --arg method "$3" --arg ending "$4" '
       $ARGS.positional as $values
       | .commands[0].routes[] | select(.method == $method) | .path

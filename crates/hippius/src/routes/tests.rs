@@ -377,7 +377,7 @@ fn each_paging_style_names_its_queries() {
 
 /// Every row's method and path, written out as text rather than read from the constants, in
 /// the order of [`all`]: a route whose path or method changes by mistake, a typo or a
-/// template edited during a version move, fails here as well as in the `hipc schema`
+/// template edited during a version move, fails here as well as in the `hippius schema`
 /// snapshot, so a changed route is an edit in two places, one of them this list.
 const WRITTEN_OUT: &[(&str, &str)] = &[
     // account

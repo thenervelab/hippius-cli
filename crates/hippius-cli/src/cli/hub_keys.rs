@@ -1,21 +1,21 @@
-//! The grammar of `hipc hub keys`, the namespace's scoped CI keys.
+//! The grammar of `hippius hub keys`, the namespace's scoped CI keys.
 
 use clap::{Args, Subcommand};
 
 use crate::cli::values::{Charset, Dash, catalog, word};
 use crate::cli::{OneTimeSecret, examples, number};
 
-const KEY_ID: &str = "a key id is a whole number, from `hipc hub keys list`";
+const KEY_ID: &str = "a key id is a whole number, from `hippius hub keys list`";
 
 #[derive(Debug, Subcommand)]
 pub(crate) enum HubKeys {
     /// The namespace's CI keys; never shows a secret
-    #[command(after_help = examples(&["hipc hub keys list"]))]
+    #[command(after_help = examples(&["hippius hub keys list"]))]
     List,
     /// One CI key, by its id; never shows a secret
-    #[command(after_help = examples(&["hipc hub keys get 7"]))]
+    #[command(after_help = examples(&["hippius hub keys get 7"]))]
     Get {
-        /// The key id, from hipc hub keys list
+        /// The key id, from hippius hub keys list
         #[arg(value_parser = number(KEY_ID))]
         key_id: u64,
     },
@@ -27,13 +27,13 @@ pub(crate) enum HubKeys {
     ///
     /// The answer holds the key's id, name, role, login, and secret (secret_file in its place
     /// with --secret-file), and docker_login_command, which reads the secret on stdin. To store
-    /// the secret as a CI secret: hipc hub keys create --name ci --role push --reveal --yes |
+    /// the secret as a CI secret: hippius hub keys create --name ci --role push --reveal --yes |
     /// jq -r .secret | gh secret set HUB_SECRET.
     #[command(after_help = examples(&[
-        "hipc hub keys create --name ci --role push --reveal --yes",
-        "hipc hub keys create --name ci --role push --secret-file ci.secret --yes",
-        "hipc hub keys create --name pull-only --role read --expires-in 90 --reveal --yes",
-        "hipc --dry-run hub keys create --name ci --role push",
+        "hippius hub keys create --name ci --role push --reveal --yes",
+        "hippius hub keys create --name ci --role push --secret-file ci.secret --yes",
+        "hippius hub keys create --name pull-only --role read --expires-in 90 --reveal --yes",
+        "hippius --dry-run hub keys create --name ci --role push",
     ]))]
     Create(KeyCreate),
     /// Replace the secret of a CI key; needs --yes, and --reveal or --secret-file
@@ -42,11 +42,11 @@ pub(crate) enum HubKeys {
     /// which writes it only to a new private file, is required. Every CI job that uses the old
     /// secret stops working.
     #[command(after_help = examples(&[
-        "hipc hub keys rotate 7 --reveal --yes",
-        "hipc hub keys rotate 7 --secret-file ci-new.secret --yes",
+        "hippius hub keys rotate 7 --reveal --yes",
+        "hippius hub keys rotate 7 --secret-file ci-new.secret --yes",
     ]))]
     Rotate {
-        /// The key id, from hipc hub keys list
+        /// The key id, from hippius hub keys list
         #[arg(value_parser = number(KEY_ID))]
         key_id: u64,
         #[command(flatten)]
@@ -55,9 +55,9 @@ pub(crate) enum HubKeys {
     /// Delete a CI key; needs --yes
     ///
     /// Every CI job that uses its secret stops working.
-    #[command(after_help = examples(&["hipc hub keys delete 7 --yes"]))]
+    #[command(after_help = examples(&["hippius hub keys delete 7 --yes"]))]
     Delete {
-        /// The key id, from hipc hub keys list
+        /// The key id, from hippius hub keys list
         #[arg(value_parser = number(KEY_ID))]
         key_id: u64,
     },

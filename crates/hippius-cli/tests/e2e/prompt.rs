@@ -1,5 +1,5 @@
 //! The confirmation prompt, the output mode, and the VM launch wait default at a real
-//! terminal (tenets 3, 5, and 15): `hipc` runs with its stdin and stdout on
+//! terminal (tenets 3, 5, and 15): `hippius` runs with its stdin and stdout on
 //! a pseudo-terminal, and stderr on it or on a pipe.
 
 use std::fs::File;
@@ -9,19 +9,19 @@ use std::process::{Output, Stdio};
 use crate::common::terminal::{Screen, pty};
 use crate::common::{self, Home, Reply, Server, TOKEN, no_server, route, route_each_of, route_of};
 
-/// Runs `hipc --output text auth logout` at a terminal, as `at_a_terminal` does.
+/// Runs `hippius --output text auth logout` at a terminal, as `at_a_terminal` does.
 fn logout_at_a_terminal(typed: &[u8], stderr_on_terminal: bool) -> (Output, String) {
     let args = ["--output", "text", "auth", "logout"];
     at_a_terminal(&args, &[], typed, stderr_on_terminal)
 }
 
-/// Runs `hipc <args>` with `env` set, stdin and stdout on a terminal, and stderr on it
+/// Runs `hippius <args>` with `env` set, stdin and stdout on a terminal, and stderr on it
 /// too, or on a pipe when `stderr_on_terminal` is false; types `typed`, and returns the
 /// exit status, what the terminal showed (line breaks as `\n`), and the piped stderr.
 ///
 /// `typed` is typed a line at a time, each line once one more question shows than lines were
-/// typed, as a person answers: `hipc` discards what was typed before a question appeared.
-/// Once `hipc` has exited, the lines left are not typed.
+/// typed, as a person answers: `hippius` discards what was typed before a question appeared.
+/// Once `hippius` has exited, the lines left are not typed.
 fn at_a_terminal(
     args: &[&str],
     env: &[(&str, &str)],
@@ -42,7 +42,7 @@ fn at_a_terminal(
         } else {
             Stdio::piped()
         });
-    let mut child = command.spawn().expect("spawn hipc");
+    let mut child = command.spawn().expect("spawn hippius");
     // `command` holds the copies of the terminal side it was given until dropped.
     drop(command);
     let mut keyboard = File::from(master);
@@ -51,7 +51,7 @@ fn at_a_terminal(
         let asked = screen.wait_until(
             &format!("question {answered}"),
             |shown| shown.matches("[y/N] ").count() > answered,
-            || child.try_wait().expect("poll hipc").is_some(),
+            || child.try_wait().expect("poll hippius").is_some(),
         );
         if !asked {
             break;
@@ -114,7 +114,7 @@ fn end_of_input_at_the_prompt_ends_its_line_before_the_error() {
     );
 }
 
-/// A stderr that is not a terminal would hide the prompt while `hipc` waits, so there is no
+/// A stderr that is not a terminal would hide the prompt while `hippius` waits, so there is no
 /// prompt, and the refusal says nobody was asked.
 #[test]
 fn a_stderr_that_is_not_a_terminal_gets_the_refusal_and_no_prompt() {
@@ -146,7 +146,7 @@ fn ai_agent_makes_auto_json_at_a_terminal() {
 }
 
 /// An agent at a terminal is refused, not asked, even in text mode: the typed yes is never
-/// read. The terminal echoes it, before or after `hipc`'s lines, so the checks look for
+/// read. The terminal echoes it, before or after `hippius`'s lines, so the checks look for
 /// those lines rather than at the start or the end of the screen.
 #[test]
 fn ai_agent_refuses_the_prompt_even_with_output_text() {
@@ -167,7 +167,7 @@ fn ai_agent_under_auto_refuses_with_the_json_error() {
         .find(|line| line.starts_with('{'))
         .unwrap_or_else(|| panic!("the terminal shows a JSON error object: {shown:?}"));
     // The terminal echoes the typed `yes` whenever it arrives, which can be on the same line
-    // right after hipc's JSON; the error is the first JSON value on the line.
+    // right after hippius's JSON; the error is the first JSON value on the line.
     let error: serde_json::Value = serde_json::Deserializer::from_str(line)
         .into_iter()
         .next()
@@ -351,7 +351,7 @@ fn the_hub_delete_prompts_name_what_is_lost() {
     }
 }
 
-/// `hipc api` warns on a Hub repository or artifact delete as the curated commands do, in
+/// `hippius api` warns on a Hub repository or artifact delete as the curated commands do, in
 /// the slashless and suffixed forms too; another DELETE gets the bare question. The answer
 /// is no, so nothing is sent.
 #[test]
@@ -380,7 +380,7 @@ fn the_api_hub_delete_prompt_says_it_cannot_be_undone() {
     }
 }
 
-/// Each `hipc api` request, and the consequence its question gives, or none.
+/// Each `hippius api` request, and the consequence its question gives, or none.
 const API_CONSEQUENCES: [(&str, &str, Option<&str>); 21] = [
     (
         "DELETE",
@@ -497,7 +497,7 @@ const API_CONSEQUENCES: [(&str, &str, Option<&str>); 21] = [
     ("DELETE", "/compute/vms/", None),
 ];
 
-/// A delete or cancel through `hipc api` whose curated command says what it ends asks with
+/// A delete or cancel through `hippius api` whose curated command says what it ends asks with
 /// the same consequence, on its slashless and suffixed paths too; a `POST` to the same path
 /// asks with none. The answer is no, so nothing is sent.
 #[test]
@@ -617,7 +617,7 @@ fn the_launch_prompt_with_a_public_ip_names_its_price() {
     assert!(
         shown.contains(
             "this will launch a VM of flavor `small` with a public IPv4, billed per second at the \
-             price that `hipc compute public-ip availability` shows (`price_hourly`, or free \
+             price that `hippius compute public-ip availability` shows (`price_hourly`, or free \
              until `free_until` while it is set, then `price_hourly_after_free`); the VM is \
              billed until it is deleted, and the address until it is detached or the VM is \
              deleted; continue? [y/N] "
@@ -739,9 +739,9 @@ fn accept_at_another_origin_asks_for_the_origin_then_names_the_account() {
     }
 }
 
-/// `hipc compute vms create` at a terminal, with `env` and the extra `args`, against a
+/// `hippius compute vms create` at a terminal, with `env` and the extra `args`, against a
 /// server whose VM is `pending` at the launch and `status` at every poll. Returns the
-/// exit status, the screen, and the requests `hipc` sent, in order.
+/// exit status, the screen, and the requests `hippius` sent, in order.
 fn launch_at_a_terminal(
     args: &[&str],
     env: &[(&str, &str)],
@@ -834,9 +834,9 @@ fn ci_or_ai_agent_at_a_terminal_launches_without_a_wait() {
     }
 }
 
-/// Runs `hipc --output text auth logout --revoke` at a terminal in `home`, runs `meanwhile` once the
-/// prompt shows, as another `hipc` would while the person reads it, then answers yes. Returns
-/// the exit code and what the terminal showed.
+/// Runs `hippius --output text auth logout --revoke` at a terminal in `home`, runs `meanwhile` once
+/// the prompt shows, as another `hippius` would while the person reads it, then answers yes.
+/// Returns the exit code and what the terminal showed.
 fn logout_while_another_run_changes_the_token(
     home: &Home,
     meanwhile: impl FnOnce(),
@@ -844,7 +844,7 @@ fn logout_while_another_run_changes_the_token(
     while_another_run_changes_the_token(home, &["auth", "logout", "--revoke"], meanwhile)
 }
 
-/// [`logout_while_another_run_changes_the_token`] for any `hipc --output text <args>`, with
+/// [`logout_while_another_run_changes_the_token`] for any `hippius --output text <args>`, with
 /// `HIPPIUS_API_URL` unset, so a login asks only about the token it replaces.
 fn while_another_run_changes_the_token(
     home: &Home,
@@ -861,7 +861,7 @@ fn while_another_run_changes_the_token(
         .stdin(side())
         .stdout(side())
         .stderr(side());
-    let child = command.spawn().expect("spawn hipc");
+    let child = command.spawn().expect("spawn hippius");
     drop(command);
     let mut keyboard = File::from(master);
     let screen = Screen::read(&keyboard);
@@ -874,11 +874,11 @@ fn while_another_run_changes_the_token(
     (status.code(), shown)
 }
 
-/// Stores `token` in the default profile of `home` bound to `origin`, as a second `hipc` run
+/// Stores `token` in the default profile of `home` bound to `origin`, as a second `hippius` run
 /// would.
 fn login_with_at(home: &Home, origin: &str, token: &str) {
     let file = home.file("token", token.as_bytes());
-    let run = common::Hipc::new(home)
+    let run = common::Hippius::new(home)
         .env("HIPPIUS_API_URL", origin)
         .run(&[
             "--yes",
@@ -890,7 +890,7 @@ fn login_with_at(home: &Home, origin: &str, token: &str) {
     assert_eq!(run.code(), Some(0), "{}", run.stderr());
 }
 
-/// Stores `token` in the default profile of `home`, as a second `hipc` run would.
+/// Stores `token` in the default profile of `home`, as a second `hippius` run would.
 fn login_with(home: &Home, token: &str) {
     login_with_at(home, no_server(), token);
 }
@@ -915,7 +915,7 @@ fn logout_leaves_a_token_stored_while_its_prompt_waited() {
     assert!(
         shown.contains(
             "error: the stored token of the profile `default` changed while the question \
-             waited, so it was left in place\nhint: run `hipc --output text auth logout --revoke` \
+             waited, so it was left in place\nhint: run `hippius --output text auth logout --revoke` \
              to remove the token stored since\n"
         ),
         "{shown:?}"
@@ -935,8 +935,8 @@ fn logout_leaves_a_token_stored_while_its_prompt_waited() {
     let home = Home::new();
     login_with_at(&home, server.url(), "token-confirmed-at-the-prompt");
     let (code, shown) = logout_while_another_run_changes_the_token(&home, || {
-        let run =
-            common::Hipc::tokenless(&home, &server).run(&["--yes", "auth", "logout", "--revoke"]);
+        let run = common::Hippius::tokenless(&home, &server)
+            .run(&["--yes", "auth", "logout", "--revoke"]);
         assert_eq!(run.code(), Some(0), "{}", run.stderr());
     });
     assert_eq!(code, Some(0), "{shown}");
@@ -1128,7 +1128,7 @@ fn the_app_launch_question_names_the_flavor_the_address_and_the_spend() {
     );
 }
 
-/// The power policy update is not confirmed, as `hipc compute vms start` and `stop` are not:
+/// The power policy update is not confirmed, as `hippius compute vms start` and `stop` are not:
 /// at a terminal it asks nothing and sends the `PUT`, and with `stop` it notes the bill.
 #[test]
 fn the_power_policy_update_asks_nothing_at_a_terminal() {
@@ -1166,7 +1166,7 @@ fn the_power_policy_update_asks_nothing_at_a_terminal() {
 }
 
 /// A hAlpha buy a person was asked about reads the purchases again after the answer: one
-/// another `hipc` or the console started while the question waited blocks the buy, and no
+/// another `hippius` or the console started while the question waited blocks the buy, and no
 /// buy is sent.
 #[test]
 fn a_halpha_buy_started_while_the_question_waited_blocks_this_one() {

@@ -1,9 +1,9 @@
-//! `hipc billing`: the balance, the compute burn rate and usage, every plan in one view, the
+//! `hippius billing`: the balance, the compute burn rate and usage, every plan in one view, the
 //! transactions, the invoices, the billing profile, the auto-reload setting, its card, and its
 //! attempts, a card, Bitcoin, or hAlpha top-up (the last in `halpha`), and a card top-up's
 //! outcome.
 //!
-//! USDC and TAO top-ups are not wrapped: they go through `hipc api` or the console.
+//! USDC and TAO top-ups are not wrapped: they go through `hippius api` or the console.
 //!
 //! Swagger types no body of `/api/billing/profile/`: its fields are the console's billing
 //! form, and swagger says a field its `PUT` leaves out keeps its value, so the update sends
@@ -61,7 +61,7 @@ pub(crate) fn run(ctx: &Context<'_>, command: &Billing) -> Result<Printed> {
             ctx,
             &client()?,
             &Request::to(&billing::TRANSACTION, [transaction_id])
-                .listed_by("hipc billing transactions list")
+                .listed_by("hippius billing transactions list")
                 .about(format!("get the transaction `{transaction_id}`")),
             Gate::Open,
         ),
@@ -275,7 +275,7 @@ fn halpha_top_up(ctx: &Context<'_>, top_up: &TopUp) -> Result<Printed> {
 }
 
 /// Starts a top-up and prints the server's answer, which holds `checkout_url`. Nothing is
-/// paid here: the balance grows only once a person pays at that URL, and `hipc` does not
+/// paid here: the balance grows only once a person pays at that URL, and `hippius` does not
 /// wait for it.
 ///
 /// The amount goes as a decimal string to the cent, as the console sends it, so it never
@@ -388,7 +388,7 @@ fn require_billing_account(client: &hippius::Client, request: &Request, what: &s
         // message says the other, a billing account, and where the account came from.
         return Err(account.refusal(&format!(
             "{what} in another account needs a billing account from `--billing`, \
-             `HIPPIUS_BILLING`, or `hipc account billing-accounts use`"
+             `HIPPIUS_BILLING`, or `hippius account billing-accounts use`"
         )));
     }
     Ok(())
@@ -425,7 +425,7 @@ fn read_auto_reload() -> Request {
 
 /// Starts a Stripe checkout in setup mode that saves the card auto-reload charges, and prints
 /// the server's answer, which holds `checkout_url`. Nothing is charged (swagger), so nothing
-/// is asked; the card is saved once a person completes the checkout, and `hipc` does not wait
+/// is asked; the card is saved once a person completes the checkout, and `hippius` does not wait
 /// for it.
 ///
 /// The body is empty, as the console sends it outside a billing account's page: the return
@@ -484,7 +484,7 @@ fn update_profile(ctx: &Context<'_>, args: &ProfileUpdate) -> Result<Printed> {
         .json(&body)
         .about(format!("update the billing profile's {named}"));
     require_billing_account(&client, &request, "a billing profile update")?;
-    let check = |error| check_first(error, "hipc billing profile get");
+    let check = |error| check_first(error, "hippius billing profile get");
     let Some(email) = args.billing_email.as_deref() else {
         return print_body(ctx, &client, &request, Gate::Open).map_err(check);
     };
@@ -591,7 +591,7 @@ fn update_auto_reload(ctx: &Context<'_>, args: &AutoReloadUpdate) -> Result<Prin
     };
     let render = |sent: Result<Response>| {
         sent.and_then(|response| response.document())
-            .map_err(|error| check_first(error, "hipc billing auto-reload get"))
+            .map_err(|error| check_first(error, "hippius billing auto-reload get"))
     };
     read_then_write(
         ctx,
@@ -728,7 +728,7 @@ fn not_kept(missing: &[ReloadField]) -> Error {
         .collect();
     Error::usage(
         format!(
-            "the auto-reload setting holds no {} hipc can send back unchanged",
+            "the auto-reload setting holds no {} hippius can send back unchanged",
             phrase::join(&quoted, "or")
         ),
         format!(
@@ -760,7 +760,7 @@ fn reload_setting(body: &AutoReloadUpdateBody) -> String {
 /// failure episode and the server checks the balance at once (swagger), which may charge the
 /// card now, during a `cooldown` or an `in_flight` reload too; when it raises the threshold,
 /// the target, or the monthly cap, `null` being no cap and so the highest; and when any of
-/// those cannot be read as the fields compared, so a shape hipc does not know never lets a
+/// those cannot be read as the fields compared, so a shape hippius does not know never lets a
 /// raise through unasked.
 fn charges_more(
     read: &Value,
@@ -892,7 +892,7 @@ fn download(ctx: &Context<'_>, client: &hippius::Client, id: u64, path: &Path) -
     let request = Request::to(&billing::INVOICE_PDF, [&id])
         .accept("application/pdf")
         .about(format!("download the invoice `{id}`"))
-        .listed_by("hipc billing invoices list");
+        .listed_by("hippius billing invoices list");
     print_with(ctx, client, &request, Gate::Open, |response| {
         let pdf = response.pdf()?;
         write_output_file(path, pdf)?;
@@ -900,7 +900,7 @@ fn download(ctx: &Context<'_>, client: &hippius::Client, id: u64, path: &Path) -
     })
 }
 
-/// The four plan lists `hipc billing subscriptions` reads, one per service, in order.
+/// The four plan lists `hippius billing subscriptions` reads, one per service, in order.
 const LEGS: [(&str, &Route<0>); 4] = [
     ("drive", &routes::drive::SUBSCRIPTION),
     ("s3", &routes::s3::SUBSCRIPTION),

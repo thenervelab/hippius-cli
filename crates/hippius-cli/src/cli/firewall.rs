@@ -1,4 +1,4 @@
-//! The grammar of `hipc compute firewall`.
+//! The grammar of `hippius compute firewall`.
 
 use std::path::PathBuf;
 
@@ -10,14 +10,14 @@ use crate::cli::{VmTarget, examples};
 pub(crate) enum Firewall {
     /// A VM's inbound rules, their revision, and whether the edge enforces them yet
     #[command(after_help = examples(&[
-        "hipc compute firewall get vm-1a2b",
+        "hippius compute firewall get vm-1a2b",
     ]))]
     Get(VmTarget),
     /// Replace every inbound rule of a VM with the rules in a file; needs --yes, and
     /// --remove-others to drop a rule or change its protocol, ports, sources, or enabled flag
     ///
-    /// The file is a JSON object with a rules array, such as the document hipc compute firewall get
-    /// prints, whose other fields are not sent, or a bare array of rules. A rule key the API
+    /// The file is a JSON object with a rules array, such as the document hippius compute firewall
+    /// get prints, whose other fields are not sent, or a bare array of rules. A rule key the API
     /// does not list is refused. A rule without ports accepts every port, and one without
     /// source_cidrs every address. A port the rules do not accept is closed, and an empty array
     /// removes every rule. A rule the VM has now that the file leaves out, or whose protocol,
@@ -36,8 +36,8 @@ pub(crate) enum Firewall {
         reason = "the help shows an example file, whose JSON arrays of strings look like links"
     )]
     #[command(after_help = examples(&[
-        "hipc compute firewall update vm-1a2b --rules-file rules.json --yes",
-        "hipc compute firewall update vm-1a2b --rules-file rules.json --remove-others --yes",
+        "hippius compute firewall update vm-1a2b --rules-file rules.json --yes",
+        "hippius compute firewall update vm-1a2b --rules-file rules.json --remove-others --yes",
     ]))]
     Update(FirewallUpdate),
 }
@@ -52,7 +52,7 @@ pub(crate) struct FirewallUpdate {
     /// refused, so pass - for stdin.
     #[arg(long, value_name = "PATH")]
     pub(crate) rules_file: PathBuf,
-    /// The revision from hipc compute firewall get: the server refuses the update with conflict
+    /// The revision from hippius compute firewall get: the server refuses the update with conflict
     /// when the rules changed since
     #[arg(long, value_name = "REVISION")]
     pub(crate) base_revision: Option<String>,

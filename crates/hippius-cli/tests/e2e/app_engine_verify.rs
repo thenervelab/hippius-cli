@@ -1,4 +1,4 @@
-//! End-to-end tests for `hipc compute app-engine verify`, `verify-quote`, `apps verify`,
+//! End-to-end tests for `hippius compute app-engine verify`, `verify-quote`, `apps verify`,
 //! `apps logs`, `apps push-secrets`, and owner-secrets `apps create` / `apps update`.
 
 use std::fmt::Write as _;
@@ -9,7 +9,7 @@ use ed25519_dalek::{Signer as _, SigningKey};
 use hippius::app_verify::{Observation, ObservedService, hex32, manifest, to_b64, unix_now_secs};
 use serde_json::{Value, json};
 
-use crate::common::{Hipc, Home, Reply, Server, route};
+use crate::common::{Hippius, Home, Reply, Server, route};
 
 struct Fixture {
     compose_sha: String,
@@ -215,7 +215,7 @@ fn verify_and_verify_quote_enforce_usage_and_return_structured_verdict_details()
     let fx = setup_fixture(&home);
     let nonce = "01".repeat(32);
 
-    let run = Hipc::new(&home).current_dir(home.path()).run(&[
+    let run = Hippius::new(&home).current_dir(home.path()).run(&[
         "compute",
         "app-engine",
         "verify",
@@ -224,7 +224,7 @@ fn verify_and_verify_quote_enforce_usage_and_return_structured_verdict_details()
     ]);
     run.fails(2, "usage");
 
-    let run = Hipc::new(&home).current_dir(home.path()).run(&[
+    let run = Hippius::new(&home).current_dir(home.path()).run(&[
         "compute",
         "app-engine",
         "verify",
@@ -234,7 +234,7 @@ fn verify_and_verify_quote_enforce_usage_and_return_structured_verdict_details()
     ]);
     run.fails(2, "usage");
 
-    let run = Hipc::new(&home).current_dir(home.path()).run(&[
+    let run = Hippius::new(&home).current_dir(home.path()).run(&[
         "compute",
         "app-engine",
         "verify",
@@ -260,7 +260,7 @@ fn verify_and_verify_quote_enforce_usage_and_return_structured_verdict_details()
     assert_eq!(err["details"]["failed_step"], "chain");
 
     // issue 146: with no `HOME` and no `--cache-dir`, the refusal names `--cache-dir`.
-    let no_home = Hipc::new(&home)
+    let no_home = Hippius::new(&home)
         .current_dir(home.path())
         .env_remove("HOME")
         .run(&[
@@ -285,7 +285,7 @@ fn verify_and_verify_quote_enforce_usage_and_return_structured_verdict_details()
         .fails(2, "usage");
     assert!(no_home["hint"].as_str().unwrap().contains("`--cache-dir"));
 
-    let q_err = Hipc::new(&home)
+    let q_err = Hippius::new(&home)
         .current_dir(home.path())
         .run(&[
             "compute",
@@ -341,7 +341,7 @@ fn live_http_verify_challenges_endpoint_with_fresh_nonce() {
     });
 
     let url = format!("http://{addr}");
-    let err = Hipc::new(&home)
+    let err = Hippius::new(&home)
         .current_dir(home.path())
         .run(&[
             "compute",
@@ -380,7 +380,7 @@ fn owner_secrets_create_and_update_refuse_secrets_file() {
             "secrets.json",
             "--yes",
         ]);
-        let refused = Hipc::against(&home, &dummy)
+        let refused = Hippius::against(&home, &dummy)
             .current_dir(home.path())
             .run(&args)
             .fails(2, "usage");
@@ -438,7 +438,7 @@ fn owner_secrets_create_and_update_set_next_step_on_awaiting_secrets() {
         ),
     ]);
 
-    let created = Hipc::against(&home, &server)
+    let created = Hippius::against(&home, &server)
         .current_dir(home.path())
         .run(&[
             "compute",
@@ -460,7 +460,7 @@ fn owner_secrets_create_and_update_set_next_step_on_awaiting_secrets() {
             .ends_with("compute app-engine apps push-secrets vm-1a2b --compose-file <path> --owner-key-file <path> --secrets-file <path> --yes")
     );
 
-    let updated = Hipc::against(&home, &server)
+    let updated = Hippius::against(&home, &server)
         .current_dir(home.path())
         .run(&[
             "--output",
@@ -508,12 +508,12 @@ fn apps_verify_logs_and_push_secrets_enforce_preconditions_and_dry_runs() {
         ),
     ]);
 
-    Hipc::against(&home, &server)
+    Hippius::against(&home, &server)
         .current_dir(home.path())
         .run(&["compute", "app-engine", "apps", "verify", "vm-1a2b"])
         .fails(2, "usage");
 
-    Hipc::against(&home, &server)
+    Hippius::against(&home, &server)
         .current_dir(home.path())
         .run(&[
             "compute",
@@ -525,7 +525,7 @@ fn apps_verify_logs_and_push_secrets_enforce_preconditions_and_dry_runs() {
         ])
         .fails(1, "conflict");
 
-    Hipc::against(&home, &server)
+    Hippius::against(&home, &server)
         .current_dir(home.path())
         .run(&[
             "compute",
@@ -558,7 +558,7 @@ fn push_secrets_and_logs_refuse_bundle_composes_and_redact_missing_key_paths() {
     );
     let server = Server::start(Vec::new());
 
-    Hipc::against(&home, &server)
+    Hippius::against(&home, &server)
         .current_dir(home.path())
         .run(&[
             "compute",
@@ -577,7 +577,7 @@ fn push_secrets_and_logs_refuse_bundle_composes_and_redact_missing_key_paths() {
         .fails(2, "usage");
 
     let missing_key = home.path().join("secret-seed-material-must-not-echo");
-    let err = Hipc::against(&home, &server)
+    let err = Hippius::against(&home, &server)
         .current_dir(home.path())
         .run(&[
             "compute",
@@ -646,7 +646,7 @@ fn server_side_owner_refusals_wait_until_awaiting_secrets_and_dry_runs() {
     ]);
 
     // Server validate says `secrets_source: "owner"` when local compose did not (`create.rs` 112-116).
-    Hipc::against(&home, &srv_refusal)
+    Hippius::against(&home, &srv_refusal)
         .current_dir(home.path())
         .run(&[
             "compute",
@@ -664,7 +664,7 @@ fn server_side_owner_refusals_wait_until_awaiting_secrets_and_dry_runs() {
         .fails(2, "usage");
 
     // Secrets-only update against an existing `secrets_source: "owner"` app (`update.rs` 209-213).
-    Hipc::against(&home, &srv_refusal)
+    Hippius::against(&home, &srv_refusal)
         .current_dir(home.path())
         .run(&[
             "compute",
@@ -711,7 +711,7 @@ fn create_handles_unreadable_202_body_under_secret_redaction() {
             Reply::json(202, "not-json"),
         ),
     ]);
-    Hipc::against(&home, &srv_bad_202)
+    Hippius::against(&home, &srv_bad_202)
         .current_dir(home.path())
         .run(&[
             "compute",
@@ -774,7 +774,7 @@ fn apps_verify_logs_and_push_secrets_support_dry_run() {
             "secrets.json",
         ],
     ] {
-        let doc = Hipc::against(&home, &srv)
+        let doc = Hippius::against(&home, &srv)
             .current_dir(home.path())
             .run(&dry_args)
             .ok();
@@ -880,7 +880,7 @@ fn owner_secrets_create_wait_polls_provisioning_to_awaiting_secrets() {
             Reply::json(200, &app_owner),
         ),
     ]);
-    let waited = Hipc::against(&home, &srv_wait)
+    let waited = Hippius::against(&home, &srv_wait)
         .current_dir(home.path())
         .run(&[
             "--output",

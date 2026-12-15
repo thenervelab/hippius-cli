@@ -1,4 +1,4 @@
-//! `hipc compute app-engine verify`, `verify-quote`, and `apps verify`.
+//! `hippius compute app-engine verify`, `verify-quote`, and `apps verify`.
 
 use std::time::Instant;
 
@@ -91,7 +91,7 @@ pub(super) fn transport_err(action: &str, err: &FetchError) -> Error {
 pub(super) fn verify_cmd(ctx: &Context<'_>, args: &AppVerify) -> Result<Printed> {
     if args.compose_file.is_none() && args.compose_sha256.is_none() && !args.compose_from_evidence {
         return Err(Error::usage(
-            "`hipc compute app-engine verify` requires `--compose-file`, `--compose-sha256`, or `--compose-from-evidence`",
+            "`hippius compute app-engine verify` requires `--compose-file`, `--compose-sha256`, or `--compose-from-evidence`",
             "pass `--compose-file <path>` (or `--compose-sha256 <64 hex>`), or `--compose-from-evidence` to inspect whatever compose the VM publishes",
         ));
     }
@@ -119,7 +119,7 @@ pub(super) fn verify_cmd(ctx: &Context<'_>, args: &AppVerify) -> Result<Printed>
         }
         _ => {
             return Err(Error::usage(
-                "`hipc compute app-engine verify` requires `--url` or `--evidence-file` with `--nonce`",
+                "`hippius compute app-engine verify` requires `--url` or `--evidence-file` with `--nonce`",
                 "pass `--url tls://<ip>:<port>` for live verification, or `--evidence-file <path> --nonce <64 hex>`",
             ));
         }
@@ -310,13 +310,13 @@ fn load_prepared(
 pub(super) fn verify_quote_cmd(ctx: &Context<'_>, args: &AppVerifyQuote) -> Result<Printed> {
     if args.service.is_none() && !args.any_service {
         return Err(Error::usage(
-            "`hipc compute app-engine verify-quote` requires `--service <name>` or `--any-service`",
+            "`hippius compute app-engine verify-quote` requires `--service <name>` or `--any-service`",
             "pass `--service <name>` for the compose service expected to emit the quote, or `--any-service` to accept any service",
         ));
     }
     if args.user_data.is_none() && !args.any_user_data {
         return Err(Error::usage(
-            "`hipc compute app-engine verify-quote` requires `--user-data <hex>` or `--any-user-data`",
+            "`hippius compute app-engine verify-quote` requires `--user-data <hex>` or `--any-user-data`",
             "pass `--user-data <hex>` for the expected bound bytes, or `--any-user-data` to accept any bound data",
         ));
     }
@@ -379,7 +379,7 @@ pub(super) fn apps_verify_with(
 ) -> Result<Printed> {
     if args.compose_file.is_none() && args.compose_sha256.is_none() && !args.trust_api_compose {
         return Err(Error::usage(
-            "`hipc compute app-engine apps verify` requires `--compose-file`, `--compose-sha256`, or `--trust-api-compose`",
+            "`hippius compute app-engine apps verify` requires `--compose-file`, `--compose-sha256`, or `--trust-api-compose`",
             "pass `--compose-file <path>` to verify against a local compose file, or `--trust-api-compose` to use the compose and TLS settings returned by the API",
         ));
     }
@@ -406,7 +406,7 @@ pub(super) fn apps_verify_with(
             Failure::Conflict,
             format!("the app `{vm_id}` has no `public_ip` yet"),
         )
-        .with_hint(format!("run `{APPS_LIST_COMMAND}` or `hipc compute app-engine apps get {vm_id}` once the VM boots")));
+        .with_hint(format!("run `{APPS_LIST_COMMAND}` or `hippius compute app-engine apps get {vm_id}` once the VM boots")));
     };
     let mut warm = RelayWarm::fetch_index(ctx, &client, cfg)?;
     let min_guest_release = warm.resolve_min_guest_release(ctx, &client, args.min_guest_release)?;
@@ -641,8 +641,8 @@ mod tests {
         assert!(parse_verify_url("http://:0").is_err());
 
         let fx = AttestedEnv::new("verify-cmd");
-        let cli = parse_cli(&["hipc", "version"]);
-        let dry_cli = parse_cli(&["hipc", "--dry-run", "version"]);
+        let cli = parse_cli(&["hippius", "version"]);
+        let dry_cli = parse_cli(&["hippius", "--dry-run", "version"]);
 
         let mut base_args = AppVerify {
             url: None,
@@ -851,8 +851,8 @@ mod tests {
     )]
     fn apps_verify_with_verifies_relayed_http_and_ratls_and_detects_vm_mismatch() {
         let fx = Arc::new(AttestedEnv::new("apps-verify"));
-        let cli = parse_cli(&["hipc", "--request-timeout", "120", "version"]);
-        let dry_cli = parse_cli(&["hipc", "--dry-run", "version"]);
+        let cli = parse_cli(&["hippius", "--request-timeout", "120", "version"]);
+        let dry_cli = parse_cli(&["hippius", "--dry-run", "version"]);
 
         let fx_http = Arc::clone(&fx);
         let ev_http = ApiMock::start(Arc::new(move |_, target| {

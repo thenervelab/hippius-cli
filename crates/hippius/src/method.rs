@@ -6,7 +6,7 @@ use std::fmt;
 use crate::error::{Error, Result};
 use crate::phrase::quote;
 
-/// The HTTP methods `hipc` sends.
+/// The HTTP methods `hippius` sends.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Method {
     /// Reads a resource (RFC 9110, section 9.3.1).
@@ -24,7 +24,7 @@ pub enum Method {
 }
 
 impl Method {
-    /// Every method `hipc` sends, reads first, in the order a rule lists them.
+    /// Every method `hippius` sends, reads first, in the order a rule lists them.
     pub const ALL: [Self; 6] = [
         Self::Get,
         Self::Head,

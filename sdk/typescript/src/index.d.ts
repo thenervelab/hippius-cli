@@ -1,7 +1,7 @@
 /// <reference lib="esnext.disposable" />
 
 export interface SandboxClientOptions {
-  readonly hipcBin?: string;
+  readonly hippiusBin?: string;
   readonly apiUrl?: string;
   readonly profile?: string;
   readonly account?: string;
@@ -101,7 +101,7 @@ export interface SandboxVerifyReceiptOptions {
   /** The public key of the owner whose receipt this must be, from that owner. */
   readonly expectedOwnerPk: string;
   readonly expectedMeasurement?: string;
-  readonly hipcBin?: string;
+  readonly hippiusBin?: string;
 }
 
 export interface SandboxDocument {
@@ -196,7 +196,7 @@ export interface ReceiptVerification {
   readonly executed_at: string;
 }
 
-export interface HipcErrorShape {
+export interface HippiusErrorShape {
   readonly code: string;
   readonly message: string;
   readonly hint: string | null;
@@ -206,7 +206,7 @@ export interface HipcErrorShape {
   readonly details: unknown;
 }
 
-export declare class HipcError extends Error {
+export declare class HippiusError extends Error {
   readonly code: string;
   readonly exitCode: number;
   readonly hint: string | null;
@@ -215,7 +215,7 @@ export declare class HipcError extends Error {
   readonly sideEffects: string;
   readonly details: unknown;
   readonly partialResult: unknown;
-  constructor(shape: HipcErrorShape, exitCode: number, partialResult?: unknown);
+  constructor(shape: HippiusErrorShape, exitCode: number, partialResult?: unknown);
 }
 
 export declare class Sandbox {

@@ -1,4 +1,4 @@
-//! `hipc compute app-engine apps logs`: verifies RA-TLS `:9443` before signing
+//! `hippius compute app-engine apps logs`: verifies RA-TLS `:9443` before signing
 //! `HIPPIUS_APP_OWNER_REQ_V1` on the bound [`hippius::app_verify::KeptSession`].
 
 use std::time::Instant;
@@ -271,8 +271,8 @@ mod tests {
     #[test]
     fn logs_with_validates_inputs_verifies_ratls_and_formats_json_and_text_outputs() {
         let fx = Arc::new(AttestedEnv::new("logs"));
-        let cli = parse_cli(&["hipc", "version"]);
-        let dry_cli = parse_cli(&["hipc", "--dry-run", "version"]);
+        let cli = parse_cli(&["hippius", "version"]);
+        let dry_cli = parse_cli(&["hippius", "--dry-run", "version"]);
         check_logs_input_refusals(&fx, &cli.global);
 
         let reply_case = Arc::new(AtomicUsize::new(0));
@@ -393,7 +393,7 @@ mod tests {
             trust_api_compose: false,
             min_guest_release: None,
         };
-        let cli = parse_cli(&["hipc", "version"]);
+        let cli = parse_cli(&["hippius", "version"]);
         with_ctx(&cli.global, Mode::Json, Asks::Never, |ctx| {
             for refused in [
                 logs_with(ctx, &mk_logs(&fx, "vm-1a2b", None, None), &cfg).unwrap_err(),

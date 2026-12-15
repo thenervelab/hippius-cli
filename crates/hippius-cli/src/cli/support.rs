@@ -1,4 +1,4 @@
-//! The grammar of `hipc support`.
+//! The grammar of `hippius support`.
 
 use std::path::PathBuf;
 
@@ -22,19 +22,19 @@ pub(crate) enum Support {
 pub(crate) enum Tickets {
     /// The signed-in user's tickets, newest activity first, one page at a time
     #[command(after_help = examples(&[
-        "hipc support tickets list",
-        "hipc support tickets list --status open",
-        "hipc support tickets list --search invoice --priority urgent",
-        "hipc support tickets list --needs-reply --sort -priority",
-        "hipc support tickets list --all",
+        "hippius support tickets list",
+        "hippius support tickets list --status open",
+        "hippius support tickets list --search invoice --priority urgent",
+        "hippius support tickets list --needs-reply --sort -priority",
+        "hippius support tickets list --all",
     ]))]
     List(TicketList),
     /// One ticket, with its messages
     #[command(after_help = examples(&[
-        "hipc support tickets get 42",
+        "hippius support tickets get 42",
     ]))]
     Get {
-        /// The ticket id, from hipc support tickets list
+        /// The ticket id, from hippius support tickets list
         #[arg(value_parser = number(TICKET_ID))]
         ticket_id: u64,
     },
@@ -47,11 +47,11 @@ pub(crate) enum Tickets {
     /// sent. The check catches an accident, such as a pasted config file, not a secret encoded
     /// on purpose.
     #[command(after_help = examples(&[
-        "hipc support tickets create --subject Refund --body-file message.txt --yes",
-        "hipc support tickets create --subject Down --priority urgent --body-file message.txt --yes",
-        "hipc support tickets create --subject Down --category general --resource-type vm \
+        "hippius support tickets create --subject Refund --body-file message.txt --yes",
+        "hippius support tickets create --subject Down --priority urgent --body-file message.txt --yes",
+        "hippius support tickets create --subject Down --category general --resource-type vm \
          --resource-id vm_1 --body-file message.txt --yes",
-        "hipc --dry-run support tickets create --subject Refund --body-file message.txt",
+        "hippius --dry-run support tickets create --subject Refund --body-file message.txt",
     ]))]
     Create(TicketCreate),
     /// Add a message to a ticket
@@ -62,12 +62,12 @@ pub(crate) enum Tickets {
     /// reply is sent with a client_msg_id, a new UUID unless --client-msg-id gives one; a dry
     /// run shows it in the body.
     #[command(after_help = examples(&[
-        "hipc support tickets reply 42 --body-file message.txt",
-        "hipc support tickets reply 42 --body-file message.txt \
+        "hippius support tickets reply 42 --body-file message.txt",
+        "hippius support tickets reply 42 --body-file message.txt \
          --client-msg-id 3f2c9a1e-7b4d-4e8a-9c01-5d6e7f8a9b0c",
     ]))]
     Reply {
-        /// The ticket id, from hipc support tickets list
+        /// The ticket id, from hippius support tickets list
         #[arg(value_parser = number(TICKET_ID))]
         ticket_id: u64,
         #[command(flatten)]
@@ -77,7 +77,7 @@ pub(crate) enum Tickets {
         /// Pass the one a failed run or a dry run printed, to send the reply again under the
         /// same id. The API documents client_msg_id as a string of at most 64 characters and
         /// does not say what it does with an id it has seen, so a second run may still post
-        /// the reply twice: check hipc support tickets messages list first.
+        /// the reply twice: check hippius support tickets messages list first.
         #[arg(long, value_name = "UUID", value_parser = client_msg_id)]
         client_msg_id: Option<String>,
     },
@@ -88,10 +88,10 @@ pub(crate) enum Tickets {
     /// ticket already closed is a conflict, and nothing else is sent. A closed ticket stays
     /// readable.
     #[command(after_help = examples(&[
-        "hipc support tickets update 42 --status closed --yes",
+        "hippius support tickets update 42 --status closed --yes",
     ]))]
     Update {
-        /// The ticket id, from hipc support tickets list
+        /// The ticket id, from hippius support tickets list
         #[arg(value_parser = number(TICKET_ID))]
         ticket_id: u64,
         /// The new status; closed is the one a customer may set
@@ -101,8 +101,8 @@ pub(crate) enum Tickets {
     /// A ticket's messages, yours and the support team's, and the files attached to yours
     #[command(subcommand)]
     #[command(after_help = examples(&[
-        "hipc support tickets messages list 42",
-        "hipc support tickets messages attach 42 3 --file screenshot.png --yes",
+        "hippius support tickets messages list 42",
+        "hippius support tickets messages attach 42 3 --file screenshot.png --yes",
     ]))]
     Messages(TicketMessages),
 }
@@ -112,13 +112,13 @@ pub(crate) enum TicketMessages {
     /// A ticket's public messages, one page at a time
     ///
     /// The support team's internal notes are not shown. Add a message with
-    /// hipc support tickets reply.
+    /// hippius support tickets reply.
     #[command(after_help = examples(&[
-        "hipc support tickets messages list 42",
-        "hipc support tickets messages list 42 --all",
+        "hippius support tickets messages list 42",
+        "hippius support tickets messages list 42 --all",
     ]))]
     List {
-        /// The ticket id, from hipc support tickets list
+        /// The ticket id, from hippius support tickets list
         #[arg(value_parser = number(TICKET_ID))]
         ticket_id: u64,
         #[command(flatten)]
@@ -126,12 +126,12 @@ pub(crate) enum TicketMessages {
     },
     /// Attach a file to a message of a ticket, for the support team to read; needs --yes
     ///
-    /// Sends the file as a multipart/form-data upload to the message, such as the one hipc
+    /// Sends the file as a multipart/form-data upload to the message, such as the one hippius
     /// support tickets reply answered with. The file is checked before anything is sent, the
     /// dry run included: it must hold 1 to 5000000 bytes (5 MB), and be a PNG, JPEG, GIF,
     /// WebP, or PDF file by its first bytes, or UTF-8 text, sent as text/plain with
     /// charset=utf-8; the file name is not looked at. The API documents no size or type
-    /// limit, so these are hipc's own: the support chat's 5 MB for pictures, with PDF and
+    /// limit, so these are hippius's own: the support chat's 5 MB for pictures, with PDF and
     /// text added. The server may still refuse a file that passes these checks. A file that
     /// holds an API token, as it is or split by whitespace, or an access key, is refused, as a
     /// ticket's text is: the bytes are read as text, so a token in an image's metadata or an
@@ -141,19 +141,19 @@ pub(crate) enum TicketMessages {
     /// type, the message, and the ticket.
     /// A dry run shows the file's name, type, and size in place of its bytes.
     #[command(after_help = examples(&[
-        "hipc support tickets messages attach 42 3 --file screenshot.png --yes",
-        "hipc --dry-run support tickets messages attach 42 3 --file vm.log",
+        "hippius support tickets messages attach 42 3 --file screenshot.png --yes",
+        "hippius --dry-run support tickets messages attach 42 3 --file vm.log",
     ]))]
     Attach(MessageAttach),
 }
 
-/// The file `hipc support tickets messages attach` sends, and the message it goes to.
+/// The file `hippius support tickets messages attach` sends, and the message it goes to.
 #[derive(Debug, Args)]
 pub(crate) struct MessageAttach {
-    /// The ticket id, from hipc support tickets list
+    /// The ticket id, from hippius support tickets list
     #[arg(value_parser = number(TICKET_ID))]
     pub(crate) ticket_id: u64,
-    /// The message id, from hipc support tickets messages list
+    /// The message id, from hippius support tickets messages list
     #[arg(value_parser = number(MESSAGE_ID))]
     pub(crate) message_id: u64,
     /// The file to attach, sent under its own name

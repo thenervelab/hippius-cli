@@ -1,4 +1,4 @@
-//! `hipc compute vms`: one VM, its power, its resize, and its delete.
+//! `hippius compute vms`: one VM, its power, its resize, and its delete.
 
 mod create;
 pub(in crate::commands) mod ssh;

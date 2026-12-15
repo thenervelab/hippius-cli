@@ -1,4 +1,4 @@
-//! API origins and URLs as `hipc` checks and quotes them: the origin a token may go to, and a
+//! API origins and URLs as `hippius` checks and quotes them: the origin a token may go to, and a
 //! URL with its query values withheld before any message repeats it.
 
 use std::borrow::Cow;
@@ -163,8 +163,8 @@ fn host_of(authority: &str) -> &str {
 }
 
 /// `url` with every query value replaced by `<redacted>`, for the `--debug` line
-/// and for any message that quotes a URL. hipc
-/// cannot know which parameter of a `hipc api` path is a secret, so it shows none of them
+/// and for any message that quotes a URL. hippius
+/// cannot know which parameter of a `hippius api` path is a secret, so it shows none of them
 /// (tenet 9: `--debug` redacts tokens and secrets). The names stay, which is what a person
 /// debugging a route needs.
 pub fn without_query_values(url: &str) -> String {
@@ -220,13 +220,13 @@ fn origin_fix(source: &Source) -> String {
         Source::Profile {
             field: "token_origin",
             ..
-        } => "run `hipc auth login --token-file <path>` to store the token again".to_owned(),
+        } => "run `hippius auth login --token-file <path>` to store the token again".to_owned(),
         Source::ExtensionSlot {
             field: "token_origin",
             extension,
             ..
         } => format!(
-            "run `hipc auth login --extension {extension} --paste` to store the token again"
+            "run `hippius auth login --extension {extension} --paste` to store the token again"
         ),
         Source::Profile { .. } | Source::ExtensionSlot { .. } => format!("edit {source}"),
         Source::Argument | Source::File { .. } | Source::Default => {

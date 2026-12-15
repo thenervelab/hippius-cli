@@ -1,4 +1,4 @@
-//! `hipc compute ssh-keys`: the stored SSH keys, and the public key file a launch installs.
+//! `hippius compute ssh-keys`: the stored SSH keys, and the public key file a launch installs.
 
 use std::path::Path;
 
@@ -22,7 +22,7 @@ pub(super) fn ssh_keys(ctx: &Context<'_>, command: &SshKeys) -> Result<Printed> 
         SshKeys::Get { key_id } => {
             let request = Request::to(&compute::SSH_KEY, [key_id])
                 .about(format!("get the SSH key `{key_id}`"))
-                .listed_by("hipc compute ssh-keys list");
+                .listed_by("hippius compute ssh-keys list");
             print_body(ctx, &ctx.load_authed_client()?, &request, Gate::Open)
         }
         SshKeys::Create {
@@ -41,7 +41,7 @@ pub(super) fn ssh_keys(ctx: &Context<'_>, command: &SshKeys) -> Result<Printed> 
         }
         SshKeys::Delete { key_id } => {
             let request = Request::to(&compute::SSH_KEY_DELETE, [key_id])
-                .listed_by("hipc compute ssh-keys list")
+                .listed_by("hippius compute ssh-keys list")
                 .about(format!("delete the SSH key `{key_id}`"));
             let gate = Gate::Confirm {
                 consequence: Some(SSH_KEY_KEPT),
@@ -189,7 +189,7 @@ fn wire_strings(mut blob: &[u8]) -> Option<Vec<&[u8]>> {
     Some(fields)
 }
 
-/// What an SSH key delete leaves, for its question and `hipc api`'s.
+/// What an SSH key delete leaves, for its question and `hippius api`'s.
 pub(crate) const SSH_KEY_KEPT: &str = "a VM that has it keeps it";
 
 #[cfg(test)]

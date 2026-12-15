@@ -1,4 +1,4 @@
-//! `hipc network`: the account's private network (`NetBird`), under `/api/network/`.
+//! `hippius network`: the account's private network (`NetBird`), under `/api/network/`.
 //!
 //! Every route here acts in the selected account, so a membership sends
 //! `X-Hippius-Account`; the network is account-wide, so a project or a billing account is
@@ -10,7 +10,7 @@
 //! shown by the console's network types, to hold a secret: the writes answer the group,
 //! policy, VPC network, resource, or router they made or changed, and the isolation switch
 //! the network's summary. The routes that do, or may, issue one (a peer enrollment and the
-//! enroll keys) are left to the console and `hipc api`, which guards the enrollment with
+//! enroll keys) are left to the console and `hippius api`, which guards the enrollment with
 //! `--reveal`.
 
 mod groups;
@@ -36,14 +36,14 @@ use crate::commands::{
 use crate::context::{Context, Gate};
 
 /// What the first `GET /api/network/me/` for an account creates, as the confirmation of
-/// `hipc network get` and of `hipc api` on that route names it: one text, so the two cannot
+/// `hippius network get` and of `hippius api` on that route names it: one text, so the two cannot
 /// drift.
 pub(crate) const NETWORK_CREATED: &str = concat!(
     "a new network has a default group, a VPC network, ",
     "and a policy that lets its peers reach each other"
 );
 
-/// The gate of a request that may create the network: `hipc network get` and `hipc api` on
+/// The gate of a request that may create the network: `hippius network get` and `hippius api` on
 /// the route take the same one, so they ask the same question.
 pub(crate) fn creation_gate() -> Gate<'static> {
     Gate::Confirm {
@@ -67,7 +67,7 @@ pub(crate) fn run(ctx: &Context<'_>, command: &Network) -> Result<Printed> {
 /// message give way to what they mean, and the hint names the command that fixes it, with
 /// this run's profile, origin, and account, so it creates the network this run read.
 fn not_set_up(ctx: &Context<'_>, error: Error) -> Error {
-    // The API's 403 names the route `hipc network create` sends, with its base:
+    // The API's 403 names the route `hippius network create` sends, with its base:
     // `You must call /api/network/provision/ first.`
     let provision = network::PROVISION.endpoint().template();
     if !set_up_first(&error, provision) {
@@ -132,7 +132,7 @@ fn groups(ctx: &Context<'_>, command: &Groups) -> Result<Printed> {
         } => groups::set_peers(ctx, *group_id, peers, *remove_others),
         Groups::Delete { group_id } => {
             let request = Request::to(&network::GROUP_DELETE, [group_id])
-                .listed_by("hipc network groups list")
+                .listed_by("hippius network groups list")
                 .about(format!("delete the network group `{group_id}`"));
             let gate = Gate::Confirm {
                 consequence: Some(GROUP_DELETED),
@@ -173,7 +173,7 @@ fn policies(ctx: &Context<'_>, command: &Policies) -> Result<Printed> {
             let body = policy_body(fields, *source_group, *dest_group)?;
             let request = Request::to(&network::POLICY_UPDATE, [policy_id])
                 .json(&body)
-                .listed_by("hipc network policies list")
+                .listed_by("hippius network policies list")
                 .about(format!(
                     "change the network policy `{policy_id}`: {}",
                     hippius::phrase::ticked(sent_keys(&body), "and")
@@ -217,7 +217,7 @@ fn policies(ctx: &Context<'_>, command: &Policies) -> Result<Printed> {
         }
         Policies::Delete { policy_id } => {
             let request = Request::to(&network::POLICY_DELETE, [policy_id])
-                .listed_by("hipc network policies list")
+                .listed_by("hippius network policies list")
                 .about(format!("delete the network policy `{policy_id}`"));
             let gate = Gate::Confirm {
                 consequence: Some(POLICY_DELETED),
@@ -230,7 +230,7 @@ fn policies(ctx: &Context<'_>, command: &Policies) -> Result<Printed> {
 
 /// The body of a policy create or update: the groups given and every field of `fields` that
 /// was. A port is sent only with a protocol that has ports, since `NetBird` ignores the ports
-/// of the others; an update must name the protocol too, as hipc does not read the one the
+/// of the others; an update must name the protocol too, as hippius does not read the one the
 /// policy has.
 ///
 /// # Errors
@@ -283,7 +283,7 @@ fn vpcs(ctx: &Context<'_>, command: &Vpcs) -> Result<Printed> {
         }
         Vpcs::Delete { vpc_id } => {
             let request = Request::to(&network::VPC_DELETE, [vpc_id])
-                .listed_by("hipc network vpcs list")
+                .listed_by("hippius network vpcs list")
                 .about(format!("delete the VPC network `{vpc_id}`"));
             let gate = Gate::Confirm {
                 consequence: Some(VPC_DELETED),
@@ -313,7 +313,7 @@ fn resources(ctx: &Context<'_>, command: &VpcResources) -> Result<Printed> {
             let body = resource_body(Some(name), Some(address), fields)?;
             let request = Request::to(&network::VPC_RESOURCE_CREATE, [vpc_id])
                 .json(&body)
-                .listed_by("hipc network vpcs list")
+                .listed_by("hippius network vpcs list")
                 .about(format!(
                     "add the resource {} to the VPC network `{vpc_id}`",
                     quote(address)
@@ -334,7 +334,7 @@ fn resources(ctx: &Context<'_>, command: &VpcResources) -> Result<Printed> {
             let body = resource_body(name.as_deref(), address.as_deref(), fields)?;
             let request = Request::to(&network::VPC_RESOURCE_UPDATE, [vpc_id, resource_id])
                 .json(&body)
-                .listed_by(format!("hipc network vpcs resources list {vpc_id}"))
+                .listed_by(format!("hippius network vpcs resources list {vpc_id}"))
                 .about(format!(
                     "change the resource `{resource_id}` of the VPC network `{vpc_id}`: {}",
                     hippius::phrase::ticked(sent_keys(&body), "and")
@@ -359,7 +359,7 @@ fn resources(ctx: &Context<'_>, command: &VpcResources) -> Result<Printed> {
                 remove_others: *remove_others,
                 // There is no read of one resource: the list holds every resource's groups.
                 read: Request::to(&network::VPC_RESOURCES, [vpc_id])
-                    .listed_by("hipc network vpcs list")
+                    .listed_by("hippius network vpcs list")
                     .about(list.clone()),
                 draft_body: None,
                 draft_if_match: None,
@@ -383,7 +383,7 @@ fn resources(ctx: &Context<'_>, command: &VpcResources) -> Result<Printed> {
             resource_id,
         } => {
             let request = Request::to(&network::VPC_RESOURCE_DELETE, [vpc_id, resource_id])
-                .listed_by(format!("hipc network vpcs resources list {vpc_id}"))
+                .listed_by(format!("hippius network vpcs resources list {vpc_id}"))
                 .about(format!(
                     "remove the resource `{resource_id}` from the VPC network `{vpc_id}`"
                 ));
@@ -396,7 +396,7 @@ fn resources(ctx: &Context<'_>, command: &VpcResources) -> Result<Printed> {
     }
 }
 
-/// The item whose `id` is `id` in `answer`, a list read whole from `path` (as `hipc api` takes
+/// The item whose `id` is `id` in `answer`, a list read whole from `path` (as `hippius api` takes
 /// it), as a view: what a list replace compares against.
 ///
 /// # Errors
@@ -425,7 +425,7 @@ fn listed<T: serde::de::DeserializeOwned + Default>(
                 Failure::NotFound,
                 format!("cannot change the {what} `{id}`: the API does not list it"),
             )
-            .with_hint(format!("run `hipc api GET {path}` to see what exists"))
+            .with_hint(format!("run `hippius api GET {path}` to see what exists"))
         })
 }
 
@@ -478,7 +478,7 @@ fn routers(ctx: &Context<'_>, command: &VpcRouters) -> Result<Printed> {
             };
             let request = Request::to(&network::VPC_ROUTER_CREATE, [vpc_id])
                 .json(&body)
-                .listed_by("hipc network vpcs list")
+                .listed_by("hippius network vpcs list")
                 .about(format!(
                     "make the peer `{peer}` a router of the VPC network `{vpc_id}`"
                 ));
@@ -489,7 +489,7 @@ fn routers(ctx: &Context<'_>, command: &VpcRouters) -> Result<Printed> {
         }
         VpcRouters::Delete { vpc_id, router_id } => {
             let request = Request::to(&network::VPC_ROUTER_DELETE, [vpc_id, router_id])
-                .listed_by(format!("hipc network vpcs routers list {vpc_id}"))
+                .listed_by(format!("hippius network vpcs routers list {vpc_id}"))
                 .about(format!(
                     "remove the router `{router_id}` from the VPC network `{vpc_id}`"
                 ));
@@ -539,7 +539,7 @@ fn isolation(ctx: &Context<'_>, command: &Isolation) -> Result<Printed> {
     }
 }
 
-/// Refuses an isolation switch without `--change-isolation`, as `hipc api` refuses the
+/// Refuses an isolation switch without `--change-isolation`, as `hippius api` refuses the
 /// route: the one flag of the route's row, so the two cannot drift. A dry run sends nothing,
 /// so it needs no flag (tenet 5). It comes before the config file is read, as `--public`
 /// does.
@@ -563,7 +563,7 @@ fn isolation_consequence(mode: IsolationMode) -> &'static str {
     }
 }
 
-/// `hipc network topology`: the group list first, which answers 403 when the network was
+/// `hippius network topology`: the group list first, which answers 403 when the network was
 /// never set up and creates nothing, then the topology, whose first read for an account
 /// would create the network (its row `provisions`). After the group list answered, the
 /// network exists, so the topology read creates nothing either and is sent as a read: it
@@ -601,7 +601,7 @@ fn peers(ctx: &Context<'_>, command: &Peers) -> Result<Printed> {
         Peers::List => list(ctx, &network::PEERS, "list the network's peers"),
         Peers::Get { peer_id } => {
             let request = Request::to(&network::PEER, [peer_id])
-                .listed_by("hipc network peers list")
+                .listed_by("hippius network peers list")
                 .about(format!("get the network peer `{peer_id}`"));
             print_body(ctx, &ctx.load_authed_client()?, &request, Gate::Open)
         }
@@ -611,7 +611,7 @@ fn peers(ctx: &Context<'_>, command: &Peers) -> Result<Printed> {
         Peers::Update { peer_id, name } => {
             let request = Request::to(&network::PEER_UPDATE, [peer_id])
                 .json(&network::PeerUpdateBody { name })
-                .listed_by("hipc network peers list")
+                .listed_by("hippius network peers list")
                 .about(format!(
                     "rename the network peer `{peer_id}` to {}",
                     hippius::phrase::quote(name)
@@ -627,7 +627,7 @@ fn peers(ctx: &Context<'_>, command: &Peers) -> Result<Printed> {
         }
         Peers::Delete { peer_id } => {
             let request = Request::to(&network::PEER_DELETE, [peer_id])
-                .listed_by("hipc network peers list")
+                .listed_by("hippius network peers list")
                 .about(format!(
                     "remove the peer `{peer_id}` from the private network"
                 ));
@@ -646,7 +646,7 @@ fn peers(ctx: &Context<'_>, command: &Peers) -> Result<Printed> {
 /// requested one, and whose `id`, when it has one, is the peer's, is a rename. Any other
 /// 2xx is `internal` with `partial` side effects, and
 /// nothing goes to stdout: the PATCH was sent, and may or may not have renamed the peer, so
-/// printing the answer would record a rename `hipc` cannot confirm. The answer travels in
+/// printing the answer would record a rename `hippius` cannot confirm. The answer travels in
 /// the error's `details`, with the status and the request id, as a server error's would.
 /// The hint reads the peer rather than running the rename again: the PATCH's effect is
 /// unknown, and the read prints the name the server holds (tenet 15).
@@ -669,7 +669,7 @@ fn renamed(response: &Response, peer_id: &str, name: &str) -> Result<Value> {
         (_, None) => "the API answered without `name`".to_owned(),
     };
     Err(response.refused(&why).with_hint(format!(
-        "run `hipc network peers get {peer_id}` to see the peer's name, and report \
+        "run `hippius network peers get {peer_id}` to see the peer's name, and report \
          what it prints at `{ISSUES_URL}`"
     )))
 }
@@ -684,29 +684,29 @@ fn list(ctx: &Context<'_>, route: &Route<0>, action: &str) -> Result<Printed> {
 /// names the list of VPC networks.
 fn list_of_vpc(ctx: &Context<'_>, route: &Route<1>, vpc_id: &str, action: &str) -> Result<Printed> {
     let request = Request::to(route, [&vpc_id])
-        .listed_by("hipc network vpcs list")
+        .listed_by("hippius network vpcs list")
         .about(action);
     print_envelope(ctx, &ctx.load_authed_client()?, &request)
 }
 
-/// What a peer removal ends, for its question and `hipc api`'s.
+/// What a peer removal ends, for its question and `hippius api`'s.
 pub(crate) const PEER_REMOVED: &str = "it loses its access to the private network";
 
-/// What a group delete ends, for its question and `hipc api`'s.
+/// What a group delete ends, for its question and `hippius api`'s.
 pub(crate) const GROUP_DELETED: &str =
     "its peers lose the access its policies give them, and a group made again gets a new id";
 
-/// What a policy delete ends, for its question and `hipc api`'s.
+/// What a policy delete ends, for its question and `hippius api`'s.
 pub(crate) const POLICY_DELETED: &str =
     "the traffic it allowed is no longer allowed by it, and traffic it dropped may pass";
 
-/// What a VPC network delete ends, for its question and `hipc api`'s.
+/// What a VPC network delete ends, for its question and `hippius api`'s.
 pub(crate) const VPC_DELETED: &str = "peers lose the routes it gave them to its resources";
 
-/// What a resource removal ends, for its question and `hipc api`'s.
+/// What a resource removal ends, for its question and `hippius api`'s.
 pub(crate) const RESOURCE_REMOVED: &str = "peers lose their route to it";
 
-/// What a router removal ends, for its question and `hipc api`'s.
+/// What a router removal ends, for its question and `hippius api`'s.
 pub(crate) const ROUTER_REMOVED: &str = "the VPC network's traffic no longer goes through that \
                                          peer, and with no router left its resources are out of \
                                          reach";
@@ -728,7 +728,7 @@ mod tests {
     use super::*;
 
     /// The isolation switch asks for the flag its route's row names, so the curated command
-    /// and `hipc api` refuse the same way.
+    /// and `hippius api` refuse the same way.
     #[test]
     fn the_isolation_switch_needs_the_flag_its_row_names() {
         assert_eq!(

@@ -1,4 +1,4 @@
-//! The grammar of `hipc compute seal`: customer-held disk-key custody ("You Hold the Key"),
+//! The grammar of `hippius compute seal`: customer-held disk-key custody ("You Hold the Key"),
 //! local AMD SEV-SNP guardian state, offline LUKS2 key derivation, and the 24/7 auto-unlock agent.
 
 use std::path::PathBuf;
@@ -35,7 +35,7 @@ pub(crate) enum Seal {
     /// and never written to stdout. In automation or when stderr is not a terminal, pass
     /// --mnemonic-out to write the phrase exclusively to a new mode-0600 file.
     #[command(after_help = examples(&[
-        "hipc compute seal init --passphrase-stdin --mnemonic-out new-recovery-phrase.txt",
+        "hippius compute seal init --passphrase-stdin --mnemonic-out new-recovery-phrase.txt",
     ]))]
     Init(SealInit),
     /// Restore a local encrypted customer-key seal vault from an existing 24-word BIP-39 phrase
@@ -44,7 +44,7 @@ pub(crate) enum Seal {
     /// guardian public key, and seals the master seed at ~/.config/hippius/seal_vault.json (mode
     /// 0600). Refuses to overwrite an existing seal vault.
     #[command(after_help = examples(&[
-        "hipc compute seal restore --phrase-file recovery-phrase.txt --passphrase-stdin",
+        "hippius compute seal restore --phrase-file recovery-phrase.txt --passphrase-stdin",
     ]))]
     Restore(SealRestore),
     /// Verify that a 24-word BIP-39 recovery phrase matches the local seal vault public key
@@ -53,7 +53,7 @@ pub(crate) enum Seal {
     /// guardian public key from the supplied 24-word phrase, and exits 0 when they match or 1
     /// validation on any mismatch. Changes nothing on disk and touches no network.
     #[command(after_help = examples(&[
-        "hipc compute seal backup-check --phrase-file recovery-phrase.txt",
+        "hippius compute seal backup-check --phrase-file recovery-phrase.txt",
     ]))]
     BackupCheck(SealBackupCheck),
     /// Show the local seal vault public key and per-VM anti-rollback volume stamp state
@@ -62,7 +62,7 @@ pub(crate) enum Seal {
     /// anti-rollback state at ~/.config/hippius/seal_state.json without unlocking the master seed
     /// or touching the network.
     #[command(after_help = examples(&[
-        "hipc compute seal status",
+        "hippius compute seal status",
     ]))]
     Status,
     /// Derive a sealed VM's 32-byte LUKS2 keyslot KEK into a new mode-0600 file for offline recovery
@@ -71,8 +71,8 @@ pub(crate) enum Seal {
     /// LUKS2 keyslot KEK for offline cryptsetup open (32-byte raw keyfile), and writes the
     /// raw 32 bytes exclusively to --out (mode 0600), never to stdout.
     #[command(after_help = examples(&[
-        "hipc compute seal derive-luks-key vm-1a2b --out vm-1a2b.luks.key --passphrase-stdin",
-        "hipc compute seal derive-luks-key vm-1a2b --out vm-1a2b.luks.key --share-version 1 --passphrase-stdin",
+        "hippius compute seal derive-luks-key vm-1a2b --out vm-1a2b.luks.key --passphrase-stdin",
+        "hippius compute seal derive-luks-key vm-1a2b --out vm-1a2b.luks.key --share-version 1 --passphrase-stdin",
     ]))]
     DeriveLuksKey(SealDeriveLuksKey),
     /// Approve a one-time blank-disk LUKS2 format on a sealed VM and reset its anti-rollback stamp; needs --yes
@@ -82,7 +82,7 @@ pub(crate) enum Seal {
     /// (share_c_version absent). If the VM instead boots an existing stamped volume next, the
     /// one-time format authorization is automatically withdrawn.
     #[command(after_help = examples(&[
-        "hipc compute seal approve-reinit vm-1a2b --yes",
+        "hippius compute seal approve-reinit vm-1a2b --yes",
     ]))]
     ApproveReinit(VmTarget),
     /// Watch the account's sealed VMs and automatically unlock verified boots awaiting key release
@@ -92,8 +92,8 @@ pub(crate) enum Seal {
     /// that is waiting in awaiting_guardian, opens an unlock-ticket WebSocket session and releases
     /// share_C only after all 6 local AMD SEV-SNP and anti-rollback gates pass.
     #[command(after_help = examples(&[
-        "hipc compute seal agent --once --passphrase-stdin",
-        "hipc compute seal agent --interval 10 --passphrase-stdin --ovmf-file ovmf.fd",
+        "hippius compute seal agent --once --passphrase-stdin",
+        "hippius compute seal agent --interval 10 --passphrase-stdin --ovmf-file ovmf.fd",
     ]))]
     Agent(SealAgent),
 }
@@ -182,7 +182,7 @@ mod tests {
         assert!(guardian_endpoint_arg("http://bad").is_err());
         assert!(
             Cli::try_parse_from([
-                "hipc",
+                "hippius",
                 "compute",
                 "backups",
                 "export",

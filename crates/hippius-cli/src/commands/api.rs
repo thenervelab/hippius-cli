@@ -1,4 +1,4 @@
-//! `hipc api <METHOD> <PATH>`: any console endpoint, with the same auth, account-header
+//! `hippius api <METHOD> <PATH>`: any console endpoint, with the same auth, account-header
 //! rules, and error object as the curated commands (`TENETS.md` tenet 7).
 //!
 //! A 2xx body is never re-serialized, so a number too large for a float keeps every digit.
@@ -20,7 +20,7 @@ use crate::context::{self, Context, Gate, Step};
 /// body, and small enough that a wrong path is refused rather than sent.
 const MAX_INPUT_BYTES: u64 = 8 * 1024 * 1024;
 
-/// `hipc api`.
+/// `hippius api`.
 pub(crate) fn run(ctx: &Context<'_>, args: &Api) -> Result<Printed> {
     let method = Method::parse(&args.method)?;
     if args.all && method != Method::Get {
@@ -58,10 +58,10 @@ pub(crate) fn run(ctx: &Context<'_>, args: &Api) -> Result<Printed> {
     let config = context::config()?;
     let client = ctx.client(&config)?;
     refuse_token_to_support(ctx, &client, &config, &request, body.as_ref())?;
-    // `None` for a route `hipc` does not know: no command sends it.
+    // `None` for a route `hippius` does not know: no command sends it.
     let row = client.route_of(&request)?;
     // Before the selected account's refusals and the confirmation, as for every curated
-    // command (tenets 5 and 9): `returns_secret` applies no account rule. An answer `hipc`
+    // command (tenets 5 and 9): `returns_secret` applies no account rule. An answer `hippius`
     // knows nothing of may hold a secret too, so a `GET` of a route with no row needs
     // `--reveal` as well (tenet 9); a `HEAD` answer has no body to print.
     if client.returns_secret(&request)? {
@@ -69,17 +69,17 @@ pub(crate) fn run(ctx: &Context<'_>, args: &Api) -> Result<Printed> {
     } else if row.is_none() && method == Method::Get {
         require_reveal(ctx, args.reveal).map_err(|refusal| {
             refusal.with_message(format!(
-                "`hipc` does not know `{method} {}`, so its answer may hold a secret, and the \
+                "`hippius` does not know `{method} {}`, so its answer may hold a secret, and the \
                  command needs `--reveal` to print it",
                 hippius::without_query_values(&args.path)
             ))
         })?;
     }
-    // A write `hipc` does not know is sent as any write is, with `--yes`, but no curated
+    // A write `hippius` does not know is sent as any write is, with `--yes`, but no curated
     // command says what it changes.
     if row.is_none() && !method.is_read() {
         ctx.run_warning(&format!(
-            "`hipc` does not know `{method} {}`: no command sends it, so `hipc` cannot say \
+            "`hippius` does not know `{method} {}`: no command sends it, so `hippius` cannot say \
              what it changes",
             hippius::without_query_values(&args.path)
         ));
@@ -147,7 +147,7 @@ const READ_BY_SUPPORT: &[(Method, &str, ())] = &[
 /// Refuses a write to a route of [`READ_BY_SUPPORT`] whose `body` holds an API token as it
 /// is, quoted, percent-encoded, or behind a JSON escape, or an access key
 /// ([`crate::commands::support::secret_in`]), as
-/// `hipc support tickets create` and `reply` refuse it: a person reads what is sent, so a body
+/// `hippius support tickets create` and `reply` refuse it: a person reads what is sent, so a body
 /// an injected instruction filled with the user's config would hand that person the account.
 /// The body is checked as written and as each string it decodes to, so a `\u` escape does not
 /// hide a token. It runs before the dry run, which would print the body, and never quotes it;
@@ -170,7 +170,7 @@ fn refuse_token_to_support(
     if let Some(secret) = crate::commands::support::secret_in(ctx, config, &texts)? {
         return Err(Error::usage(
             format!(
-                "`hipc api` does not send a support ticket write whose body holds {}, which a \
+                "`hippius api` does not send a support ticket write whose body holds {}, which a \
                  person on the Hippius support team would read",
                 secret.what()
             ),
@@ -198,7 +198,7 @@ fn strings<'v>(value: &'v Value, texts: &mut Vec<&'v str>) {
     }
 }
 
-/// The gate of `request`: open for a read, for a read that `provisions` the gate `hipc
+/// The gate of `request`: open for a read, for a read that `provisions` the gate `hippius
 /// network get` takes, for a `permanent` write the gate of the curated Hub deletes, and for
 /// any other write the question with the `consequence` the curated command gives on the same
 /// route ([`CONSEQUENCES`]), or none, so each pair asks the same question. `--yes` with it is
@@ -221,7 +221,7 @@ fn gate(
 }
 
 /// The deletes and cancels whose curated command says what they end, by the route the
-/// command sends, with that consequence, so `hipc api` asks the same question on the same
+/// command sends, with that consequence, so `hippius api` asks the same question on the same
 /// route. The route is the row a request reaches ([`Client::route_of`]), so a slashless or
 /// suffixed path names its route too. A consequence a curated command builds from the read
 /// or the id, such as a database delete's, is not here.
@@ -319,7 +319,7 @@ fn require_route_flag(
                 argv,
             ),
         ),
-        // The curated command reads the list and names what a write removes; `hipc api`
+        // The curated command reads the list and names what a write removes; `hippius api`
         // reads nothing, so its refusal can name no entry.
         RouteFlag::RemoveOthers => (
             args.remove_others,
@@ -344,7 +344,7 @@ fn require_route_flag(
 /// path, and the page loop ([`list::walk`]) refuses a loop and a list past its page cap. A
 /// page of a route whose row pages it another way is read as its row says
 /// ([`list::read_page`]), and one that names its next page by a number or a token, not by a
-/// `next` link, is `internal` (tenet 6): `hipc api` follows links only, and reading such a
+/// `next` link, is `internal` (tenet 6): `hippius api` follows links only, and reading such a
 /// page as the last would print a short list as if it were complete.
 fn every_page(ctx: &Context<'_>, client: &Client, first: Request) -> Result<Printed> {
     let paging = client
@@ -425,7 +425,7 @@ fn no_next_link(url: &str) -> Error {
         hippius::phrase::quote(hippius::without_query_values(url))
     ))
     .with_hint(
-        "run the `hipc` command that lists it with `--all`, which reads every page; `hipc \
+        "run the `hippius` command that lists it with `--all`, which reads every page; `hippius \
          schema` names the route in its `routes`",
     )
 }
@@ -441,7 +441,7 @@ fn not_a_list(url: &str) -> Error {
 mod tests {
     use super::*;
 
-    /// A provisioning read takes the gate of `hipc network get`, consequence included, which
+    /// A provisioning read takes the gate of `hippius network get`, consequence included, which
     /// the prompt shows (`context::tests`); a plain read is open, and a write asks alone.
     #[test]
     fn a_provisioning_read_takes_the_gate_of_the_curated_command() {

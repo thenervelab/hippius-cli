@@ -35,7 +35,7 @@
 //!
 //! The tests hold this module to the console's known-answer vectors, which the console made
 //! with the backend's own code (PyNaCl): if one stops passing, a real cluster refuses what
-//! `hipc` signs.
+//! `hippius` signs.
 //!
 //! # Secrets
 //!
@@ -157,11 +157,11 @@ impl ClusterKey {
         if fields.get("version").and_then(Value::as_u64) != Some(VERSION) {
             return Err(Error::usage(
                 format!(
-                    "the cluster key file {} is not of version `{VERSION}`, the one this hipc \
+                    "the cluster key file {} is not of version `{VERSION}`, the one this hippius \
                      reads",
                     quote_path(path)
                 ),
-                "check that the file came from the console, or update hipc",
+                "check that the file came from the console, or update hippius",
             ));
         }
         let key = |field: &str, text: Option<&str>| {
@@ -280,7 +280,7 @@ impl MatchedKey<'_> {
     /// `not_found` while the cluster has no guest key or no kubeconfig drop yet. `internal`
     /// when the two reads disagree on the guest key, when the signature does not verify, when
     /// the box does not open with this key, or when what it holds is not UTF-8 text: each is
-    /// an answer `hipc` refuses to trust, and nothing is returned.
+    /// an answer `hippius` refuses to trust, and nothing is returned.
     pub fn open_kubeconfig(&self, secrets: &Value) -> Result<Zeroizing<String>> {
         let named = &self.named;
         let not_yet = |what: &str| {
@@ -419,7 +419,7 @@ fn box_key(secret: &[u8; KEY_BYTES]) -> crypto_box::SecretKey {
 const CLOCK_SKEW_SECS: u64 = 300;
 
 /// The `iat` of an operation signed now. The backend checks `iat` and `exp` against its own
-/// clock, so the server's clock is used when the answer's `Date` holds a time `hipc` reads
+/// clock, so the server's clock is used when the answer's `Date` holds a time `hippius` reads
 /// ([`http_date`]): a local clock that runs fast or slow would otherwise sign a window the
 /// backend refuses. Without one it is `now`, the local clock. A `Date` is precise to the
 /// second, which is the precision of `iat`.

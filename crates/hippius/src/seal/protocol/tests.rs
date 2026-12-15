@@ -418,7 +418,7 @@ fn issue_nonce(eng: &mut LocalGuardianEngine<'_>, vm: &str) -> [u8; 32] {
 
 #[test]
 fn full_six_gate_engine_verifies_customer_and_split_releases_and_rejects_every_tamper() {
-    let dir = std::env::temp_dir().join(format!("hipc-seal-proto-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("hippius-seal-proto-{}", std::process::id()));
     drop(std::fs::remove_dir_all(&dir));
     let state_path = crate::seal::state::default_state_path(Some(dir.clone())).unwrap();
     let cache_dir = state_path.parent().unwrap().join("cache");
@@ -1316,7 +1316,7 @@ fn userdata_sha256_gate_ovmf_url_hint_and_cbor_missing_field_errors_covered() {
     );
     assert!(split_supplied_vcek_chain(&[0x30, 0x80]).is_err());
 
-    let dir = std::env::temp_dir().join(format!("hipc-seal-ud-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("hippius-seal-ud-{}", std::process::id()));
     drop(std::fs::remove_dir_all(&dir));
     let state_path = crate::seal::state::default_state_path(Some(dir.clone())).unwrap();
     let vault = UnlockedSealVault::from_master_seed([0x51; 32]);

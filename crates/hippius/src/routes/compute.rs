@@ -8,7 +8,7 @@ use zeroize::Zeroize as _;
 use crate::routes::{Guard, Paging, Route, RouteFlag};
 use crate::view::{Slot, each, field, nested};
 
-/// Why `hipc api` refuses an App Engine launch or compose update whose body sets `secrets`.
+/// Why `hippius api` refuses an App Engine launch or compose update whose body sets `secrets`.
 pub(crate) const APP_SECRETS: &str = "the body holds the app's secret values";
 
 routes! {
@@ -197,7 +197,7 @@ routes! {
         .guard(Guard::RefusedWhenSet {
             key: "secrets",
             why: APP_SECRETS,
-            hint: "run `hipc compute app-engine apps create --secrets-file`, which reads the \
+            hint: "run `hippius compute app-engine apps create --secrets-file`, which reads the \
                    values from a private file and keeps them out of every output",
         });
 
@@ -232,13 +232,13 @@ routes! {
         .guard(Guard::RefusedWhenSet {
             key: "secrets",
             why: "the body holds secret values, and a compose check needs none",
-            hint: "run `hipc compute app-engine validate`, which sends the compose alone",
+            hint: "run `hippius compute app-engine validate`, which sends the compose alone",
         });
 
     /// Rewrites a compose file to fit; changes nothing.
     APP_ENGINE_FIX: 0 = Route::post("/api/compute/app-engine/fix/").scoped().project();
 
-    /// Replaces an app's compose, its secrets, or both. `apps update` sends it. `hipc api`
+    /// Replaces an app's compose, its secrets, or both. `apps update` sends it. `hippius api`
     /// refuses a body that sets `secrets`: only a private file may carry them.
     APP_ENGINE_COMPOSE_UPDATE: 1 =
         Route::put("/api/compute/app-engine/apps/{vm_id}/compose/")
@@ -247,7 +247,7 @@ routes! {
             .guard(Guard::RefusedWhenSet {
                 key: "secrets",
                 why: APP_SECRETS,
-                hint: "run `hipc compute app-engine apps update --secrets-file`, which reads \
+                hint: "run `hippius compute app-engine apps update --secrets-file`, which reads \
                        the values from a private file and keeps them out of every output",
             });
 
@@ -374,7 +374,7 @@ pub struct ExposureCreateBody<'a> {
     pub protocol: Option<&'a str>,
 }
 
-/// The answer of [`BACKUP_OPTIONS`], as far as `hipc` decides on it: the intervals a backup
+/// The answer of [`BACKUP_OPTIONS`], as far as `hippius` decides on it: the intervals a backup
 /// policy may take.
 #[derive(Debug, Default, Deserialize)]
 pub struct BackupOptions {
@@ -782,7 +782,7 @@ vocabulary! {
         Running = "running",
         /// Waiting for owner-pushed secrets over RA-TLS (`:9443`).
         AwaitingSecrets = "awaiting-secrets",
-        /// Waiting for customer-held disk-key release (`hipc compute vms unlock`).
+        /// Waiting for customer-held disk-key release (`hippius compute vms unlock`).
         AwaitingGuardian = "awaiting_guardian",
         /// Hyphenated spelling of [`BootPhase::AwaitingGuardian`].
         AwaitingGuardianDash = "awaiting-guardian",

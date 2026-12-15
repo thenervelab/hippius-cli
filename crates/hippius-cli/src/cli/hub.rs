@@ -1,4 +1,4 @@
-//! The grammar of `hipc hub`: plans, the subscription, the registry namespace, and its
+//! The grammar of `hippius hub`: plans, the subscription, the registry namespace, and its
 //! repositories and artifacts.
 
 use clap::{Args, Subcommand, ValueEnum};
@@ -12,7 +12,7 @@ use crate::cli::{
 pub(crate) enum Hub {
     /// The Hub plan catalog; needs no token
     #[command(after_help = examples(&[
-        "hipc hub plans",
+        "hippius hub plans",
     ]))]
     Plans,
     /// Read, buy, or cancel Hub plans
@@ -20,20 +20,20 @@ pub(crate) enum Hub {
     /// Hub has no plan change: cancel, then subscribe.
     #[command(subcommand)]
     #[command(after_help = examples(&[
-        "hipc hub subscription get",
-        "hipc hub subscription subscribe --plan Pro --yes",
+        "hippius hub subscription get",
+        "hippius hub subscription subscribe --plan Pro --yes",
     ]))]
     Subscription(HubSubscription),
     /// The registry namespace: whether a name is free (availability), create, inspect, and make
     /// public or private
     #[command(subcommand)]
     #[command(after_help = examples(&[
-        "hipc hub namespace availability my-team",
-        "hipc hub namespace create my-team --reveal --yes",
+        "hippius hub namespace availability my-team",
+        "hippius hub namespace create my-team --reveal --yes",
     ]))]
     Namespace(HubNamespace),
     /// The namespace's storage, repository, and artifact counts, with a 7-day history
-    #[command(after_help = examples(&["hipc hub usage", "hipc hub usage --repositories"]))]
+    #[command(after_help = examples(&["hippius hub usage", "hippius hub usage --repositories"]))]
     Usage {
         /// List each repository with its artifact count and size instead
         #[arg(long)]
@@ -42,35 +42,35 @@ pub(crate) enum Hub {
     /// The namespace's scoped CI keys: list, create, rotate, and delete
     #[command(subcommand)]
     #[command(after_help = examples(&[
-        "hipc hub keys list",
-        "hipc hub keys create --name ci --role push --reveal --yes",
+        "hippius hub keys list",
+        "hippius hub keys create --name ci --role push --reveal --yes",
     ]))]
     Keys(HubKeys),
     /// The namespace's repositories: list them, read one, and delete one
     #[command(subcommand)]
     #[command(after_help = examples(&[
-        "hipc hub repositories list",
-        "hipc hub repositories delete my-team/app --yes",
+        "hippius hub repositories list",
+        "hippius hub repositories delete my-team/app --yes",
     ]))]
     Repositories(HubRepositories),
     /// List, inspect, and delete the artifacts in a repository: images and models, by tag or
     /// digest
     #[command(subcommand)]
     #[command(after_help = examples(&[
-        "hipc hub artifacts list my-team/app",
-        "hipc hub artifacts delete my-team/app v1 --yes",
+        "hippius hub artifacts list my-team/app",
+        "hippius hub artifacts delete my-team/app v1 --yes",
     ]))]
     Artifacts(HubArtifacts),
     /// The namespace's audit events
     #[command(subcommand)]
-    #[command(after_help = examples(&["hipc hub events list"]))]
+    #[command(after_help = examples(&["hippius hub events list"]))]
     Events(HubEvents),
     /// The model index: the AI models and images pushed to public namespaces, and the
     /// account's own; needs no token
     #[command(subcommand)]
     #[command(after_help = examples(&[
-        "hipc hub models list",
-        "hipc hub models get my-team/llama --reference v1",
+        "hippius hub models list",
+        "hippius hub models get my-team/llama --reference v1",
     ]))]
     Models(HubModels),
 }
@@ -82,17 +82,18 @@ pub(crate) enum HubRepositories {
     /// GET /api/registry/repositories/, one page at the server's page size; --page-token
     /// asks for a later page by the cursor next_page_token gave, and --all follows every one.
     #[command(after_help = examples(&[
-        "hipc hub repositories list",
-        "hipc hub repositories list --all",
+        "hippius hub repositories list",
+        "hippius hub repositories list --all",
     ]))]
     List(NextCursorArgs),
     /// One repository, by its name in the list
     ///
-    /// The API has no read of one repository, so hipc reads the list, page by page, until it
+    /// The API has no read of one repository, so hippius reads the list, page by page, until it
     /// finds the name.
-    #[command(after_help = examples(&["hipc hub repositories get my-team/app"]))]
+    #[command(after_help = examples(&["hippius hub repositories get my-team/app"]))]
     Get {
-        /// The repository with its namespace, such as my-team/app, from hipc hub repositories list
+        /// The repository with its namespace, such as my-team/app, from hippius hub repositories
+        /// list
         #[arg(value_parser = repository)]
         repository: String,
     },
@@ -100,10 +101,11 @@ pub(crate) enum HubRepositories {
     ///
     /// It cannot be undone. The lists can show it for a short while after the delete.
     #[command(after_help = examples(&[
-        "hipc hub repositories delete my-team/app --yes",
+        "hippius hub repositories delete my-team/app --yes",
     ]))]
     Delete {
-        /// The repository with its namespace, such as my-team/app, from hipc hub repositories list
+        /// The repository with its namespace, such as my-team/app, from hippius hub repositories
+        /// list
         #[arg(value_parser = repository)]
         repository: String,
     },
@@ -112,19 +114,21 @@ pub(crate) enum HubRepositories {
 #[derive(Debug, Subcommand)]
 pub(crate) enum HubArtifacts {
     /// The artifacts in a repository, with their digests, tags, sizes, and push times
-    #[command(after_help = examples(&["hipc hub artifacts list my-team/app"]))]
+    #[command(after_help = examples(&["hippius hub artifacts list my-team/app"]))]
     List {
-        /// The repository with its namespace, such as my-team/app, from hipc hub repositories list
+        /// The repository with its namespace, such as my-team/app, from hippius hub repositories
+        /// list
         #[arg(value_parser = repository)]
         repository: String,
     },
     /// One artifact, by a tag or its digest
     #[command(after_help = examples(&[
-        "hipc hub artifacts get my-team/app v1",
-        "hipc hub artifacts get my-team/app sha256:0a1b2c",
+        "hippius hub artifacts get my-team/app v1",
+        "hippius hub artifacts get my-team/app sha256:0a1b2c",
     ]))]
     Get {
-        /// The repository with its namespace, such as my-team/app, from hipc hub repositories list
+        /// The repository with its namespace, such as my-team/app, from hippius hub repositories
+        /// list
         #[arg(value_parser = repository)]
         repository: String,
         /// A tag, such as v1, or the digest, such as sha256:0a1b2c
@@ -137,10 +141,11 @@ pub(crate) enum HubArtifacts {
     /// its other tags too. It cannot be undone. The lists can show it for a short while after
     /// the delete.
     #[command(after_help = examples(&[
-        "hipc hub artifacts delete my-team/app v1 --yes",
+        "hippius hub artifacts delete my-team/app v1 --yes",
     ]))]
     Delete {
-        /// The repository with its namespace, such as my-team/app, from hipc hub repositories list
+        /// The repository with its namespace, such as my-team/app, from hippius hub repositories
+        /// list
         #[arg(value_parser = repository)]
         repository: String,
         /// A tag, such as v1, or the digest, such as sha256:0a1b2c
@@ -154,7 +159,7 @@ pub(crate) enum HubArtifacts {
 /// `github.com/distribution/reference` at `0965666`).
 const MAX_REPOSITORY_BYTES: usize = 255;
 
-/// A Hub repository name as `hipc hub repositories list` prints it: the namespace, `/`, and
+/// A Hub repository name as `hippius hub repositories list` prints it: the namespace, `/`, and
 /// the repository, which may hold more `/`-separated parts. It goes into the URL path with
 /// each `/` kept as a separator, as the console sends it.
 ///
@@ -178,7 +183,7 @@ fn repository(value: &str) -> Result<String, String> {
         Ok(value.to_owned())
     } else {
         Err(format!(
-            "a repository is named with its namespace, such as `my-team/app`, as `hipc hub \
+            "a repository is named with its namespace, such as `my-team/app`, as `hippius hub \
              repositories list` prints it: at most {MAX_REPOSITORY_BYTES} bytes, in parts of \
              letters, digits, `.`, `_`, and `-` split by `/`, none of them `.`, `..`, or \
              `artifacts`"
@@ -190,7 +195,7 @@ fn repository(value: &str) -> Result<String, String> {
 pub(crate) enum HubSubscription {
     /// The Hub subscriptions, as the last chain sync saw them
     #[command(after_help = examples(&[
-        "hipc hub subscription get",
+        "hippius hub subscription get",
     ]))]
     Get,
     /// Subscribe to a Hub plan, paid from the balance; spends money: needs --yes, and --replace
@@ -203,8 +208,8 @@ pub(crate) enum HubSubscription {
     /// even with --replace unless get lists a paid plan that subscribe did not cancel, but one
     /// made elsewhere in that window cannot be seen. The subscription is submitted, not yet active.
     #[command(after_help = examples(&[
-        "hipc hub subscription subscribe --plan Pro --yes",
-        "hipc hub subscription subscribe --plan Team --replace --yes",
+        "hippius hub subscription subscribe --plan Pro --yes",
+        "hippius hub subscription subscribe --plan Team --replace --yes",
     ]))]
     Subscribe(HubSubscribe),
     /// Cancel a Hub subscription by its id; needs --yes
@@ -213,10 +218,10 @@ pub(crate) enum HubSubscription {
     /// keeps everything. When it ends, the namespace and everything in it are deleted for good
     /// (docs.hippius.com/use/console/hub).
     #[command(after_help = examples(&[
-        "hipc hub subscription cancel 11 --yes",
+        "hippius hub subscription cancel 11 --yes",
     ]))]
     Cancel {
-        /// The subscription_id from hipc hub subscription get
+        /// The subscription_id from hippius hub subscription get
         #[arg(value_parser = number(SUBSCRIPTION_ID))]
         subscription_id: u64,
     },
@@ -224,7 +229,7 @@ pub(crate) enum HubSubscription {
 
 #[derive(Debug, Args)]
 pub(crate) struct HubSubscribe {
-    /// The plan: its numeric id, or its name from hipc hub plans in any case
+    /// The plan: its numeric id, or its name from hippius hub plans in any case
     #[arg(long)]
     pub(crate) plan: String,
     /// Cancel every active paid Hub plan first, so the new one is not charged on top
@@ -238,7 +243,7 @@ pub(crate) struct HubSubscribe {
 pub(crate) enum HubNamespace {
     /// Whether a namespace name is free
     #[command(after_help = examples(&[
-        "hipc hub namespace availability my-team",
+        "hippius hub namespace availability my-team",
     ]))]
     Availability {
         /// The namespace: 1 to 63 lowercase letters, digits, and dashes
@@ -249,19 +254,19 @@ pub(crate) enum HubNamespace {
     /// Create the registry namespace; needs --yes
     ///
     /// Creates the namespace and omits any legacy robot secret from stdout by default; issue
-    /// scoped Hub CI keys with hipc hub keys create --secret-file <path>. Pass --secret-file or
+    /// scoped Hub CI keys with hippius hub keys create --secret-file <path>. Pass --secret-file or
     /// --reveal only if a legacy one-time robot secret must be saved or printed.
     ///
     /// Wallet-only accounts without a payment first activate with a deposit via x402 USDC, Gamma,
-    /// TAO, hAlpha, or card (hipc billing top-up); OAuth accounts include private Hub storage in
+    /// TAO, hAlpha, or card (hippius billing top-up); OAuth accounts include private Hub storage in
     /// the free allowance, while public Hub repositories and public visibility require passing the
-    /// public exposure gate (public_exposure_locked; check hipc billing free-tier).
+    /// public exposure gate (public_exposure_locked; check hippius billing free-tier).
     ///
-    /// A new namespace is public: anyone can pull from it. To keep it private, run hipc hub
+    /// A new namespace is public: anyone can pull from it. To keep it private, run hippius hub
     /// namespace update --visibility private --yes before the first push.
     #[command(after_help = examples(&[
-        "hipc hub namespace create my-team --yes",
-        "hipc hub namespace create my-team --secret-file robot.secret --yes",
+        "hippius hub namespace create my-team --yes",
+        "hippius hub namespace create my-team --secret-file robot.secret --yes",
     ]))]
     Create {
         /// The namespace: 1 to 63 lowercase letters, digits, and dashes
@@ -272,12 +277,12 @@ pub(crate) enum HubNamespace {
     },
     /// The namespace's provisioning status
     #[command(after_help = examples(&[
-        "hipc hub namespace status",
+        "hippius hub namespace status",
     ]))]
     Status,
     /// The active namespace; never shows a robot secret
     #[command(after_help = examples(&[
-        "hipc hub namespace get",
+        "hippius hub namespace get",
     ]))]
     Get,
     /// Make the namespace public or private; needs --yes, and --public to make it public
@@ -285,8 +290,8 @@ pub(crate) enum HubNamespace {
     /// A public namespace lets anyone pull its images and models without logging in, and
     /// changes its storage allowance; a private one lets only logins with access pull.
     #[command(after_help = examples(&[
-        "hipc hub namespace update --visibility public --public --yes",
-        "hipc hub namespace update --visibility private --yes",
+        "hippius hub namespace update --visibility public --public --yes",
+        "hippius hub namespace update --visibility private --yes",
     ]))]
     Update {
         /// Who can pull: public is anyone, without logging in; private is logins with access
@@ -299,12 +304,12 @@ pub(crate) enum HubNamespace {
     /// Read the docker robot login, or issue its new secret; retired by the API
     ///
     /// The API retired the robot logins: both commands now fail with validation and a hint
-    /// to run hipc hub keys create, whose Hub access key logs in to the registry in their
+    /// to run hippius hub keys create, whose Hub access key logs in to the registry in their
     /// place.
     #[command(subcommand)]
     #[command(after_help = examples(&[
-        "hipc hub namespace robot get",
-        "hipc hub namespace robot rotate --reveal --yes",
+        "hippius hub namespace robot get",
+        "hippius hub namespace robot rotate --reveal --yes",
     ]))]
     Robot(HubRobot),
 }
@@ -322,23 +327,23 @@ pub(crate) enum Visibility {
 pub(crate) enum HubRobot {
     /// The docker robot login and the docker login command for it; never shows a robot secret
     ///
-    /// hipc prints the command and never runs it. The secret is shown only when it is issued:
-    /// hipc hub namespace robot rotate --reveal --yes issues a new one and revokes the old.
+    /// hippius prints the command and never runs it. The secret is shown only when it is issued:
+    /// hippius hub namespace robot rotate --reveal --yes issues a new one and revokes the old.
     /// The API retired the robot logins, so the read fails with validation, and its hint names
-    /// hipc hub keys create, which issues a Hub access key in their place.
-    #[command(after_help = examples(&["hipc hub namespace robot get"]))]
+    /// hippius hub keys create, which issues a Hub access key in their place.
+    #[command(after_help = examples(&["hippius hub namespace robot get"]))]
     Get,
     /// Replace the docker robot secret; needs --yes, and --reveal or --secret-file
     ///
     /// The new secret is shown once, so --reveal, which prints it on stdout, or --secret-file,
     /// which writes it only to a new private file, is required before anything is sent. Every
-    /// docker login that uses the old secret stops working. hipc prints the docker login command
+    /// docker login that uses the old secret stops working. hippius prints the docker login command
     /// and never runs it. The API retired the robot logins, so the rotate fails with
-    /// validation, and its hint names hipc hub keys create, which issues a Hub access key in
+    /// validation, and its hint names hippius hub keys create, which issues a Hub access key in
     /// their place.
     #[command(after_help = examples(&[
-        "hipc hub namespace robot rotate --reveal --yes",
-        "hipc hub namespace robot rotate --secret-file robot-new.secret --yes",
+        "hippius hub namespace robot rotate --reveal --yes",
+        "hippius hub namespace robot rotate --secret-file robot-new.secret --yes",
     ]))]
     Rotate {
         #[command(flatten)]

@@ -346,7 +346,7 @@ pub struct ProjectTransferAcceptBody<'a> {
     pub billing: Option<&'a str>,
 }
 
-/// One entry of the `accounts` of [`ACCOUNTS`], as far as `hipc` decides on it.
+/// One entry of the `accounts` of [`ACCOUNTS`], as far as `hippius` decides on it.
 #[derive(Debug, Default, Deserialize)]
 pub struct AccountEntry {
     /// The account's id.
@@ -357,7 +357,7 @@ pub struct AccountEntry {
     pub is_owner: Option<bool>,
 }
 
-/// What [`INVITE_PREVIEW`] says of an invite, as far as `hipc` decides on it.
+/// What [`INVITE_PREVIEW`] says of an invite, as far as `hippius` decides on it.
 #[derive(Debug, Default, Deserialize)]
 pub struct InviteOffer {
     /// `false` once the invite can no longer be used.
@@ -374,7 +374,7 @@ pub struct InviteOffer {
     pub invited_by: Option<String>,
 }
 
-/// What [`INVITE_ACCEPT`] answers, `{account}`, as far as `hipc` decides on it.
+/// What [`INVITE_ACCEPT`] answers, `{account}`, as far as `hippius` decides on it.
 #[derive(Debug, Default, Deserialize)]
 pub struct InviteAccepted {
     /// The account joined.
@@ -382,7 +382,7 @@ pub struct InviteAccepted {
     pub account: Option<AccountEntry>,
 }
 
-/// One project of [`PROJECTS`], as far as `hipc` decides on it.
+/// One project of [`PROJECTS`], as far as `hippius` decides on it.
 #[derive(Debug, Default, Deserialize)]
 pub struct ProjectEntry {
     /// The project's id.
@@ -393,7 +393,7 @@ pub struct ProjectEntry {
     pub name: Option<String>,
 }
 
-/// One transfer of [`PROJECT_TRANSFERS`], as far as `hipc` decides on it.
+/// One transfer of [`PROJECT_TRANSFERS`], as far as `hippius` decides on it.
 #[derive(Debug, Default, Deserialize)]
 pub struct TransferEntry {
     /// The transfer's id.
@@ -421,7 +421,7 @@ pub struct Principal {
     pub name: Option<String>,
 }
 
-/// One referral link of [`REFERRAL_CODES`], as far as `hipc` decides on it.
+/// One referral link of [`REFERRAL_CODES`], as far as `hippius` decides on it.
 #[derive(Debug, Default, Deserialize)]
 pub struct ReferralEntry {
     /// The referral code.

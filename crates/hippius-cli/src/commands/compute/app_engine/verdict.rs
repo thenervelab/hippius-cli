@@ -148,7 +148,7 @@ pub(super) fn require_min_guest_release(
         ),
     )
     .with_hint(format!(
-        "upgrade the VM with `hipc compute app-engine guest-components update {vm_id}`, or set `--min-guest-release` to the lowest release you accept"
+        "upgrade the VM with `hippius compute app-engine guest-components update {vm_id}`, or set `--min-guest-release` to the lowest release you accept"
     ))
     .with_details(doc))
 }
@@ -371,7 +371,7 @@ mod tests {
 
     #[test]
     fn renders_running_and_failed_verdicts_and_enforces_channel_bound_gate() {
-        let cli = crate::cli::Cli::try_parse_from(["hipc", "version"]).unwrap();
+        let cli = crate::cli::Cli::try_parse_from(["hippius", "version"]).unwrap();
         let terminal = crate::output::Terminal::detect();
         let json_ctx = Context::new(
             &cli.global,

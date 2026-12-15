@@ -1,8 +1,8 @@
-//! The grammar of `hipc compute app-engine`: App Engine, which runs one docker compose file
+//! The grammar of `hippius compute app-engine`: App Engine, which runs one docker compose file
 //! on a VM booted from Hippius's sealed app image. The reads, the compose check and fix, the
 //! launch, the compose and secrets update, and the guest components upgrade.
 //!
-//! The group is `app-engine`, not `apps`: `hipc compute apps` reads the one-click app catalog.
+//! The group is `app-engine`, not `apps`: `hippius compute apps` reads the one-click app catalog.
 //! An app is a VM, so its id is the `vm_id` the VM, backup, and firewall commands take.
 
 mod verify;
@@ -24,19 +24,19 @@ pub(crate) enum AppEngine {
     /// GET /api/compute/app-engine/info/ answers every member. enabled false, with reason,
     /// means the account may not use App Engine, and every other app-engine command answers
     /// permission; it still exits 0.
-    #[command(after_help = examples(&["hipc compute app-engine get"]))]
+    #[command(after_help = examples(&["hippius compute app-engine get"]))]
     Get,
     /// Check a compose file against the App Engine grammar, launching nothing
     ///
     /// The file is sent byte for byte, and the answer holds what the server read from it: its
     /// compose_sha256, the services, the published ports, and the secret names it declares.
-    /// hipc checks that compose_sha256 is the SHA-256 of the file it read, and an answer without
+    /// hippius checks that compose_sha256 is the SHA-256 of the file it read, and an answer without
     /// it is internal. A refused compose exits 1 validation, with every issue in
     /// error.details.issues; text mode prints each one on an error line with its line and
     /// column. No secret value is sent.
     #[command(after_help = examples(&[
-        "hipc compute app-engine validate --compose-file compose.yaml",
-        "hipc compute app-engine validate --compose-file -",
+        "hippius compute app-engine validate --compose-file compose.yaml",
+        "hippius compute app-engine validate --compose-file -",
     ]))]
     Validate {
         #[command(flatten)]
@@ -46,13 +46,13 @@ pub(crate) enum AppEngine {
     ///
     /// stdout is the server's answer: fixed_compose, every change it made, what it could not
     /// fix (unresolved), and the image digests it looked up. valid false still exits 0. A change
-    /// with semantic true alters what runs, and text mode warns about each one. hipc checks that
+    /// with semantic true alters what runs, and text mode warns about each one. hippius checks that
     /// compose_sha256 is the SHA-256 of fixed_compose; an answer that fails it is internal, and
     /// nothing is written. With --output-file, fixed_compose is also written byte for byte to a
-    /// new file of mode 0600; hipc never overwrites a file, the compose file included.
+    /// new file of mode 0600; hippius never overwrites a file, the compose file included.
     #[command(after_help = examples(&[
-        "hipc compute app-engine fix --compose-file compose.yaml",
-        "hipc compute app-engine fix --compose-file compose.yaml --output-file fixed.yaml",
+        "hippius compute app-engine fix --compose-file compose.yaml",
+        "hippius compute app-engine fix --compose-file compose.yaml --output-file fixed.yaml",
     ]))]
     Fix {
         #[command(flatten)]
@@ -74,9 +74,9 @@ pub(crate) enum AppEngine {
     /// arrives; a lower head is refused, recorded evidence included, so check evidence of an
     /// older index with its own --cache-dir. A cache or floor file it cannot use exits 2 usage.
     #[command(after_help = examples(&[
-        "hipc compute app-engine verify --url tls://127.0.0.1:9443 \
+        "hippius compute app-engine verify --url tls://127.0.0.1:9443 \
          --compose-file owner-compose.yaml --manifest-file manifest.json --ovmf-file ovmf.fd",
-        "hipc compute app-engine verify --evidence-file evidence.json \
+        "hippius compute app-engine verify --evidence-file evidence.json \
          --nonce 0101010101010101010101010101010101010101010101010101010101010101 \
          --compose-file owner-compose.yaml --pin-file pins.txt --manifest-file manifest.json \
          --ovmf-file ovmf.fd",
@@ -88,34 +88,34 @@ pub(crate) enum AppEngine {
     /// when level is running, exits 1 validation when attestation or quote binding fails, and
     /// exits 2 usage when flags or trust sources are missing or invalid. Does not use an API token.
     #[command(after_help = examples(&[
-        "hipc compute app-engine verify-quote --quote-file quote.json \
+        "hippius compute app-engine verify-quote --quote-file quote.json \
          --compose-file owner-compose.yaml --service web --user-data deadbeef \
          --manifest-file manifest.json --ovmf-file ovmf.fd",
-        "hipc compute app-engine verify-quote --quote-file quote.json \
+        "hippius compute app-engine verify-quote --quote-file quote.json \
          --compose-file owner-compose.yaml --any-service --any-user-data \
          --manifest-file manifest.json --ovmf-file ovmf.fd",
     ]))]
     VerifyQuote(Box<AppVerifyQuote>),
-    /// The account's apps: each is a VM, so delete, power, resize, and backups go through hipc
-    /// compute vms and hipc compute backups with its vm_id
+    /// The account's apps: each is a VM, so delete, power, resize, and backups go through hippius
+    /// compute vms and hippius compute backups with its vm_id
     ///
     /// App Engine proves which compose a VM runs; with x-hippius.secrets_source set to owner,
-    /// secrets are provisioned directly over verified RA-TLS via hipc compute app-engine apps
+    /// secrets are provisioned directly over verified RA-TLS via hippius compute app-engine apps
     /// push-secrets rather than stored in the control-plane bundle.
     #[command(subcommand)]
     #[command(after_help = examples(&[
-        "hipc compute app-engine apps list",
-        "hipc compute app-engine apps get vm-1a2b",
-        "hipc compute app-engine apps update vm-1a2b --compose-file compose.yaml --yes",
+        "hippius compute app-engine apps list",
+        "hippius compute app-engine apps get vm-1a2b",
+        "hippius compute app-engine apps update vm-1a2b --compose-file compose.yaml --yes",
     ]))]
     Apps(AppEngineApps),
     /// The guest components release an app's VM runs, the newest one offered, and the latest
     /// upgrade onto one
     #[command(subcommand)]
     #[command(after_help = examples(&[
-        "hipc compute app-engine guest-components get vm-1a2b",
-        "hipc compute app-engine guest-components update vm-1a2b",
-        "hipc compute app-engine guest-components update-status vm-1a2b",
+        "hippius compute app-engine guest-components get vm-1a2b",
+        "hippius compute app-engine guest-components update vm-1a2b",
+        "hippius compute app-engine guest-components update-status vm-1a2b",
     ]))]
     GuestComponents(GuestComponents),
 }
@@ -123,33 +123,33 @@ pub(crate) enum AppEngine {
 #[derive(Debug, Subcommand)]
 pub(crate) enum AppEngineApps {
     /// Every app in the account
-    #[command(after_help = examples(&["hipc compute app-engine apps list"]))]
+    #[command(after_help = examples(&["hippius compute app-engine apps list"]))]
     List,
     /// One app, with its exact compose and its last 20 revisions, newest first
     ///
-    /// evidence.verify_command is a command to check the VM's attestation yourself; hipc prints
+    /// evidence.verify_command is a command to check the VM's attestation yourself; hippius prints
     /// it and never runs it. It comes from the API: read it before running it, and never pipe
     /// it to a shell. The answer lists secret_names only: no secret value is ever shown.
     /// The compose is printed whole, inside the JSON document.
-    #[command(after_help = examples(&["hipc compute app-engine apps get vm-1a2b"]))]
+    #[command(after_help = examples(&["hippius compute app-engine apps get vm-1a2b"]))]
     Get(AppTarget),
     /// Launch an app: a VM of the flavor with a public IPv4, running the compose file; spends
     /// money: needs --yes
     ///
     /// It is billed per hour from the balance as a VM of its flavor, at its OS disk tier's
-    /// price, plus its public IPv4 and any backups; the app is a VM, deleted with hipc compute
-    /// vms delete. hipc first checks the compose with POST /api/compute/app-engine/validate/,
+    /// price, plus its public IPv4 and any backups; the app is a VM, deleted with hippius compute
+    /// vms delete. hippius first checks the compose with POST /api/compute/app-engine/validate/,
     /// which sends no secret, then asks. When x-hippius.secrets_source is bundle (the default),
     /// each secret the compose declares must have a value in --secrets-file, and the file may
     /// give no other; secret values are sent once in the launch body and never shown again.
     /// When x-hippius.secrets_source is owner, --secrets-file is refused as usage, secrets is
     /// sent as {}, and post-launch polling stops cleanly at awaiting-secrets (setting next_step
-    /// to hipc compute app-engine apps push-secrets) or running. A dry run shows a placeholder
+    /// to hippius compute app-engine apps push-secrets) or running. A dry run shows a placeholder
     /// for each value, --debug prints no body, and every value is redacted from what the server
     /// answers. No public_ip is sent: every app gets one.
     #[command(after_help = examples(&[
-        "hipc compute app-engine apps create --flavor small --compose-file compose.yaml --yes",
-        "hipc compute app-engine apps create --flavor small --compose-file compose.yaml \
+        "hippius compute app-engine apps create --flavor small --compose-file compose.yaml --yes",
+        "hippius compute app-engine apps create --flavor small --compose-file compose.yaml \
          --secrets-file secrets.json --region FR --yes",
     ]))]
     Create(AppCreate),
@@ -158,7 +158,7 @@ pub(crate) enum AppEngineApps {
     ///
     /// Sends PUT /api/compute/app-engine/apps/<vm_id>/compose/. Pass --compose-file,
     /// --secrets-file, or both; neither is a usage error, and an empty secrets file sends
-    /// no secrets. hipc always reads GET /api/compute/app-engine/apps/<vm_id>/ for the
+    /// no secrets. hippius always reads GET /api/compute/app-engine/apps/<vm_id>/ for the
     /// secret names the app stores. With --compose-file it also sends POST
     /// /api/compute/app-engine/validate/ with the compose alone, and checks that
     /// compose_sha256 is the file's SHA-256. A name the new compose does not declare, or,
@@ -169,15 +169,15 @@ pub(crate) enum AppEngineApps {
     /// file's SHA-256, so attestation proves this file. With only --secrets-file, the
     /// launch measurement changes, but the compose hash in it stays the one the app runs
     /// now. The new compose must list the current compose's SHA-256 in
-    /// x-hippius.upgrade_from, or the server answers 409 app-lineage-missing, and hipc does
+    /// x-hippius.upgrade_from, or the server answers 409 app-lineage-missing, and hippius does
     /// not insert that line. When x-hippius.secrets_source is owner, --secrets-file is refused
-    /// as usage and secrets is sent as {}: provision secrets after reboot with hipc compute
+    /// as usage and secrets is sent as {}: provision secrets after reboot with hippius compute
     /// app-engine apps push-secrets. For bundle secrets, values are write-only and a dry run
     /// shows a placeholder for each value.
     #[command(after_help = examples(&[
-        "hipc compute app-engine apps update vm-1a2b --compose-file compose.yaml --yes",
-        "hipc compute app-engine apps update vm-1a2b --secrets-file secrets.json --yes",
-        "hipc compute app-engine apps update vm-1a2b --compose-file compose.yaml \
+        "hippius compute app-engine apps update vm-1a2b --compose-file compose.yaml --yes",
+        "hippius compute app-engine apps update vm-1a2b --secrets-file secrets.json --yes",
+        "hippius compute app-engine apps update vm-1a2b --compose-file compose.yaml \
          --secrets-file secrets.json --yes",
     ]))]
     Update(AppUpdate),
@@ -187,8 +187,8 @@ pub(crate) enum AppEngineApps {
     /// The VM wrote every value, so verified is always false: the answer is never proof of what
     /// runs. compose_sha256_reported is the hash the runner says it runs. The answer is printed
     /// whole, raw_evidence included; an answer larger than 32 MiB is refused as internal. To
-    /// verify the VM cryptographically, run hipc compute app-engine apps verify <vm_id>.
-    #[command(after_help = examples(&["hipc compute app-engine apps runtime vm-1a2b"]))]
+    /// verify the VM cryptographically, run hippius compute app-engine apps verify <vm_id>.
+    #[command(after_help = examples(&["hippius compute app-engine apps runtime vm-1a2b"]))]
     Runtime(AppTarget),
     /// Verify a running app VM live using the API's manifest, OVMF, and KDS relays under the
     /// pinned Hippius release key
@@ -204,8 +204,8 @@ pub(crate) enum AppEngineApps {
     /// real run sends it, the requests to the VM included: a poll repeats one, and a cached
     /// manifest or a VCEK in the evidence skips one.
     #[command(after_help = examples(&[
-        "hipc compute app-engine apps verify vm-1a2b --compose-file owner-compose.yaml",
-        "hipc compute app-engine apps verify vm-1a2b --trust-api-compose",
+        "hippius compute app-engine apps verify vm-1a2b --compose-file owner-compose.yaml",
+        "hippius compute app-engine apps verify vm-1a2b --trust-api-compose",
     ]))]
     Verify(AppLiveVerify),
     /// Fetch terminal-sanitized container logs from an app over verified RA-TLS (:9443)
@@ -216,9 +216,9 @@ pub(crate) enum AppEngineApps {
     /// invisible characters in container output are escaped. Keeps the highest index head
     /// seen, as apps verify does.
     #[command(after_help = examples(&[
-        "hipc compute app-engine apps logs vm-1a2b --compose-file owner-compose.yaml \
+        "hippius compute app-engine apps logs vm-1a2b --compose-file owner-compose.yaml \
          --owner-key-file owner.key --service web",
-        "hipc compute app-engine apps logs vm-1a2b --compose-file owner-compose.yaml \
+        "hippius compute app-engine apps logs vm-1a2b --compose-file owner-compose.yaml \
          --owner-key-file owner.key --service web --tail 200",
     ]))]
     Logs(AppLogs),
@@ -235,20 +235,20 @@ pub(crate) enum AppEngineApps {
     /// The secrets body may be up to 384 KiB. Keeps the highest index head seen, as apps
     /// verify does.
     #[command(after_help = examples(&[
-        "hipc compute app-engine apps push-secrets vm-1a2b --compose-file owner-compose.yaml \
+        "hippius compute app-engine apps push-secrets vm-1a2b --compose-file owner-compose.yaml \
          --owner-key-file owner.key --secrets-file secrets.json --yes",
-        "hipc compute app-engine apps push-secrets vm-1a2b --compose-file owner-compose.yaml \
+        "hippius compute app-engine apps push-secrets vm-1a2b --compose-file owner-compose.yaml \
          --owner-key-file owner.key --secrets-file secrets.json --no-wait --yes",
     ]))]
     PushSecrets(AppPushSecrets),
 }
 
-/// The flags of `apps create`. Those it shares with `hipc compute vms create` take the same
+/// The flags of `apps create`. Those it shares with `hippius compute vms create` take the same
 /// values; an app takes no image, SSH key, or dedicated disk (the server refuses them with
 /// `app-field-not-allowed`: the sealed image has no SSH), and no `--public-ip`, since every
 /// app gets one and the server refuses a launch without (`app-public-ip-required`).
-/// The largest compose file `hipc` reads, in bytes. The server's limit is lower
-/// (`max_compose_bytes` in `hipc compute app-engine get`) and it refuses a larger one itself;
+/// The largest compose file `hippius` reads, in bytes. The server's limit is lower
+/// (`max_compose_bytes` in `hippius compute app-engine get`) and it refuses a larger one itself;
 /// this cap, the config file's, only stops a wrong path (a log, an image) from being read whole.
 pub(crate) const MAX_COMPOSE_BYTES: u64 = 1024 * 1024;
 
@@ -278,14 +278,14 @@ fn compose_help() -> String {
 /// The long help of `--compose-file`.
 fn compose_long_help() -> String {
     format!(
-        "{}\n\nThe server takes a smaller file: at most max_compose_bytes from hipc compute \
+        "{}\n\nThe server takes a smaller file: at most max_compose_bytes from hippius compute \
          app-engine get. /dev/stdin and <(...) are refused, as they are not regular files, \
          so pass - for stdin.",
         compose_help()
     )
 }
 
-/// The flags of `apps update`. At least one of the files is required; hipc says so, rather
+/// The flags of `apps update`. At least one of the files is required; hippius says so, rather
 /// than clap, so the message can name both.
 #[derive(Debug, Args)]
 pub(crate) struct AppUpdate {
@@ -312,7 +312,7 @@ pub(crate) struct AppUpdate {
 
 #[derive(Debug, Args)]
 pub(crate) struct AppCreate {
-    /// The flavor code from hipc compute flavors; hipc compute app-engine get names the
+    /// The flavor code from hippius compute flavors; hippius compute app-engine get names the
     /// smallest an app takes (min_flavor)
     #[arg(long, value_parser = flavor)]
     pub(crate) flavor: String,
@@ -332,7 +332,7 @@ pub(crate) struct AppCreate {
     /// The server defaults it to the VM id.
     #[arg(long)]
     pub(crate) name: Option<String>,
-    /// The region: a two-letter country code from hipc compute regions, such as FR
+    /// The region: a two-letter country code from hippius compute regions, such as FR
     ///
     /// Without it the scheduler chooses.
     #[arg(long, value_name = "CC", value_parser = region)]
@@ -361,12 +361,12 @@ pub(crate) enum GuestComponents {
     ///
     /// release is null on the bare base. needs_operator true means an earlier upgrade failed
     /// and Hippius must recover the VM.
-    #[command(after_help = examples(&["hipc compute app-engine guest-components get vm-1a2b"]))]
+    #[command(after_help = examples(&["hippius compute app-engine guest-components get vm-1a2b"]))]
     Get(AppTarget),
     /// Upgrade an app's guest components to the newest release; needs --yes when one is
     /// offered
     ///
-    /// hipc first reads GET /api/compute/app-engine/apps/<vm_id>/guest-components/. When
+    /// hippius first reads GET /api/compute/app-engine/apps/<vm_id>/guest-components/. When
     /// release equals newest_release, it exits 0, notes that the app is already on the
     /// newest release, and posts nothing. When no newer release is offered, it exits 0,
     /// notes that, and posts nothing. --yes is not required for either. Otherwise it asks,
@@ -375,9 +375,9 @@ pub(crate) enum GuestComponents {
     /// the read showed, or null for the bare base. The VM restarts and its attestation
     /// measurement changes. Volumes and its network identity are kept. A 409
     /// guest-already-current reads the guest components again. When that read still offers
-    /// an update, hipc exits 1 conflict and prints the read. Otherwise it exits 0 with the
+    /// an update, hippius exits 1 conflict and prints the read. Otherwise it exits 0 with the
     /// note that read supports. An upgrade already in flight, upgrade.in_flight true, is
-    /// refused before the question as conflict, and the hint names hipc compute app-engine
+    /// refused before the question as conflict, and the hint names hippius compute app-engine
     /// guest-components update-status. Poll a scheduled upgrade with that command.
     ///
     /// With --not-before YYYY-MM-DDTHH:MM:SSZ (or an offset such as +02:00 in place of Z),
@@ -385,15 +385,15 @@ pub(crate) enum GuestComponents {
     /// past, or more than 30 days ahead by the local clock, is refused as usage before
     /// anything is sent. The question names the time, and the dry run shows not_before.
     #[command(after_help = examples(&[
-        "hipc compute app-engine guest-components update vm-1a2b",
-        "hipc compute app-engine guest-components update vm-1a2b --yes",
+        "hippius compute app-engine guest-components update vm-1a2b",
+        "hippius compute app-engine guest-components update vm-1a2b --yes",
     ]))]
     Update(GuestUpdate),
     /// The app's latest guest components upgrade: its release, state, and outcome
     ///
     /// job is null when the app was never upgraded.
     #[command(after_help = examples(&[
-        "hipc compute app-engine guest-components update-status vm-1a2b",
+        "hippius compute app-engine guest-components update-status vm-1a2b",
     ]))]
     UpdateStatus(AppTarget),
 }
@@ -515,7 +515,7 @@ mod tests {
             "{long}"
         );
         assert!(
-            long.contains("at most max_compose_bytes from hipc compute app-engine get"),
+            long.contains("at most max_compose_bytes from hippius compute app-engine get"),
             "{long}"
         );
         assert!(long.contains("so pass - for stdin"), "{long}");

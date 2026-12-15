@@ -1,4 +1,4 @@
-//! Time as the API writes it and as `hipc` measures it: the HTTP `Date` and RFC 3339 forms,
+//! Time as the API writes it and as `hippius` measures it: the HTTP `Date` and RFC 3339 forms,
 //! read into seconds since 1970, and the time now by the API's clock.
 //!
 //! The local clock can be wrong, or step between two runs (an NTP correction). The API dated
@@ -71,7 +71,7 @@ pub(crate) fn clock_hint() -> String {
 /// Seconds since the Unix epoch of `date`, an HTTP `Date` in the IMF-fixdate form that RFC
 /// 9110 makes servers send (section 5.6.7, <https://www.rfc-editor.org/rfc/rfc9110#section-5.6.7>),
 /// such as `Sun, 06 Nov 1994 08:49:37 GMT`, or `None` for any other text. The two obsolete
-/// forms that section lets a recipient read are left out on purpose: no server `hipc` talks to
+/// forms that section lets a recipient read are left out on purpose: no server `hippius` talks to
 /// sends them, and without a time the caller uses its own clock. The day is checked against
 /// the month's length (no 31 Feb), and the weekday is not checked against the date.
 pub(crate) fn http_date(date: &str) -> Option<u64> {

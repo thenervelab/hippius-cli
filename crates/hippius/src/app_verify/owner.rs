@@ -976,7 +976,7 @@ mod tests {
         assert!(build_secrets_payload(flat.as_bytes(), &declared, true).is_err());
 
         skip_if_root!();
-        let dir = std::env::temp_dir().join(format!("hipc-owner-test-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("hippius-owner-test-{}", std::process::id()));
         drop(std::fs::remove_dir_all(&dir));
         std::fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
         std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();

@@ -1,5 +1,5 @@
-//! Tool execution, `hipc schema` search, safety gates (`--read-only`, `confirm`, `--reveal` ban,
-//! interactive/daemon command block), and child `hipc` command invocation for `hipc mcp`.
+//! Tool execution, `hippius schema` search, safety gates (`--read-only`, `confirm`, `--reveal` ban,
+//! interactive/daemon command block), and child `hippius` command invocation for `hippius mcp`.
 
 use std::ffi::OsString;
 use std::io::{self, Read as _};
@@ -13,10 +13,10 @@ use serde_json::{Map, Value, json};
 use crate::cli::{self, Cli, Sandbox};
 use crate::commands::files;
 
-/// Maximum bytes captured per stream (`stdout` / `stderr`) from a child `hipc` process (`8 MiB`).
+/// Maximum bytes captured per stream (`stdout` / `stderr`) from a child `hippius` process (`8 MiB`).
 pub(super) const MAX_CHILD_STREAM_BYTES: usize = 8 * 1024 * 1024;
 
-/// Inherited global settings from the `hipc mcp` invocation.
+/// Inherited global settings from the `hippius mcp` invocation.
 #[derive(Debug, Clone)]
 pub(super) struct ServerConfig {
     pub(super) read_only: bool,
@@ -28,7 +28,7 @@ pub(super) struct ServerConfig {
     pub(super) request_timeout: u64,
 }
 
-/// Captured exit status, stdout, and stderr from a child `hipc` invocation.
+/// Captured exit status, stdout, and stderr from a child `hippius` invocation.
 #[derive(Debug, Clone)]
 pub(super) struct RunOutput {
     pub(super) exit_code: i32,
@@ -36,7 +36,7 @@ pub(super) struct RunOutput {
     pub(super) stderr: String,
 }
 
-/// Injectable runner closure used to execute child `hipc` commands.
+/// Injectable runner closure used to execute child `hippius` commands.
 pub(super) type RunnerFn<'a> = &'a mut dyn FnMut(&[OsString]) -> io::Result<RunOutput>;
 
 #[derive(Debug, Default)]
@@ -355,7 +355,7 @@ fn execute_validated(
         return Err(tool_err(
             "unknown_command",
             format!(
-                "`hipc {}` is not a command in `hipc schema`",
+                "`hippius {}` is not a command in `hippius schema`",
                 command_path.join(" ")
             ),
             Some("call `hippius_cli_search` to discover valid command paths"),
@@ -366,7 +366,7 @@ fn execute_validated(
         return Err(tool_err(
             "read_only_mode",
             format!(
-                "`hipc mcp` is running with `--read-only`, so mutating command `hipc {}` (effect \
+                "`hippius mcp` is running with `--read-only`, so mutating command `hippius {}` (effect \
                  `{effect}`) is blocked",
                 command_path.join(" ")
             ),
@@ -384,7 +384,7 @@ fn execute_validated(
         return Err(tool_err(
             "confirmation_required",
             format!(
-                "`hipc {}` requires confirmation (`{about}`{detail}), and `confirm: true` was not \
+                "`hippius {}` requires confirmation (`{about}`{detail}), and `confirm: true` was not \
                  passed",
                 command_path.join(" ")
             ),
@@ -397,8 +397,13 @@ fn execute_validated(
 
     let may_hold_secret = row["reveal"].as_bool().unwrap_or(false) && !gates.dry_run;
     let argv = build_child_argv(cfg, command_path, cmd_args, gates, needs_confirm);
-    let out = runner(&argv)
-        .map_err(|err| tool_err("internal", format!("failed to invoke `hipc`: {err}"), None))?;
+    let out = runner(&argv).map_err(|err| {
+        tool_err(
+            "internal",
+            format!("failed to invoke `hippius`: {err}"),
+            None,
+        )
+    })?;
     Ok(format_run_output(&out, may_hold_secret))
 }
 
@@ -449,8 +454,8 @@ fn format_run_output(out: &RunOutput, may_hold_secret: bool) -> Value {
         return tool_ok_raw_text(trimmed);
     }
     // Tenet 9 safety: when a secret-issuing command fails to write `--secret-file` or
-    // `--credentials-dir` after minting, `hipc` falls back to printing the secret on stdout so it
-    // is not lost at a terminal. Never surface that fallback stdout in an MCP transcript.
+    // `--credentials-dir` after minting, `hippius` falls back to printing the secret on stdout so
+    // it is not lost at a terminal. Never surface that fallback stdout in an MCP transcript.
     let partial = {
         let t = out.stdout.trim();
         if t.is_empty() {
@@ -1664,7 +1669,7 @@ pub(super) fn env_in_a_file(
     command: &[String],
     raw_args: Vec<String>,
 ) -> Result<(Vec<String>, Option<EnvFile>), Value> {
-    let words = ["hipc"]
+    let words = ["hippius"]
         .into_iter()
         .chain(command.iter().map(String::as_str));
     let words = words.chain(raw_args.iter().map(String::as_str));
@@ -1676,7 +1681,7 @@ pub(super) fn env_in_a_file(
     if env.is_empty() {
         return Ok((raw_args, None));
     }
-    // The flags end where the sandboxed command starts, so the first `env.len()` are hipc's.
+    // The flags end where the sandboxed command starts, so the first `env.len()` are hippius's.
     let mut left = env.len();
     let mut words = raw_args.into_iter();
     let mut kept = Vec::new();
@@ -1695,7 +1700,7 @@ pub(super) fn env_in_a_file(
     #[rustfmt::skip]
     let Ok(nonce) = hippius::new_idempotency_key() else { return Err(env_failure(NO_NAME)) };
     let file = EnvFile {
-        dir: base.join(format!("hipc-mcp-env-{nonce}")),
+        dir: base.join(format!("hippius-mcp-env-{nonce}")),
     };
     let made = std::fs::DirBuilder::new().mode(0o700).create(&file.dir);
     if let Err(err) = made {
@@ -1733,14 +1738,14 @@ fn validate_cli_run_command_and_args(
         ["mcp"] => {
             return Err(tool_err(
                 "forbidden_command",
-                "cannot invoke `hipc mcp` recursively from `hippius_cli_run`",
+                "cannot invoke `hippius mcp` recursively from `hippius_cli_run`",
                 None,
             ));
         }
         ["completions"] => {
             return Err(tool_err(
                 "forbidden_command",
-                "`hipc completions` generates interactive shell completion scripts and is not run \
+                "`hippius completions` generates interactive shell completion scripts and is not run \
                  via MCP",
                 None,
             ));
@@ -1748,21 +1753,21 @@ fn validate_cli_run_command_and_args(
         ["sandbox", "forward"] => {
             return Err(tool_err(
                 "forbidden_command",
-                "`hipc sandbox forward` is a long-lived local port-forwarding daemon",
+                "`hippius sandbox forward` is a long-lived local port-forwarding daemon",
                 None,
             ));
         }
         ["compute", "vms", "ssh-proxy"] => {
             return Err(tool_err(
                 "forbidden_command",
-                "`hipc compute vms ssh-proxy` is a raw binary OpenSSH ProxyCommand stream",
+                "`hippius compute vms ssh-proxy` is a raw binary OpenSSH ProxyCommand stream",
                 None,
             ));
         }
         ["compute", "vms", "ssh"] if !dry_run && !has_remote_cmd_after_dd(raw_args) => {
             return Err(tool_err(
                 "forbidden_command",
-                "interactive `hipc compute vms ssh` without a remote command after `--` cannot \
+                "interactive `hippius compute vms ssh` without a remote command after `--` cannot \
                  run over MCP",
                 Some("pass a non-interactive remote command after `\"--\"` in `args`"),
             ));
@@ -1770,7 +1775,7 @@ fn validate_cli_run_command_and_args(
         ["compute", "seal", "agent"] if !dry_run && !before_dd_has(raw_args, "--once") => {
             return Err(tool_err(
                 "forbidden_command",
-                "`hipc compute seal agent` without `--once` runs an unbounded polling daemon",
+                "`hippius compute seal agent` without `--once` runs an unbounded polling daemon",
                 Some("include `\"--once\"` in `args`"),
             ));
         }
@@ -1798,7 +1803,7 @@ fn validate_cli_run_command_and_args(
             return Err(tool_err(
                 "forbidden_flag",
                 "`--paste` requires an interactive terminal prompt",
-                Some("have the user run `hipc auth login` in their own terminal"),
+                Some("have the user run `hippius auth login` in their own terminal"),
             ));
         }
         if matches!(

@@ -1,4 +1,4 @@
-//! The grammar of `hipc sandbox`: single-use confidential AMD SEV-SNP agent sandboxes over
+//! The grammar of `hippius sandbox`: single-use confidential AMD SEV-SNP agent sandboxes over
 //! end-to-end RA-TLS TLS 1.3 mTLS (zero-install L4 byte tunnel by default, or `--direct` over
 //! `wt0:8443`).
 
@@ -28,24 +28,24 @@ pub(crate) enum Sandbox {
     /// credit balance, or staff approval. Pass --idempotency-key to send Idempotency-Key so a
     /// retried launch replays the original response instead of launching twice.
     ///
-    /// Unless --no-wait is passed, hipc polls GET /api/compute/sandboxes/<sandbox_id>/ every 1.5
+    /// Unless --no-wait is passed, hippius polls GET /api/compute/sandboxes/<sandbox_id>/ every 1.5
     /// seconds up to --wait-timeout (default 180 seconds) until status reaches ready. By default,
     /// later commands connect immediately over the zero-install encrypted L4 byte tunnel with no
     /// local network client setup; pass --request-netbird-setup-key or --direct for setup guidance
     /// to enroll this device in the account's isolated private network.
     ///
-    /// If --env entries are passed, hipc never sends secret values in plaintext to api.hippius.com;
-    /// once the sandbox is ready, hipc verifies the SEV-SNP attestation chain locally and delivers
-    /// them end-to-end encrypted to POST /v1/secrets over TLS 1.3 mTLS (through a single-use
-    /// POST /api/compute/sandboxes/<sandbox_id>/tunnel-ticket/ L4 byte tunnel by default, or
-    /// directly to https://<wt0_ip>:8443 with --direct).
+    /// If --env entries are passed, hippius never sends secret values in plaintext to
+    /// api.hippius.com; once the sandbox is ready, hippius verifies the SEV-SNP attestation chain
+    /// locally and delivers them end-to-end encrypted to POST /v1/secrets over TLS 1.3 mTLS
+    /// (through a single-use POST /api/compute/sandboxes/<sandbox_id>/tunnel-ticket/ L4 byte tunnel
+    /// by default, or directly to https://<wt0_ip>:8443 with --direct).
     #[command(after_help = examples(&[
-        "hipc sandbox create --yes",
-        "hipc sandbox create --template python-3.12 --flavor nano --yes",
-        "hipc sandbox create --persistent --template python-3.12 --yes",
-        "hipc sandbox create --template python-3.12 --flavor medium --region DE --ttl 900 --yes",
-        "hipc sandbox create --template node-22 --env NODE_ENV=production --yes",
-        "hipc sandbox create --template node-22 --env-file app-env.json --yes",
+        "hippius sandbox create --yes",
+        "hippius sandbox create --template python-3.12 --flavor nano --yes",
+        "hippius sandbox create --persistent --template python-3.12 --yes",
+        "hippius sandbox create --template python-3.12 --flavor medium --region DE --ttl 900 --yes",
+        "hippius sandbox create --template node-22 --env NODE_ENV=production --yes",
+        "hippius sandbox create --template node-22 --env-file app-env.json --yes",
     ]))]
     Create(SandboxCreate),
     /// The account's confidential sandboxes, newest first
@@ -54,8 +54,8 @@ pub(crate) enum Sandbox {
     /// default 50), optionally filtered by --status, in the list envelope with next_page_token
     /// null.
     #[command(after_help = examples(&[
-        "hipc sandbox list",
-        "hipc sandbox list --status ready --limit 20",
+        "hippius sandbox list",
+        "hippius sandbox list --status ready --limit 20",
     ]))]
     List(SandboxList),
     /// One confidential sandbox, with its status, private-network endpoint, SEV-SNP attestation, and cost
@@ -65,7 +65,7 @@ pub(crate) enum Sandbox {
     /// product, measurement, agent_ed25519_pk, ratls_spki_sha256, and the certificate, report, and
     /// measured_cmdline blobs), billed_seconds, billed, failed_by, and estimated_cost.
     #[command(after_help = examples(&[
-        "hipc sandbox get sbx_0123456789abcdef01234567",
+        "hippius sandbox get sbx_0123456789abcdef01234567",
     ]))]
     Get(SandboxTarget),
     /// Run a foreground or detached command inside a ready confidential sandbox over end-to-end RA-TLS mTLS
@@ -85,9 +85,10 @@ pub(crate) enum Sandbox {
     /// By default the words after -- are sent as an executable and argv vector without a shell;
     /// with --shell they are joined by spaces and executed under /bin/bash -lc. With --detach, the
     /// command starts in a detached background process group recorded under /tmp/.hippius-jobs/
-    /// inside the guest and returns its job_id and pid at once for hipc sandbox jobs. With
-    /// --receipt-out, hipc writes a mode-0600 hippius.sandbox-exec-receipt.v1 JSON receipt signed
-    /// by the owner Ed25519 key for offline verification with hipc sandbox verify-receipt.
+    /// inside the guest and returns its job_id and pid at once for hippius sandbox jobs. With
+    /// --receipt-out, hippius writes a mode-0600 hippius.sandbox-exec-receipt.v1 JSON receipt
+    /// signed by the owner Ed25519 key for offline verification with hippius sandbox
+    /// verify-receipt.
     ///
     /// In JSON mode, a foreground command that exits 0 prints the exec document (exit_code,
     /// stdout, stderr, stdout_b64, stderr_b64, duration_ms) on stdout and exits 0; a non-zero exit
@@ -95,25 +96,25 @@ pub(crate) enum Sandbox {
     /// mode, command stdout goes to stdout, command stderr lines are noted on stderr, and a
     /// non-zero exit code or timeout exits 1.
     #[command(after_help = examples(&[
-        "hipc sandbox exec sbx_0123456789abcdef01234567 -- python3 -V",
-        "hipc sandbox exec sbx_0123456789abcdef01234567 --detach --cwd /workspace -- python3 -m http.server 8000",
-        "hipc sandbox exec sbx_0123456789abcdef01234567 --env-file app-env.json -- python3 main.py",
-        "hipc sandbox exec sbx_0123456789abcdef01234567 --receipt-out exec-receipt.json -- uname -a",
-        "hipc sandbox exec sbx_0123456789abcdef01234567 --direct --shell -- uname -a",
+        "hippius sandbox exec sbx_0123456789abcdef01234567 -- python3 -V",
+        "hippius sandbox exec sbx_0123456789abcdef01234567 --detach --cwd /workspace -- python3 -m http.server 8000",
+        "hippius sandbox exec sbx_0123456789abcdef01234567 --env-file app-env.json -- python3 main.py",
+        "hippius sandbox exec sbx_0123456789abcdef01234567 --receipt-out exec-receipt.json -- uname -a",
+        "hippius sandbox exec sbx_0123456789abcdef01234567 --direct --shell -- uname -a",
     ]))]
     Exec(SandboxExec),
     /// Inspect, tail logs from, or terminate detached background jobs inside a confidential sandbox
     ///
-    /// Detached jobs started with hipc sandbox exec --detach record their metadata, pid,
+    /// Detached jobs started with hippius sandbox exec --detach record their metadata, pid,
     /// stdout.log, stderr.log, and exit_code under /tmp/.hippius-jobs/<job_id>/ (mode 0700) inside
     /// the attested guest VM. Every subcommand verifies the sandbox SEV-SNP attestation locally
     /// before talking to the guest agent over end-to-end TLS 1.3 mTLS.
     #[command(subcommand)]
     #[command(after_help = examples(&[
-        "hipc sandbox jobs list sbx_0123456789abcdef01234567",
-        "hipc sandbox jobs get sbx_0123456789abcdef01234567 job_0123456789abcdef01234567",
-        "hipc sandbox jobs logs sbx_0123456789abcdef01234567 job_0123456789abcdef01234567 --tail 50",
-        "hipc sandbox jobs kill sbx_0123456789abcdef01234567 job_0123456789abcdef01234567 --yes",
+        "hippius sandbox jobs list sbx_0123456789abcdef01234567",
+        "hippius sandbox jobs get sbx_0123456789abcdef01234567 job_0123456789abcdef01234567",
+        "hippius sandbox jobs logs sbx_0123456789abcdef01234567 job_0123456789abcdef01234567 --tail 50",
+        "hippius sandbox jobs kill sbx_0123456789abcdef01234567 job_0123456789abcdef01234567 --yes",
     ]))]
     Jobs(SandboxJobs),
     /// Forward local loopback connections to a guest port inside a ready confidential sandbox over RA-TLS mTLS
@@ -139,14 +140,14 @@ pub(crate) enum Sandbox {
     /// 127.0.0.0/8, or ::1, with any port, is answered 403 unless --allow-host names it; a
     /// request with no Host, and bytes that are not HTTP, are relayed.
     #[command(after_help = examples(&[
-        "hipc sandbox forward sbx_0123456789abcdef01234567 8080:8000",
-        "hipc sandbox forward sbx_0123456789abcdef01234567 --local-port 8080 --remote-port 8000 --max-connections 1",
-        "hipc sandbox forward sbx_0123456789abcdef01234567 8080:8000 --allow-host app.localhost",
+        "hippius sandbox forward sbx_0123456789abcdef01234567 8080:8000",
+        "hippius sandbox forward sbx_0123456789abcdef01234567 --local-port 8080 --remote-port 8000 --max-connections 1",
+        "hippius sandbox forward sbx_0123456789abcdef01234567 8080:8000 --allow-host app.localhost",
     ]))]
     Forward(SandboxForward),
     /// Verify offline that a sandbox execution receipt is the statement of the owner you name
     ///
-    /// Reads a hippius.sandbox-exec-receipt.v1 JSON file written by hipc sandbox exec
+    /// Reads a hippius.sandbox-exec-receipt.v1 JSON file written by hippius sandbox exec
     /// --receipt-out. The receipt is the sandbox owner's statement: the client that ran the command
     /// signed the command, its exit code, the SHA-256 digests of its input and output, and the time
     /// with the owner's Ed25519 key, and the sandbox itself signs none of it. So
@@ -157,16 +158,16 @@ pub(crate) enum Sandbox {
     /// certificate chain and ECDSA P-384 SEV-SNP report signature (requiring VMPL 0, debug
     /// disabled, migration agent disabled, and the built-in TCB floor), REPORT_DATA binding to
     /// ratls_spki_sha256, and the owner key and vm_id named in measured_cmdline. A receipt with a
-    /// field hipc does not know is refused. Touching no network and needing no login, it exits 0
+    /// field hippius does not know is refused. Touching no network and needing no login, it exits 0
     /// when valid and 1 validation on any tamper or mismatch.
     #[command(after_help = examples(&[
-        "hipc sandbox verify-receipt --receipt-file receipt.json --expected-owner-pk 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+        "hippius sandbox verify-receipt --receipt-file receipt.json --expected-owner-pk 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
     ]))]
     VerifyReceipt(SandboxVerifyReceipt),
     /// Copy a file between the local machine and a ready confidential sandbox over end-to-end RA-TLS
     ///
     /// Exactly one of SRC or DST must be <sandbox_id>:/abs/path (confined to /workspace,
-    /// /home/sandbox, or /tmp) and the other a local file path. hipc fetches
+    /// /home/sandbox, or /tmp) and the other a local file path. hippius fetches
     /// GET /api/compute/sandboxes/<sandbox_id>/ once, verifies the SEV-SNP attestation locally,
     /// caches the verified pinned RA-TLS endpoint across all chunks, and transfers file bytes
     /// end-to-end encrypted over TLS 1.3 mTLS (through the zero-install L4 byte tunnel minted via
@@ -176,7 +177,7 @@ pub(crate) enum Sandbox {
     /// Upload (local SRC to sandbox DST): reads a regular local file of at most 512 MiB (never
     /// following a symbolic link at SRC, and earlier in the path only the system's own, such as
     /// /tmp and $TMPDIR on macOS: the refusal of any other names the path it leads to; refusing
-    /// the hipc config, the sandbox owner key, the file --owner-key-file names, and the AWS CLI
+    /// the hippius config, the sandbox owner key, the file --owner-key-file names, and the AWS CLI
     /// files under any name) and sends 12 MiB chunks to POST /v1/files/write (append=false on the
     /// first chunk, append=true on subsequent chunks, with optional --mode). A relative SRC starts
     /// at the working directory, whatever links led there.
@@ -192,9 +193,9 @@ pub(crate) enum Sandbox {
     /// Each request, one per chunk, may take --request-timeout plus 135 seconds, enough for a full
     /// chunk at 1 Mbit/s.
     #[command(after_help = examples(&[
-        "hipc sandbox cp message.txt sbx_0123456789abcdef01234567:/workspace/message.txt",
-        "hipc sandbox cp message.txt sbx_0123456789abcdef01234567:/workspace/run.sh --mode 0755",
-        "hipc sandbox cp sbx_0123456789abcdef01234567:/workspace/out.txt downloaded.txt",
+        "hippius sandbox cp message.txt sbx_0123456789abcdef01234567:/workspace/message.txt",
+        "hippius sandbox cp message.txt sbx_0123456789abcdef01234567:/workspace/run.sh --mode 0755",
+        "hippius sandbox cp sbx_0123456789abcdef01234567:/workspace/out.txt downloaded.txt",
     ]))]
     Cp(SandboxCp),
     /// List a directory inside a ready confidential sandbox over end-to-end RA-TLS mTLS
@@ -206,8 +207,8 @@ pub(crate) enum Sandbox {
     /// --direct; default /workspace, confined to /workspace, /home/sandbox, or /tmp). Prints
     /// directory entries in the list envelope with path beside items and next_page_token null.
     #[command(after_help = examples(&[
-        "hipc sandbox ls sbx_0123456789abcdef01234567",
-        "hipc sandbox ls sbx_0123456789abcdef01234567 /workspace/src",
+        "hippius sandbox ls sbx_0123456789abcdef01234567",
+        "hippius sandbox ls sbx_0123456789abcdef01234567 /workspace/src",
     ]))]
     Ls(SandboxLs),
     /// Delete a file inside a ready confidential sandbox over end-to-end RA-TLS mTLS; needs --yes
@@ -219,7 +220,7 @@ pub(crate) enum Sandbox {
     /// --direct) for PATH (inside /workspace, /home/sandbox, or /tmp; the three directories
     /// themselves are refused). The deleted file cannot be restored, so it needs --yes.
     #[command(after_help = examples(&[
-        "hipc sandbox rm sbx_0123456789abcdef01234567 /workspace/tmp.txt --yes",
+        "hippius sandbox rm sbx_0123456789abcdef01234567 /workspace/tmp.txt --yes",
     ]))]
     Rm(SandboxRm),
     /// Extend the lifetime of an active confidential sandbox; spends money: needs --yes
@@ -229,16 +230,16 @@ pub(crate) enum Sandbox {
     /// 86400 seconds from launch, or 3600 seconds on a promo-trial sandbox). Extending the TTL
     /// lets the billed VM run longer, so it needs --yes.
     #[command(after_help = examples(&[
-        "hipc sandbox extend sbx_0123456789abcdef01234567 --ttl 600 --yes",
+        "hippius sandbox extend sbx_0123456789abcdef01234567 --ttl 600 --yes",
     ]))]
     Extend(SandboxExtend),
     /// Pause a persistent confidential sandbox while retaining its encrypted disk; needs --yes
     ///
     /// POST /api/compute/sandboxes/<sandbox_id>/stop/ stops a ready persistent sandbox, closes
     /// its active CPU billing interval, retains its encrypted disk in status paused, and lets
-    /// hipc sandbox start resume it later. Needs --yes because stopping halts running processes.
+    /// hippius sandbox start resume it later. Needs --yes because stopping halts running processes.
     #[command(after_help = examples(&[
-        "hipc sandbox stop sbx_0123456789abcdef01234567 --yes",
+        "hippius sandbox stop sbx_0123456789abcdef01234567 --yes",
     ]))]
     Stop(SandboxStop),
     /// Resume a paused persistent confidential sandbox, and wait until it is ready unless --no-wait is passed; spends money: needs --yes
@@ -247,8 +248,8 @@ pub(crate) enum Sandbox {
     /// resumes per-second VM billing for a fresh TTL window, and unless --no-wait is passed polls
     /// GET /api/compute/sandboxes/<sandbox_id>/ until status reaches ready.
     #[command(after_help = examples(&[
-        "hipc sandbox start sbx_0123456789abcdef01234567 --yes",
-        "hipc sandbox start sbx_0123456789abcdef01234567 --no-wait --yes",
+        "hippius sandbox start sbx_0123456789abcdef01234567 --yes",
+        "hippius sandbox start sbx_0123456789abcdef01234567 --no-wait --yes",
     ]))]
     Start(SandboxStart),
     /// Promote a ready or paused confidential sandbox into a full persistent VM; spends money:
@@ -267,9 +268,9 @@ pub(crate) enum Sandbox {
     /// passed. --no-wait requires --skip-files and returns right after convert-to-vm without
     /// waiting or deleting the source sandbox.
     #[command(after_help = examples(&[
-        "hipc sandbox convert-to-vm sbx_0123456789abcdef01234567 --yes",
-        "hipc sandbox convert-to-vm sbx_0123456789abcdef01234567 --ssh-identity-file id_ed25519 --keep-sandbox --yes",
-        "hipc sandbox convert-to-vm sbx_0123456789abcdef01234567 --sealed --skip-files --no-wait --yes",
+        "hippius sandbox convert-to-vm sbx_0123456789abcdef01234567 --yes",
+        "hippius sandbox convert-to-vm sbx_0123456789abcdef01234567 --ssh-identity-file id_ed25519 --keep-sandbox --yes",
+        "hippius sandbox convert-to-vm sbx_0123456789abcdef01234567 --sealed --skip-files --no-wait --yes",
     ]))]
     ConvertToVm(Box<SandboxConvertToVm>),
     /// Destroy a confidential sandbox at once and erase its disk; needs --yes
@@ -278,12 +279,12 @@ pub(crate) enum Sandbox {
     /// per-second billing, and erases the ephemeral disk key so no data survives. Pass
     /// --idempotency-key to send Idempotency-Key for safe deduplicated retries.
     #[command(after_help = examples(&[
-        "hipc sandbox delete sbx_0123456789abcdef01234567 --yes",
+        "hippius sandbox delete sbx_0123456789abcdef01234567 --yes",
     ]))]
     Delete(SandboxDelete),
 }
 
-/// Subcommands of `hipc sandbox jobs`.
+/// Subcommands of `hippius sandbox jobs`.
 #[derive(Debug, Subcommand)]
 pub(crate) enum SandboxJobs {
     /// Detached background jobs recorded inside a ready confidential sandbox
@@ -292,7 +293,7 @@ pub(crate) enum SandboxJobs {
     /// end-to-end TLS 1.3 mTLS, returning items (job_id, sandbox_id, pid, status, exit_code, cmd,
     /// cwd, started_at, stdout_bytes, stderr_bytes) with next_page_token null.
     #[command(after_help = examples(&[
-        "hipc sandbox jobs list sbx_0123456789abcdef01234567",
+        "hippius sandbox jobs list sbx_0123456789abcdef01234567",
     ]))]
     List(SandboxJobsList),
     /// One detached background job inside a ready confidential sandbox, with its live status and exit code
@@ -301,7 +302,7 @@ pub(crate) enum SandboxJobs {
     /// mTLS and prints the job's metadata, pid, running/succeeded/failed/killed status, exit_code,
     /// and captured log sizes.
     #[command(after_help = examples(&[
-        "hipc sandbox jobs get sbx_0123456789abcdef01234567 job_0123456789abcdef01234567",
+        "hippius sandbox jobs get sbx_0123456789abcdef01234567 job_0123456789abcdef01234567",
     ]))]
     Get(SandboxJobGet),
     /// Read captured stdout or stderr logs from a detached background job inside a confidential sandbox
@@ -309,8 +310,8 @@ pub(crate) enum SandboxJobs {
     /// Reads stdout.log (or stderr.log with --stderr, optionally limited to the last --tail lines)
     /// from /tmp/.hippius-jobs/<job_id>/ inside the attested guest VM over end-to-end TLS 1.3 mTLS.
     #[command(after_help = examples(&[
-        "hipc sandbox jobs logs sbx_0123456789abcdef01234567 job_0123456789abcdef01234567",
-        "hipc sandbox jobs logs sbx_0123456789abcdef01234567 job_0123456789abcdef01234567 --tail 100 --stderr",
+        "hippius sandbox jobs logs sbx_0123456789abcdef01234567 job_0123456789abcdef01234567",
+        "hippius sandbox jobs logs sbx_0123456789abcdef01234567 job_0123456789abcdef01234567 --tail 100 --stderr",
     ]))]
     Logs(SandboxJobLogs),
     /// Terminate a detached background job inside a ready confidential sandbox; needs --yes
@@ -323,12 +324,12 @@ pub(crate) enum SandboxJobs {
     /// job stops its work immediately.
     #[command(alias = "cancel")]
     #[command(after_help = examples(&[
-        "hipc sandbox jobs kill sbx_0123456789abcdef01234567 job_0123456789abcdef01234567 --yes",
+        "hippius sandbox jobs kill sbx_0123456789abcdef01234567 job_0123456789abcdef01234567 --yes",
     ]))]
     Kill(SandboxJobGet),
 }
 
-/// Flags of `hipc sandbox create`.
+/// Flags of `hippius sandbox create`.
 #[derive(Debug, Args)]
 #[expect(
     clippy::struct_excessive_bools,
@@ -394,8 +395,8 @@ pub(crate) struct SandboxCreate {
     /// account's isolated private network for --direct access
     #[arg(long)]
     pub(crate) request_netbird_setup_key: bool,
-    /// Create a persistent sandbox that can be paused with hipc sandbox stop and resumed with
-    /// hipc sandbox start, auto-pausing instead of deleting on TTL expiry
+    /// Create a persistent sandbox that can be paused with hippius sandbox stop and resumed with
+    /// hippius sandbox start, auto-pausing instead of deleting on TTL expiry
     #[arg(long)]
     pub(crate) persistent: bool,
     /// Wait until status is ready (the default unless --no-wait is passed)
@@ -413,7 +414,7 @@ pub(crate) struct SandboxCreate {
     pub(crate) wait_timeout: Option<u64>,
 }
 
-/// Flags of `hipc sandbox list`.
+/// Flags of `hippius sandbox list`.
 #[derive(Debug, Args)]
 pub(crate) struct SandboxList {
     /// Filter by lifecycle status
@@ -460,7 +461,7 @@ impl SandboxStatusFilter {
     }
 }
 
-/// Arguments and flags of `hipc sandbox exec`.
+/// Arguments and flags of `hippius sandbox exec`.
 #[derive(Debug, Args)]
 pub(crate) struct SandboxExec {
     #[command(flatten)]
@@ -519,7 +520,7 @@ impl SandboxJobId {
         } else {
             Err(
                 "a sandbox job id starts with `job_` followed by 1 to 60 letters, digits, `-`, or \
-                 `_`, from `hipc sandbox jobs list`"
+                 `_`, from `hippius sandbox jobs list`"
                     .to_owned(),
             )
         }
@@ -536,7 +537,7 @@ impl fmt::Display for SandboxJobId {
     }
 }
 
-/// Arguments of `hipc sandbox jobs list`.
+/// Arguments of `hippius sandbox jobs list`.
 #[derive(Debug, Args)]
 pub(crate) struct SandboxJobsList {
     #[command(flatten)]
@@ -550,12 +551,12 @@ pub(crate) struct SandboxJobsList {
     pub(crate) owner_key_file: Option<PathBuf>,
 }
 
-/// Arguments of `hipc sandbox jobs get` and `hipc sandbox jobs kill`.
+/// Arguments of `hippius sandbox jobs get` and `hippius sandbox jobs kill`.
 #[derive(Debug, Args)]
 pub(crate) struct SandboxJobGet {
     #[command(flatten)]
     pub(crate) sandbox: SandboxTarget,
-    /// The job_id from hipc sandbox jobs list
+    /// The job_id from hippius sandbox jobs list
     #[arg(value_name = "JOB_ID", value_parser = SandboxJobId::parse)]
     pub(crate) job_id: SandboxJobId,
     /// Connect directly over this device's enrolled isolated private network (https://<wt0_ip>:8443)
@@ -567,12 +568,12 @@ pub(crate) struct SandboxJobGet {
     pub(crate) owner_key_file: Option<PathBuf>,
 }
 
-/// Arguments and flags of `hipc sandbox jobs logs`.
+/// Arguments and flags of `hippius sandbox jobs logs`.
 #[derive(Debug, Args)]
 pub(crate) struct SandboxJobLogs {
     #[command(flatten)]
     pub(crate) sandbox: SandboxTarget,
-    /// The job_id from hipc sandbox jobs list
+    /// The job_id from hippius sandbox jobs list
     #[arg(value_name = "JOB_ID", value_parser = SandboxJobId::parse)]
     pub(crate) job_id: SandboxJobId,
     /// Return only the last N lines of the log, 1 to 100000
@@ -594,7 +595,7 @@ pub(crate) struct SandboxJobLogs {
     pub(crate) owner_key_file: Option<PathBuf>,
 }
 
-/// Arguments and flags of `hipc sandbox forward`.
+/// Arguments and flags of `hippius sandbox forward`.
 #[derive(Debug, Args)]
 pub(crate) struct SandboxForward {
     #[command(flatten)]
@@ -648,7 +649,7 @@ pub(crate) struct SandboxForward {
     pub(crate) owner_key_file: Option<PathBuf>,
 }
 
-/// Flags of `hipc sandbox verify-receipt`.
+/// Flags of `hippius sandbox verify-receipt`.
 #[derive(Debug, Args)]
 pub(crate) struct SandboxVerifyReceipt {
     /// Path to the hippius.sandbox-exec-receipt.v1 JSON file to verify offline
@@ -659,13 +660,13 @@ pub(crate) struct SandboxVerifyReceipt {
     #[arg(long, value_name = "HEX", value_parser = hex48_lower)]
     pub(crate) expected_measurement: Option<String>,
     /// The Ed25519 public key of the sandbox owner whose receipt this must be, as 64 lowercase hex
-    /// characters: get it from that owner (owner_ed25519_pk in hipc sandbox get), not from the
+    /// characters: get it from that owner (owner_ed25519_pk in hippius sandbox get), not from the
     /// receipt
     #[arg(long, value_name = "HEX", value_parser = hex32_lower)]
     pub(crate) expected_owner_pk: String,
 }
 
-/// Arguments and flags of `hipc sandbox cp`.
+/// Arguments and flags of `hippius sandbox cp`.
 #[derive(Debug, Args)]
 pub(crate) struct SandboxCp {
     /// Source: local file path, or <sandbox_id>:/abs/path (under /workspace, /home/sandbox, or
@@ -688,7 +689,7 @@ pub(crate) struct SandboxCp {
     pub(crate) owner_key_file: Option<PathBuf>,
 }
 
-/// Arguments of `hipc sandbox ls`.
+/// Arguments of `hippius sandbox ls`.
 #[derive(Debug, Args)]
 pub(crate) struct SandboxLs {
     #[command(flatten)]
@@ -705,7 +706,7 @@ pub(crate) struct SandboxLs {
     pub(crate) owner_key_file: Option<PathBuf>,
 }
 
-/// Arguments of `hipc sandbox rm`.
+/// Arguments of `hippius sandbox rm`.
 #[derive(Debug, Args)]
 pub(crate) struct SandboxRm {
     #[command(flatten)]
@@ -723,7 +724,7 @@ pub(crate) struct SandboxRm {
     pub(crate) owner_key_file: Option<PathBuf>,
 }
 
-/// Arguments and flags of `hipc sandbox extend`.
+/// Arguments and flags of `hippius sandbox extend`.
 #[derive(Debug, Args)]
 pub(crate) struct SandboxExtend {
     #[command(flatten)]
@@ -737,7 +738,7 @@ pub(crate) struct SandboxExtend {
     pub(crate) ttl: u64,
 }
 
-/// Arguments and flags of `hipc sandbox stop`.
+/// Arguments and flags of `hippius sandbox stop`.
 #[derive(Debug, Args)]
 pub(crate) struct SandboxStop {
     #[command(flatten)]
@@ -748,7 +749,7 @@ pub(crate) struct SandboxStop {
     pub(crate) idempotency_key: Option<String>,
 }
 
-/// Arguments and flags of `hipc sandbox start`.
+/// Arguments and flags of `hippius sandbox start`.
 #[derive(Debug, Args)]
 pub(crate) struct SandboxStart {
     #[command(flatten)]
@@ -772,7 +773,7 @@ pub(crate) struct SandboxStart {
     pub(crate) wait_timeout: Option<u64>,
 }
 
-/// Arguments and flags of `hipc sandbox delete`.
+/// Arguments and flags of `hippius sandbox delete`.
 #[derive(Debug, Args)]
 pub(crate) struct SandboxDelete {
     #[command(flatten)]
@@ -783,7 +784,7 @@ pub(crate) struct SandboxDelete {
     pub(crate) idempotency_key: Option<String>,
 }
 
-/// Arguments and flags of `hipc sandbox convert-to-vm`.
+/// Arguments and flags of `hippius sandbox convert-to-vm`.
 #[derive(Debug, Args)]
 #[expect(
     clippy::struct_excessive_bools,
@@ -795,11 +796,11 @@ pub(crate) struct SandboxConvertToVm {
     /// Optional label for the new VM, 1 to 64 characters
     #[arg(long, value_name = "NAME", value_parser = converted_vm_name)]
     pub(crate) name: Option<String>,
-    /// Optional VM flavor code from hipc compute flavors; without it a nano sandbox promotes to
+    /// Optional VM flavor code from hippius compute flavors; without it a nano sandbox promotes to
     /// small and any other size matches the sandbox
     #[arg(long, value_name = "FLAVOR", value_parser = flavor)]
     pub(crate) flavor: Option<String>,
-    /// Stored SSH key id from hipc compute ssh-keys list; repeat to install several, up to 20
+    /// Stored SSH key id from hippius compute ssh-keys list; repeat to install several, up to 20
     #[arg(
         long = "ssh-key-id",
         value_name = "ID",
@@ -888,7 +889,7 @@ pub(crate) fn port_mapping(raw: &str) -> Result<(u16, u16), String> {
     Ok((local, remote))
 }
 
-/// Parses a loopback IP address (`127.0.0.0/8` or `::1`), refusing non-loopback binds so `hipc
+/// Parses a loopback IP address (`127.0.0.0/8` or `::1`), refusing non-loopback binds so `hippius
 /// sandbox forward` never exposes an unauthenticated local forwarder to the network.
 pub(crate) fn loopback_ip(raw: &str) -> Result<IpAddr, String> {
     match raw.parse::<IpAddr>() {
@@ -1015,7 +1016,7 @@ pub(crate) fn guest_path(raw: &str) -> Result<String, String> {
     Ok(normalized)
 }
 
-/// [`guest_path`], refusing the three confinement roots themselves: `hipc sandbox rm` deletes a
+/// [`guest_path`], refusing the three confinement roots themselves: `hippius sandbox rm` deletes a
 /// path inside one of them, never the directory the sandbox is confined to.
 pub(crate) fn guest_path_below_root(raw: &str) -> Result<String, String> {
     let normalized = guest_path(raw)?;
@@ -1178,7 +1179,7 @@ mod tests {
         assert_eq!(converted_vm_name("my-vm-1").unwrap(), "my-vm-1");
         assert!(converted_vm_name("").is_err());
 
-        let tmp = std::env::temp_dir().join(format!("hipc-rcpt-parse-{}", std::process::id()));
+        let tmp = std::env::temp_dir().join(format!("hippius-rcpt-parse-{}", std::process::id()));
         drop(std::fs::remove_file(&tmp));
         assert_eq!(receipt_out_file(tmp.to_str().unwrap()).unwrap(), tmp);
         assert!(receipt_out_file("-").is_err());
@@ -1189,7 +1190,7 @@ mod tests {
         use clap::Parser as _;
 
         let parsed = crate::cli::Cli::try_parse_from([
-            "hipc",
+            "hippius",
             "sandbox",
             "list",
             "--status",
@@ -1205,11 +1206,12 @@ mod tests {
         ));
 
         assert!(
-            crate::cli::Cli::try_parse_from(["hipc", "sandbox", "list", "--limit", "51"]).is_err()
+            crate::cli::Cli::try_parse_from(["hippius", "sandbox", "list", "--limit", "51"])
+                .is_err()
         );
         assert!(
             crate::cli::Cli::try_parse_from([
-                "hipc",
+                "hippius",
                 "sandbox",
                 "create",
                 "--env",
@@ -1221,7 +1223,7 @@ mod tests {
         );
         assert!(
             crate::cli::Cli::try_parse_from([
-                "hipc",
+                "hippius",
                 "sandbox",
                 "exec",
                 "sbx_123",

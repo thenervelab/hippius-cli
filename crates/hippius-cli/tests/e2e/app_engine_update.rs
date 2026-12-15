@@ -1,4 +1,4 @@
-//! `hipc compute app-engine apps update` and `guest-components update`. An update relaunches
+//! `hippius compute app-engine apps update` and `guest-components update`. An update relaunches
 //! the VM. Secrets are merged: a value in the file replaces the stored one, and a stored name
 //! left out is kept. A guest upgrade posts only when a newer release is offered.
 
@@ -7,7 +7,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use hippius::routes::compute;
 use serde_json::{Value, json};
 
-use crate::common::{Hipc, Home, Reply, Run, Server, draft, route_each_of, route_of};
+use crate::common::{Hippius, Home, Reply, Run, Server, draft, route_each_of, route_of};
 
 const VALIDATE: &str = "/api/compute/app-engine/validate/";
 const COMPOSE_PUT: &str = "/api/compute/app-engine/apps/vm-1a2b/compose/";
@@ -22,8 +22,8 @@ const COMPOSE_SHA256: &str = "5f6fad3dce5125e4e5595e34672d6d2bbe6149ab65095b42d9
 const SENTINEL: &str = "app-secret-Vq93/never printed";
 const OTHER_SECRET: &str = "second \"quoted\" value";
 
-const LIST_HINT: &str = "run `hipc compute app-engine apps list` to see what exists";
-const GET_HINT: &str = "run `hipc compute app-engine get` to see whether the account may use it";
+const LIST_HINT: &str = "run `hippius compute app-engine apps list` to see what exists";
+const GET_HINT: &str = "run `hippius compute app-engine get` to see whether the account may use it";
 
 fn secrets_json() -> String {
     json!({ "DB_PASSWORD": SENTINEL, "API_KEY": OTHER_SECRET }).to_string()
@@ -184,7 +184,7 @@ fn both_files_validate_then_put_and_the_printed_copy_is_redacted() {
         &["DB_PASSWORD", "API_KEY"],
         Reply::json(202, &app_doc(COMPOSE_SHA256)),
     );
-    let run = Hipc::against(&files.home, &server).run(&update_args(&files, &["--yes"]));
+    let run = Hippius::against(&files.home, &server).run(&update_args(&files, &["--yes"]));
     assert_run_clean(&run);
     let doc = run.ok();
     assert_eq!(doc["vm_id"], "vm-1a2b");
@@ -212,7 +212,7 @@ fn both_files_validate_then_put_and_the_printed_copy_is_redacted() {
 fn compose_only_and_secrets_only_send_just_that_field() {
     let files = files();
     let server = update_server(&[], &[], Reply::json(202, &app_doc(COMPOSE_SHA256)));
-    let doc = Hipc::against(&files.home, &server)
+    let doc = Hippius::against(&files.home, &server)
         .run(&compose_only(&files, &["--yes"]))
         .ok();
     assert_eq!(doc["status"], "running");
@@ -233,7 +233,7 @@ fn compose_only_and_secrets_only_send_just_that_field() {
             Reply::json(202, r#"{"vm_id":"vm-1a2b","status":"running"}"#),
         ),
     ]);
-    Hipc::against(&files.home, &server)
+    Hippius::against(&files.home, &server)
         .run(&secrets_only(&files, &["--yes"]))
         .ok();
     let requests = server.requests();
@@ -250,7 +250,7 @@ fn compose_only_and_secrets_only_send_just_that_field() {
 fn neither_file_is_usage_and_an_empty_secrets_file_sends_no_secrets() {
     let files = files();
     let server = Server::start(vec![]);
-    let error = Hipc::against(&files.home, &server)
+    let error = Hippius::against(&files.home, &server)
         .run(&["compute", "app-engine", "apps", "update", "vm-1a2b"])
         .fails(2, "usage");
     assert!(
@@ -263,7 +263,7 @@ fn neither_file_is_usage_and_an_empty_secrets_file_sends_no_secrets() {
     assert!(server.requests().is_empty());
 
     let empty = path_text(&files.home.file("empty.json", b"{}"));
-    Hipc::against(&files.home, &server)
+    Hippius::against(&files.home, &server)
         .run(&[
             "compute",
             "app-engine",
@@ -278,7 +278,7 @@ fn neither_file_is_usage_and_an_empty_secrets_file_sends_no_secrets() {
     assert!(server.requests().is_empty());
 
     let server = update_server(&[], &[], Reply::json(202, &app_doc(COMPOSE_SHA256)));
-    Hipc::against(&files.home, &server)
+    Hippius::against(&files.home, &server)
         .run(&[
             "compute",
             "app-engine",
@@ -310,7 +310,7 @@ fn a_missing_app_on_the_secrets_read_is_not_found_before_the_question() {
         [&"vm-1a2b"],
         Reply::json(404, r#"{"error":"not-found","detail":"no such app"}"#),
     )]);
-    let error = Hipc::against(&files.home, &server)
+    let error = Hippius::against(&files.home, &server)
         .run(&secrets_only(&files, &["--yes"]))
         .fails(1, "not_found");
     assert_eq!(error["hint"], LIST_HINT);
@@ -359,7 +359,7 @@ fn without_yes_the_update_is_refused_after_the_read() {
                 Reply::json(202, &app_doc(COMPOSE_SHA256)),
             ),
         ]);
-        let error = Hipc::against(&files.home, &server)
+        let error = Hippius::against(&files.home, &server)
             .run(&args)
             .fails(2, "confirmation_required");
         assert_eq!(
@@ -384,7 +384,7 @@ fn without_yes_the_update_is_refused_after_the_read() {
 fn the_dry_run_lists_the_read_and_the_put_with_placeholders() {
     let files = files();
     let server = Server::start(vec![]);
-    let both = Hipc::against(&files.home, &server)
+    let both = Hippius::against(&files.home, &server)
         .run(&update_args(&files, &["--dry-run"]))
         .ok();
     assert_eq!(both["confirmation"], true);
@@ -411,10 +411,10 @@ fn the_dry_run_lists_the_read_and_the_put_with_placeholders() {
             .ends_with(VALIDATE)
     );
     assert_run_clean(
-        &Hipc::against(&files.home, &server).run(&update_args(&files, &["--dry-run"])),
+        &Hippius::against(&files.home, &server).run(&update_args(&files, &["--dry-run"])),
     );
 
-    let secrets = Hipc::against(&files.home, &server)
+    let secrets = Hippius::against(&files.home, &server)
         .run(&secrets_only(&files, &["--dry-run"]))
         .dry_ok();
     assert!(
@@ -447,7 +447,7 @@ fn a_compose_only_update_keeps_stored_secrets_and_one_name_rotates() {
         names,
         Reply::json(202, r#"{"vm_id":"vm-1a2b","status":"running"}"#),
     );
-    Hipc::against(&files.home, &server)
+    Hippius::against(&files.home, &server)
         .run(&compose_only(&files, &["--yes"]))
         .ok();
     let requests = server.requests();
@@ -471,7 +471,7 @@ fn a_compose_only_update_keeps_stored_secrets_and_one_name_rotates() {
             Reply::json(202, r#"{"vm_id":"vm-1a2b","status":"running"}"#),
         ),
     ]);
-    Hipc::against(&files.home, &server)
+    Hippius::against(&files.home, &server)
         .run(&[
             "compute",
             "app-engine",
@@ -509,7 +509,7 @@ fn an_undeclared_name_or_a_new_name_with_no_value_is_usage() {
             Reply::json(200, &validated(&["DB_PASSWORD"])),
         ),
     ]);
-    let error = Hipc::against(&files.home, &server)
+    let error = Hippius::against(&files.home, &server)
         .run(&compose_only(&files, &["--yes"]))
         .fails(2, "usage");
     let message = error["message"].as_str().unwrap();
@@ -527,7 +527,7 @@ fn an_undeclared_name_or_a_new_name_with_no_value_is_usage() {
         [&"vm-1a2b"],
         Reply::json(200, &app_get(&["DB_PASSWORD"])),
     )]);
-    let error = Hipc::against(&files.home, &server)
+    let error = Hippius::against(&files.home, &server)
         .run(&secrets_only(&files, &["--yes"]))
         .fails(2, "usage");
     let message = error["message"].as_str().unwrap();
@@ -556,7 +556,7 @@ fn the_validate_hash_is_required_and_the_update_hash_is_checked_when_named() {
             Reply::json(200, &other.to_string()),
         ),
     ]);
-    let error = Hipc::against(&files.home, &server)
+    let error = Hippius::against(&files.home, &server)
         .run(&compose_only(&files, &["--yes"]))
         .fails(1, "internal");
     assert!(
@@ -573,14 +573,14 @@ fn the_validate_hash_is_required_and_the_update_hash_is_checked_when_named() {
         &[],
         Reply::json(202, r#"{"vm_id":"vm-1a2b","status":"running"}"#),
     );
-    let doc = Hipc::against(&files.home, &server)
+    let doc = Hippius::against(&files.home, &server)
         .run(&compose_only(&files, &["--yes"]))
         .ok();
     assert_eq!(doc["vm_id"], "vm-1a2b");
 
     let wrong = app_doc(&"ab".repeat(32));
     let server = validate_then(&[], Reply::json(202, &wrong));
-    let run = Hipc::against(&files.home, &server).run(&compose_only(&files, &["--yes"]));
+    let run = Hippius::against(&files.home, &server).run(&compose_only(&files, &["--yes"]));
     assert_eq!(run.code(), Some(1), "{}", run.stderr());
     assert_eq!(run.json()["vm_id"], "vm-1a2b");
     let error: Value = serde_json::from_str(run.stderr().lines().last().unwrap()).unwrap();
@@ -616,7 +616,7 @@ fn a_refused_update_redacts_the_secret_in_json_and_in_text() {
         &["DB_PASSWORD", "API_KEY"],
         Reply::json(400, &refused.to_string()),
     );
-    let run = Hipc::against(&files.home, &server).run(&update_args(&files, &["--yes"]));
+    let run = Hippius::against(&files.home, &server).run(&update_args(&files, &["--yes"]));
     assert_run_clean(&run);
     let error = run.fails(1, "validation");
     assert_eq!(error["details"]["detail"], "DB_PASSWORD is <redacted>");
@@ -638,7 +638,7 @@ fn a_refused_update_redacts_the_secret_in_json_and_in_text() {
         Reply::json(400, &refused.to_string()),
     );
     let text =
-        Hipc::against(&files.home, &server).run(&with_text(&update_args(&files, &["--yes"])));
+        Hippius::against(&files.home, &server).run(&with_text(&update_args(&files, &["--yes"])));
     assert_eq!(text.code(), Some(1), "{}", text.stderr());
     assert_run_clean(&text);
     assert!(
@@ -685,7 +685,7 @@ fn each_documented_update_status_keeps_its_code() {
     ];
     for (status, body, code, hint) in cases {
         let server = update_server(&[], &[], Reply::json(status, body));
-        let error = Hipc::against(&files.home, &server)
+        let error = Hippius::against(&files.home, &server)
             .run(&compose_only(&files, &["--yes"]))
             .fails(1, code);
         if let Some(hint) = hint {
@@ -751,14 +751,14 @@ fn an_app_already_on_the_newest_release_exits_0_without_a_post() {
     let home = Home::new();
     let body = components(&json!(7), &json!(9), Some(false));
     let server = guest_read(&body);
-    let doc = Hipc::against(&home, &server).run(&guest_args(&[])).ok();
+    let doc = Hippius::against(&home, &server).run(&guest_args(&[])).ok();
     assert_eq!(doc["release"], 7);
     assert_eq!(doc["newest_release"], 9);
     assert_eq!(server.only_request().method, "GET");
     assert_eq!(server.only_request().path(), GUEST);
 
     let server = guest_read(&body);
-    let text = Hipc::against(&home, &server).run(&with_text(&guest_args(&[])));
+    let text = Hippius::against(&home, &server).run(&with_text(&guest_args(&[])));
     assert_eq!(text.code(), Some(0), "{}", text.stderr());
     assert_eq!(
         text.stderr(),
@@ -768,7 +768,7 @@ fn an_app_already_on_the_newest_release_exits_0_without_a_post() {
 
     let newest = components(&json!(7), &json!(7), Some(true));
     let server = guest_read(&newest);
-    let text = Hipc::against(&home, &server).run(&with_text(&guest_args(&[])));
+    let text = Hippius::against(&home, &server).run(&with_text(&guest_args(&[])));
     assert_eq!(text.code(), Some(0), "{}", text.stderr());
     assert_eq!(
         text.stderr(),
@@ -795,7 +795,7 @@ fn a_newer_release_is_posted_after_yes_and_refused_without_it() {
             Reply::json(202, &accepted_job()),
         ),
     ]);
-    let error = Hipc::against(&home, &server)
+    let error = Hippius::against(&home, &server)
         .run(&guest_args(&[]))
         .fails(2, "confirmation_required");
     assert_eq!(
@@ -817,7 +817,7 @@ fn a_newer_release_is_posted_after_yes_and_refused_without_it() {
             Reply::json(202, &accepted_job()),
         ),
     ]);
-    let doc = Hipc::against(&home, &server)
+    let doc = Hippius::against(&home, &server)
         .run(&guest_args(&["--yes"]))
         .ok();
     assert_eq!(doc["job"]["state"], "pending");
@@ -842,7 +842,7 @@ fn a_newer_release_is_posted_after_yes_and_refused_without_it() {
             Reply::json(202, &accepted_job()),
         ),
     ]);
-    Hipc::against(&home, &server)
+    Hippius::against(&home, &server)
         .run(&guest_args(&["--yes"]))
         .ok();
     assert_eq!(
@@ -862,13 +862,13 @@ fn a_newer_release_is_posted_after_yes_and_refused_without_it() {
             Reply::json(202, &accepted_job()),
         ),
     ]);
-    let text = Hipc::against(&home, &server).run(&with_text(&guest_args(&["--yes"])));
+    let text = Hippius::against(&home, &server).run(&with_text(&guest_args(&["--yes"])));
     assert_eq!(text.code(), Some(0), "{}", text.stderr());
-    // The test points `hipc` at the server with `HIPPIUS_API_URL`, which the note repeats.
+    // The test points `hippius` at the server with `HIPPIUS_API_URL`, which the note repeats.
     assert_eq!(
         text.stderr(),
         format!(
-            "note: poll the upgrade with `hipc --api-url {} compute app-engine \
+            "note: poll the upgrade with `hippius --api-url {} compute app-engine \
              guest-components update-status vm-1a2b`\n",
             server.url()
         )
@@ -898,7 +898,7 @@ fn guest_already_current_on_equal_releases_exits_0() {
     let offered = components(&json!(3), &json!(7), Some(true));
     let again = components(&json!(7), &json!(7), Some(true));
     let server = already_current(&offered, &again);
-    let doc = Hipc::against(&home, &server)
+    let doc = Hippius::against(&home, &server)
         .run(&guest_args(&["--yes"]))
         .ok();
     assert_eq!(doc["release"], 7);
@@ -907,7 +907,7 @@ fn guest_already_current_on_equal_releases_exits_0() {
     assert_eq!(server.requests()[2].path(), GUEST);
 
     let server = already_current(&offered, &again);
-    let text = Hipc::against(&home, &server).run(&with_text(&guest_args(&["--yes"])));
+    let text = Hippius::against(&home, &server).run(&with_text(&guest_args(&["--yes"])));
     assert_eq!(text.code(), Some(0), "{}", text.stderr());
     assert!(
         text.stderr()
@@ -924,7 +924,7 @@ fn a_re_read_that_still_offers_an_update_is_conflict() {
     let home = Home::new();
     let offered = components(&json!(3), &json!(7), Some(true));
     let server = already_current(&offered, &offered);
-    let run = Hipc::against(&home, &server).run(&guest_args(&["--yes"]));
+    let run = Hippius::against(&home, &server).run(&guest_args(&["--yes"]));
     assert_eq!(run.code(), Some(1), "{}", run.stderr());
     assert_eq!(run.json()["release"], 3);
     assert_eq!(run.json()["newest_release"], 7);
@@ -940,7 +940,7 @@ fn a_re_read_that_still_offers_an_update_is_conflict() {
     assert_eq!(server.requests()[2].method, "GET");
 }
 
-/// A 202 to the upgrade whose body hipc cannot read is `partial`: the upgrade was accepted.
+/// A 202 to the upgrade whose body hippius cannot read is `partial`: the upgrade was accepted.
 #[test]
 fn an_accepted_upgrade_with_an_unreadable_body_is_partial() {
     let home = Home::new();
@@ -957,14 +957,14 @@ fn an_accepted_upgrade_with_an_unreadable_body_is_partial() {
             Reply::bytes(202, "application/json", b"not json"),
         ),
     ]);
-    let run = Hipc::against(&home, &server).run(&guest_args(&["--yes"]));
+    let run = Hippius::against(&home, &server).run(&guest_args(&["--yes"]));
     assert_eq!(run.code(), Some(1), "{}", run.stderr());
     let error: Value = serde_json::from_str(run.stderr().lines().last().unwrap()).unwrap();
     assert_eq!(error["error"]["side_effects"], "partial", "{error}");
     assert_eq!(server.requests().len(), 2);
 }
 
-/// An update whose 2xx answer hipc cannot read fails, and nothing it prints holds a secret.
+/// An update whose 2xx answer hippius cannot read fails, and nothing it prints holds a secret.
 #[test]
 fn an_update_answer_that_cannot_be_read_fails_without_a_secret() {
     let files = files();
@@ -972,26 +972,26 @@ fn an_update_answer_that_cannot_be_read_fails_without_a_secret() {
         &["DB_PASSWORD", "API_KEY"],
         Reply::bytes(202, "application/json", b"not json"),
     );
-    let run = Hipc::against(&files.home, &server).run(&update_args(&files, &["--yes"]));
+    let run = Hippius::against(&files.home, &server).run(&update_args(&files, &["--yes"]));
     assert_eq!(run.code(), Some(1), "{}", run.stderr());
     assert_run_clean(&run);
     assert_eq!(server.requests().last().unwrap().method, "PUT");
 }
 
-/// A re-read after the 409 that hipc cannot act on is internal, with the hint to read the
+/// A re-read after the 409 that hippius cannot act on is internal, with the hint to read the
 /// guest components again; nothing more is posted.
 #[test]
-fn a_re_read_hipc_cannot_read_is_internal() {
+fn a_re_read_hippius_cannot_read_is_internal() {
     let home = Home::new();
     let offered = components(&json!(3), &json!(7), Some(true));
     let server = already_current(&offered, r#"{"release":7}"#);
-    let run = Hipc::against(&home, &server).run(&guest_args(&["--yes"]));
+    let run = Hippius::against(&home, &server).run(&guest_args(&["--yes"]));
     assert_eq!(run.code(), Some(1), "{}", run.stderr());
     let error: Value = serde_json::from_str(run.stderr().lines().last().unwrap()).unwrap();
     assert_eq!(error["error"]["code"], "internal");
     assert_eq!(
         error["error"]["hint"],
-        "run `hipc compute app-engine guest-components get vm-1a2b` and read it again"
+        "run `hippius compute app-engine guest-components get vm-1a2b` and read it again"
     );
     assert_eq!(server.requests().len(), 3);
     assert_eq!(server.requests()[1].method, "POST");
@@ -1004,7 +1004,7 @@ fn a_re_read_with_no_newer_release_says_none_is_offered() {
     let offered = components(&json!(3), &json!(7), Some(true));
     let none = components(&json!(7), &json!(9), Some(false));
     let server = already_current(&offered, &none);
-    let text = Hipc::against(&home, &server).run(&with_text(&guest_args(&["--yes"])));
+    let text = Hippius::against(&home, &server).run(&with_text(&guest_args(&["--yes"])));
     assert_eq!(text.code(), Some(0), "{}", text.stderr());
     assert!(
         text.stderr()
@@ -1015,7 +1015,7 @@ fn a_re_read_with_no_newer_release_says_none_is_offered() {
     assert_eq!(server.requests().len(), 3);
 }
 
-/// Another 409 stays a conflict. A read hipc cannot act on is internal, and nothing is posted.
+/// Another 409 stays a conflict. A read hippius cannot act on is internal, and nothing is posted.
 #[test]
 fn another_guest_conflict_stays_one_and_a_nameless_read_is_internal() {
     let home = Home::new();
@@ -1032,14 +1032,14 @@ fn another_guest_conflict_stays_one_and_a_nameless_read_is_internal() {
             Reply::json(409, r#"{"error":"guest-release-changed"}"#),
         ),
     ]);
-    Hipc::against(&home, &server)
+    Hippius::against(&home, &server)
         .run(&guest_args(&["--yes"]))
         .fails(1, "conflict");
     assert_eq!(server.requests().len(), 2);
 
     let odd = r#"{"update_available":true,"newest_release":null,"release":3}"#;
     let server = guest_read(odd);
-    let error = Hipc::against(&home, &server)
+    let error = Hippius::against(&home, &server)
         .run(&guest_args(&["--yes"]))
         .fails(1, "internal");
     assert!(
@@ -1068,7 +1068,7 @@ fn each_documented_guest_status_keeps_its_code() {
         [&"vm-1a2b"],
         Reply::json(404, r#"{"error":"not-found"}"#),
     )]);
-    let error = Hipc::against(&home, &missing)
+    let error = Hippius::against(&home, &missing)
         .run(&guest_args(&["--yes"]))
         .fails(1, "not_found");
     assert_eq!(error["hint"], LIST_HINT);
@@ -1139,7 +1139,7 @@ fn each_documented_guest_status_keeps_its_code() {
                 Reply::json(status, body),
             ),
         ]);
-        let error = Hipc::against(&home, &server)
+        let error = Hippius::against(&home, &server)
             .run(&guest_args(&["--yes"]))
             .fails(1, code);
         if let Some(hint) = hint {
@@ -1168,7 +1168,7 @@ fn an_upgrade_already_in_flight_is_refused_before_the_question() {
     };
     for args in [guest_args(&[]), guest_args(&["--yes"])] {
         let server = read(&offered.to_string());
-        let error = Hipc::against(&home, &server)
+        let error = Hippius::against(&home, &server)
             .run(&args)
             .fails(1, "conflict");
         assert!(
@@ -1203,7 +1203,7 @@ fn an_upgrade_already_in_flight_is_refused_before_the_question() {
             Reply::json(202, &accepted_job()),
         ),
     ]);
-    Hipc::against(&home, &server)
+    Hippius::against(&home, &server)
         .run(&guest_args(&["--yes"]))
         .ok();
     assert_eq!(server.requests()[1].method, "POST");
@@ -1228,7 +1228,7 @@ fn needs_operator_warns_and_the_dry_run_uses_placeholders() {
             Reply::json(202, &accepted_job()),
         ),
     ]);
-    let text = Hipc::against(&home, &server).run(&with_text(&guest_args(&["--yes"])));
+    let text = Hippius::against(&home, &server).run(&with_text(&guest_args(&["--yes"])));
     assert_eq!(text.code(), Some(0), "{}", text.stderr());
     assert!(
         text.stderr().contains(
@@ -1240,7 +1240,7 @@ fn needs_operator_warns_and_the_dry_run_uses_placeholders() {
     assert_eq!(server.requests()[1].method, "POST");
 
     let server = Server::start(vec![]);
-    let doc = Hipc::against(&home, &server)
+    let doc = Hippius::against(&home, &server)
         .run(&guest_args(&["--dry-run"]))
         .ok();
     assert_eq!(doc["confirmation"], true);
@@ -1300,7 +1300,7 @@ fn not_before_is_named_in_the_question_and_sent() {
     let home = Home::new();
     for time in [days_ahead(7, "12:00:00Z"), days_ahead(29, "23:30:00+14:00")] {
         let server = offered_then_accepted();
-        let error = Hipc::against(&home, &server)
+        let error = Hippius::against(&home, &server)
             .run(&guest_args(&["--not-before", &time]))
             .fails(2, "confirmation_required");
         assert_eq!(
@@ -1313,7 +1313,7 @@ fn not_before_is_named_in_the_question_and_sent() {
         assert_eq!(server.only_request().path(), GUEST);
 
         let server = offered_then_accepted();
-        let doc = Hipc::against(&home, &server)
+        let doc = Hippius::against(&home, &server)
             .run(&guest_args(&["--not-before", &time, "--yes"]))
             .ok();
         assert_eq!(doc["job"]["state"], "pending");
@@ -1349,7 +1349,7 @@ fn not_before_outside_the_window_or_malformed_is_usage() {
             let server = Server::start(vec![]);
             let mut args = vec!["--not-before", time.as_str()];
             args.extend(extra);
-            let error = Hipc::against(&home, &server)
+            let error = Hippius::against(&home, &server)
                 .run(&guest_args(&args))
                 .fails(2, "usage");
             assert_eq!(error["message"], format!("`--not-before` `{time}` {why}"));
@@ -1367,7 +1367,7 @@ fn not_before_outside_the_window_or_malformed_is_usage() {
         ("2026-12-31T23:59:60Z", ""),
     ] {
         let server = Server::start(vec![]);
-        let error = Hipc::against(&home, &server)
+        let error = Hippius::against(&home, &server)
             .run(&guest_args(&["--not-before", bad, "--yes"]))
             .fails(2, "usage");
         assert_eq!(
@@ -1379,7 +1379,7 @@ fn not_before_outside_the_window_or_malformed_is_usage() {
         );
         assert_eq!(
             error["hint"],
-            "run `hipc compute app-engine guest-components update --help`"
+            "run `hippius compute app-engine guest-components update --help`"
         );
         assert!(server.requests().is_empty(), "{bad}");
     }
@@ -1391,7 +1391,7 @@ fn the_dry_run_shows_not_before() {
     let home = Home::new();
     let time = days_ahead(7, "12:00:00Z");
     let server = Server::start(vec![]);
-    let doc = Hipc::against(&home, &server)
+    let doc = Hippius::against(&home, &server)
         .run(&guest_args(&["--not-before", &time, "--dry-run"]))
         .ok();
     assert_eq!(draft(&doc)["method"], "POST");

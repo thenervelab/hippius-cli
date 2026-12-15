@@ -1,4 +1,4 @@
-//! A `multipart/form-data` body (RFC 7578) that carries one file, for the one route `hipc`
+//! A `multipart/form-data` body (RFC 7578) that carries one file, for the one route `hippius`
 //! uploads a file to: a support ticket message's attachment.
 //!
 //! The body is one part and its closing delimiter:
@@ -12,7 +12,7 @@
 //! --<boundary>--\r\n
 //! ```
 //!
-//! The boundary is `hipc-` and a random UUID, drawn again until the file's bytes do not hold
+//! The boundary is `hippius-` and a random UUID, drawn again until the file's bytes do not hold
 //! it, so the delimiter never appears inside the part (RFC 2046 section 5.1.1). The file name
 //! is written inside a quoted string, so a `"`, a `\`, or a control character in it, which
 //! would end the string or the header line, is written as `_`, and so is a character that
@@ -82,7 +82,7 @@ impl FileForm {
             let random = boundaries
                 .next()
                 .expect("the boundaries are an endless iterator")?;
-            let boundary = format!("hipc-{random}");
+            let boundary = format!("hippius-{random}");
             if !holds(contents, boundary.as_bytes()) {
                 break boundary;
             }
@@ -185,14 +185,17 @@ mod tests {
     fn the_body_is_one_part_and_its_closing_delimiter_byte_for_byte() {
         let form = FileForm::with_boundaries("file", "shot.png", "image/png", b"\x89PNG", fixed())
             .unwrap();
-        let expected: &[u8] = b"--hipc-x\r\n\
+        let expected: &[u8] = b"--hippius-x\r\n\
             Content-Disposition: form-data; name=\"file\"; filename=\"shot.png\"\r\n\
             Content-Type: image/png\r\n\
             \r\n\
             \x89PNG\r\n\
-            --hipc-x--\r\n";
+            --hippius-x--\r\n";
         assert_eq!(form.body(), expected);
-        assert_eq!(form.content_type(), "multipart/form-data; boundary=hipc-x");
+        assert_eq!(
+            form.content_type(),
+            "multipart/form-data; boundary=hippius-x"
+        );
         assert_eq!(form.filename(), "shot.png");
         assert_eq!(
             form.shown(),
@@ -204,22 +207,31 @@ mod tests {
     /// at its start, its end, or in between.
     #[test]
     fn a_boundary_the_file_holds_is_drawn_again() {
-        for contents in [&b"hipc-x"[..], b"a hipc-x b", b"--hipc-x--", b"ahipc-y"] {
+        for contents in [
+            &b"hippius-x"[..],
+            b"a hippius-x b",
+            b"--hippius-x--",
+            b"ahippius-y",
+        ] {
             let form = FileForm::with_boundaries("file", "a.txt", "text/plain", contents, fixed())
                 .unwrap();
             let boundary = form.content_type().rsplit('=').next().unwrap().to_owned();
             assert!(!holds(contents, boundary.as_bytes()), "{boundary}");
-            let expected = if contents.ends_with(b"hipc-y") {
-                "hipc-x"
+            let expected = if contents.ends_with(b"hippius-y") {
+                "hippius-x"
             } else {
-                "hipc-y"
+                "hippius-y"
             };
             assert_eq!(boundary, expected);
         }
         // Drawn until one fits: `x` and `y` both inside.
-        let form = FileForm::with_boundaries("file", "a", "text/plain", b"hipc-x hipc-y", fixed())
-            .unwrap();
-        assert_eq!(form.content_type(), "multipart/form-data; boundary=hipc-z");
+        let form =
+            FileForm::with_boundaries("file", "a", "text/plain", b"hippius-x hippius-y", fixed())
+                .unwrap();
+        assert_eq!(
+            form.content_type(),
+            "multipart/form-data; boundary=hippius-z"
+        );
     }
 
     #[test]
@@ -237,7 +249,7 @@ mod tests {
         let boundary = header
             .strip_prefix("multipart/form-data; boundary=")
             .unwrap();
-        assert_eq!(boundary.len(), "hipc-".len() + 36);
+        assert_eq!(boundary.len(), "hippius-".len() + 36);
         assert!(
             form.body()
                 .starts_with(format!("--{boundary}\r\n").as_bytes())

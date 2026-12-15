@@ -1,4 +1,4 @@
-//! `hipc account`: the accounts one token can act in, and the team of the selected one and
+//! `hippius account`: the accounts one token can act in, and the team of the selected one and
 //! its audit trail.
 //!
 //! `GET /api/accounts/` is personal and never takes `X-Hippius-Account`. The team routes,
@@ -44,7 +44,7 @@ enum Fetched {
     DryRun(DryRun),
 }
 
-/// `GET /api/accounts/`: `hipc account list` and `get`, and the read of the token's own
+/// `GET /api/accounts/`: `hippius account list` and `get`, and the read of the token's own
 /// account before a project transfer.
 pub(crate) fn accounts_request() -> Request {
     Request::to(&account::ACCOUNTS, []).about("list the accounts the token can act in")
@@ -120,7 +120,7 @@ pub(crate) fn run(ctx: &Context<'_>, command: &Account) -> Result<Printed> {
     }
 }
 
-/// `hipc account list`.
+/// `hippius account list`.
 fn list(ctx: &Context<'_>) -> Result<Printed> {
     Ok(
         match accounts(ctx, &ctx.authed_client(&context::config()?)?)? {
@@ -132,7 +132,7 @@ fn list(ctx: &Context<'_>) -> Result<Printed> {
     )
 }
 
-/// `hipc account get`: the selected account, or the caller's own for `self`.
+/// `hippius account get`: the selected account, or the caller's own for `self`.
 fn get(ctx: &Context<'_>) -> Result<Printed> {
     let (settings, client) = ctx.authed(&context::config()?)?;
     let selected = selected_scope(&ctx.overrides()?, &settings);
@@ -169,11 +169,11 @@ fn get(ctx: &Context<'_>) -> Result<Printed> {
             selection.as_str()
         ),
     )
-    .with_hint("run `hipc account list` to see the accounts the token can act in"))
+    .with_hint("run `hippius account list` to see the accounts the token can act in"))
 }
 
 /// The project and the billing account this run acts in, and where each was selected, as
-/// `hipc auth status` and `hipc account get` add them: `selected_project` and
+/// `hippius auth status` and `hippius account get` add them: `selected_project` and
 /// `selected_billing`, an id or null for the Default one, and `selected_project_source` and
 /// `selected_billing_source`, `flag`, `environment`, or `profile`, or null when nothing selected
 /// one. A `--project default` is null from `flag`: the flag chose the Default project over
@@ -208,7 +208,7 @@ pub(crate) fn selected_scope(overrides: &Overrides, settings: &Settings) -> Map<
 /// The console page where the consent is given, beside the wording it is given to.
 const CONSENT_SETTINGS: &str = "https://console.hippius.com/dashboard/settings";
 
-/// `hipc account notifications`: the signed-in user's `NotificationPreferences`, a personal
+/// `hippius account notifications`: the signed-in user's `NotificationPreferences`, a personal
 /// route, so a membership sends no header.
 ///
 /// `get` prints them as sent. `update` sends a `PATCH` of only the settings given: swagger
@@ -274,14 +274,14 @@ const ALERTS: [&str; 4] = [
     "file_status_updates",
 ];
 
-/// `hipc account marketing-consent`: `GET` and `POST /api/notifications/marketing-consent/`, the
+/// `hippius account marketing-consent`: `GET` and `POST /api/notifications/marketing-consent/`, the
 /// signed-in user's own consent (swagger: "The authenticated customer's marketing consent"), so
 /// a personal route, as the notification settings are.
 ///
 /// `update` only withdraws. Consent is to a wording (swagger: `wording_version`, "the version
-/// of the text the person agreed to"), and `hipc` never shows that text, so a consent given from
+/// of the text the person agreed to"), and `hippius` never shows that text, so a consent given from
 /// here would be to words the person never read; `--granted true` is refused, before anything
-/// is sent, with a hint to the console, which shows them. `hipc api` can still send the `POST`.
+/// is sent, with a hint to the console, which shows them. `hippius api` can still send the `POST`.
 ///
 /// The `POST` names `source` `settings`, the value swagger gives a change outside the sign-up
 /// form (its default), so a later default cannot file it as something else. A withdrawal
@@ -290,7 +290,7 @@ const ALERTS: [&str; 4] = [
 fn marketing_consent(ctx: &Context<'_>, command: &MarketingConsent) -> Result<Printed> {
     if let MarketingConsent::Update { granted: true } = command {
         return Err(Error::usage(
-            "`--granted true` cannot give the marketing consent from `hipc`: it never shows the \
+            "`--granted true` cannot give the marketing consent from `hippius`: it never shows the \
              wording the consent is to",
             format!("give the consent in the console at `{CONSENT_SETTINGS}`"),
         ));
@@ -310,7 +310,7 @@ fn marketing_consent(ctx: &Context<'_>, command: &MarketingConsent) -> Result<Pr
     print_body(ctx, &client, &request, Gate::Open)
 }
 
-/// `hipc account use <account_id>`: stores the selection in the profile. No request is sent.
+/// `hippius account use <account_id>`: stores the selection in the profile. No request is sent.
 fn select(ctx: &Context<'_>, id: &str) -> Result<Printed> {
     let selection = Selection::parse(id, &Source::Argument)?;
     store_selection(
@@ -322,14 +322,14 @@ fn select(ctx: &Context<'_>, id: &str) -> Result<Printed> {
     )
 }
 
-const MEMBERS_LIST_COMMAND: &str = "hipc account members list";
+const MEMBERS_LIST_COMMAND: &str = "hippius account members list";
 
 /// `GET /api/accounts/members/`: every member, with their grants.
 fn members_list() -> Request {
     Request::to(&account::MEMBERS, []).about("list the team members")
 }
 
-/// `hipc account members`.
+/// `hippius account members`.
 fn members(ctx: &Context<'_>, command: &Members) -> Result<Printed> {
     match command {
         // The API answers `{members, owner}`; `owner` is kept.
@@ -354,7 +354,7 @@ fn members(ctx: &Context<'_>, command: &Members) -> Result<Printed> {
     }
 }
 
-/// `hipc account invites`.
+/// `hippius account invites`.
 fn invites(ctx: &Context<'_>, command: &Invites) -> Result<Printed> {
     match command {
         // The API answers `{invites}`.
@@ -379,7 +379,7 @@ fn invites(ctx: &Context<'_>, command: &Invites) -> Result<Printed> {
         }
         Invites::Revoke { invite_id } => {
             let request = Request::to(&account::INVITE_REVOKE, [invite_id])
-                .listed_by("hipc account invites list")
+                .listed_by("hippius account invites list")
                 .about(format!("revoke the invite `{invite_id}`"));
             let done = json!({ "id": invite_id, "revoked": true });
             let client = ctx.load_authed_client()?;
@@ -465,7 +465,7 @@ fn accept_request(token: &str) -> Request {
     })
 }
 
-/// `hipc account invites preview`: what the invite offers, as the server sent it. A dry run
+/// `hippius account invites preview`: what the invite offers, as the server sent it. A dry run
 /// sends nothing, so it asks nothing.
 fn preview(
     ctx: &Context<'_>,
@@ -482,7 +482,7 @@ fn preview(
 
 /// Sends the preview and returns its answer, with the token redacted from the answer or the
 /// error wherever the server repeated it. The invite token goes to an origin other than the
-/// default only once the caller confirms it, as `hipc auth login` asks before it binds the API
+/// default only once the caller confirms it, as `hippius auth login` asks before it binds the API
 /// token to one (tenet 8). `settings` are the ones `client` was built from, so the origin
 /// asked about is the one the request goes to.
 fn read_preview(
@@ -506,7 +506,7 @@ fn read_preview(
         .map_err(|error| error.redacted(&invite.0))
 }
 
-/// `hipc account invites accept`: previews the invite, so the confirmation names the account
+/// `hippius account invites accept`: previews the invite, so the confirmation names the account
 /// to join (the tenet 5 exception for a read that names the target), then accepts it. The
 /// preview goes out after the accept's refusals and the token check, so a stored token
 /// withheld from this origin stops it, and after the preview's own origin question. A dry
@@ -582,9 +582,9 @@ fn joined_account(offer: account::InviteOffer) -> Result<String> {
     })
 }
 
-/// The note after an invite is accepted: the `hipc account use` that makes later commands act
+/// The note after an invite is accepted: the `hippius account use` that makes later commands act
 /// in the joined account. The answer is `{"account": <entry>}`, and its id
-/// is named only when `hipc account use` takes it as an account id; otherwise there is no
+/// is named only when `hippius account use` takes it as an account id; otherwise there is no
 /// note. The command does not repeat the account this run acts in, which is the one being
 /// left. `HIPPIUS_ACCOUNT` wins over the profile's pick, so while it is set the note says it
 /// still selects that account; a `--account` flag lasts one run and needs no such word.
@@ -629,7 +629,7 @@ fn with_accept_hint(error: Error) -> Error {
         .and_then(Value::as_str);
     let hint = match (error.http_status(), code) {
         (Some(403), Some("email_mismatch")) => {
-            "run `hipc auth login --token-file <path>` with a token of the user the invite was \
+            "run `hippius auth login --token-file <path>` with a token of the user the invite was \
              emailed to"
         }
         (Some(409), Some("email_confirmation_required")) => {
@@ -672,7 +672,7 @@ fn update_member(ctx: &Context<'_>, args: &MemberUpdate) -> Result<Printed> {
     if changes.is_empty() {
         // An empty PATCH changes nothing and only returns the member.
         return Err(Error::usage(
-            "`hipc account members update` was given nothing to change",
+            "`hippius account members update` was given nothing to change",
             "pass `--grant`, `--manage-team`, or `--billing-permission`",
         ));
     }

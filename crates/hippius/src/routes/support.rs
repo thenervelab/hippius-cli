@@ -31,7 +31,7 @@ routes! {
         Route::post("/api/support/tickets/{ticket_id}/messages/{message_id}/attachments/")
             .personal();
 
-    /// The state of each product for the signed-in user. A membership stored by `hipc account
+    /// The state of each product for the signed-in user. A membership stored by `hippius account
     /// use` is skipped, as the console reads it in every account; one given for the run is
     /// refused, since the answer is never another account's.
     SERVICES_STATUS: 0 = Route::get("/api/services/status/").own_account().skips_stored_account();
@@ -97,7 +97,7 @@ impl fmt::Debug for MessageCreateBody<'_> {
     }
 }
 
-/// A ticket of [`TICKET`], as far as `hipc` decides on it.
+/// A ticket of [`TICKET`], as far as `hippius` decides on it.
 #[derive(Debug, Default, Deserialize)]
 pub struct Ticket {
     /// Its status, such as `closed`.

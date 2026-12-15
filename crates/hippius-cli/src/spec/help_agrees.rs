@@ -1,4 +1,4 @@
-//! `hipc schema` against clap's own reading of the parser, in-process: the help of every
+//! `hippius schema` against clap's own reading of the parser, in-process: the help of every
 //! command, its usage line, and whether clap takes each flag twice (`TENETS.md` tenet 7).
 //! The parser is built once and reused for every page and every parse, where a spawn of the
 //! debug binary per page and per flag cost most of the end-to-end suite's time. The
@@ -32,10 +32,10 @@ const GLOBAL_FLAGS: [&str; 13] = [
     "--request-timeout",
 ];
 
-/// The `-h` text of the command at `path`, as `hipc <path> -h` prints it: clap renders the
-/// help as the error of a parse that reaches `-h`, and `hipc` prints that rendering as it is.
+/// The `-h` text of the command at `path`, as `hippius <path> -h` prints it: clap renders the
+/// help as the error of a parse that reaches `-h`, and `hippius` prints that rendering as it is.
 fn help(parser: &mut clap::Command, path: &[&str]) -> String {
-    let argv = [&["hipc"], path, &["-h"]].concat();
+    let argv = [&["hippius"], path, &["-h"]].concat();
     let error = parser
         .try_get_matches_from_mut(argv)
         .expect_err("`-h` stops the parse with the help");
@@ -82,7 +82,7 @@ fn option_flags(help: &str) -> Vec<&str> {
 }
 
 /// The root help lists the global flags under their own heading, after its own options.
-/// Every other help page, from each group to each leaf in `hipc schema`, lists only the
+/// Every other help page, from each group to each leaf in `hippius schema`, lists only the
 /// command's own options and ends with one line that points to the root help for the global
 /// ones, so a command's required flags stand out and its page stays short.
 #[test]
@@ -104,7 +104,7 @@ fn every_help_lists_its_own_options_before_the_global_ones() {
         } else {
             assert!(!help.contains("\nGlobal options:\n"), "{path:?}:\n{help}");
             assert!(
-                help.ends_with("\n\nGlobal options: see hipc --help\n"),
+                help.ends_with("\n\nGlobal options: see hippius --help\n"),
                 "{path:?}:\n{help}"
             );
             &help
@@ -118,7 +118,7 @@ fn every_help_lists_its_own_options_before_the_global_ones() {
     }
 }
 
-/// Each command's `about` in `hipc schema` is the sentence its `-h` opens with, so the
+/// Each command's `about` in `hippius schema` is the sentence its `-h` opens with, so the
 /// schema alone maps a task to a command in the words the help uses.
 #[test]
 fn each_about_is_the_line_its_help_opens_with() {
@@ -150,7 +150,7 @@ struct HelpLine {
 }
 
 /// The argument lines of a `-h` text, without `-h, --help` and `-V, --version`, which clap
-/// adds to every command and `hipc schema` leaves out.
+/// adds to every command and `hippius schema` leaves out.
 ///
 /// `-h` prints an argument on one line, its name and its help apart by two spaces or more,
 /// unless one of the section's lines would pass 100 columns: then every name is on a line of
@@ -196,7 +196,7 @@ fn help_lines(help: &str) -> Vec<HelpLine> {
 }
 
 /// The line `-h` prints under `heading` for one `args`, `flags`, or `global_flags` entry of
-/// `hipc schema`.
+/// `hippius schema`.
 fn schema_line(heading: &str, entry: &Value) -> HelpLine {
     let mut help = entry["help"]
         .as_str()
@@ -223,7 +223,7 @@ fn schema_line(heading: &str, entry: &Value) -> HelpLine {
     }
 }
 
-/// The `hipc schema` entries of `command[field]`, as the lines `-h` prints under `heading`.
+/// The `hippius schema` entries of `command[field]`, as the lines `-h` prints under `heading`.
 fn schema_lines(command: &Value, field: &str, heading: &str) -> Vec<HelpLine> {
     assert!(
         command[field].is_array(),
@@ -251,12 +251,12 @@ struct Usage {
 
 /// The `Usage:` line of the `-h` text of the command at `path`.
 ///
-/// A required flag is followed by its value, `--name <VALUE>`: no required flag of `hipc` is
+/// A required flag is followed by its value, `--name <VALUE>`: no required flag of `hippius` is
 /// a switch, and the test asserts that, so the word after a flag is its value.
 fn usage(help: &str, path: &[&str]) -> Usage {
     let line = help
         .lines()
-        .find_map(|line| line.strip_prefix("Usage: hipc "))
+        .find_map(|line| line.strip_prefix("Usage: hippius "))
         .expect("a help has a usage line");
     let prefix = path.join(" ");
     assert!(
@@ -362,7 +362,7 @@ fn taking_any_value(command: clap::Command) -> clap::Command {
 }
 
 /// Whether clap takes `flag` of the command at `path` twice, read from a parse of
-/// `hipc <path> <flag> [x] <flag> [x] -h` by [`taking_any_value`]'s parser: clap refuses a
+/// `hippius <path> <flag> [x] <flag> [x] -h` by [`taking_any_value`]'s parser: clap refuses a
 /// second use of a flag that does not repeat as it reads it, and stops at `-h` otherwise.
 fn takes_twice(parser: &mut clap::Command, path: &[&str], flag: &Value) -> bool {
     let name = flag["name"].as_str().expect("a flag has a name");
@@ -371,7 +371,7 @@ fn takes_twice(parser: &mut clap::Command, path: &[&str], flag: &Value) -> bool 
     } else {
         &[name, "x"]
     };
-    let argv = [&["hipc"], path, once, once, &["-h"]].concat();
+    let argv = [&["hippius"], path, once, once, &["-h"]].concat();
     let error = parser
         .try_get_matches_from_mut(argv)
         .expect_err("`-h` or the second use stops the parse");
@@ -385,7 +385,7 @@ fn takes_twice(parser: &mut clap::Command, path: &[&str], flag: &Value) -> bool 
     !refused
 }
 
-/// Every argument and flag the parser gives a command is in `hipc schema`, in the order its
+/// Every argument and flag the parser gives a command is in `hippius schema`, in the order its
 /// `-h` lists them, with the value name, default, possible values, and help it shows; the
 /// required flags, positional arguments, and required sets its usage line shows; and the
 /// repeat bit clap applies when a flag is given twice. The global flags are listed once, at
@@ -453,10 +453,10 @@ fn takes_twice_reads_both_answers() {
         &flag("--billing-permission", Some("BOOL"))
     ));
     assert!(!takes_twice(&mut parser, &[], &flag("--yes", None)));
-    // The parser `hipc` runs refuses the placeholder value before the second use.
+    // The parser `hippius` runs refuses the placeholder value before the second use.
     assert!(
         Cli::try_parse_from([
-            "hipc",
+            "hippius",
             "account",
             "members",
             "update",
@@ -471,7 +471,7 @@ fn takes_twice_reads_both_answers() {
 /// The usage reader reads required flags, positional arguments, and required sets.
 #[test]
 fn usage_reads_flags_positionals_and_groups() {
-    let help = "Usage: hipc x y [OPTIONS] --kind <KIND> <--all|--path <PATH>|--p <P>> <ID> \
+    let help = "Usage: hippius x y [OPTIONS] --kind <KIND> <--all|--path <PATH>|--p <P>> <ID> \
                 [NAME]...\n";
     assert_eq!(
         usage(help, &["x", "y"]),
@@ -494,12 +494,12 @@ fn usage_reads_flags_positionals_and_groups() {
 /// skips the lines under any other heading.
 #[test]
 fn help_lines_reads_positionals_flags_and_switches() {
-    let help = "About\n\nUsage: hipc x [OPTIONS] <ID>\n\nArguments:\n  <ID>  The id\n  \
+    let help = "About\n\nUsage: hippius x [OPTIONS] <ID>\n\nArguments:\n  <ID>  The id\n  \
                 [NAME]...  Names\n\nOptions:\n      --kind <KIND>  A kind [possible values: \
                 a, b]\n      --all          Everything\n  -h, --help  Print help\n\n\
                 Global options:\n      --wide <W>\n          Wide help\n  -V, --version\n\
                 \x20         Print version\n      --yes\n          Confirm\n\n\
-                Examples:\n  hipc x 1\n";
+                Examples:\n  hippius x 1\n";
     let line = |heading: &str, flag: Option<&str>, value: Option<&str>, help: &str| HelpLine {
         heading: heading.to_owned(),
         flag: flag.map(str::to_owned),

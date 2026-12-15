@@ -761,7 +761,7 @@ mod tests {
 
     #[test]
     fn download_verification_and_private_dir_guards_enforce_every_rule() {
-        let root = std::env::temp_dir().join(format!("hipc-bkp-exp-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("hippius-bkp-exp-{}", std::process::id()));
         drop(fs::remove_dir_all(&root));
         let out_dir = root.join("export");
         ensure_private_export_dir(&out_dir).unwrap();
@@ -910,7 +910,7 @@ mod tests {
 
     #[test]
     fn qcow2_v3_applier_reconstructs_overlays_and_rejects_hostile_images() {
-        let dir = std::env::temp_dir().join(format!("hipc-qcow2-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("hippius-qcow2-{}", std::process::id()));
         drop(fs::remove_dir_all(&dir));
         fs::create_dir_all(&dir).unwrap();
 
@@ -945,7 +945,7 @@ mod tests {
         assert!(reconstruct_luks_image(&full_path, &[], &out_luks).is_err());
         assert!(reconstruct_luks_image(&dir.join("missing.raw"), &[], &dir.join("o.raw")).is_err());
         assert!(check_export_dir_owner(9999, 1000, false, &dir).is_err());
-        assert!(ensure_private_export_dir(Path::new("/proc/hipc-no-create-dir")).is_err());
+        assert!(ensure_private_export_dir(Path::new("/proc/hippius-no-create-dir")).is_err());
         let mut unalloc_l1 = build_synthetic_qcow2_v3(virt_size, &[]);
         unalloc_l1[cs..cs + 8].copy_from_slice(&0_u64.to_be_bytes());
         let unalloc_p = dir.join("unalloc-l1.qcow2");

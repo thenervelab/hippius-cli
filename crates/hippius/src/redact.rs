@@ -1,4 +1,4 @@
-//! Keeping secrets out of what `hipc` prints: the spellings a secret may come back in, and the
+//! Keeping secrets out of what `hippius` prints: the spellings a secret may come back in, and the
 //! redaction of those spellings from text and from JSON values (tenet 9). This is the one
 //! redactor; every caller, in either crate, goes through it.
 //!
@@ -124,7 +124,7 @@ fn decode_byte_at(bytes: &[u8], pos: usize) -> (u8, usize, bool) {
 /// must hold before [`has_full_prefixed_token`] takes it for a token. Chosen, not measured: a
 /// token the API issues carries a random body far longer, while a name such as
 /// `hipc_dev_team`, `hipc_pat_token.txt`, or `my-hipc_dev_box` holds a few characters. The
-/// login's own shape check of an issued token (`hipc auth login --web`) asks for 8, so a
+/// login's own shape check of an issued token (`hippius auth login --web`) asks for 8, so a
 /// token with a body of 8 to 15 characters would pass that check and not this one; none the
 /// API issues is that short.
 const FULL_TOKEN_BODY_CHARS: usize = 16;

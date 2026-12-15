@@ -1,11 +1,11 @@
-//! `hipc drive subscription change` and `hipc s3 subscription change`: the same command for two
-//! plans, held to one table so the two cannot drift. A change switches the funding rail, sets
+//! `hippius drive subscription change` and `hippius s3 subscription change`: the same command for
+//! two plans, held to one table so the two cannot drift. A change switches the funding rail, sets
 //! the overage cap, or moves to another plan, one kind at a time, and asks first.
 
 use hippius::routes::{Route, drive, s3};
 use serde_json::json;
 
-use crate::common::{Hipc, Home, Recorded, Reply, Server, draft, route_of};
+use crate::common::{Hippius, Home, Recorded, Reply, Server, draft, route_of};
 
 /// One service's change: its command group, the plan's name in a question, its route, and a
 /// plan code it sells.
@@ -46,7 +46,7 @@ fn change_switches_funding_or_sets_the_overage_cap_alone() {
         let home = Home::new();
         let change = |extra: &[&str]| {
             let args = [&[group, "subscription", "change"][..], extra].concat();
-            Hipc::against(&home, &server).run(&args)
+            Hippius::against(&home, &server).run(&args)
         };
         for (flags, action) in [
             (
@@ -115,11 +115,11 @@ fn change_takes_one_kind_of_change_and_a_period_only_with_a_plan() {
             &["--storage-cap", "1.5"],
         ] {
             let args = [&[group, "subscription", "change"][..], flags, &["--yes"]].concat();
-            Hipc::against(&Home::new(), &server)
+            Hippius::against(&Home::new(), &server)
                 .run(&args)
                 .fails(2, "usage");
         }
-        let doc = Hipc::against(&Home::new(), &server)
+        let doc = Hippius::against(&Home::new(), &server)
             .run(&[
                 group,
                 "subscription",

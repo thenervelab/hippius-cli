@@ -1,6 +1,6 @@
-//! `hipc s3`: S3 plans, buckets, tokens, and an AWS CLI profile.
+//! `hippius s3`: S3 plans, buckets, tokens, and an AWS CLI profile.
 //!
-//! Object bytes never pass through `hipc`; they go to `https://s3.hippius.com` with the AWS
+//! Object bytes never pass through `hippius`; they go to `https://s3.hippius.com` with the AWS
 //! CLI, boto3, or rclone. S3 is part of a shared account, so a membership sends the account
 //! header on every S3 route, and the server answers `owner_only` for a plan purchase.
 
@@ -137,7 +137,7 @@ fn buckets(ctx: &Context<'_>, command: &Buckets) -> Result<Printed> {
         }
         Buckets::Delete { bucket_name } => {
             let request = Request::to(&s3::BUCKET_DELETE, [bucket_name])
-                .listed_by("hipc s3 buckets list")
+                .listed_by("hippius s3 buckets list")
                 .about(format!("delete the bucket `{bucket_name}`"));
             let done = json!({ "name": bucket_name.as_str(), "deleted": true });
             let client = ctx.load_authed_client()?;
@@ -190,7 +190,7 @@ fn list_objects(ctx: &Context<'_>, args: &ObjectsList) -> Result<Printed> {
         .expect("the row of a bucket's objects says how they are paged");
     let page_request = |token: Option<&str>| {
         let request = Request::to(&s3::OBJECTS, [name])
-            .listed_by("hipc s3 buckets list")
+            .listed_by("hippius s3 buckets list")
             .about(format!("list the objects of the bucket `{name}`"));
         let mut request = list::sized(request, paging, Some(&limit));
         if let Some(prefix) = &args.prefix {
@@ -272,7 +272,7 @@ fn presign(ctx: &Context<'_>, args: &Presign) -> Result<Printed> {
     require_reveal(ctx, *reveal)?;
     let request = Request::to(&s3::PRESIGNED_URL, [bucket_name])
         .query("key", key)
-        .listed_by("hipc s3 buckets list");
+        .listed_by("hippius s3 buckets list");
     let request = if *upload {
         request
             .query("action", "put")
@@ -304,7 +304,7 @@ fn acl(ctx: &Context<'_>, command: &BucketAcl) -> Result<Printed> {
         // Swagger `objectstore_buckets_acl_list`: `{bucket, policy}`.
         BucketAcl::Get { bucket_name } => {
             let request = Request::to(&s3::BUCKET_ACL, [bucket_name])
-                .listed_by("hipc s3 buckets list")
+                .listed_by("hippius s3 buckets list")
                 .about(format!("get the policy of the bucket `{bucket_name}`"));
             print_body(ctx, &ctx.load_authed_client()?, &request, Gate::Open)
         }
@@ -314,13 +314,13 @@ fn acl(ctx: &Context<'_>, command: &BucketAcl) -> Result<Printed> {
 
 /// `PUT /api/objectstore/buckets/<name>/acl/set/` with `{"policy": <the file>}` (swagger
 /// `objectstore_buckets_acl_set_update`). Swagger's other body, `grants`, maps actions and
-/// prefixes to a policy whose principal it does not name, so it stays on `hipc api`.
+/// prefixes to a policy whose principal it does not name, so it stays on `hippius api`.
 ///
 /// A policy can name any principal, `*` included, and it replaces the whole policy. Telling
 /// whether a policy publishes the bucket, or which statements it drops, would mean judging
 /// S3 policies, and a misjudged one would publish the bucket. So `--public` and
 /// `--remove-others` are both required whatever the file holds, checked in that order, as
-/// `hipc api` checks them on this route, and the current policy is not read first.
+/// `hippius api` checks them on this route, and the current policy is not read first.
 fn update_acl(ctx: &Context<'_>, args: &AclUpdate) -> Result<Printed> {
     let name = &args.bucket_name;
     let input = Input {
@@ -335,7 +335,7 @@ fn update_acl(ctx: &Context<'_>, args: &AclUpdate) -> Result<Printed> {
                 "the bucket policy from {} is not a JSON object",
                 input.name()
             ),
-            "write the policy alone, as the `policy` field of `hipc s3 buckets acl get` prints \
+            "write the policy alone, as the `policy` field of `hippius s3 buckets acl get` prints \
              it, in the file `--policy-file` names",
         ));
     }
@@ -355,7 +355,7 @@ fn update_acl(ctx: &Context<'_>, args: &AclUpdate) -> Result<Printed> {
         ));
     }
     let request = Request::to(&s3::BUCKET_ACL_SET, [name])
-        .listed_by("hipc s3 buckets list")
+        .listed_by("hippius s3 buckets list")
         .json(&s3::BucketAclSetBody { policy: &policy })
         .about(format!(
             "replace the whole policy of the bucket `{name}` with the one in {}, which can make \
@@ -396,7 +396,7 @@ fn public_policy_blocked(error: &Error) -> bool {
 }
 
 /// The fix for [`public_policy_blocked`]. The API has no route to Block Public Access and
-/// `hipc` does not talk to the S3 endpoint (tenet 10), so the hint names the S3 client calls.
+/// `hippius` does not talk to the S3 endpoint (tenet 10), so the hint names the S3 client calls.
 ///
 /// - It reads the settings first and turns them off only when `BlockPublicPolicy` is on: the
 ///   same words could have another cause, and the write sets all four flags, so on a bucket
@@ -420,7 +420,7 @@ fn unblock_public_policy_hint(name: &BucketName) -> String {
          put-public-access-block --bucket {name} --public-access-block-configuration \
          BlockPublicAcls=true,IgnorePublicAcls=true,BlockPublicPolicy=false,\
          RestrictPublicBuckets=false {endpoint}`, then this command again; `{profile}` is an \
-         AWS profile with the account's S3 master token, written by `hipc s3 configure \
+         AWS profile with the account's S3 master token, written by `hippius s3 configure \
          --aws-profile {profile}`, as a sub token is refused (`{DOCS_URL}/storage/s3/advanced\
          #make-a-bucket-or-object-public`)"
     )
@@ -468,7 +468,7 @@ impl TokenRoutes {
 /// paging parameters, and the server picks the page size.
 ///
 /// With `--status`, every sub-token request, each page's included, carries `status`, and the
-/// server filters; the master-token route takes no filter, so hipc keeps the master tokens
+/// server filters; the master-token route takes no filter, so hippius keeps the master tokens
 /// whose own `status` is one asked for.
 fn list_tokens(ctx: &Context<'_>, client: &Client, args: &TokenList) -> Result<Printed> {
     let status = status_query(&args.status);
@@ -534,7 +534,7 @@ fn status_query(statuses: &[TokenStatus]) -> Option<String> {
 }
 
 /// Whether a token answer is in one of `statuses`, which, empty, takes every token. A token
-/// with no `status`, or one hipc does not know, is in none.
+/// with no `status`, or one hippius does not know, is in none.
 fn in_status(token: &Value, statuses: &[TokenStatus]) -> bool {
     let status = token.get("status").and_then(Value::as_str);
     statuses.is_empty() || statuses.iter().any(|asked| status == Some(asked.code()))
@@ -557,9 +557,9 @@ fn create_token(ctx: &Context<'_>, args: &TokenCreate) -> Result<Printed> {
     })
 }
 
-/// The answer of a token create or rotate as `hipc` prints it ([`token_document`]), its
+/// The answer of a token create or rotate as `hippius` prints it ([`token_document`]), its
 /// secret moved to `secret_file` when one is named ([`save_secret`]), and the text-mode note
-/// that names the `hipc s3 configure` for it.
+/// that names the `hippius s3 configure` for it.
 fn issued_token(
     ctx: &Context<'_>,
     response: &Response,
@@ -618,7 +618,7 @@ fn token_body(args: &TokenCreate) -> Result<s3::TokenCreateBody<'_>> {
 
 fn revoke_token(ctx: &Context<'_>, target: &TokenTarget) -> Result<Printed> {
     let request = Request::to(&TokenRoutes::of(target.kind).revoke, [&target.token_id])
-        .listed_by("hipc s3 tokens list")
+        .listed_by("hippius s3 tokens list")
         .about(format!(
             "revoke the S3 `{}` token `{}`",
             target.kind.code(),
@@ -648,7 +648,7 @@ fn rotate_token(ctx: &Context<'_>, args: &TokenRotate) -> Result<Printed> {
         &TokenRoutes::of(args.target.kind).rotate,
         [&args.target.token_id],
     )
-    .listed_by("hipc s3 tokens list")
+    .listed_by("hippius s3 tokens list")
     .about(format!(
         "rotate the S3 `{}` token `{}`",
         args.target.kind.code(),
@@ -668,9 +668,9 @@ fn rotate_token(ctx: &Context<'_>, args: &TokenRotate) -> Result<Printed> {
     })
 }
 
-/// The note after a token is created or rotated: the `hipc s3 configure` that writes an AWS
+/// The note after a token is created or rotated: the `hippius s3 configure` that writes an AWS
 /// CLI profile for its key pair. It names the answer's `access_key_id` only when
-/// `hipc s3 configure` accepts it, so the command runs as printed; without one there is no
+/// `hippius s3 configure` accepts it, so the command runs as printed; without one there is no
 /// note, nor without a `secret` to save or a `secret_file` it was written to. A secret on
 /// stdout stays there: the command reads it from a file (tenet 9). A note is printed only in
 /// text mode, whose output is not the JSON `--from-token-file` reads, so the note names the
@@ -705,7 +705,7 @@ fn configure_note(ctx: &Context<'_>, token: &Value, secret_file: Option<&Path>) 
     }
 }
 
-/// A token as `hipc` prints it: `snake_case` names, `kind` first, and `last4` as
+/// A token as `hippius` prints it: `snake_case` names, `kind` first, and `last4` as
 /// `secret_preview`. The create and rotate answers use camelCase (`accessKeyId`,
 /// `createdAt`, `expiresAt`); the list answers use `snake_case`. A `secret` field is kept
 /// only where the server sent one, which is only on create and rotate.
@@ -776,8 +776,8 @@ fn key_pair_from_document(path: &Path) -> Result<(AccessKeyId, SecretKey)> {
         Error::usage(format!("the S3 token document from {name} {problem}"), hint)
     };
     // Text mode prints a key-value block, not JSON, so the hint names `--json`.
-    let print_one = "pass the JSON output of `hipc --json s3 tokens create --reveal` or \
-                     `hipc --json s3 tokens rotate --reveal`";
+    let print_one = "pass the JSON output of `hippius --json s3 tokens create --reveal` or \
+                     `hippius --json s3 tokens rotate --reveal`";
     let parsed = serde_json::from_slice::<Value>(&bytes).map(SecretValue::new);
     let Some(document) = parsed
         .as_ref()
@@ -801,7 +801,7 @@ fn key_pair_from_document(path: &Path) -> Result<(AccessKeyId, SecretKey)> {
     // A list or get prints `secret: null`: the secret is shown once, at create or rotate.
     Err(refused(
         "has no `secret`: only a create or a rotate shows it",
-        "run `hipc --json s3 tokens rotate --kind <kind> <token_id> --reveal --yes`, and \
+        "run `hippius --json s3 tokens rotate --kind <kind> <token_id> --reveal --yes`, and \
          pass its output",
     ))
 }
@@ -810,13 +810,13 @@ fn key_pair_from_document(path: &Path) -> Result<(AccessKeyId, SecretKey)> {
 /// The path is the one that create or rotate was given, so a relative one is read from the
 /// current directory, as it was written, not from the document's directory. It is held to the
 /// checks of `--secret-key-file` ([`Input::read`]): a regular file, never a symlink, a FIFO,
-/// the hipc config file, or an AWS file. The path comes from the document, not from the
+/// the hippius config file, or an AWS file. The path comes from the document, not from the
 /// caller, so anything but a regular file is refused before it is opened, as a device's open
 /// can act. `-` and an empty path name no file `--secret-file` writes, so they are refused
 /// rather than read as stdin or the current directory. Every error names the document's
 /// `secret_file`, and its hint the other way to pass the key pair.
 fn secret_from_file(document: &str, file: &str) -> Result<SecretKey> {
-    let hint = "run `hipc s3 configure` from the directory the token was created in, or pass \
+    let hint = "run `hippius s3 configure` from the directory the token was created in, or pass \
                 `--access-key-id` with `--secret-key-file` naming the secret file";
     let refused = |problem: String| {
         Error::usage(
@@ -876,7 +876,7 @@ fn key_pair_from_flags(args: &Configure) -> Result<(AccessKeyId, SecretKey)> {
     Ok((AccessKeyId::new(id)?, secret))
 }
 
-/// `hipc s3 configure`.
+/// `hippius s3 configure`.
 fn configure(ctx: &Context<'_>, args: &Configure) -> Result<Printed> {
     let profile = AwsProfile::new(&args.aws_profile)?;
     let (key, secret) = args
@@ -925,7 +925,7 @@ fn configure(ctx: &Context<'_>, args: &Configure) -> Result<Printed> {
     Ok(Printed::Document(Value::Object(doc(true))))
 }
 
-/// What an S3 plan cancel leaves, for its question and `hipc api`'s.
+/// What an S3 plan cancel leaves, for its question and `hippius api`'s.
 pub(crate) const CANCELLED: &str = "the plan stays until the end of the month paid for, with no \
                                     refund, and then the account is on pay as you go";
 

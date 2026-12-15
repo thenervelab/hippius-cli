@@ -1,5 +1,5 @@
-//! The question a monthly spend cap update asks, for `hipc compute runners limit update` and
-//! `hipc cdn cap update`: a change that may let more of the balance be spent is confirmed
+//! The question a monthly spend cap update asks, for `hippius compute runners limit update` and
+//! `hippius cdn cap update`: a change that may let more of the balance be spent is confirmed
 //! (tenet 5), and one that cannot is sent unasked.
 
 use std::cmp::Ordering;

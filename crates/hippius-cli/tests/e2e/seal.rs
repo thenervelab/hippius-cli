@@ -1,6 +1,6 @@
-//! End-to-end tests for `hipc compute seal`, `hipc compute vms create --sealed`,
-//! `hipc compute vms unlock`, and `hipc compute backups export` (including safe-Rust `qcow2` v3
-//! incremental reconstruction).
+//! End-to-end tests for `hippius compute seal`, `hippius compute vms create --sealed`,
+//! `hippius compute vms unlock`, and `hippius compute backups export` (including safe-Rust `qcow2`
+//! v3 incremental reconstruction).
 
 use std::fs::File;
 use std::io::{Read as _, Write as _};
@@ -16,7 +16,7 @@ use hippius::seal::{
 use serde_json::{Value, json};
 
 use crate::common::terminal::{Screen, pty};
-use crate::common::{self, Hipc, Home, Reply, Server, route_of};
+use crate::common::{self, Hippius, Home, Reply, Server, route_of};
 
 const PASS: &str = "correct-horse-battery-staple-42";
 
@@ -33,7 +33,7 @@ fn run_seal_at_terminal(
         .stdin(side())
         .stdout(side())
         .stderr(side());
-    let child = cmd.spawn().expect("spawn hipc");
+    let child = cmd.spawn().expect("spawn hippius");
     drop(cmd);
     let mut keyboard = File::from(master);
     let screen = Screen::read(&keyboard);
@@ -53,21 +53,21 @@ fn seal_vault_full_lifecycle_backup_check_restore_derive_luks_and_approve_reinit
     let srv = Server::start(vec![]);
 
     // Status before init.
-    let before = Hipc::against(&home, &srv)
+    let before = Hippius::against(&home, &srv)
         .run(&["compute", "seal", "status"])
         .json();
     assert_eq!(before["initialized"], false);
     assert!(before["guardian_pubkey"].is_null());
 
     // Without --mnemonic-out on non-TTY stderr, init refuses before creating the vault.
-    Hipc::against(&home, &srv)
+    Hippius::against(&home, &srv)
         .stdin(format!("{PASS}\n").as_bytes())
         .run(&["compute", "seal", "init", "--passphrase-stdin"])
         .fails(2, "usage");
 
     // Init with --passphrase-stdin and --mnemonic-out writes vault (0600) and 24-word phrase (0600).
     let phrase_path = home.path().join("my-recovery.txt");
-    let init_doc = Hipc::against(&home, &srv)
+    let init_doc = Hippius::against(&home, &srv)
         .stdin(format!("{PASS}\n").as_bytes())
         .run(&[
             "compute",
@@ -94,7 +94,7 @@ fn seal_vault_full_lifecycle_backup_check_restore_derive_luks_and_approve_reinit
 
     // Repeating init refuses with 1 conflict (never overwrites).
     let phrase_path2 = home.path().join("my-recovery-2.txt");
-    Hipc::against(&home, &srv)
+    Hippius::against(&home, &srv)
         .stdin(format!("{PASS}\n").as_bytes())
         .run(&[
             "compute",
@@ -107,7 +107,7 @@ fn seal_vault_full_lifecycle_backup_check_restore_derive_luks_and_approve_reinit
         .fails(1, "conflict");
 
     // backup-check succeeds on matching phrase and fails validation on a different 24-word phrase.
-    let checked = Hipc::against(&home, &srv)
+    let checked = Hippius::against(&home, &srv)
         .run(&[
             "compute",
             "seal",
@@ -124,7 +124,7 @@ fn seal_vault_full_lifecycle_backup_check_restore_derive_luks_and_approve_reinit
         "other-phrase.txt",
         format!("{}\n", *other_mnemonic).as_bytes(),
     );
-    Hipc::against(&home, &srv)
+    Hippius::against(&home, &srv)
         .run(&[
             "compute",
             "seal",
@@ -136,7 +136,7 @@ fn seal_vault_full_lifecycle_backup_check_restore_derive_luks_and_approve_reinit
 
     // derive-luks-key writes the exact 32-byte M2 KEK exclusively (mode 0600).
     let key_out = home.path().join("vm-kat.luks.key");
-    let derive_doc = Hipc::against(&home, &srv)
+    let derive_doc = Hippius::against(&home, &srv)
         .stdin(format!("{PASS}\n").as_bytes())
         .run(&[
             "compute",
@@ -171,7 +171,7 @@ fn verify_restore_status_and_approve_reinit(
 ) {
     let vpath = default_vault_path(Some(home.path().to_path_buf())).expect("vault path");
     std::fs::remove_file(&vpath).expect("remove vault for restore test");
-    Hipc::against(home, srv)
+    Hippius::against(home, srv)
         .run(&[
             "compute",
             "seal",
@@ -181,7 +181,7 @@ fn verify_restore_status_and_approve_reinit(
         ])
         .fails(2, "usage");
 
-    let restored = Hipc::against(home, srv)
+    let restored = Hippius::against(home, srv)
         .stdin(format!("{PASS}\n").as_bytes())
         .run(&[
             "compute",
@@ -220,18 +220,18 @@ fn verify_restore_status_and_approve_reinit(
     })
     .expect("persist seal state");
 
-    let status = Hipc::against(home, srv)
+    let status = Hippius::against(home, srv)
         .run(&["compute", "seal", "status"])
         .json();
     assert_eq!(status["initialized"], true);
     assert_eq!(status["vms"][0]["vm_id"], "vm-1a2b");
     assert_eq!(status["vms"][0]["verity_root_hash"], pinned_verity);
 
-    Hipc::against(home, srv)
+    Hippius::against(home, srv)
         .run(&["compute", "seal", "approve-reinit", "vm-1a2b"])
         .fails(2, "confirmation_required");
 
-    let approved = Hipc::against(home, srv)
+    let approved = Hippius::against(home, srv)
         .run(&["compute", "seal", "approve-reinit", "vm-1a2b", "--yes"])
         .json();
     assert_eq!(approved["reinit_allowed"], true);
@@ -318,13 +318,13 @@ fn seal_interactive_pty_init_and_passphrase_mismatch() {
     let ovmf_tmp = home.path().join("ovmf.fd");
     std::fs::write(&ovmf_tmp, [0_u8; 64]).unwrap();
     let srv_empty = Server::start(vec![]);
-    Hipc::against(&home, &srv_empty)
+    Hippius::against(&home, &srv_empty)
         .run(&["--dry-run", "compute", "seal", "restore"])
         .json();
-    Hipc::against(&home, &srv_empty)
+    Hippius::against(&home, &srv_empty)
         .run(&["--dry-run", "compute", "seal", "backup-check"])
         .json();
-    Hipc::against(&home, &srv_empty)
+    Hippius::against(&home, &srv_empty)
         .run(&[
             "--dry-run",
             "compute",
@@ -344,14 +344,14 @@ fn sealed_vm_create_unlock_and_agent_error_and_payload_paths() {
 
     // Creating a --sealed VM without a seal vault fails exit 2 usage before sending anything,
     // and unlocking without a vault or without a terminal fails exit 2 usage.
-    Hipc::against(&home, &srv_empty)
+    Hippius::against(&home, &srv_empty)
         .stdin(format!("{PASS}\n").as_bytes())
         .run(&["compute", "vms", "unlock", "vm-1", "--passphrase-stdin"])
         .fails(2, "usage");
-    Hipc::against(&home, &srv_empty)
+    Hippius::against(&home, &srv_empty)
         .run(&["compute", "seal", "backup-check"])
         .fails(2, "usage");
-    Hipc::against(&home, &srv_empty)
+    Hippius::against(&home, &srv_empty)
         .run(&[
             "compute",
             "vms",
@@ -368,7 +368,7 @@ fn sealed_vm_create_unlock_and_agent_error_and_payload_paths() {
 
     // Initialize local seal vault.
     let phrase_path = home.path().join("p.txt");
-    let init = Hipc::against(&home, &srv_empty)
+    let init = Hippius::against(&home, &srv_empty)
         .stdin(format!("{PASS}\n").as_bytes())
         .run(&[
             "compute",
@@ -397,7 +397,7 @@ fn sealed_vm_create_unlock_and_agent_error_and_payload_paths() {
             .to_string(),
         ),
     )]);
-    let created = Hipc::against(&home, &srv)
+    let created = Hippius::against(&home, &srv)
         .run(&[
             "compute",
             "vms",
@@ -431,7 +431,7 @@ fn verify_unlock_refusals_and_agent_sweep(home: &Home, pk: &str) {
             &json!({"vm_id": "vm-std", "status": "running", "key_mode": "hippius"}).to_string(),
         ),
     )]);
-    Hipc::against(home, &srv_hip)
+    Hippius::against(home, &srv_hip)
         .stdin(format!("{PASS}\n").as_bytes())
         .run(&["compute", "vms", "unlock", "vm-std", "--passphrase-stdin"])
         .fails(1, "conflict");
@@ -451,7 +451,7 @@ fn verify_unlock_refusals_and_agent_sweep(home: &Home, pk: &str) {
             .to_string(),
         ),
     )]);
-    Hipc::against(home, &srv_other_pk)
+    Hippius::against(home, &srv_other_pk)
         .stdin(format!("{PASS}\n").as_bytes())
         .run(&["compute", "vms", "unlock", "vm-other", "--passphrase-stdin"])
         .fails(1, "validation");
@@ -469,7 +469,7 @@ fn verify_unlock_refusals_and_agent_sweep(home: &Home, pk: &str) {
             .to_string(),
         ),
     )]);
-    let sweep = Hipc::against(home, &srv_agent)
+    let sweep = Hippius::against(home, &srv_agent)
         .stdin(format!("{PASS}\n").as_bytes())
         .run(&["compute", "seal", "agent", "--once", "--passphrase-stdin"])
         .json();
@@ -502,7 +502,7 @@ fn verify_unlock_refusals_and_agent_sweep(home: &Home, pk: &str) {
             ),
         ),
     ]);
-    Hipc::against(home, &srv_unl_ws)
+    Hippius::against(home, &srv_unl_ws)
         .stdin(format!("{PASS}\n").as_bytes())
         .run(&["compute", "vms", "unlock", "vm-unl", "--passphrase-stdin"])
         .fails(1, "unavailable");
@@ -521,7 +521,7 @@ fn verify_sealed_create_wait_flows(home: &Home) {
                 .to_string(),
         ),
     )]);
-    let wrong_run = Hipc::against(home, &srv_wait_wrong)
+    let wrong_run = Hippius::against(home, &srv_wait_wrong)
         .stdin(b"wrong-passphrase\n")
         .run(&[
             "compute",
@@ -547,7 +547,7 @@ fn verify_sealed_create_wait_flows(home: &Home) {
             &json!({"vm_id": "vm-w2", "status": "running", "key_mode": "customer"}).to_string(),
         ),
     )]);
-    let ok_doc = Hipc::against(home, &srv_wait_ok)
+    let ok_doc = Hippius::against(home, &srv_wait_ok)
         .stdin(format!("{PASS}\n").as_bytes())
         .run(&[
             "compute",
@@ -569,10 +569,10 @@ fn verify_sealed_create_wait_flows(home: &Home) {
 fn exercise_extra_unlock_and_create_error_branches(home: &Home) {
     let srv_empty = Server::start(vec![]);
     // Non-TTY prompt refusal without --passphrase-stdin, and non-UTF8 stdin refusal.
-    Hipc::against(home, &srv_empty)
+    Hippius::against(home, &srv_empty)
         .run(&["compute", "vms", "unlock", "vm-1"])
         .fails(2, "usage");
-    Hipc::against(home, &srv_empty)
+    Hippius::against(home, &srv_empty)
         .stdin(b"\xff\xfe\n")
         .run(&["compute", "vms", "unlock", "vm-1", "--passphrase-stdin"])
         .fails(2, "usage");
@@ -583,7 +583,7 @@ fn exercise_extra_unlock_and_create_error_branches(home: &Home) {
         [],
         Reply::json(202, "{}"),
     )]);
-    let r_noid = Hipc::against(home, &srv_noid).stdin(b"wrong\n").run(&[
+    let r_noid = Hippius::against(home, &srv_noid).stdin(b"wrong\n").run(&[
         "compute",
         "vms",
         "create",
@@ -614,7 +614,7 @@ fn exercise_extra_unlock_and_create_error_branches(home: &Home) {
             Reply::json(409, "{}"),
         ),
     ]);
-    let r_503 = Hipc::against(home, &srv_503)
+    let r_503 = Hippius::against(home, &srv_503)
         .stdin(format!("{PASS}\n").as_bytes())
         .run(&[
             "compute",
@@ -690,7 +690,7 @@ fn backup_export_downloads_verifies_sha256_and_reconstructs_qcow2_luks_image() {
     )]);
     let out_dir = home.path().join("exported");
     let luks_img = home.path().join("reconstructed.luks.img");
-    let run = Hipc::against(&home, &srv).run(&[
+    let run = Hippius::against(&home, &srv).run(&[
         "compute",
         "backups",
         "export",
@@ -722,7 +722,7 @@ fn backup_export_downloads_verifies_sha256_and_reconstructs_qcow2_luks_image() {
             Reply::json(200, &body.to_string()),
         )]);
         let bad_dir = home.path().join("bad-exp");
-        Hipc::against(&home, &srv_bad)
+        Hippius::against(&home, &srv_bad)
             .run(&[
                 "compute",
                 "backups",
@@ -744,7 +744,7 @@ fn exercise_extra_backup_export_branches(home: &Home) {
         [&"vm-exp-1", &"run-shape"],
         Reply::json(200, r#"{"artifacts":"not-an-array"}"#),
     )]);
-    Hipc::against(home, &srv_shape)
+    Hippius::against(home, &srv_shape)
         .run(&[
             "compute",
             "backups",
@@ -796,7 +796,7 @@ fn exercise_extra_backup_export_branches(home: &Home) {
         ),
     ]);
     let d1 = home.path().join("inc-only-ok");
-    let ok_inc = Hipc::against(home, &srv_inc)
+    let ok_inc = Hippius::against(home, &srv_inc)
         .run(&[
             "compute",
             "backups",
@@ -811,7 +811,7 @@ fn exercise_extra_backup_export_branches(home: &Home) {
 
     let d2 = home.path().join("inc-only-fail");
     let out_img = home.path().join("missing-full.img");
-    Hipc::against(home, &srv_inc)
+    Hippius::against(home, &srv_inc)
         .run(&[
             "compute",
             "backups",

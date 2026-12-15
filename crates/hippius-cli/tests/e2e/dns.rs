@@ -1,4 +1,4 @@
-//! End-to-end tests for `hipc dns`: public tier prices, connectable targets, zone lifecycle,
+//! End-to-end tests for `hippius dns`: public tier prices, connectable targets, zone lifecycle,
 //! delegation verification, public DNS scanning, RFC 1035 BIND zonefile import and export,
 //! control-plane DNSSEC, query analytics, resource records, selector headers, and `dns` grants.
 
@@ -8,7 +8,7 @@ use hippius::routes::dns;
 use serde_json::json;
 
 use crate::common::{
-    BILLING, Hipc, Home, MEMBER, PROJECT, Reply, Run, Server, route, route_each_of, route_of,
+    BILLING, Hippius, Home, MEMBER, PROJECT, Reply, Run, Server, route, route_each_of, route_of,
 };
 
 const ZONE_ID: &str = "dz_a1b2c3d4e5f6a7b8";
@@ -52,21 +52,21 @@ fn zone_json(state: &str, warning: Option<&str>, dnssec_enabled: bool) -> String
     .to_string()
 }
 
-fn hipc(server: &Server, args: &[&str]) -> Run {
+fn hippius(server: &Server, args: &[&str]) -> Run {
     let mut argv = vec!["dns"];
     argv.extend(args);
-    Hipc::against(&Home::new(), server).run(&argv)
+    Hippius::against(&Home::new(), server).run(&argv)
 }
 
-fn hipc_words(server: &Server, cmdline: &str) -> Run {
+fn hippius_words(server: &Server, cmdline: &str) -> Run {
     let words: Vec<&str> = cmdline.split_whitespace().collect();
-    hipc(server, &words)
+    hippius(server, &words)
 }
 
 fn text(server: &Server, args: &[&str]) -> Run {
     let mut argv = vec!["--output", "text", "dns"];
     argv.extend(args);
-    Hipc::against(&Home::new(), server).run(&argv)
+    Hippius::against(&Home::new(), server).run(&argv)
 }
 
 #[test]
@@ -78,7 +78,7 @@ fn prices_and_targets_send_expected_headers() {
         route_of(&dns::TARGETS, [], Reply::json(200, targets_body)),
     ]);
 
-    let run = Hipc::tokenless(&Home::new(), &server).run(&[
+    let run = Hippius::tokenless(&Home::new(), &server).run(&[
         "--account",
         MEMBER,
         "--project",
@@ -88,7 +88,7 @@ fn prices_and_targets_send_expected_headers() {
     ]);
     assert_eq!(run.ok()["ns_domain"], "hippiusdns.com");
 
-    let targets = Hipc::against(&Home::new(), &server)
+    let targets = Hippius::against(&Home::new(), &server)
         .run(&["--account", MEMBER, "--project", PROJECT, "dns", "targets"])
         .ok();
     assert_eq!(targets["s3_buckets"][0]["name"], "assets");
@@ -101,11 +101,11 @@ fn prices_and_targets_send_expected_headers() {
     assert_eq!(reqs[1].header("x-hippius-account"), Some(MEMBER));
     assert_eq!(reqs[1].header("x-hippius-project"), Some(PROJECT));
 
-    Hipc::against(&Home::new(), &server)
+    Hippius::against(&Home::new(), &server)
         .run(&["--billing", BILLING, "dns", "zones", "list"])
         .fails(2, "billing_scope_unsupported");
 
-    let invite_dry = Hipc::new(&Home::new())
+    let invite_dry = Hippius::new(&Home::new())
         .run(&[
             "--dry-run",
             "account",
@@ -133,10 +133,10 @@ fn prices_send_no_token_and_ignore_one_for_another_origin() {
         [],
         Reply::json(200, prices_body),
     )]);
-    Hipc::against(&Home::new(), &server)
+    Hippius::against(&Home::new(), &server)
         .run(&["dns", "prices"])
         .ok();
-    let doc = Hipc::tokenless(&Home::new(), &server)
+    let doc = Hippius::tokenless(&Home::new(), &server)
         .with_env_token("https://api.hippius.com", "fake-token-0000000000000000")
         .run(&["dns", "prices"])
         .ok();
@@ -176,11 +176,11 @@ fn zone_create_list_get_notes_and_warnings() {
         route_of(&dns::ZONE, [&ZONE_ID], Reply::json(200, &created_warn)),
     ]);
 
-    let listed = hipc(&server, &["zones", "list"]).ok();
+    let listed = hippius(&server, &["zones", "list"]).ok();
     assert_eq!(listed["items"][0]["zone_id"], ZONE_ID);
     assert_eq!(listed["quota"]["free_zones_limit"], 50);
 
-    hipc(&server, &["zones", "create", "example.com"]).fails(2, "confirmation_required");
+    hippius(&server, &["zones", "create", "example.com"]).fails(2, "confirmation_required");
 
     let create_run = text(&server, &["zones", "create", "Example.COM.", "--yes"]);
     assert_eq!(create_run.code(), Some(0), "{}", create_run.stderr());
@@ -251,16 +251,16 @@ fn zone_update_verify_and_delete() {
         route_of(&dns::ZONE_DELETE, [&ZONE_ID], Reply::json(204, "")),
     ]);
 
-    hipc_words(&server, &format!("zones update {ZONE_ID} --tier pro"))
+    hippius_words(&server, &format!("zones update {ZONE_ID} --tier pro"))
         .fails(2, "confirmation_required");
-    hipc_words(&server, &format!("zones delete {ZONE_ID}")).fails(2, "confirmation_required");
+    hippius_words(&server, &format!("zones delete {ZONE_ID}")).fails(2, "confirmation_required");
 
     assert_eq!(
-        hipc_words(&server, &format!("zones update {ZONE_ID} --tier pro --yes")).ok()["zone_id"],
+        hippius_words(&server, &format!("zones update {ZONE_ID} --tier pro --yes")).ok()["zone_id"],
         ZONE_ID
     );
     assert_eq!(
-        hipc_words(
+        hippius_words(
             &server,
             &format!("zones update {ZONE_ID} --tier free --yes")
         )
@@ -280,7 +280,7 @@ fn zone_update_verify_and_delete() {
             .contains("note: delegation verified; the DNS zone is now `active`")
     );
 
-    let deleted = hipc_words(&server, &format!("zones delete {ZONE_ID} --yes")).ok();
+    let deleted = hippius_words(&server, &format!("zones delete {ZONE_ID} --yes")).ok();
     assert_eq!(deleted, json!({"zone_id": ZONE_ID, "deleted": true}));
 
     let reqs = server.requests();
@@ -315,12 +315,13 @@ fn zone_scan_and_import() {
     ]);
 
     assert_eq!(
-        hipc_words(&server, &format!("zones scan {ZONE_ID}")).ok()["created_count"],
+        hippius_words(&server, &format!("zones scan {ZONE_ID}")).ok()["created_count"],
         0
     );
-    hipc_words(&server, &format!("zones scan {ZONE_ID} --apply")).fails(2, "confirmation_required");
+    hippius_words(&server, &format!("zones scan {ZONE_ID} --apply"))
+        .fails(2, "confirmation_required");
     assert_eq!(
-        hipc_words(&server, &format!("zones scan {ZONE_ID} --apply --yes")).ok()["created_count"],
+        hippius_words(&server, &format!("zones scan {ZONE_ID} --apply --yes")).ok()["created_count"],
         1
     );
 
@@ -328,7 +329,7 @@ fn zone_scan_and_import() {
     let zf = home.file("bind.zone", b"@ 300 IN A 203.0.113.10\n");
     let zf_str = zf.to_str().unwrap();
 
-    Hipc::against(&home, &server)
+    Hippius::against(&home, &server)
         .run(&[
             "dns",
             "zones",
@@ -339,20 +340,20 @@ fn zone_scan_and_import() {
             "--replace",
         ])
         .fails(2, "usage");
-    Hipc::against(&home, &server)
+    Hippius::against(&home, &server)
         .run(&["dns", "zones", "import", ZONE_ID, "--file", zf_str])
         .ok();
-    Hipc::against(&home, &server)
+    Hippius::against(&home, &server)
         .run(&[
             "dns", "zones", "import", ZONE_ID, "--file", zf_str, "--apply",
         ])
         .fails(2, "confirmation_required");
-    Hipc::against(&home, &server)
+    Hippius::against(&home, &server)
         .run(&[
             "dns", "zones", "import", ZONE_ID, "--file", zf_str, "--apply", "--yes",
         ])
         .ok();
-    Hipc::against(&home, &server)
+    Hippius::against(&home, &server)
         .run(&[
             "dns",
             "zones",
@@ -412,12 +413,12 @@ fn zone_export_dnssec_and_analytics() {
     ]);
 
     assert_eq!(
-        hipc_words(&server, &format!("zones export {ZONE_ID}")).ok()["domain"],
+        hippius_words(&server, &format!("zones export {ZONE_ID}")).ok()["domain"],
         "example.com"
     );
     let home = Home::new();
     let out_path = home.path().join("out.zone");
-    let exp_text = Hipc::against(&home, &server).run(&[
+    let exp_text = Hippius::against(&home, &server).run(&[
         "--output",
         "text",
         "dns",
@@ -433,7 +434,7 @@ fn zone_export_dnssec_and_analytics() {
         std::fs::metadata(&out_path).unwrap().permissions().mode() & 0o777,
         0o600
     );
-    hipc_words(&server, &format!("zones export {ZONE_ID}")).fails(1, "internal");
+    hippius_words(&server, &format!("zones export {ZONE_ID}")).fails(1, "internal");
 
     let dnssec_get_run = text(&server, &["zones", "dnssec", "get", ZONE_ID]);
     assert!(
@@ -441,7 +442,7 @@ fn zone_export_dnssec_and_analytics() {
             .stderr()
             .contains("example.com. 3600 IN DS 12345 13 2 DEADBEEFCAFE")
     );
-    hipc_words(&server, &format!("zones dnssec update {ZONE_ID} --enable"))
+    hippius_words(&server, &format!("zones dnssec update {ZONE_ID} --enable"))
         .fails(2, "confirmation_required");
     let enabled_run = text(
         &server,
@@ -463,7 +464,7 @@ fn zone_export_dnssec_and_analytics() {
     );
 
     assert_eq!(
-        hipc_words(&server, &format!("zones analytics {ZONE_ID} --window 7d")).ok()["totals"]["queries"],
+        hippius_words(&server, &format!("zones analytics {ZONE_ID} --window 7d")).ok()["totals"]["queries"],
         420
     );
 }
@@ -501,7 +502,7 @@ fn records_list_get_update_and_delete() {
     ]);
 
     assert_eq!(
-        hipc_words(
+        hippius_words(
             &server,
             &format!("records list {ZONE_ID} --record-type txt --query _acme")
         )
@@ -509,11 +510,11 @@ fn records_list_get_update_and_delete() {
         RECORD_ID
     );
     assert_eq!(
-        hipc_words(&server, &format!("records list {ZONE_ID}")).ok()["items"][0]["record_id"],
+        hippius_words(&server, &format!("records list {ZONE_ID}")).ok()["items"][0]["record_id"],
         RECORD_ID
     );
     assert_eq!(
-        hipc_words(&server, &format!("records get {ZONE_ID} {RECORD_ID}")).ok()["record_id"],
+        hippius_words(&server, &format!("records get {ZONE_ID} {RECORD_ID}")).ok()["record_id"],
         RECORD_ID
     );
 
@@ -527,15 +528,15 @@ fn records_list_get_update_and_delete() {
         format!("records create {ZONE_ID} --name app --target-app app-1 --target-mode dns_only"),
         format!("records update {ZONE_ID} {RECORD_ID}"),
     ] {
-        hipc_words(&server, &bad_cmd).fails(2, "usage");
+        hippius_words(&server, &bad_cmd).fails(2, "usage");
     }
 
-    hipc_words(
+    hippius_words(
         &server,
         &format!("records update {ZONE_ID} {RECORD_ID} --content 203.0.113.99 --ttl 120 --proxied"),
     )
     .ok();
-    hipc(
+    hippius(
         &server,
         &[
             "records",
@@ -551,10 +552,10 @@ fn records_list_get_update_and_delete() {
     )
     .ok();
 
-    hipc_words(&server, &format!("records delete {ZONE_ID} {RECORD_ID}"))
+    hippius_words(&server, &format!("records delete {ZONE_ID} {RECORD_ID}"))
         .fails(2, "confirmation_required");
     assert_eq!(
-        hipc_words(
+        hippius_words(
             &server,
             &format!("records delete {ZONE_ID} {RECORD_ID} --yes")
         )
@@ -582,7 +583,7 @@ fn records_create_standard_and_hippius_targets() {
         replies,
     )]);
 
-    hipc(
+    hippius(
         &server,
         &[
             "records",
@@ -619,7 +620,7 @@ fn records_create_standard_and_hippius_targets() {
             "records create {ZONE_ID} --record-type A --name app3 --target-app app-3 --target-mode direct_ratls"
         ),
     ] {
-        hipc_words(&server, &cmd).ok();
+        hippius_words(&server, &cmd).ok();
     }
 
     let reqs = server.requests();
@@ -667,7 +668,7 @@ fn records_create_rejects_trailing_dot_and_contradictory_proxy_mode() {
             "records create {ZONE_ID} --name app --target-app app-1 --proxied --target-mode direct_ratls"
         ),
     ] {
-        hipc_words(&server, &bad_cmd).fails(2, "usage");
+        hippius_words(&server, &bad_cmd).fails(2, "usage");
     }
     assert!(server.requests().is_empty());
 }

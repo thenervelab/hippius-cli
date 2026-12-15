@@ -1,4 +1,4 @@
-//! `hipc auth logout`: revoke the stored tokens of a profile that it may revoke, its extension
+//! `hippius auth logout`: revoke the stored tokens of a profile that it may revoke, its extension
 //! slots' first, each with itself, and remove them, and the profile's account, project, and
 //! billing selections, from the config file in one change.
 //!
@@ -23,7 +23,7 @@ use crate::cli::LogoutArgs;
 use crate::commands::{Printed, local_dry_run, object};
 use crate::context::{self, Confirmed, Context, Question};
 
-/// Where the console lists the tokens of an account, to revoke one `hipc` did not.
+/// Where the console lists the tokens of an account, to revoke one `hippius` did not.
 pub(super) const CONSOLE_TOKENS: &str = "https://console.hippius.com/dashboard/settings";
 
 /// Which stored tokens a logout revokes on the server before it removes them.
@@ -134,7 +134,7 @@ impl Held {
     }
 }
 
-/// `hipc auth logout [--extension <name>] [--local-only | --revoke]`: without `--extension`,
+/// `hippius auth logout [--extension <name>] [--local-only | --revoke]`: without `--extension`,
 /// the profile's extension slots, then its own token and its selections; with it, that slot
 /// alone.
 pub(super) fn run(
@@ -156,7 +156,7 @@ pub(super) fn run(
     }
     let confirmed = confirm(ctx, &profile, &held)?;
 
-    // Another `hipc` may have removed or replaced a token while the question waited: one
+    // Another `hippius` may have removed or replaced a token while the question waited: one
     // replaced is not touched, and one removed is not revoked.
     let fresh = ConfigFile::load(path.clone())?;
     for one in &mut held {
@@ -322,8 +322,8 @@ fn shared_with_profile(config: &ConfigFile, profile: &str, extension: &str) -> E
     )
 }
 
-/// A broken slot's refusal, with a hint `hipc` accepts: the library's names `--extension`
-/// with the slot's name, which `hipc` refuses for a name not on its list.
+/// A broken slot's refusal, with a hint `hippius` accepts: the library's names `--extension`
+/// with the slot's name, which `hippius` refuses for a name not on its list.
 fn unknown_slot_hint(error: Error, config: &ConfigFile, profile: &str, slot: &str) -> Error {
     if crate::extensions::named(slot).is_ok() {
         return error;
@@ -597,7 +597,7 @@ fn kept_warning(profile: &str, extension: Option<&str>, revoking: Revoking) -> S
     };
     let why = match revoking {
         Revoking::SignedIn => {
-            "has no `token_id`, so `hipc auth login --web` did not store it; it may be in use \
+            "has no `token_id`, so `hippius auth login --web` did not store it; it may be in use \
              elsewhere and was removed locally only"
         }
         Revoking::Nothing | Revoking::Every => "was removed locally only",

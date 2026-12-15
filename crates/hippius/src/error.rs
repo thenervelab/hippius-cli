@@ -6,7 +6,7 @@
 use serde_json::{Value, json};
 
 /// Declares [`Code`] and [`Code::ALL`] from one list of variants, so a code cannot exist
-/// without being in `ALL`, and so in `hipc schema`'s `errors` array. Rust has no stable way
+/// without being in `ALL`, and so in `hippius schema`'s `errors` array. Rust has no stable way
 /// to list an enum's variants, and an exhaustive match proves only that each variant is
 /// handled, not that it is listed.
 macro_rules! codes {
@@ -22,7 +22,7 @@ macro_rules! codes {
         }
 
         impl Code {
-            /// Every code, in the order of the tenet 4 table and of `hipc schema`'s `errors`
+            /// Every code, in the order of the tenet 4 table and of `hippius schema`'s `errors`
             /// array, which is the order of the variants.
             pub const ALL: [Self; [$(Self::$variant),*].len()] = [$(Self::$variant),*];
         }
@@ -34,7 +34,7 @@ codes! {
     ///
     /// Tenet 4 lists the full closed set. A variant joins this enum with the first code
     /// path that produces it, so every variant here can happen today; the one exception is
-    /// `extension_incompatible`, which a first-party extension prints today and `hipc` itself
+    /// `extension_incompatible`, which a first-party extension prints today and `hippius` itself
     /// will once it runs extensions.
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub enum Code {
@@ -56,12 +56,12 @@ codes! {
         /// Hub namespace publicity write may open the namespace to anonymous pulls, and
         /// `--public` was not passed.
         PublicRequired,
-        /// A `hipc api` call would change which peers of the network can reach each
+        /// A `hippius api` call would change which peers of the network can reach each
         /// other, and `--change-isolation` was not passed.
         ChangeIsolationRequired,
         /// The command belongs to a first-party extension that is not installed.
         ExtensionMissing,
-        /// The installed extension and `hipc` do not speak the same contract.
+        /// The installed extension and `hippius` do not speak the same contract.
         ExtensionIncompatible,
         /// 401, or no token is configured.
         Auth,
@@ -83,8 +83,8 @@ codes! {
         Unavailable,
         /// Part of a multi-call command failed. stdout still carries what succeeded.
         PartialFailure,
-        /// 500, 501, a 5xx the contract does not name, a redirect (3xx, which hipc never
-        /// follows), a response `hipc` cannot read, or output `hipc` could not write.
+        /// 500, 501, a 5xx the contract does not name, a redirect (3xx, which hippius never
+        /// follows), a response `hippius` cannot read, or output `hippius` could not write.
         Internal,
         /// The caller is not a member of the selected account.
         NotAMember,
@@ -117,7 +117,7 @@ const CHANGE_ISOLATION: &str = "--change-isolation";
 impl Code {
     /// This code's row of the code table: its name, exit code, meaning, and the flag an
     /// exit-2 code names. The match has no catch-all arm, so a new variant does not compile
-    /// until it has a row. `hipc schema` prints this table, and a test checks the tenet 4
+    /// until it has a row. `hippius schema` prints this table, and a test checks the tenet 4
     /// table in TENETS.md against it.
     #[expect(
         clippy::too_many_lines,
@@ -185,7 +185,7 @@ impl Code {
             Self::ExtensionIncompatible => row(
                 "extension_incompatible",
                 2,
-                "the installed extension and `hipc` do not speak the same contract version; the \
+                "the installed extension and `hippius` do not speak the same contract version; the \
                  hint names the `brew upgrade` that fixes it",
             ),
             Self::Auth => row(
@@ -198,7 +198,7 @@ impl Code {
             Self::Conflict => row(
                 "conflict",
                 1,
-                "409, or 412: another client changed the resource first; or a state `hipc` read \
+                "409, or 412: another client changed the resource first; or a state `hippius` read \
                  that rules the write out, sent nothing, with `http_status` null",
             ),
             Self::PaymentRequired => row("payment_required", 1, "402"),
@@ -223,7 +223,7 @@ impl Code {
                 "internal",
                 1,
                 "500, 501, a 5xx not listed under `unavailable`, a redirect (never followed), \
-                 an answer `hipc` cannot read, or output `hipc` could not write",
+                 an answer `hippius` cannot read, or output `hippius` could not write",
             ),
             Self::NotAMember => row(
                 "not_a_member",
@@ -276,7 +276,7 @@ impl Code {
         self.row().exit
     }
 
-    /// What the code means, as `hipc schema` lists it.
+    /// What the code means, as `hippius schema` lists it.
     pub fn meaning(self) -> &'static str {
         self.row().meaning
     }
@@ -413,7 +413,7 @@ pub const CHECK_FIRST_HINT: &str =
 pub(crate) const ACCOUNT_SELF_HINT: &str =
     "pass `--account self` to act in the token's own account";
 
-/// Where a bug in `hipc` is reported.
+/// Where a bug in `hippius` is reported.
 pub const ISSUES_URL: &str = "https://github.com/thenervelab/hippius-cli/issues";
 
 /// The hint of an `internal` error that has none of its own.
@@ -456,7 +456,7 @@ struct Inner {
     unanswered: bool,
 }
 
-/// Whether the caller may retry, and after how long. `hipc` itself never retries
+/// Whether the caller may retry, and after how long. `hippius` itself never retries
 /// (tenet 4): a retry inside the CLI could charge twice.
 #[derive(Debug)]
 enum Retry {
@@ -575,10 +575,10 @@ impl Error {
     }
 
     /// A write would replace a whole list or document without reading it, and `--remove-others`
-    /// was not passed (`remove_others_required`, exit 2): `hipc api`'s form of the guard, and that
-    /// of `hipc s3 buckets acl update`, which reads nothing either. Nothing was read, so unlike
-    /// [`Error::remove_others_required`] the hint cannot name what the write removes; it repeats
-    /// the command line with the flag.
+    /// was not passed (`remove_others_required`, exit 2): `hippius api`'s form of the guard, and
+    /// that of `hippius s3 buckets acl update`, which reads nothing either. Nothing was read, so
+    /// unlike [`Error::remove_others_required`] the hint cannot name what the write removes; it
+    /// repeats the command line with the flag.
     pub fn remove_others_unread(message: impl Into<String>, argv: &[String]) -> Self {
         let hint = format!("{} to replace it whole", rerun_hint(REMOVE_OTHERS, argv));
         Self::without_hint(Code::RemoveOthersRequired, message).with_hint(hint)
@@ -593,14 +593,14 @@ impl Error {
     }
 
     /// The route cannot act in another account, and one is selected
-    /// (`account_scope_unsupported`, exit 2): refused by `hipc` before anything is sent, or by
+    /// (`account_scope_unsupported`, exit 2): refused by `hippius` before anything is sent, or by
     /// the server's 403. The hint is the one flag value that fixes both.
     pub fn account_scope_unsupported(message: impl Into<String>) -> Self {
         Self::without_hint(Code::AccountScopeUnsupported, message).with_hint(ACCOUNT_SELF_HINT)
     }
 
     /// The route does not take a project, and one is selected (`project_scope_unsupported`,
-    /// exit 2): refused by `hipc` before anything is sent, or by the server's 403. The hint is
+    /// exit 2): refused by `hippius` before anything is sent, or by the server's 403. The hint is
     /// the one flag value that fixes both.
     pub(crate) fn project_scope_unsupported(message: impl Into<String>) -> Self {
         Self::without_hint(Code::ProjectScopeUnsupported, message)
@@ -608,14 +608,14 @@ impl Error {
     }
 
     /// The route does not take a billing account, and one is selected
-    /// (`billing_scope_unsupported`, exit 2): refused by `hipc` before anything is sent, or by
+    /// (`billing_scope_unsupported`, exit 2): refused by `hippius` before anything is sent, or by
     /// the server's 403. The hint is the one flag value that fixes both.
     pub(crate) fn billing_scope_unsupported(message: impl Into<String>) -> Self {
         Self::without_hint(Code::BillingScopeUnsupported, message)
             .with_hint("pass `--billing default` to use the Default billing account")
     }
 
-    /// A `hipc api` call would change which peers of the network can reach each other, and
+    /// A `hippius api` call would change which peers of the network can reach each other, and
     /// `--change-isolation` was not passed (`change_isolation_required`, exit 2). `argv` is
     /// the command line as given, which the hint repeats with the flag.
     pub fn change_isolation_required(argv: &[String]) -> Self {
@@ -627,7 +627,7 @@ impl Error {
             .with_hint(rerun_hint(CHANGE_ISOLATION, argv))
     }
 
-    /// The command `command`, such as `hipc drive files`, belongs to the first-party extension
+    /// The command `command`, such as `hippius drive files`, belongs to the first-party extension
     /// `extension`, whose program is `binary`, and it is not installed (`extension_missing`,
     /// exit 2). `install` is the command that installs it, which the hint and the details
     /// name: installing software is the user's call, so the hint says to ask for it.
@@ -644,7 +644,7 @@ impl Error {
         }))
     }
 
-    /// A failure inside `hipc` (`internal`, exit 1).
+    /// A failure inside `hippius` (`internal`, exit 1).
     pub fn internal(message: impl Into<String>) -> Self {
         Self::new(Failure::Internal, message)
     }
@@ -740,7 +740,7 @@ impl Error {
     }
 
     /// This error with `message` in place of its own and no `details`: for a route whose
-    /// answer may repeat a secret the caller sent in a form `hipc` cannot redact, so nothing the
+    /// answer may repeat a secret the caller sent in a form `hippius` cannot redact, so nothing the
     /// server wrote is printed. The code, the status, the hint, `retryable`, `side_effects`,
     /// and `request_id` stay.
     #[must_use]
@@ -752,7 +752,7 @@ impl Error {
 
     /// This error with `details` passed through `keep`, which returns what of the server's
     /// body may be printed, or `None` for nothing: for a route whose error body may hold a
-    /// value the caller sent, where only fields `hipc` can vouch for stay. Everything else is
+    /// value the caller sent, where only fields `hippius` can vouch for stay. Everything else is
     /// kept.
     #[must_use]
     pub fn with_details_kept(mut self, keep: impl FnOnce(Value) -> Option<Value>) -> Self {
@@ -877,7 +877,7 @@ impl Error {
     /// An `internal` error without one of its own gets `INTERNAL_HINT`: only a bug or a
     /// changed API reaches it, so the fix is a report (tenet 15). After a write that may have
     /// been done it gets [`CHECK_FIRST_HINT`] instead, such as a launch answered 2xx with a
-    /// body `hipc` cannot read: running it again would launch, and bill, a second one.
+    /// body `hippius` cannot read: running it again would launch, and bill, a second one.
     pub fn hint(&self) -> Option<&str> {
         match (&self.0.hint, self.0.code) {
             (Some(hint), _) => Some(hint),
@@ -938,7 +938,7 @@ pub type Result<T> = std::result::Result<T, Error>;
 
 /// The hint of an exit-2 refusal that names a flag of the command, not a global one: the
 /// whole command line to run, with `flag` added (tenet 15). A command line with a query in
-/// it (a `hipc api` path) is not repeated, because a quoted URL never shows query values
+/// it (a `hippius api` path) is not repeated, because a quoted URL never shows query values
 /// (tenet 9); the hint then names the flag alone.
 fn rerun_hint(flag: &str, argv: &[String]) -> String {
     if argv.iter().any(|word| word.contains('?')) {
@@ -1277,9 +1277,9 @@ mod tests {
     #[test]
     fn hint_display_and_code() {
         assert_eq!(Error::internal("x").retry_after_ms(), None);
-        let error = Error::usage("bad flag", "run `hipc --help`");
+        let error = Error::usage("bad flag", "run `hippius --help`");
         assert_eq!(error.to_string(), "bad flag");
-        assert_eq!(error.hint(), Some("run `hipc --help`"));
+        assert_eq!(error.hint(), Some("run `hippius --help`"));
         assert_eq!(error.code(), Code::Usage);
         // An internal error without a hint of its own points at `--debug` and the tracker.
         let internal = Error::internal("x");
@@ -1310,7 +1310,7 @@ mod tests {
         assert_eq!(
             error.hint(),
             Some(
-                "run `hipc cdn rules update z1 --rules-file r.json --remove-others` to remove `a` \
+                "run `hippius cdn rules update z1 --rules-file r.json --remove-others` to remove `a` \
                  and `b`"
             )
         );
@@ -1318,7 +1318,7 @@ mod tests {
         assert_eq!(error.code(), Code::PublicRequired);
         assert_eq!(
             error.hint(),
-            Some("run `hipc cdn rules update z1 --rules-file r.json --public`")
+            Some("run `hippius cdn rules update z1 --rules-file r.json --public`")
         );
         let argv = ["api", "POST", "/network/isolation/", "--yes"].map(String::from);
         let error = Error::change_isolation_required(&argv);
@@ -1331,7 +1331,7 @@ mod tests {
         );
         assert_eq!(
             error.hint(),
-            Some("run `hipc api POST /network/isolation/ --yes --change-isolation`")
+            Some("run `hippius api POST /network/isolation/ --yes --change-isolation`")
         );
     }
 
@@ -1340,13 +1340,13 @@ mod tests {
     #[test]
     fn extension_missing_names_the_install_command() {
         let install = "brew install thenervelab/tap/hipc-drive";
-        let error = Error::extension_missing("hipc drive files", "drive", "hipc-drive", install);
+        let error = Error::extension_missing("hippius drive files", "drive", "hipc-drive", install);
         assert_eq!(error.code().exit_code(), 2);
         assert_eq!(
             error.to_json(),
             json!({"error": {
                 "code": "extension_missing",
-                "message": "`hipc drive files` needs the drive extension, which is not installed",
+                "message": "`hippius drive files` needs the drive extension, which is not installed",
                 "request_id": null,
                 "hint": "ask the user to run `brew install thenervelab/tap/hipc-drive`",
                 "retryable": false,

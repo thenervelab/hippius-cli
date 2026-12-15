@@ -1,4 +1,4 @@
-//! `hipc cdn waf` and `hipc cdn lists`: a zone's web application firewall, and the account's
+//! `hippius cdn waf` and `hippius cdn lists`: a zone's web application firewall, and the account's
 //! WAF lists.
 //!
 //! Every route is under `/api/cdn/`, which is account-scoped. The routes and their bodies
@@ -6,8 +6,8 @@
 //! docs page (<https://docs.hippius.com/use/cdn/firewall>) gives their shapes: the rule
 //! reads answer `{"rules": [...], "version": N}`.
 //!
-//! The WAF is billed while its mode is not `off`, at the price of its tier, which `hipc cdn
-//! prices` lists under `waf`; `hipc` names no price (tenet 11). Every settings change
+//! The WAF is billed while its mode is not `off`, at the price of its tier, which `hippius cdn
+//! prices` lists under `waf`; `hippius` names no price (tenet 11). Every settings change
 //! publishes a version, so every `waf update` is confirmed. The custom rules, the rate
 //! limits, and a list's items are whole lists: their replace takes the `--remove-others`
 //! whole-list guard ([`replace_list`]).
@@ -34,7 +34,7 @@ use crate::commands::replace::{Entry, Found, Replace, replace_list};
 use crate::commands::{Input, Printed, print_body, print_body_or, print_keyed_list, with_query};
 use crate::context::{Context, Gate};
 
-const WAF_LISTS_LIST_COMMAND: &str = "hipc cdn lists list";
+const WAF_LISTS_LIST_COMMAND: &str = "hippius cdn lists list";
 
 /// The largest block page body, in bytes (swagger, `block_response.body`: "At most 4 KB").
 const MAX_BLOCK_BODY_BYTES: u64 = 4096;
@@ -111,7 +111,7 @@ pub(super) fn waf(ctx: &Context<'_>, command: &CdnWaf) -> Result<Printed> {
 /// The cost a mode other than `off`, or a tier, adds to the action. The price is the
 /// server's, never a constant here (tenet 11), and no price is read before the question.
 const BILLED: &str = ", which is billed from the balance while the mode is not `off`, at the \
-                      price of the tier that `hipc cdn prices` lists under `waf`";
+                      price of the tier that `hippius cdn prices` lists under `waf`";
 
 /// `PATCH /api/cdn/zones/<id>/waf/` with only the settings given. It is always confirmed:
 /// every change publishes a version, a mode other than `off` is billed, and `off` stops
@@ -159,7 +159,7 @@ fn update(ctx: &Context<'_>, args: &WafUpdate) -> Result<Printed> {
     };
     if set.is_empty() {
         return Err(Error::usage(
-            "`hipc cdn waf update` was given nothing to change",
+            "`hippius cdn waf update` was given nothing to change",
             "pass at least one setting to change, such as `--mode`",
         ));
     }
@@ -205,7 +205,7 @@ fn analytics(ctx: &Context<'_>, args: &WafAnalytics) -> Result<Printed> {
 
 /// `GET .../waf/events/` with the filters the docs name, each only when given. The answer
 /// is printed as sent: the docs page it by a cursor whose shape no zone was on the account
-/// to check, so a later page is left to `hipc api`. A `--from` after `--to` is refused
+/// to check, so a later page is left to `hippius api`. A `--from` after `--to` is refused
 /// before anything is sent.
 fn events(ctx: &Context<'_>, args: &WafEvents) -> Result<Printed> {
     DateTime::refuse_reversed(("--from", args.from.as_ref()), ("--to", args.to.as_ref()))?;
@@ -292,7 +292,7 @@ fn versions(ctx: &Context<'_>, command: &WafVersions) -> Result<Printed> {
                 .about(format!(
                     "get the WAF version `{version_number}` of the CDN zone `{zone_id}`"
                 ))
-                .listed_by(format!("hipc cdn waf versions list {zone_id}"));
+                .listed_by(format!("hippius cdn waf versions list {zone_id}"));
             print_body(ctx, &client, &request, Gate::Open)
         }
         // Swagger: "No input: the version is in the path"; the body is the empty object
@@ -302,7 +302,7 @@ fn versions(ctx: &Context<'_>, command: &WafVersions) -> Result<Printed> {
             version_number,
         } => {
             let request = Request::to(&cdn::WAF_ROLLBACK, [zone_id, version_number])
-                .listed_by(format!("hipc cdn waf versions list {zone_id}"))
+                .listed_by(format!("hippius cdn waf versions list {zone_id}"))
                 .json(&EmptyBody {})
                 .about(format!(
                     "roll the WAF of the CDN zone `{zone_id}` back to version `{version_number}`"
@@ -477,7 +477,7 @@ fn stored_items(answer: &Value) -> Option<Vec<Entry>> {
 
 /// The items of an `--items-file`, as the server reads its text form (the docs): one per
 /// line, `#` starting a comment, and blank lines skipped. They are sent as JSON, because
-/// every request `hipc` sends is JSON. A byte order mark at the start, which a Windows editor
+/// every request `hippius` sends is JSON. A byte order mark at the start, which a Windows editor
 /// writes, is dropped: it is not whitespace, so it would otherwise stay in the first item,
 /// which would then match nothing.
 fn read_items(path: &Path) -> Result<Vec<String>> {

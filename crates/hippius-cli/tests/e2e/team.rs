@@ -1,4 +1,4 @@
-//! `hipc account members`, `hipc account invites`, and `hipc account audit-trail` as the
+//! `hippius account members`, `hippius account invites`, and `hippius account audit-trail` as the
 //! team's admin sees them: the members, the invites the selected account sends, and the audit
 //! trail. The invitee's side, `invites preview` and `accept`, is `invites.rs`.
 
@@ -6,7 +6,7 @@ use hippius::routes::account;
 use serde_json::{Value, json};
 
 use crate::common::{
-    BILLING, Hipc, Home, MEMBER, PROJECT, Recorded, Reply, Route, Run, Server, draft, route,
+    BILLING, Hippius, Home, MEMBER, PROJECT, Recorded, Reply, Route, Run, Server, draft, route,
     route_of,
 };
 
@@ -45,17 +45,17 @@ fn team_routes() -> Vec<Route> {
     ]
 }
 
-fn hipc(server: &Server, args: &[&str]) -> Run {
+fn hippius(server: &Server, args: &[&str]) -> Run {
     let mut argv = vec!["account"];
     argv.extend(args);
-    Hipc::against(&Home::new(), server).run(&argv)
+    Hippius::against(&Home::new(), server).run(&argv)
 }
 
-/// Runs `hipc account` in text mode, as a person at a terminal would see it.
+/// Runs `hippius account` in text mode, as a person at a terminal would see it.
 fn text(server: &Server, args: &[&str]) -> Run {
     let mut argv = vec!["--output", "text", "account"];
     argv.extend(args);
-    Hipc::against(&Home::new(), server).run(&argv)
+    Hippius::against(&Home::new(), server).run(&argv)
 }
 
 /// One invocation of every team command, without `--yes`: each caller adds what it needs.
@@ -78,7 +78,7 @@ const EVERY_COMMAND: [&[&str]; 6] = [
 #[test]
 fn members_list_keeps_the_owner_beside_the_items() {
     let server = Server::start(team_routes());
-    let doc = hipc(&server, &["members", "list"]).ok();
+    let doc = hippius(&server, &["members", "list"]).ok();
     assert_eq!(doc["items"][0]["id"], 7);
     assert_eq!(doc["owner"]["username"], "owner");
     assert_eq!(doc["next_page_token"], Value::Null);
@@ -96,7 +96,7 @@ fn members_list_keeps_the_owner_beside_the_items() {
 #[test]
 fn invites_list_is_an_envelope() {
     let server = Server::start(team_routes());
-    let doc = hipc(&server, &["invites", "list"]).ok();
+    let doc = hippius(&server, &["invites", "list"]).ok();
     assert_eq!(doc["items"][0]["id"], 3);
     assert_eq!(doc["next_page_token"], Value::Null);
     let shown = text(&server, &["invites", "list"]);
@@ -114,14 +114,14 @@ fn a_list_answer_without_its_key_is_internal() {
         route_of(&account::MEMBERS, [], Reply::json(200, r#"{"owner":{}}"#)),
         route_of(&account::INVITES, [], Reply::json(200, r#"{"items":[]}"#)),
     ]);
-    hipc(&server, &["members", "list"]).fails(1, "internal");
-    hipc(&server, &["invites", "list"]).fails(1, "internal");
+    hippius(&server, &["members", "list"]).fails(1, "internal");
+    hippius(&server, &["invites", "list"]).fails(1, "internal");
 }
 
 #[test]
 fn update_with_remove_others_sends_exactly_the_grants_given_and_reads_nothing_first() {
     let server = Server::start(team_routes());
-    let doc = hipc(
+    let doc = hippius(
         &server,
         &[
             "members",
@@ -189,7 +189,7 @@ fn every_scope_group_and_level_is_sent_by_its_name() {
     for grant in grants {
         argv.extend(["--grant", grant]);
     }
-    hipc(&server, &argv).ok();
+    hippius(&server, &argv).ok();
     let sent: Vec<String> = server.only_request().json()["grants"]
         .as_array()
         .unwrap()
@@ -208,12 +208,12 @@ fn every_scope_group_and_level_is_sent_by_its_name() {
 #[test]
 fn a_permission_alone_sends_no_grants_key() {
     let server = Server::start(team_routes());
-    hipc(
+    hippius(
         &server,
         &["members", "update", "7", "--manage-team", "true", "--yes"],
     )
     .ok();
-    hipc(
+    hippius(
         &server,
         &[
             "members",
@@ -235,7 +235,7 @@ fn a_permission_alone_sends_no_grants_key() {
         "true",
         "--yes",
     ];
-    hipc(&server, &both).ok();
+    hippius(&server, &both).ok();
     let bodies: Vec<Value> = server.requests().iter().map(Recorded::json).collect();
     assert_eq!(
         bodies,
@@ -259,7 +259,7 @@ fn a_permission_takes_only_true_or_false() {
         "yes",
         "--yes",
     ];
-    let error = hipc(&server, &argv).fails(2, "usage");
+    let error = hippius(&server, &argv).fails(2, "usage");
     assert_eq!(
         error["message"],
         "invalid value `yes` for `--billing-permission <BOOL>` \
@@ -271,7 +271,7 @@ fn a_permission_takes_only_true_or_false() {
 #[test]
 fn grant_none_sends_an_empty_list() {
     let server = Server::start(team_routes());
-    hipc(
+    hippius(
         &server,
         &[
             "members",
@@ -302,7 +302,7 @@ fn grant_none_beside_another_grant_is_refused_without_a_request() {
             let mut argv = command.to_vec();
             argv.extend(grants);
             argv.push("--yes");
-            let error = hipc(&server, &argv).fails(2, "usage");
+            let error = hippius(&server, &argv).fails(2, "usage");
             assert_eq!(
                 error["message"],
                 "`--grant none` cannot be combined with another `--grant`"
@@ -329,7 +329,7 @@ fn a_scope_given_twice_is_refused_without_a_request() {
         "vms=viewer",
         "--yes",
     ];
-    let error = hipc(&server, &argv).fails(2, "usage");
+    let error = hippius(&server, &argv).fails(2, "usage");
     assert_eq!(
         error["message"],
         "`--grant` names the scope `vms` more than once"
@@ -341,10 +341,10 @@ fn a_scope_given_twice_is_refused_without_a_request() {
 #[test]
 fn an_update_with_nothing_to_change_is_usage_without_a_request() {
     let server = Server::start(team_routes());
-    let error = hipc(&server, &["members", "update", "7", "--yes"]).fails(2, "usage");
+    let error = hippius(&server, &["members", "update", "7", "--yes"]).fails(2, "usage");
     assert_eq!(
         error["message"],
-        "`hipc account members update` was given nothing to change"
+        "`hippius account members update` was given nothing to change"
     );
     assert_eq!(
         error["hint"],
@@ -363,7 +363,7 @@ fn a_bad_grant_is_usage_without_a_request_and_lists_the_valid_values() {
         &["invites", "create", "--email", "a@b.co"],
     ] {
         let argv = [command, &["--grant", "drive=admin", "--yes"]].concat();
-        let error = hipc(&server, &argv).fails(2, "usage");
+        let error = hippius(&server, &argv).fails(2, "usage");
         assert_eq!(
             error["message"],
             "invalid value `drive=admin` for `--grant <SCOPE=LEVEL>`: `drive` is not a grant \
@@ -381,19 +381,19 @@ fn a_bad_id_is_usage_without_a_request() {
     for (command, says) in [
         (
             &["members", "update", "7/", "--billing-permission", "true"][..],
-            "a member id is a whole number, from `hipc account members list`",
+            "a member id is a whole number, from `hippius account members list`",
         ),
         (
             &["members", "delete", "7/"],
-            "a member id is a whole number, from `hipc account members list`",
+            "a member id is a whole number, from `hippius account members list`",
         ),
         (
             &["invites", "revoke", "7/"],
-            "an invite id is a whole number, from `hipc account invites list`",
+            "an invite id is a whole number, from `hippius account invites list`",
         ),
     ] {
         let argv = [command, &["--yes"]].concat();
-        let error = hipc(&server, &argv).fails(2, "usage");
+        let error = hippius(&server, &argv).fails(2, "usage");
         let message = error["message"].as_str().expect("the message is a string");
         assert!(message.ends_with(says), "{argv:?}: {message}");
     }
@@ -404,7 +404,8 @@ fn a_bad_id_is_usage_without_a_request() {
 fn a_bad_email_is_usage_without_a_request() {
     let server = Server::start(team_routes());
     let long = format!("{}@example.com", "a".repeat(243));
-    let error = hipc(&server, &["invites", "create", "--email", &long, "--yes"]).fails(2, "usage");
+    let error =
+        hippius(&server, &["invites", "create", "--email", &long, "--yes"]).fails(2, "usage");
     let message = error["message"].as_str().expect("the message is a string");
     assert!(
         message.ends_with("an email address is `name@domain`, such as `ana@example.com`"),
@@ -412,7 +413,7 @@ fn a_bad_email_is_usage_without_a_request() {
     );
     assert!(server.requests().is_empty());
     let longest = format!("{}@example.com", "a".repeat(242));
-    hipc(
+    hippius(
         &server,
         &["invites", "create", "--email", &longest, "--yes"],
     )
@@ -479,7 +480,7 @@ fn every_write_needs_yes_and_sends_nothing_without_it() {
         (&["invites", "revoke", "3"], "revoke the invite `3`"),
     ];
     for (args, what) in cases {
-        let error = hipc(&server, args).fails(2, "confirmation_required");
+        let error = hippius(&server, args).fails(2, "confirmation_required");
         assert_eq!(
             error["message"],
             format!("this would {what}, and `--yes` was not passed"),
@@ -492,7 +493,7 @@ fn every_write_needs_yes_and_sends_nothing_without_it() {
 #[test]
 fn a_membership_names_the_account_in_the_confirmation() {
     let server = Server::start(team_routes());
-    let error = Hipc::against(&Home::new(), &server)
+    let error = Hippius::against(&Home::new(), &server)
         .env("HIPPIUS_ACCOUNT", MEMBER)
         .run(&["account", "members", "delete", "7"])
         .fails(2, "confirmation_required");
@@ -508,7 +509,7 @@ fn dry_run_shows_each_request_and_sends_nothing() {
         let mut argv = vec!["account"];
         argv.extend(args);
         argv.push("--dry-run");
-        Hipc::against(&Home::new(), &server)
+        Hippius::against(&Home::new(), &server)
             .env("HIPPIUS_ACCOUNT", MEMBER)
             .run(&argv)
             .dry_ok()
@@ -603,7 +604,7 @@ fn these_team_commands_dry_run_without_a_token_or_a_request() {
         let mut argv = vec!["account"];
         argv.extend(args);
         argv.push("--dry-run");
-        let doc = Hipc::tokenless(&Home::new(), &server).run(&argv).ok();
+        let doc = Hippius::tokenless(&Home::new(), &server).run(&argv).ok();
         assert_eq!(doc["dry_run"], true, "{args:?}");
     }
     assert!(server.requests().is_empty());
@@ -616,7 +617,7 @@ fn a_membership_sends_the_account_header_on_every_team_route() {
         let mut argv = vec!["account"];
         argv.extend(args);
         argv.push("--yes");
-        Hipc::against(&Home::new(), &server)
+        Hippius::against(&Home::new(), &server)
             .env("HIPPIUS_ACCOUNT", MEMBER)
             .run(&argv)
             .ok();
@@ -641,7 +642,7 @@ fn the_own_account_sends_no_account_header() {
         let mut argv = vec!["account"];
         argv.extend(args);
         argv.extend(["--yes", "--account", "self"]);
-        Hipc::against(&Home::new(), &server).run(&argv).ok();
+        Hippius::against(&Home::new(), &server).run(&argv).ok();
     }
     let requests = server.requests();
     assert_eq!(requests.len(), EVERY_COMMAND.len());
@@ -656,11 +657,11 @@ fn the_own_account_sends_no_account_header() {
 fn a_204_prints_the_document_the_plan_names() {
     let server = Server::start(team_routes());
     assert_eq!(
-        hipc(&server, &["members", "delete", "7", "--yes"]).ok(),
+        hippius(&server, &["members", "delete", "7", "--yes"]).ok(),
         json!({"id": 7, "deleted": true})
     );
     assert_eq!(
-        hipc(&server, &["invites", "revoke", "3", "--yes"]).ok(),
+        hippius(&server, &["invites", "revoke", "3", "--yes"]).ok(),
         json!({"id": 3, "revoked": true})
     );
     let shown = text(&server, &["invites", "revoke", "3", "--yes"]);
@@ -678,7 +679,7 @@ fn a_delete_that_answers_a_body_prints_it() {
         Reply::json(200, r#"{"detail":"removed"}"#),
     )]);
     assert_eq!(
-        hipc(&server, &["members", "delete", "7", "--yes"]).ok(),
+        hippius(&server, &["members", "delete", "7", "--yes"]).ok(),
         json!({"detail": "removed"})
     );
 }
@@ -697,7 +698,7 @@ fn invites_create_prints_the_invite() {
         "true",
         "--yes",
     ];
-    let doc = hipc(&server, &argv).ok();
+    let doc = hippius(&server, &argv).ok();
     assert_eq!(doc["email_sent"], true);
     assert_eq!(
         server.only_request().json(),
@@ -729,7 +730,7 @@ fn a_team_refusal_passes_through_by_its_code() {
         ),
         route_of(&account::MEMBER_DELETE, [&7], refusal("owner_only")),
     ]);
-    let error = hipc(
+    let error = hippius(
         &server,
         &[
             "members",
@@ -744,7 +745,7 @@ fn a_team_refusal_passes_through_by_its_code() {
     .fails(1, "team_management_required");
     assert_eq!(error["http_status"], 403);
     assert_eq!(error["side_effects"], "none");
-    hipc(&server, &["members", "delete", "7", "--yes"]).fails(1, "owner_only");
+    hippius(&server, &["members", "delete", "7", "--yes"]).fails(1, "owner_only");
 }
 
 #[test]
@@ -756,7 +757,7 @@ fn an_invite_refusal_keeps_the_server_body_in_details() {
             [],
             Reply::json(status, body),
         )]);
-        let error = hipc(
+        let error = hippius(
             &server,
             &["invites", "create", "--email", "bo@example.com", "--yes"],
         )
@@ -776,7 +777,7 @@ fn team_commands_need_a_token() {
         let mut argv = vec!["account"];
         argv.extend(args);
         argv.push("--yes");
-        Hipc::tokenless(&Home::new(), &server)
+        Hippius::tokenless(&Home::new(), &server)
             .run(&argv)
             .fails(1, "auth");
     }
@@ -796,7 +797,7 @@ fn update_that_drops_a_grant_is_refused_without_remove_others() {
         let mut argv = vec!["members", "update", "7"];
         argv.extend(grants);
         argv.push("--yes");
-        let error = hipc(&server, &argv).fails(2, "remove_others_required");
+        let error = hippius(&server, &argv).fails(2, "remove_others_required");
         assert_eq!(
             error["message"],
             "this would remove 1 grant that the member `7` has now, and `--remove-others` was \
@@ -805,13 +806,13 @@ fn update_that_drops_a_grant_is_refused_without_remove_others() {
         assert_eq!(
             error["hint"],
             format!(
-                "run `hipc account {} --remove-others` to remove `vms=viewer`",
+                "run `hippius account {} --remove-others` to remove `vms=viewer`",
                 argv.join(" ")
             )
         );
         assert_eq!(server.targets(), ["GET /api/accounts/members/"]);
         argv.push("--remove-others");
-        hipc(&server, &argv).ok();
+        hippius(&server, &argv).ok();
         assert_eq!(server.requests().len(), 2, "{grants:?}");
         assert_eq!(server.requests()[1].method, "PATCH");
     }
@@ -833,7 +834,7 @@ fn update_that_keeps_every_grant_reads_then_patches() {
         "vms=viewer",
         "--yes",
     ];
-    Hipc::against(&Home::new(), &server)
+    Hippius::against(&Home::new(), &server)
         .env("HIPPIUS_ACCOUNT", MEMBER)
         .run(&argv)
         .ok();
@@ -860,7 +861,7 @@ fn update_of_a_member_not_in_the_list_is_not_found_without_a_patch() {
         Reply::json(200, ONE_MEMBER),
     ));
     let server = Server::start(routes);
-    let error = hipc(
+    let error = hippius(
         &server,
         &["members", "update", "8", "--grant", "vms=viewer", "--yes"],
     )
@@ -868,7 +869,7 @@ fn update_of_a_member_not_in_the_list_is_not_found_without_a_patch() {
     assert_eq!(error["message"], "no member with id `8`");
     assert_eq!(
         error["hint"],
-        "run `hipc account members list` to see what exists"
+        "run `hippius account members list` to see what exists"
     );
     assert_eq!(server.targets(), ["GET /api/accounts/members/"]);
 }
@@ -896,14 +897,14 @@ fn update_whose_read_has_another_shape_is_internal_without_a_patch() {
             route_of(&account::MEMBERS, [], Reply::json(200, answer)),
             route_of(&account::MEMBER_UPDATE, [&7], Reply::json(200, ONE_MEMBER)),
         ]);
-        let error = hipc(
+        let error = hippius(
             &server,
             &["members", "update", "7", "--grant", "vms=viewer", "--yes"],
         )
         .fails(1, "internal");
         assert_eq!(
             error["message"],
-            "cannot list the team members: the API answered with a shape `hipc` does not read",
+            "cannot list the team members: the API answered with a shape `hippius` does not read",
             "{answer}"
         );
         assert_eq!(server.targets(), ["GET /api/accounts/members/"], "{answer}");
@@ -913,7 +914,7 @@ fn update_whose_read_has_another_shape_is_internal_without_a_patch() {
 #[test]
 fn remove_others_needs_a_grant_and_its_dry_run_reads_nothing() {
     let server = Server::start(team_routes());
-    hipc(
+    hippius(
         &server,
         &[
             "members",
@@ -925,7 +926,7 @@ fn remove_others_needs_a_grant_and_its_dry_run_reads_nothing() {
         ],
     )
     .fails(2, "usage");
-    let doc = hipc(
+    let doc = hippius(
         &server,
         &[
             "members",
@@ -944,7 +945,7 @@ fn remove_others_needs_a_grant_and_its_dry_run_reads_nothing() {
     assert_eq!(doc["requests"].as_array().map(Vec::len), Some(1), "{doc}");
     assert_eq!(doc["requests"][0]["method"], "PATCH", "{doc}");
     // A permission alone sends no grants, so its dry run names no read either.
-    let doc = hipc(
+    let doc = hippius(
         &server,
         &[
             "members",
@@ -978,7 +979,7 @@ fn a_grant_on_one_project_or_billing_account_sends_its_id() {
     for grant in &grants {
         argv.extend(["--grant", grant]);
     }
-    hipc(&server, &argv).ok();
+    hippius(&server, &argv).ok();
     assert_eq!(
         server.only_request().json()["grants"],
         json!([
@@ -990,7 +991,7 @@ fn a_grant_on_one_project_or_billing_account_sends_its_id() {
         ])
     );
     let twice = format!("vms=admin@{PROJECT}");
-    let error = hipc(
+    let error = hippius(
         &server,
         &[
             "members", "update", "7", "--grant", &twice, "--grant", &twice, "--yes",
@@ -1021,7 +1022,7 @@ fn the_guard_tells_a_grant_on_a_project_from_one_on_the_account() {
         route_of(&account::MEMBERS, [], Reply::json(200, &members)),
         route_of(&account::MEMBER_UPDATE, [&7], Reply::json(200, ONE_MEMBER)),
     ]);
-    let error = hipc(
+    let error = hippius(
         &server,
         &["members", "update", "7", "--grant", "vms=operator", "--yes"],
     )
@@ -1035,7 +1036,7 @@ fn the_guard_tells_a_grant_on_a_project_from_one_on_the_account() {
     );
     assert_eq!(server.targets(), ["GET /api/accounts/members/"]);
     let kept = format!("vms=operator@{PROJECT}");
-    let doc = hipc(
+    let doc = hippius(
         &server,
         &["members", "update", "7", "--grant", &kept, "--dry-run"],
     )
@@ -1044,7 +1045,7 @@ fn the_guard_tells_a_grant_on_a_project_from_one_on_the_account() {
         draft(&doc)["body"]["grants"],
         json!([{"scope": "vms", "level": "operator", "project": PROJECT}])
     );
-    hipc(
+    hippius(
         &server,
         &["members", "update", "7", "--grant", &kept, "--yes"],
     )
@@ -1078,7 +1079,7 @@ fn audit_trail_reads_one_page_by_the_before_cursor() {
         ),
         audit("", &first),
     ]);
-    let doc = hipc(&server, &["audit-trail"]).ok();
+    let doc = hippius(&server, &["audit-trail"]).ok();
     assert_eq!(
         doc,
         json!({
@@ -1086,7 +1087,7 @@ fn audit_trail_reads_one_page_by_the_before_cursor() {
             "next_page_token": "1000",
         })
     );
-    let next = hipc(&server, &["audit-trail", "--page-token", "1000"]).ok();
+    let next = hippius(&server, &["audit-trail", "--page-token", "1000"]).ok();
     assert_eq!(
         next,
         json!({"items": [{"id": 999}], "next_page_token": null})
@@ -1112,7 +1113,7 @@ fn audit_trail_all_follows_the_cursor_until_it_is_null() {
         audit("?before=2", r#"{"results":[{"id":1}],"next_before":null}"#),
         audit("", r#"{"results":[{"id":3}],"next_before":3}"#),
     ]);
-    let all = hipc(&server, &["audit-trail", "--all"]).ok();
+    let all = hippius(&server, &["audit-trail", "--all"]).ok();
     assert_eq!(all, json!([{"id": 3}, {"id": 2}, {"id": 1}]));
     assert_eq!(server.requests().len(), 3);
 }
@@ -1126,7 +1127,7 @@ fn audit_trail_refuses_a_limit_a_bad_token_and_an_answer_that_is_not_a_cursor_pa
         &["audit-trail", "--page-token", "-1"],
         &["audit-trail", "--page-token", "3", "--all"],
     ] {
-        hipc(&server, args).fails(2, "usage");
+        hippius(&server, args).fails(2, "usage");
     }
     assert!(server.requests().is_empty());
     for body in [
@@ -1136,7 +1137,7 @@ fn audit_trail_refuses_a_limit_a_bad_token_and_an_answer_that_is_not_a_cursor_pa
         "[]",
     ] {
         let odd = Server::start(vec![audit("", body)]);
-        hipc(&odd, &["audit-trail"]).fails(1, "internal");
+        hippius(&odd, &["audit-trail"]).fails(1, "internal");
     }
 }
 
@@ -1146,7 +1147,7 @@ fn audit_trail_refuses_a_limit_a_bad_token_and_an_answer_that_is_not_a_cursor_pa
 fn audit_trail_acts_in_the_selected_account_and_passes_a_refusal_through() {
     let empty = r#"{"results":[],"next_before":null}"#;
     let server = Server::start(vec![audit("", empty)]);
-    Hipc::against(&Home::new(), &server)
+    Hippius::against(&Home::new(), &server)
         .env("HIPPIUS_ACCOUNT", MEMBER)
         .run(&["account", "audit-trail"])
         .ok();
@@ -1160,7 +1161,7 @@ fn audit_trail_acts_in_the_selected_account_and_passes_a_refusal_through() {
             "/api/accounts/audit/",
             Reply::json(status, &format!(r#"{{"code":"{code}","error":"no"}}"#)),
         )]);
-        let error = hipc(&refused, &["audit-trail"]).fails(1, code);
+        let error = hippius(&refused, &["audit-trail"]).fails(1, code);
         assert_eq!(error["http_status"], status);
         assert_eq!(error["side_effects"], "none");
     }
@@ -1168,7 +1169,7 @@ fn audit_trail_acts_in_the_selected_account_and_passes_a_refusal_through() {
         ("HIPPIUS_PROJECT", PROJECT, "project_scope_unsupported"),
         ("HIPPIUS_BILLING", BILLING, "billing_scope_unsupported"),
     ] {
-        Hipc::against(&Home::new(), &server)
+        Hippius::against(&Home::new(), &server)
             .env(variable, value)
             .run(&["account", "audit-trail"])
             .fails(2, code);
@@ -1179,7 +1180,7 @@ fn audit_trail_acts_in_the_selected_account_and_passes_a_refusal_through() {
 #[test]
 fn audit_trail_needs_a_token_and_dry_runs_its_get() {
     let server = Server::start(vec![]);
-    Hipc::tokenless(&Home::new(), &server)
+    Hippius::tokenless(&Home::new(), &server)
         .run(&["account", "audit-trail"])
         .fails(1, "auth");
     for (args, path) in [
@@ -1190,7 +1191,7 @@ fn audit_trail_needs_a_token_and_dry_runs_its_get() {
         ),
     ] {
         let argv = [&["--dry-run"][..], args].concat();
-        let doc = Hipc::tokenless(&Home::new(), &server).run(&argv).ok();
+        let doc = Hippius::tokenless(&Home::new(), &server).run(&argv).ok();
         assert_eq!(doc["requests"].as_array().unwrap().len(), 1, "{args:?}");
         assert_eq!(draft(&doc)["method"], "GET");
         assert_eq!(draft(&doc)["url"], format!("{}{path}", server.url()));

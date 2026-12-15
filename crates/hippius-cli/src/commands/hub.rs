@@ -1,10 +1,10 @@
-//! `hipc hub`: Hub plans, the Hub subscription, the registry namespace and its robot login,
+//! `hippius hub`: Hub plans, the Hub subscription, the registry namespace and its robot login,
 //! the registry usage, its repositories and artifacts, its CI keys (in `hub/keys.rs`), and its
 //! audit events and the model index (in `hub/models.rs`) (`TENETS.md` tenet 11).
 //!
 //! Hub is hidden in another account, so `/api/registry/` refuses a membership before
 //! anything is sent; only the public catalog goes out, without the header. Blob uploads
-//! stay in `hippius-hub`, and `hipc` never shells out to it.
+//! stay in `hippius-hub`, and `hippius` never shells out to it.
 
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
@@ -72,7 +72,7 @@ pub(crate) fn run(ctx: &Context<'_>, command: &Hub) -> Result<Printed> {
     }
 }
 
-/// `hipc hub repositories`. The list is paged by an opaque cursor, answered
+/// `hippius hub repositories`. The list is paged by an opaque cursor, answered
 /// `{repositories, next_cursor}` (seen live 2026-12-15; [`Paging::NextCursor`]), so `list`
 /// takes `--page-token` and `--all`. The API has no GET of one repository, so `get` reads
 /// the list page by page and picks the row by `name`.
@@ -86,7 +86,7 @@ fn repositories(ctx: &Context<'_>, command: &HubRepositories) -> Result<Printed>
         HubRepositories::Delete { repository } => {
             let client = ctx.load_authed_client()?;
             let request = Request::to(&hub::REPOSITORY_DELETE, [repository])
-                .listed_by("hipc hub repositories list")
+                .listed_by("hippius hub repositories list")
                 .about(format!(
                     "delete the Hub repository `{repository}` with every artifact and tag in it"
                 ));
@@ -143,11 +143,11 @@ fn repository_named(
             Failure::NotFound,
             format!("the Hub registry has no repository `{wanted}`"),
         )
-        .with_hint("run `hipc hub repositories list --all` to see each repository's name")
+        .with_hint("run `hippius hub repositories list --all` to see each repository's name")
     })
 }
 
-/// `hipc hub artifacts`, under `/registry/repositories/<repository>/artifacts/`. Swagger
+/// `hippius hub artifacts`, under `/registry/repositories/<repository>/artifacts/`. Swagger
 /// lists no page parameter for the list, so it is read whole, as the repositories are.
 fn artifacts(ctx: &Context<'_>, command: &HubArtifacts) -> Result<Printed> {
     match command {
@@ -155,7 +155,7 @@ fn artifacts(ctx: &Context<'_>, command: &HubArtifacts) -> Result<Printed> {
             let client = ctx.load_authed_client()?;
             let action = format!("list the artifacts of the Hub repository `{repository}`");
             let request = Request::to(&hub::ARTIFACTS, [repository])
-                .listed_by("hipc hub repositories list")
+                .listed_by("hippius hub repositories list")
                 .about(action);
             print_envelope(ctx, &client, &request)
         }
@@ -190,7 +190,7 @@ fn artifacts(ctx: &Context<'_>, command: &HubArtifacts) -> Result<Printed> {
 /// words.
 fn artifact(route: &Route<2>, repository: &str, reference: &str) -> Request {
     Request::to(route, [&repository, &reference])
-        .listed_by(format!("hipc hub artifacts list {repository}"))
+        .listed_by(format!("hippius hub artifacts list {repository}"))
 }
 
 /// `GET /api/registry/usage/`, an object printed as sent, or with `--repositories` the
@@ -325,7 +325,7 @@ fn subscribe(ctx: &Context<'_>, args: &HubSubscribe) -> Result<Printed> {
     {
         Ok(body) => {
             ctx.note(
-                "the subscribe was submitted: the plan shows as active in `hipc hub subscription \
+                "the subscribe was submitted: the plan shows as active in `hippius hub subscription \
                  get` after a few minutes",
             );
             Ok(Printed::Document(body))
@@ -430,7 +430,7 @@ impl Mark {
     /// copy of the list, one that still shows a row the earlier run cancelled, is refused too.
     /// What this cannot catch is a list that goes back in time and shows a row cancelled
     /// before the window as active: an id outside `cancels` is then taken for the plan bought
-    /// in the window. The POST answer names no subscription id, so hipc cannot tell the two
+    /// in the window. The POST answer names no subscription id, so hippius cannot tell the two
     /// apart; it takes the list to move forward.
     ///
     /// `now` is the time of the subscriptions read, which dates this run's marker and ages the
@@ -511,7 +511,7 @@ impl Mark {
                     };
                     return Err(
                         Error::replace_required(message, ctx.args()).with_hint(format!(
-                            "remove {marker}, once `hipc hub subscription get` lists the last \
+                            "remove {marker}, once `hippius hub subscription get` lists the last \
                          subscribe"
                         )),
                     );
@@ -535,7 +535,7 @@ impl Mark {
                     ),
                     ctx.args(),
                 )
-                .with_hint("wait a few minutes, then run `hipc hub subscription get`"));
+                .with_hint("wait a few minutes, then run `hippius hub subscription get`"));
             }
             let marker = HubMarker::new(marker_at(now), key, cancels);
             config.set_hub_marker(profile, Some(marker.clone()));
@@ -597,7 +597,7 @@ fn any_cancel() -> Request {
 /// The error once a step fails. Before any cancel went through it is that step's own
 /// error. After one did, it is a partial failure whose stdout names the cancelled
 /// subscriptions. It does not say whether the subscribe went through: after a timeout or a
-/// 5xx it may have, and only `hipc hub subscription get` can tell, once the chain syncs.
+/// 5xx it may have, and only `hippius hub subscription get` can tell, once the chain syncs.
 fn after_cancels(cancelled: &[u64], error: Error, step: &str) -> Error {
     if cancelled.is_empty() {
         return error;
@@ -668,7 +668,7 @@ fn resolve_plan(plans: &[Value], wanted: &str) -> Result<u64> {
                 "no Hub plan has the name or id `{wanted}`: the plans are {}",
                 phrase::join(&names, "and")
             ),
-            "run `hipc hub plans` to see each plan's name and id",
+            "run `hippius hub plans` to see each plan's name and id",
         )
     })
 }
@@ -697,7 +697,9 @@ fn active_paid(plans: &[Value], subscriptions: &[Value]) -> Result<Vec<u64>> {
             "a Hub subscription has no readable `active` or `subscription_id`, so the check \
              for an active paid plan cannot run",
         )
-        .with_hint("run `hipc hub subscription get` to see the subscriptions as the API sent them")
+        .with_hint(
+            "run `hippius hub subscription get` to see the subscriptions as the API sent them",
+        )
     };
     let mut paid = Vec::new();
     for row in subscriptions.iter().map(view_of::<hub::PlanSubscription>) {
@@ -712,7 +714,7 @@ fn active_paid(plans: &[Value], subscriptions: &[Value]) -> Result<Vec<u64>> {
 
 fn cancel(ctx: &Context<'_>, client: &Client, subscription_id: u64) -> Result<Printed> {
     let request = Request::to(&hub::SUBSCRIPTION_CANCEL, [&subscription_id])
-        .listed_by("hipc hub subscription get")
+        .listed_by("hippius hub subscription get")
         .about(format!("cancel the Hub subscription `{subscription_id}`"));
     let done = json!({ "subscription_id": subscription_id, "status": "cancel_submitted" });
     let gate = Gate::Confirm {
@@ -745,7 +747,7 @@ fn namespace(ctx: &Context<'_>, command: &HubNamespace) -> Result<Printed> {
             |r| namespace_read(r.document()?, "the Hub namespace"),
         )
         .map_err(|error| with_provision_hint(ctx, error)),
-        // `hipc` prints a `docker login` command it builds and never runs it: logging in
+        // `hippius` prints a `docker login` command it builds and never runs it: logging in
         // to the registry is the person's or the agent's step, with docker's own store.
         HubNamespace::Robot(HubRobot::Get) => print_with(
             ctx,
@@ -809,7 +811,7 @@ fn update_namespace(ctx: &Context<'_>, visibility: Visibility, public: bool) -> 
 /// secret goes on stdout only.
 ///
 /// The `docker login` handling is the robot read's: the server's command fields are dropped,
-/// whatever they hold, `docker_login_command` is built by `hipc` and reads the secret from
+/// whatever they hold, `docker_login_command` is built by `hippius` and reads the secret from
 /// stdin, and an answer with any other `docker login` command is refused whole, because a
 /// command can pass the secret in a way no check can list and could reach a shell history.
 /// The secret keys stay, since printing the new secret is what the command is for, unless
@@ -817,7 +819,7 @@ fn update_namespace(ctx: &Context<'_>, visibility: Visibility, public: bool) -> 
 fn rotate_robot(ctx: &Context<'_>, reveal: bool, secret_file: Option<&Path>) -> Result<Printed> {
     require_reveal_or_file(ctx, reveal, secret_file.is_some())?;
     let request = Request::to(&hub::ROBOT_ROTATE, [])
-        .listed_by("hipc hub namespace robot get")
+        .listed_by("hippius hub namespace robot get")
         .about("rotate the Hub robot secret");
     let consequence = format!(
         "every docker login that uses the old secret stops working, and {}",
@@ -848,17 +850,17 @@ pub(crate) struct Issued<'a> {
     pub(crate) what: &'a str,
     /// What has happened on the server already.
     pub(crate) done: &'a str,
-    /// The words after `hipc` of the command that issues a new secret, when there is one.
+    /// The words after `hippius` of the command that issues a new secret, when there is one.
     pub(crate) again: Option<&'a str>,
     /// The file `--secret-file` names, which the secret goes to instead of stdout.
     pub(crate) secret_file: Option<&'a Path>,
 }
 
-/// An answer that issues a robot or key secret as `hipc` prints it: the namespace create,
+/// An answer that issues a robot or key secret as `hippius` prints it: the namespace create,
 /// the robot rotate ([`rotate_robot`]), and the key create and rotate. The secret keys
 /// stay, since printing the new secret is what the command is for, but the server's
 /// `docker login` command fields are dropped, whatever they hold, and `docker_login_command`
-/// is built by `hipc` and reads the secret from stdin. The robot's name is `robot_login`
+/// is built by `hippius` and reads the secret from stdin. The robot's name is `robot_login`
 /// (the `hippius-hub` client), `robot_name` (the provision answer), or `username` or
 /// `login`, as the robot read and the key list name it; with none, `docker_login_command`
 /// is null.
@@ -919,7 +921,7 @@ fn issued_robot(ctx: &Context<'_>, body: Value, issued: Issued<'_>) -> Result<Va
                     refused(format!(
                         "{what} holds a `docker login` command, which may pass the secret where \
                          it could be copied into a shell history, and the secret could not be \
-                         written to {}, so `hipc` printed only the secret on stdout; {done}",
+                         written to {}, so `hippius` printed only the secret on stdout; {done}",
                         phrase::quote(path.display())
                     ))
                     .after_write(Value::Object(secrets_only))
@@ -937,7 +939,7 @@ fn issued_robot(ctx: &Context<'_>, body: Value, issued: Issued<'_>) -> Result<Va
     if login_command {
         return Err(refused(format!(
             "{what} holds a `docker login` command, which may pass the secret where it could be \
-             copied into a shell history, so `hipc` printed none of it; {done}{kept}"
+             copied into a shell history, so `hippius` printed none of it; {done}{kept}"
         )));
     }
     let login = ["robot_login", "robot_name", "username", "login"]
@@ -995,11 +997,11 @@ fn without_robot_secrets(value: Value) -> Option<Value> {
 fn namespace_read(body: Value, what: &str) -> Result<Value> {
     without_robot_secrets(body).ok_or_else(|| {
         Error::internal(format!(
-            "{what} holds a `docker login` command, which may pass the robot secret, and `hipc` \
+            "{what} holds a `docker login` command, which may pass the robot secret, and `hippius` \
              prints a robot secret only when it is issued"
         ))
         .with_hint(format!(
-            "run `hipc hub namespace robot get` for the robot's name, and report the answer at \
+            "run `hippius hub namespace robot get` for the robot's name, and report the answer at \
              `{}`",
             hippius::ISSUES_URL
         ))
@@ -1080,8 +1082,8 @@ fn holds_a_login_command(value: &Value) -> bool {
     }
 }
 
-/// The robot read's answer as `hipc` prints it ([`without_robot_secrets`]), with the
-/// `docker_login_command` `hipc` builds. Swagger (`registry_me_robot_list`) says the answer
+/// The robot read's answer as `hippius` prints it ([`without_robot_secrets`]), with the
+/// `docker_login_command` `hippius` builds. Swagger (`registry_me_robot_list`) says the answer
 /// has no secret; this keeps one out of stdout if it ever carries one, because only the
 /// call that issues the secret may print it (tenet 9).
 ///
@@ -1101,7 +1103,7 @@ fn robot_login(ctx: &Context<'_>, body: Value) -> Result<Value> {
             .unwrap_or_default();
         return Err(Error::internal(
             "the Hub robot login answer holds a `docker login` command, which may pass the \
-             secret, and `hipc` does not print a robot secret",
+             secret, and `hippius` does not print a robot secret",
         )
         .with_hint(format!(
             "log in with `docker login --password-stdin`, which reads the secret from \
@@ -1150,7 +1152,7 @@ fn holds_docker_login(text: &str) -> bool {
             .is_some_and(|at| words.iter().skip(at + 1).any(|word| bare(word) == "login"))
 }
 
-/// The `docker login` command for the robot or key `login`, built by `hipc` from the registry
+/// The `docker login` command for the robot or key `login`, built by `hippius` from the registry
 /// host it knows: it reads the secret from stdin, so it never holds one. The login is
 /// single-quoted when a shell would change it, as Harbor's `robot$...` would be.
 ///
@@ -1164,7 +1166,7 @@ fn docker_login_command(login: &str) -> Result<String> {
         // `--password=...`.
         return Err(Error::internal(
             "the API answered a login that starts with `-`, which `docker login -u` would read \
-             as a flag, so `hipc` printed none of the answer",
+             as a flag, so `hippius` printed none of the answer",
         ));
     }
     Ok(format!(
@@ -1189,10 +1191,10 @@ fn with_provision_hint(ctx: &Context<'_>, error: Error) -> Error {
     }
 }
 
-/// The words after `hipc` of the command that issues a new docker robot secret.
+/// The words after `hippius` of the command that issues a new docker robot secret.
 const ROTATE_ROBOT: &str = "hub namespace robot rotate --reveal --yes";
 
-/// The words after `hipc` of the command that issues a registry login now that the API has
+/// The words after `hippius` of the command that issues a registry login now that the API has
 /// retired the robot: a Hub access key, which the API's own refusal names in its place.
 const CREATE_KEY: &str = "hub keys create --name <name> --role push --secret-file <path> --yes";
 
@@ -1202,8 +1204,8 @@ const ROBOT_RETIRED: &str = "harbor_robots_retired";
 
 /// The hint of a robot command's failure: the namespace's set-up hint
 /// ([`with_provision_hint`]), or, when the API says it retired the robot logins, the command
-/// that issues a Hub access key, in place of the generic hint to upgrade `hipc` that a `410`
-/// gets, which no release of `hipc` could follow. The error stays `validation`, exit 1.
+/// that issues a Hub access key, in place of the generic hint to upgrade `hippius` that a `410`
+/// gets, which no release of `hippius` could follow. The error stays `validation`, exit 1.
 fn with_robot_hint(ctx: &Context<'_>, error: Error) -> Error {
     let refusal = error
         .details()
@@ -1247,7 +1249,7 @@ fn provision(
             let Some(clean) = without_robot_secrets(doc) else {
                 return Err(Error::internal(
                     "the Hub namespace create answer holds a `docker login` command, which may \
-                     pass the secret where it could be copied into a shell history, so `hipc` \
+                     pass the secret where it could be copied into a shell history, so `hippius` \
                      printed none of it; the create was sent",
                 )
                 .with_side_effects(SideEffects::Partial));
@@ -1284,7 +1286,7 @@ fn provision(
             (secret, body.get("robot_name").and_then(Value::as_str))
         {
             // The robot name is not repeated: Harbor names a robot `robot$...`, and a shell
-            // expands the `$`, so the person copies it from the output. `hipc` never runs the
+            // expands the `$`, so the person copies it from the output. `hippius` never runs the
             // login itself.
             ctx.note(&format!(
                 "log in to the registry with `docker login {REGISTRY_HOST} --username \
@@ -1296,8 +1298,8 @@ fn provision(
     .map_err(|error| match error.code() {
         Code::PaymentRequired if !has_activation_or_exposure_code(&error) => error.with_hint(
             "activate the account with a `$1` deposit via x402 USDC, Gamma, TAO, or hAlpha (`$5` \
-             minimum by card): run `hipc billing top-up --method x402 --amount 1 --yes` or `hipc \
-             billing free-tier`, then run the command again",
+             minimum by card): run `hippius billing top-up --method x402 --amount 1 --yes` or \
+             `hippius billing free-tier`, then run the command again",
         ),
         _ => error,
     })
@@ -1315,7 +1317,7 @@ fn has_activation_or_exposure_code(error: &Error) -> bool {
     )
 }
 
-/// What a Hub subscription cancel leaves, for its question and `hipc api`'s. The grace period
+/// What a Hub subscription cancel leaves, for its question and `hippius api`'s. The grace period
 /// and the deletion after it are the ones the Hub billing docs state.
 pub(crate) const CANCELLED: &str = "the namespace stays available for a 30-day grace period, \
                                     and subscribing again within it keeps everything; when it \

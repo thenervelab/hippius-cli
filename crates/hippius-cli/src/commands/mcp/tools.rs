@@ -20,7 +20,7 @@ fn annotations(
 fn add_scope_props(props: &mut Map<String, Value>, include_project: bool, include_billing: bool) {
     props.insert(
         "profile".to_owned(),
-        json!({"type": "string", "description": "Optional hipc config profile override."}),
+        json!({"type": "string", "description": "Optional hippius config profile override."}),
     );
     props.insert(
         "account".to_owned(),
@@ -91,7 +91,7 @@ fn account_and_storage_tools(ro: bool) -> Vec<Value> {
         json!({
             "type": "string",
             "enum": ["services", "auth", "account"],
-            "description": "Status view: services (hipc status), auth (hipc auth status), or account (hipc account get).",
+            "description": "Status view: services (hippius status), auth (hippius auth status), or account (hippius account get).",
         }),
     );
     add_scope_props(&mut status_p, true, true);
@@ -923,7 +923,7 @@ fn build_cli_search_tool(ro: bool) -> Value {
     );
     tool_obj(
         "hippius_cli_search",
-        "Search all ~200 hipc commands in hipc schema by keyword, service, and effect, returning arguments, flags, confirmation, and reveal rules.",
+        "Search all ~200 hippius commands in hippius schema by keyword, service, and effect, returning arguments, flags, confirmation, and reveal rules.",
         p,
         &[],
         annotations(ro, (true, false, true, false)),
@@ -938,7 +938,7 @@ fn build_cli_run_tool(ro: bool) -> Value {
             "type": "array",
             "items": {"type": "string"},
             "minItems": 1,
-            "description": "Exact command path from hipc schema, such as [\"compute\", \"kubernetes\", \"clusters\", \"list\"].",
+            "description": "Exact command path from hippius schema, such as [\"compute\", \"kubernetes\", \"clusters\", \"list\"].",
         }),
     );
     p.insert(
@@ -953,7 +953,7 @@ fn build_cli_run_tool(ro: bool) -> Value {
     add_scope_props(&mut p, true, true);
     tool_obj(
         "hippius_cli_run",
-        "Execute any non-interactive hipc command from hipc schema with typed dry_run and confirm safety gates and zero --reveal exposure.",
+        "Execute any non-interactive hippius command from hippius schema with typed dry_run and confirm safety gates and zero --reveal exposure.",
         p,
         &["command"],
         annotations(ro, (false, true, false, true)),

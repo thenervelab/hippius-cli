@@ -1,4 +1,4 @@
-//! `hipc sandbox cp`: 12 MiB chunked file upload (`POST /v1/files/write`, `append=false` then
+//! `hippius sandbox cp`: 12 MiB chunked file upload (`POST /v1/files/write`, `append=false` then
 //! `append=true`) and seamless file download (`POST /v1/files/read` up to 16 MiB, automatically
 //! switching to 12 MiB chunked reads up to 512 MiB on large files) end-to-end encrypted between
 //! the local machine and a ready confidential sandbox over TLS 1.3 mTLS (reusing the verified
@@ -28,7 +28,7 @@ use crate::context::Context;
 /// agent's `16 MiB` raw / `24 MiB` HTTP body cap).
 pub(super) const UPLOAD_CHUNK_BYTES: usize = 12 * 1024 * 1024;
 
-/// Maximum total file size accepted by `hipc sandbox cp` for uploads and downloads (`512 MiB`).
+/// Maximum total file size accepted by `hippius sandbox cp` for uploads and downloads (`512 MiB`).
 pub(super) const MAX_TRANSFER_BYTES: u64 = 512 * 1024 * 1024;
 
 /// Block size in bytes passed to `dd` during chunked large-file downloads (`1 MiB`).
@@ -107,11 +107,11 @@ pub(super) fn run_with_connect(
         }
         (Endpoint::Local(_), Endpoint::Local(_)) => Err(Error::usage(
             "neither `<SRC>` nor `<DST>` names a sandbox path (`<sandbox_id>:/abs/path`)",
-            "name a sandbox path on one side, such as `hipc sandbox cp file.txt \
+            "name a sandbox path on one side, such as `hippius sandbox cp file.txt \
              sbx_123:/workspace/file.txt`",
         )),
         (Endpoint::Remote { .. }, Endpoint::Remote { .. }) => Err(Error::usage(
-            "both `<SRC>` and `<DST>` name a sandbox path, and `hipc sandbox cp` copies between \
+            "both `<SRC>` and `<DST>` name a sandbox path, and `hippius sandbox cp` copies between \
              a local file and one sandbox",
             "make either `<SRC>` or `<DST>` a local file path",
         )),
@@ -136,7 +136,7 @@ fn parse_endpoint(raw: &str, arg_name: &str) -> Result<Endpoint> {
         let sandbox_id = SandboxId::parse(prefix).map_err(|why| {
             Error::usage(
                 format!("invalid sandbox id in {arg_name}: {why}"),
-                "run `hipc sandbox list` to see the account's sandbox ids, or prefix a local file \
+                "run `hippius sandbox list` to see the account's sandbox ids, or prefix a local file \
                  name containing `:` with `./`",
             )
         })?;
@@ -581,7 +581,7 @@ fn parse_stat_output(stdout: &[u8], remote_path: &str) -> Result<u64> {
         return Err(Error::new(
             Failure::Validation,
             format!(
-                "sandbox file {} is `{size}` bytes, exceeding the 512 MiB `hipc sandbox cp` limit",
+                "sandbox file {} is `{size}` bytes, exceeding the 512 MiB `hippius sandbox cp` limit",
                 phrase::quote(remote_path)
             ),
         ));
@@ -618,7 +618,7 @@ fn open_part_file(local_dst: &Path) -> Result<(File, File, String, &std::ffi::Os
         )
     })?;
     let nonce = hippius::new_idempotency_key()?;
-    let part_name = format!(".hipc-cp-{}-{nonce}.part", std::process::id());
+    let part_name = format!(".hippius-cp-{}-{nonce}.part", std::process::id());
     let flags = OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC;
     let part_file = rustix::fs::openat(&dir, &part_name, flags, Mode::RUSR | Mode::WUSR)
         .map(File::from)
@@ -644,7 +644,7 @@ fn check_download_target(dst: &Path) -> Result<()> {
     if std::fs::symlink_metadata(dst).is_ok() {
         return Err(Error::usage(
             format!(
-                "{} already exists, and `hipc` never overwrites an existing local file",
+                "{} already exists, and `hippius` never overwrites an existing local file",
                 phrase::quote(dst.display())
             ),
             "name a new path for `<DST>`, or move the existing file away first",
@@ -872,7 +872,7 @@ mod tests {
     )]
     fn chunked_download_streams_blocks_atomically_and_cleans_up_on_every_error() {
         let att_env = AttestedEnv::new("cp-chunked-dl");
-        let dir = std::env::temp_dir().join(format!("hipc-cp-dl-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("hippius-cp-dl-{}", std::process::id()));
         drop(std::fs::remove_dir_all(&dir));
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::set_permissions(&dir, Permissions::from_mode(0o700)).unwrap();

@@ -1,4 +1,4 @@
-//! `hipc compute runners`: GitHub Actions runners.
+//! `hippius compute runners`: GitHub Actions runners.
 //!
 //! Every route here is under `/api/runners/`, which is account-scoped, so a membership
 //! sends `X-Hippius-Account`; `/api/runners/agent/` is personal and not wrapped. Swagger
@@ -58,7 +58,7 @@ pub(super) fn run(ctx: &Context<'_>, command: &Runners) -> Result<Printed> {
         }
         Runners::Installations(RunnerInstallations::Delete { installation_id }) => {
             let request = Request::to(&runners::INSTALLATION_DELETE, [installation_id])
-                .listed_by("hipc compute runners installations list")
+                .listed_by("hippius compute runners installations list")
                 .about(format!(
                     "unlink the GitHub App installation `{installation_id}` from the account"
                 ));
@@ -130,8 +130,8 @@ fn read_limit() -> Request {
 fn not_enabled(error: Error) -> Error {
     if error.http_status() == Some(404) {
         error.with_hint(
-            "the runner spend limit is not enabled on this server; run `hipc compute runners \
-             settings get`, then lower `--max-concurrent` or `--allowed-size` with `hipc compute \
+            "the runner spend limit is not enabled on this server; run `hippius compute runners \
+             settings get`, then lower `--max-concurrent` or `--allowed-size` with `hippius compute \
              runners settings update`",
         )
     } else {
@@ -140,7 +140,7 @@ fn not_enabled(error: Error) -> Error {
 }
 
 /// `PUT /api/runners/limit/` with `monthly_cap` in credits. A change that may allow more spend
-/// is confirmed (tenet 5): a higher cap, none in place of a cap, or any change from a cap hipc
+/// is confirmed (tenet 5): a higher cap, none in place of a cap, or any change from a cap hippius
 /// cannot read as an amount of credits. Which one it is needs the cap in force, so the limit is
 /// read after the write's own refusals and the token check, and before the question; the dry
 /// run lists that read, then the write. The amount sent is the parser's normal form.
@@ -229,7 +229,7 @@ fn applied(response: &Response, cap: &MonthlyCap) -> Result<Value> {
         ),
     };
     Err(response.refused(&why).with_hint(format!(
-        "run `hipc compute runners limit get` to see the cap in force, and report what it \
+        "run `hippius compute runners limit get` to see the cap in force, and report what it \
          prints at `{ISSUES_URL}`"
     )))
 }
@@ -239,8 +239,8 @@ fn applied(response: &Response, cap: &MonthlyCap) -> Result<Value> {
 /// the cap. If this route follows the CDN cap, `monthly_cap` holds base units
 /// (`20000000000000000000` for 20 credits), and comparing credits against that would make every
 /// raise look like a cut. A JSON number is read as serde writes it, so one in exponent form, such
-/// as `1e+300`, is not a decimal amount and the cap counts as unknown on purpose: a cap hipc cannot
-/// compare exactly is never judged a lower one.
+/// as `1e+300`, is not a decimal amount and the cap counts as unknown on purpose: a cap hippius
+/// cannot compare exactly is never judged a lower one.
 fn current_cap(limit: &Value) -> InForce {
     let limit: runners::Limit = view_of(limit);
     match limit.monthly_cap_credits {
@@ -388,7 +388,7 @@ fn connect(ctx: &Context<'_>, client: &Client) -> Result<Printed> {
     })
 }
 
-/// What a GitHub App installation unlink ends, for its question and `hipc api`'s.
+/// What a GitHub App installation unlink ends, for its question and `hippius api`'s.
 pub(crate) const UNLINKED: &str = "its repositories stop getting Hippius runners";
 
 #[cfg(test)]
@@ -486,7 +486,7 @@ mod tests {
             r#"{"monthly_cap_credits":null}"#,
             // A missing `monthly_cap_credits` is not `null`: the cap in force is unknown.
             r#"{"monthly_cap":null}"#,
-            // A `null` beside credits hipc cannot read is no proof that no cap is set.
+            // A `null` beside credits hippius cannot read is no proof that no cap is set.
             r#"{"monthly_cap":null,"monthly_cap_credits":true}"#,
             "[]",
         ] {

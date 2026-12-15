@@ -1,6 +1,6 @@
 //! The `Examples:` lines of every help page, run as a person would type them, against a
 //! local listener that answers every request with a 404. An example that the command
-//! refuses as typed exits 2 and fails here; the `hipc cdn` example without `--public` did. A dry
+//! refuses as typed exits 2 and fails here; the `hippius cdn` example without `--public` did. A dry
 //! run skips that check (tenet 5), so the real run is the one that counts, and the 404 keeps every
 //! example that spends or changes state away from a real server. A dry run of each example must
 //! also send nothing.
@@ -10,17 +10,17 @@ use std::sync::OnceLock;
 
 use serde_json::Value;
 
-use crate::common::{self, CLUSTER_KEY, Hipc, Home, Reply, Run, Server, TOKEN, any_request};
+use crate::common::{self, CLUSTER_KEY, Hippius, Home, Reply, Run, Server, TOKEN, any_request};
 
 /// The confirmation a command asks for only because the test listener is not the default
-/// origin (`hipc schema` `confirmation_when`). A person running the example against
+/// origin (`hippius schema` `confirmation_when`). A person running the example against
 /// `https://api.hippius.com` is not asked, so the test confirms it for them.
 const NOT_THE_DEFAULT_ORIGIN: &str = "the API origin is not `https://api.hippius.com`";
 
-/// Each `hipc schema` command, as its words joined by one space, and its `confirmation_when`.
+/// Each `hippius schema` command, as its words joined by one space, and its `confirmation_when`.
 type Commands = BTreeMap<String, Option<String>>;
 
-/// Runs `hipc args` in a clean home with no server, and returns stdout.
+/// Runs `hippius args` in a clean home with no server, and returns stdout.
 fn stdout_of(args: &[&str]) -> String {
     let home = Home::new();
     let out = common::finished(
@@ -29,14 +29,14 @@ fn stdout_of(args: &[&str]) -> String {
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped()),
     );
-    assert_eq!(out.status.code(), Some(0), "hipc {args:?}");
+    assert_eq!(out.status.code(), Some(0), "hippius {args:?}");
     String::from_utf8(out.stdout).expect("output is UTF-8")
 }
 
 /// Each schema path's `confirmation` and `confirmation_when`, as the schema prints them.
 type Confirmations = BTreeMap<String, (Value, Value)>;
 
-/// The `hipc schema` document, read once per test process: both sweeps read it.
+/// The `hippius schema` document, read once per test process: both sweeps read it.
 fn schema() -> &'static Value {
     static SCHEMA: OnceLock<Value> = OnceLock::new();
     SCHEMA.get_or_init(|| {
@@ -123,7 +123,7 @@ fn examples_of(commands: &Commands) -> BTreeSet<String> {
 }
 
 /// Runs `check` on every example, on as many threads as the machine has cores. Each check
-/// spawns `hipc` and waits for it, and a sweep of several hundred runs on one thread was the
+/// spawns `hippius` and waits for it, and a sweep of several hundred runs on one thread was the
 /// suite's longest test. A check that fails fails the test with its own message.
 fn each_example_in_parallel(check: impl Fn(&str) + Sync) {
     let examples: Vec<&str> = every_example().iter().map(String::as_str).collect();
@@ -148,7 +148,7 @@ fn run_against_a_listener(args: &[&str]) -> (Run, usize) {
 /// Runs `args` in a fresh home holding the files the examples name, against `server`.
 fn run_against(server: &Server, args: &[&str]) -> Run {
     let home = example_home();
-    Hipc::against(&home, server)
+    Hippius::against(&home, server)
         .current_dir(home.path())
         .run(args)
 }
@@ -322,7 +322,7 @@ fn write_seal_example_files(home: &Home) {
     let (vault_json, phrase) = SEAL_FIXTURE.get_or_init(|| {
         let seed = [0x42_u8; 32];
         let mnemonic = hippius::seal::mnemonic_from_master_seed(&seed);
-        let tmp = std::env::temp_dir().join(format!("hipc-example-seal-{}", std::process::id()));
+        let tmp = std::env::temp_dir().join(format!("hippius-example-seal-{}", std::process::id()));
         drop(std::fs::remove_dir_all(&tmp));
         let vpath =
             hippius::seal::default_vault_path(Some(tmp.clone())).expect("resolve temp vault path");
@@ -356,11 +356,11 @@ const READ_AS_A_PRIVATE_FILE: [&str; 6] = [
     "--hotkey-file",
 ];
 
-/// Every flag that reads a file refuses the hipc config file, which holds the token, before
+/// Every flag that reads a file refuses the hippius config file, which holds the token, before
 /// anything is sent and without quoting it: each help example that passes a file to read is
 /// run as a dry run with the config file in that file's place. The flags of the shared reader
 /// refuse it by name; those in [`READ_AS_A_PRIVATE_FILE`] by its shape. Every such flag of
-/// `hipc schema` has an example, so a new file flag that reads around the checks fails here.
+/// `hippius schema` has an example, so a new file flag that reads around the checks fails here.
 #[test]
 fn every_file_flag_refuses_the_config_file() {
     let server = Server::start(vec![]);
@@ -381,7 +381,7 @@ fn every_file_flag_refuses_the_config_file() {
             if !args.contains(&"--dry-run") {
                 args.insert(0, "--dry-run");
             }
-            let run = Hipc::against(&home, &server)
+            let run = Hippius::against(&home, &server)
                 .current_dir(home.path())
                 .run(&args);
             assert!(!run.stderr().contains(TOKEN), "{example}: {}", run.stderr());
@@ -391,7 +391,7 @@ fn every_file_flag_refuses_the_config_file() {
                 continue;
             }
             let expected = format!(
-                "`{config}` is the hipc config file, which holds the token, and `{flag}` never \
+                "`{config}` is the hippius config file, which holds the token, and `{flag}` never \
                  reads it"
             );
             if error["message"] != expected.as_str() {
@@ -417,7 +417,7 @@ fn every_file_flag_refuses_the_config_file() {
     assert!(server.requests().is_empty());
 }
 
-/// The `hipc schema` path that starts `args`, the longest one, so `compute vms list` is not
+/// The `hippius schema` path that starts `args`, the longest one, so `compute vms list` is not
 /// read as a shorter path. A leading flag that takes no value, such as `--dry-run`, is skipped.
 fn path_of<'c>(args: &[&str], commands: &'c Commands) -> &'c str {
     let args: Vec<&str> = args
@@ -429,7 +429,7 @@ fn path_of<'c>(args: &[&str], commands: &'c Commands) -> &'c str {
         .rev()
         .find_map(|n| commands.get_key_value(&args[..n].join(" ")))
         .map_or_else(
-            || panic!("`hipc {}` starts with no schema path", args.join(" ")),
+            || panic!("`hippius {}` starts with no schema path", args.join(" ")),
             |(path, _)| path.as_str(),
         )
 }
@@ -442,7 +442,7 @@ fn every_help_example_runs_as_typed_and_its_dry_run_sends_nothing() {
     let examples = every_example();
     // A scan that stopped finding the examples would pass with nothing to check.
     assert!(
-        examples.contains("hipc cdn zones create --name site --bucket photos --public --yes"),
+        examples.contains("hippius cdn zones create --name site --bucket photos --public --yes"),
         "{examples:#?}"
     );
 
@@ -454,8 +454,8 @@ fn every_help_example_runs_as_typed_and_its_dry_run_sends_nothing() {
         let mut args: Vec<&str> = example.split(' ').collect();
         assert_eq!(
             args.remove(0),
-            "hipc",
-            "an example starts with hipc: {example}"
+            "hippius",
+            "an example starts with hippius: {example}"
         );
         let when = commands[path_of(&args, &commands)].as_deref();
         if when.is_some_and(|when| when.starts_with(NOT_THE_DEFAULT_ORIGIN))
@@ -487,7 +487,7 @@ fn every_help_example_runs_as_typed_and_its_dry_run_sends_nothing() {
     });
 }
 
-/// The commands `hipc schema` marks as always confirmed that stop before the question when
+/// The commands `hippius schema` marks as always confirmed that stop before the question when
 /// every read answers `{}`: the read names the target in the question, or decides it, and
 /// `{}` does not hold what it needs, so the run exits 1 having sent only reads. Each still
 /// sends no write, which the sweep checks.
@@ -519,7 +519,7 @@ const STOP_AT_A_READ: &[&str] = &[
     "compute kubernetes operations resume",
 ];
 
-/// Every command `hipc schema` marks as always confirmed (`confirmation` true, no
+/// Every command `hippius schema` marks as always confirmed (`confirmation` true, no
 /// `confirmation_when`) refuses, run as each of its help examples without `--yes`, with exit
 /// 2 `confirmation_required`, and sends no write: the listener answers every request 200
 /// `{}`, so a call site that sent its write without asking would exit 0 and fail here,
@@ -719,10 +719,10 @@ fn assert_one_dry_run_shape(doc: &Value, example: &str, path: &str, confirmation
 /// flag and takes the longest match.
 #[test]
 fn the_example_scan_reads_the_section_and_the_longest_path() {
-    let help = "About\n\nExamples:\n  hipc one\n  hipc two --yes\n\nExit codes:\n  0  ok\n";
-    assert_eq!(examples_in(help), ["hipc one", "hipc two --yes"]);
+    let help = "About\n\nExamples:\n  hippius one\n  hippius two --yes\n\nExit codes:\n  0  ok\n";
+    assert_eq!(examples_in(help), ["hippius one", "hippius two --yes"]);
     assert_eq!(
-        examples_in("About\n  hipc not-an-example\n"),
+        examples_in("About\n  hippius not-an-example\n"),
         Vec::<String>::new()
     );
 

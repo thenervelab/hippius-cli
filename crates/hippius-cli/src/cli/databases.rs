@@ -1,4 +1,4 @@
-//! The grammar of `hipc compute databases`.
+//! The grammar of `hippius compute databases`.
 
 use std::path::{Path, PathBuf};
 
@@ -12,30 +12,30 @@ use crate::cli::{DatabaseTarget, examples};
 pub(crate) enum Databases {
     /// Every managed database in the account; never shows a credential
     #[command(after_help = examples(&[
-        "hipc compute databases list",
+        "hippius compute databases list",
     ]))]
     List,
     /// One database: its status, connection, backups, and edge exposure; never shows a credential
     #[command(after_help = examples(&[
-        "hipc compute databases get 7",
+        "hippius compute databases get 7",
     ]))]
     Get(DatabaseTarget),
     /// Create a database; spends money: needs --yes, and --reveal or --credentials-dir, because
     /// the answer holds credentials shown only once
     ///
     /// The database is billed from the balance by usage until it is deleted: the VMs of its tier
-    /// and size, at hipc compute prices, plus the managed database fee that hipc compute
+    /// and size, at hippius compute prices, plus the managed database fee that hippius compute
     /// public-prices lists; a dry run shows no price. The answer's
     /// credentials hold the password, the backup passphrase, and the TLS client certificate, its
     /// key, and the CA. The server keeps no copy, and no command can show them again: they are
     /// printed on stdout only, in this document, or with --credentials-dir they go only to new
     /// private files, and stdout names the files. An agent should pass --credentials-dir, so
     /// no credential reaches its transcript; without it, redirect stdout to a file only the
-    /// user can read. The command does not wait: it returns with the create answer, and hipc
+    /// user can read. The command does not wait: it returns with the create answer, and hippius
     /// compute databases get follows the new id to running. A launch the platform refuses
-    /// leaves no database: hipc compute databases refusals says why.
+    /// leaves no database: hippius compute databases refusals says why.
     #[command(after_help = examples(&[
-        "hipc compute databases create --tier starter --size s --engine-version 17 --reveal --yes",
+        "hippius compute databases create --tier starter --size s --engine-version 17 --reveal --yes",
     ]))]
     Create(DatabaseCreate),
     /// Decommission a database and every VM behind it; needs --yes
@@ -44,19 +44,19 @@ pub(crate) enum Databases {
     /// exists: take a pg_dump first. The database's time stops being billed. The server keeps
     /// the backup bucket
     /// hippius-db-ID-backups and the S3 sub token db-ID-backup-writer it made for the database:
-    /// empty the bucket with an S3 client and delete it with hipc s3 buckets delete, and revoke
-    /// the token with hipc s3 tokens revoke --kind sub. In text mode the command names both
+    /// empty the bucket with an S3 client and delete it with hippius s3 buckets delete, and revoke
+    /// the token with hippius s3 tokens revoke --kind sub. In text mode the command names both
     /// when it is done.
     #[command(after_help = examples(&[
-        "hipc compute databases delete 7 --yes",
+        "hippius compute databases delete 7 --yes",
     ]))]
     Delete(DatabaseTarget),
     /// A drained restart of PostgreSQL, not a power cycle; needs --yes
     ///
     /// The restart is queued until the guest's next heartbeat, so the answer does not prove that
-    /// PostgreSQL restarted: restart.pending in hipc compute databases get clears when it has.
+    /// PostgreSQL restarted: restart.pending in hippius compute databases get clears when it has.
     #[command(after_help = examples(&[
-        "hipc compute databases restart 7 --yes",
+        "hippius compute databases restart 7 --yes",
     ]))]
     Restart(DatabaseTarget),
     /// Create a new database from this one's backups, at a point in time; spends money: needs
@@ -65,23 +65,23 @@ pub(crate) enum Databases {
     /// Never in place: the source keeps serving and is not written to. The new database replays the
     /// backups up to --target-time, or to the end of the archive, and has its own credentials,
     /// which the answer may hold once, or which go only to new files with --credentials-dir.
-    /// The server refuses to restore an ha database. The command does not wait: hipc compute
+    /// The server refuses to restore an ha database. The command does not wait: hippius compute
     /// databases get the new id.
     #[command(after_help = examples(&[
-        "hipc compute databases restore 7 --reveal --yes",
-        "hipc compute databases restore 7 --target-time 2026-10-27T09:30:00Z --reveal --yes",
+        "hippius compute databases restore 7 --reveal --yes",
+        "hippius compute databases restore 7 --target-time 2026-10-27T09:30:00Z --reveal --yes",
     ]))]
     Restore(DatabaseRestore),
     /// Publish the primary on the public edge, or take it down
     #[command(subcommand)]
     #[command(after_help = examples(&[
-        "hipc compute databases exposure create 7 --yes",
-        "hipc compute databases exposure delete 7 --yes",
+        "hippius compute databases exposure create 7 --yes",
+        "hippius compute databases exposure delete 7 --yes",
     ]))]
     Exposure(DatabaseExposure),
     /// The guest's journal, newest first
     #[command(after_help = examples(&[
-        "hipc compute databases events 7",
+        "hippius compute databases events 7",
     ]))]
     Events(DatabaseTarget),
     /// The samples behind the console's charts, oldest first, the latest one, and when the guest
@@ -89,14 +89,14 @@ pub(crate) enum Databases {
     ///
     /// A field the guest could not read is null.
     #[command(after_help = examples(&[
-        "hipc compute databases metrics 7",
+        "hippius compute databases metrics 7",
     ]))]
     Metrics(DatabaseTarget),
     /// The launches the platform refused in the last 7 days
     ///
     /// A refused create leaves no database, only an entry here.
     #[command(after_help = examples(&[
-        "hipc compute databases refusals",
+        "hippius compute databases refusals",
     ]))]
     Refusals,
 }
@@ -105,19 +105,19 @@ pub(crate) enum Databases {
 pub(crate) struct DatabaseCreate {
     /// The tier: starter and production are one instance; ha is three, with failover
     ///
-    /// The server owns the list: these are its codes when this hipc was built, and any other
+    /// The server owns the list: these are its codes when this hippius was built, and any other
     /// code is sent as given for the server to judge.
     #[arg(long, value_parser = catalog("a database tier", &["starter", "production", "ha"]))]
     pub(crate) tier: String,
     /// The instance size: s, m, l, or xl
     ///
-    /// The server owns the list: these are its codes when this hipc was built, and any other
+    /// The server owns the list: these are its codes when this hippius was built, and any other
     /// code is sent as given for the server to judge.
     #[arg(long, value_parser = catalog("a database size", &["s", "m", "l", "xl"]))]
     pub(crate) size: String,
     /// The PostgreSQL major version: 16, 17, or 18
     ///
-    /// The server owns the list: these are its codes when this hipc was built, and any other
+    /// The server owns the list: these are its codes when this hippius was built, and any other
     /// code is sent as given for the server to judge.
     #[arg(long, value_parser = catalog("an engine version", &["16", "17", "18"]))]
     pub(crate) engine_version: String,
@@ -144,7 +144,7 @@ pub(crate) struct DatabaseCreate {
     /// tls.client_cert_file, tls.client_key_file, tls.ca_cert_file, json_file, and env_file. Any
     /// other field that repeats a secret, such as a connection string, shows <redacted> in its
     /// place. Connect with psql after set -a; . <dir>/.env; set +a, adding
-    /// PGHOST and PGPORT from hipc compute databases get once it runs. In a URL, percent-encode
+    /// PGHOST and PGPORT from hippius compute databases get once it runs. In a URL, percent-encode
     /// the password. If a file cannot be written after the create, the whole answer is printed
     /// instead, so no credential is lost.
     #[arg(long, value_name = "DIR", value_parser = credentials_dir)]
@@ -215,7 +215,7 @@ fn credentials_dir(text: &str) -> Result<PathBuf, String> {
     for file in names.iter().chain(&[CREDENTIALS_JSON, ENV_FILE]) {
         if std::fs::symlink_metadata(dir.join(file)).is_ok() {
             return Err(format!(
-                "`{file}` is already in that directory, and hipc never overwrites it: name \
+                "`{file}` is already in that directory, and hippius never overwrites it: name \
                  another directory, or move it away"
             ));
         }
@@ -295,12 +295,12 @@ pub(crate) enum DatabaseExposure {
     /// database, and the password is still required. The certificates are the ones the create
     /// issued; nothing new is minted.
     #[command(after_help = examples(&[
-        "hipc compute databases exposure create 7 --yes",
+        "hippius compute databases exposure create 7 --yes",
     ]))]
     Create(DatabaseTarget),
     /// Take the primary off the public edge; needs --yes
     #[command(after_help = examples(&[
-        "hipc compute databases exposure delete 7 --yes",
+        "hippius compute databases exposure delete 7 --yes",
     ]))]
     Delete(DatabaseTarget),
 }

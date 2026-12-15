@@ -1,4 +1,4 @@
-//! `hipc compute app-engine apps create`: the launch of an app, with its secrets read from a
+//! `hippius compute app-engine apps create`: the launch of an app, with its secrets read from a
 //! private file. The order is argv, the compose file, the secrets file, the dry run, the token,
 //! `POST validate/` with the compose alone, the local checks of its answer, the question, and
 //! the launch. No secret value may reach argv, stdout, stderr, `--debug`, or an error, on any
@@ -10,7 +10,7 @@ use hippius::routes::compute;
 use serde_json::{Value, json};
 
 use crate::common::{
-    BILLING, Hipc, Home, MEMBER, PROJECT, Reply, Run, Server, draft, route_each, route_of,
+    BILLING, Hippius, Home, MEMBER, PROJECT, Reply, Run, Server, draft, route_each, route_of,
 };
 
 const VALIDATE: &str = "/api/compute/app-engine/validate/";
@@ -153,7 +153,7 @@ fn answering_server(secret_names: &[&str], launch: Reply) -> Server {
 fn create_validates_the_compose_alone_then_launches_with_the_secrets() {
     let files = files();
     let server = launching_server();
-    let run = Hipc::against(&files.home, &server).run(&with_secrets(&files, &["--yes"]));
+    let run = Hippius::against(&files.home, &server).run(&with_secrets(&files, &["--yes"]));
     assert_run_clean(&run);
     let doc = run.ok();
     assert_eq!(doc["vm_id"], "vm-1a2b");
@@ -203,7 +203,7 @@ fn the_flags_go_in_the_body_and_an_empty_or_absent_file_sends_no_secrets() {
         &empty,
         "--yes",
     ];
-    Hipc::against(&files.home, &server)
+    Hippius::against(&files.home, &server)
         .run(&create_args(&files.compose, &flags))
         .ok();
     // The backup options are read after the question, between the validate and the launch.
@@ -222,7 +222,7 @@ fn the_flags_go_in_the_body_and_an_empty_or_absent_file_sends_no_secrets() {
             "backup_interval_s": 3600,
         })
     );
-    Hipc::against(&files.home, &server)
+    Hippius::against(&files.home, &server)
         .run(&create_args(&files.compose, &["--yes"]))
         .ok();
     assert_eq!(
@@ -244,7 +244,7 @@ fn a_backup_interval_the_server_does_not_offer_launches_no_app() {
     let files = files();
     let server = answering_server(&[], Reply::json(202, &launched("provisioning")));
     let flags = ["--backup-interval", "7200", "--yes"];
-    let error = Hipc::against(&files.home, &server)
+    let error = Hippius::against(&files.home, &server)
         .run(&create_args(&files.compose, &flags))
         .fails(2, "usage");
     assert_eq!(
@@ -258,7 +258,7 @@ fn a_backup_interval_the_server_does_not_offer_launches_no_app() {
         .map(|r| r.path().to_owned())
         .collect();
     assert_eq!(paths, [VALIDATE, "/api/compute/backup-options/"]);
-    let doc = Hipc::against(&files.home, &server)
+    let doc = Hippius::against(&files.home, &server)
         .run(&create_args(
             &files.compose,
             &["--backup-interval", "900", "--dry-run"],
@@ -297,10 +297,10 @@ fn the_grammar_refuses_what_an_app_does_not_take() {
     ] {
         let mut args = create_args(&files.compose, extra);
         args.push("--yes");
-        let run = Hipc::against(&files.home, &server).run(&args);
+        let run = Hippius::against(&files.home, &server).run(&args);
         assert_eq!(run.code(), Some(2), "{extra:?}: {}", run.stderr());
     }
-    let stdin = Hipc::against(&files.home, &server).run(&create_args(
+    let stdin = Hippius::against(&files.home, &server).run(&create_args(
         &files.compose,
         &["--secrets-file", "-", "--yes"],
     ));
@@ -364,7 +364,7 @@ fn bad_files(home: &Home) -> Vec<(String, &'static str)> {
         ),
         (
             file("pasted.json", &format!(r#"{{"{SENTINEL}":null}}"#)),
-            "sets a secret whose name hipc does not print",
+            "sets a secret whose name hippius does not print",
         ),
     ]
 }
@@ -379,7 +379,7 @@ fn a_bad_secrets_file_is_usage_with_zero_requests() {
         for extra in [&["--yes"][..], &["--dry-run"]] {
             let mut args = create_args(&files.compose, &["--secrets-file", &path]);
             args.extend(extra);
-            let run = Hipc::against(&files.home, &server).run(&args);
+            let run = Hippius::against(&files.home, &server).run(&args);
             let error = run.fails(2, "usage");
             assert_run_clean(&run);
             let message = error["message"].as_str().unwrap();
@@ -397,7 +397,7 @@ fn a_bad_secrets_file_is_usage_with_zero_requests() {
         }
     }
     let open = path_text(&files.home.path().join("open.json"));
-    let error = Hipc::against(&files.home, &server)
+    let error = Hippius::against(&files.home, &server)
         .run(&create_args(
             &files.compose,
             &["--secrets-file", &open, "--yes"],
@@ -422,7 +422,7 @@ fn the_compose_then_the_secrets_file_then_the_token_are_checked_in_order() {
     let latin1 = path_text(&files.home.file("latin1.yaml", b"name: caf\xe9\n"));
     let open = path_text(&files.home.file("open.json", secrets_json().as_bytes()));
     std::fs::set_permissions(&open, std::fs::Permissions::from_mode(0o644)).unwrap();
-    let no_token = || Hipc::tokenless(&files.home, &server);
+    let no_token = || Hippius::tokenless(&files.home, &server);
     let error = no_token()
         .run(&create_args(&latin1, &["--secrets-file", &open, "--yes"]))
         .fails(2, "usage");
@@ -458,7 +458,7 @@ fn the_compose_then_the_secrets_file_then_the_token_are_checked_in_order() {
 fn the_dry_run_lists_both_requests_with_placeholders() {
     let files = files();
     let server = Server::start(vec![]);
-    let run = Hipc::against(&files.home, &server).run(&with_secrets(&files, &["--dry-run"]));
+    let run = Hippius::against(&files.home, &server).run(&with_secrets(&files, &["--dry-run"]));
     assert_run_clean(&run);
     let doc = run.ok();
     let launch = json!({
@@ -499,7 +499,7 @@ fn the_secrets_must_be_the_ones_the_compose_declares() {
         )])
     };
     let server = declares(&["DB_PASSWORD", "API_KEY", "SMTP_TOKEN"]);
-    let run = Hipc::against(&files.home, &server).run(&with_secrets(&files, &["--yes"]));
+    let run = Hippius::against(&files.home, &server).run(&with_secrets(&files, &["--yes"]));
     assert_run_clean(&run);
     let error = run.fails(2, "usage");
     assert_eq!(
@@ -517,7 +517,7 @@ fn the_secrets_must_be_the_ones_the_compose_declares() {
     assert_eq!(server.only_request().path(), VALIDATE);
 
     let server = declares(&["DB_PASSWORD"]);
-    let run = Hipc::against(&files.home, &server).run(&with_secrets(&files, &["--yes"]));
+    let run = Hippius::against(&files.home, &server).run(&with_secrets(&files, &["--yes"]));
     assert_run_clean(&run);
     let error = run.fails(2, "usage");
     assert_eq!(
@@ -535,7 +535,7 @@ fn the_secrets_must_be_the_ones_the_compose_declares() {
     );
     assert_eq!(server.only_request().path(), VALIDATE);
     let server = declares(&[]);
-    let error = Hipc::against(&files.home, &server)
+    let error = Hippius::against(&files.home, &server)
         .run(&with_secrets(&files, &["--yes"]))
         .fails(2, "usage");
     assert!(
@@ -554,14 +554,14 @@ fn the_secrets_must_be_the_ones_the_compose_declares() {
 
     // The check comes before the question: without `--yes` it is still this refusal.
     let server = declares(&["DB_PASSWORD"]);
-    Hipc::against(&files.home, &server)
+    Hippius::against(&files.home, &server)
         .run(&with_secrets(&files, &[]))
         .fails(2, "usage");
     assert_eq!(server.only_request().path(), VALIDATE);
 
     // Without the flag, a declared secret has no value either.
     let server = declares(&["DB_PASSWORD"]);
-    let error = Hipc::against(&files.home, &server)
+    let error = Hippius::against(&files.home, &server)
         .run(&create_args(&files.compose, &["--yes"]))
         .fails(2, "usage");
     assert_eq!(
@@ -590,7 +590,7 @@ fn a_validate_answer_without_its_secret_names_is_internal() {
                 [],
                 Reply::json(200, &bare.to_string()),
             )]);
-            let error = Hipc::against(&files.home, &server)
+            let error = Hippius::against(&files.home, &server)
                 .run(&args)
                 .fails(1, "internal");
             assert!(
@@ -609,7 +609,7 @@ fn a_validate_answer_without_its_secret_names_is_internal() {
         [],
         Reply::json(200, &odd.to_string()),
     )]);
-    let error = Hipc::against(&files.home, &server)
+    let error = Hippius::against(&files.home, &server)
         .run(&with_secrets(&files, &["--yes"]))
         .fails(1, "internal");
     assert!(
@@ -625,7 +625,7 @@ fn a_validate_answer_without_its_secret_names_is_internal() {
         [],
         Reply::json(200, &numbers.to_string()),
     )]);
-    Hipc::against(&files.home, &server)
+    Hippius::against(&files.home, &server)
         .run(&with_secrets(&files, &["--yes"]))
         .fails(1, "internal");
 }
@@ -645,7 +645,7 @@ fn a_refused_or_misread_compose_stops_before_the_launch() {
         [],
         Reply::json(400, &refused.to_string()),
     )]);
-    let error = Hipc::against(&files.home, &server)
+    let error = Hippius::against(&files.home, &server)
         .run(&with_secrets(&files, &["--yes"]))
         .fails(1, "validation");
     assert_eq!(error["details"]["issues"][0]["rule"], "image-digest");
@@ -657,7 +657,7 @@ fn a_refused_or_misread_compose_stops_before_the_launch() {
         [],
         Reply::json(200, &other.to_string()),
     )]);
-    let error = Hipc::against(&files.home, &server)
+    let error = Hippius::against(&files.home, &server)
         .run(&create_args(&files.compose, &["--yes"]))
         .fails(1, "internal");
     assert!(
@@ -675,12 +675,12 @@ fn a_refused_or_misread_compose_stops_before_the_launch() {
         [],
         Reply::json(403, unavailable),
     )]);
-    let error = Hipc::against(&files.home, &server)
+    let error = Hippius::against(&files.home, &server)
         .run(&with_secrets(&files, &["--yes"]))
         .fails(1, "permission");
     assert_eq!(
         error["hint"],
-        "run `hipc compute app-engine get` to see whether the account may use it"
+        "run `hippius compute app-engine get` to see whether the account may use it"
     );
     assert_eq!(server.only_request().path(), VALIDATE);
 }
@@ -691,7 +691,7 @@ fn a_refused_or_misread_compose_stops_before_the_launch() {
 fn without_yes_the_launch_is_refused_after_validate() {
     let files = files();
     let server = launching_server();
-    let run = Hipc::against(&files.home, &server)
+    let run = Hippius::against(&files.home, &server)
         .env("HIPPIUS_ACCOUNT", MEMBER)
         .run(&with_secrets(
             &files,
@@ -704,7 +704,7 @@ fn without_yes_the_launch_is_refused_after_validate() {
         format!(
             "this would launch an app VM of flavor `small` with a public IPv4 in `FR`, with \
              backups every 900 seconds, stored backups billed per GB-hour at the price that \
-             `hipc compute backups options` shows, billed per hour from the balance in the \
+             `hippius compute backups options` shows, billed per hour from the balance in the \
              account `{MEMBER}`, and `--yes` was not passed"
         )
     );
@@ -724,7 +724,7 @@ fn without_yes_the_launch_is_refused_after_validate() {
             " and failover `manual`, stored backups billed per GB-hour",
         ),
     ] {
-        let error = Hipc::against(&files.home, &launching_server())
+        let error = Hippius::against(&files.home, &launching_server())
             .run(&with_secrets(
                 &files,
                 &["--backup-interval", "900", "--failover", mode],
@@ -736,7 +736,7 @@ fn without_yes_the_launch_is_refused_after_validate() {
             "{message}"
         );
     }
-    let error = Hipc::against(&files.home, &launching_server())
+    let error = Hippius::against(&files.home, &launching_server())
         .run(&with_secrets(&files, &["--on-guest-poweroff", "stop"]))
         .fails(2, "confirmation_required");
     assert_eq!(
@@ -753,7 +753,7 @@ fn without_yes_the_launch_is_refused_after_validate() {
 fn the_selectors_follow_the_compute_routes() {
     let files = files();
     let server = launching_server();
-    Hipc::against(&files.home, &server)
+    Hippius::against(&files.home, &server)
         .env("HIPPIUS_ACCOUNT", MEMBER)
         .run(&with_secrets(&files, &["--project", PROJECT, "--yes"]))
         .ok();
@@ -766,21 +766,21 @@ fn the_selectors_follow_the_compute_routes() {
     for extra in [&["--yes"][..], &["--dry-run"]] {
         let mut args = vec!["--billing", BILLING];
         args.extend(with_secrets(&files, extra));
-        Hipc::against(&files.home, &fresh)
+        Hippius::against(&files.home, &fresh)
             .run(&args)
             .fails(2, "billing_scope_unsupported");
     }
     assert!(fresh.requests().is_empty());
     // A stored billing account is left off the launch, which takes none.
-    Hipc::new(&files.home)
+    Hippius::new(&files.home)
         .run(&["account", "billing-accounts", "use", BILLING])
         .ok();
-    let doc = Hipc::against(&files.home, &server)
+    let doc = Hippius::against(&files.home, &server)
         .run(&with_secrets(&files, &["--dry-run"]))
         .ok();
     assert!(!doc.to_string().contains(BILLING), "{doc}");
     let sent = server.requests().len();
-    Hipc::against(&files.home, &server)
+    Hippius::against(&files.home, &server)
         .run(&with_secrets(&files, &["--yes"]))
         .ok();
     let requests = server.requests();
@@ -838,7 +838,7 @@ fn no_secret_value_reaches_any_output() {
             ]);
             let mut args = vec!["--output", mode, "--debug"];
             args.extend(with_secrets(&files, &["--yes"]));
-            let run = Hipc::against(&files.home, &server).run(&args);
+            let run = Hippius::against(&files.home, &server).run(&args);
             assert_run_clean(&run);
             assert!(
                 run.stderr().contains("debug: POST "),
@@ -853,7 +853,7 @@ fn no_secret_value_reaches_any_output() {
             assert_eq!(server.requests().len(), 2, "{status} {mode}");
         }
     }
-    let dry = Hipc::against(&files.home, &Server::start(vec![]))
+    let dry = Hippius::against(&files.home, &Server::start(vec![]))
         .run(&with_secrets(&files, &["--debug", "--dry-run"]));
     assert_run_clean(&dry);
 }
@@ -883,7 +883,7 @@ fn a_refused_launch_keeps_what_to_fix_with_every_value_redacted() {
         &["DB_PASSWORD", "API_KEY"],
         Reply::json(400, &refused.to_string()),
     );
-    let run = Hipc::against(&files.home, &server).run(&with_secrets(&files, &["--yes"]));
+    let run = Hippius::against(&files.home, &server).run(&with_secrets(&files, &["--yes"]));
     assert_run_clean(&run);
     let error = run.fails(1, "validation");
     assert_eq!(
@@ -910,7 +910,7 @@ fn a_refused_launch_keeps_what_to_fix_with_every_value_redacted() {
 
     // A launch that carried no secret keeps the server's body as it came.
     let server = answering_server(&[], Reply::json(400, &refused.to_string()));
-    let error = Hipc::against(&files.home, &server)
+    let error = Hippius::against(&files.home, &server)
         .run(&create_args(&files.compose, &["--yes"]))
         .fails(1, "validation");
     assert_eq!(error["details"]["value"], SENTINEL);
@@ -920,7 +920,7 @@ fn a_refused_launch_keeps_what_to_fix_with_every_value_redacted() {
         &["DB_PASSWORD", "API_KEY"],
         Reply::json(403, r#"{"error":"app-engine-unavailable"}"#),
     );
-    let error = Hipc::against(&files.home, &server)
+    let error = Hippius::against(&files.home, &server)
         .run(&with_secrets(&files, &["--yes"]))
         .fails(1, "permission");
     assert!(
@@ -933,7 +933,7 @@ fn a_refused_launch_keeps_what_to_fix_with_every_value_redacted() {
         &["DB_PASSWORD", "API_KEY"],
         Reply::json(403, r#"{"code":"app-engine-unavailable"}"#),
     );
-    let error = Hipc::against(&files.home, &server)
+    let error = Hippius::against(&files.home, &server)
         .run(&with_secrets(&files, &["--yes"]))
         .fails(1, "permission");
     assert!(
@@ -955,7 +955,7 @@ fn a_launch_answer_that_hashed_other_bytes_prints_the_app_and_fails() {
     let files = files();
     let other = launched("provisioning").replace(COMPOSE_SHA256, &"ab".repeat(32));
     let server = answering_server(&["DB_PASSWORD", "API_KEY"], Reply::json(202, &other));
-    let run = Hipc::against(&files.home, &server).run(&with_secrets(&files, &["--yes"]));
+    let run = Hippius::against(&files.home, &server).run(&with_secrets(&files, &["--yes"]));
     assert_run_clean(&run);
     assert_eq!(run.code(), Some(1));
     assert_eq!(run.json()["vm_id"], "vm-1a2b", "the app is printed");
@@ -972,7 +972,7 @@ fn a_launch_answer_that_hashed_other_bytes_prints_the_app_and_fails() {
         ),
         route_of(&compute::APP_ENGINE_APP_CREATE, [], Reply::json(202, bare)),
     ]);
-    let doc = Hipc::against(&files.home, &server)
+    let doc = Hippius::against(&files.home, &server)
         .run(&create_args(&files.compose, &["--yes"]))
         .ok();
     assert_eq!(doc["compose_sha256"], Value::Null);
@@ -1008,7 +1008,7 @@ fn wait_polls_until_the_app_runs() {
         Reply::json(503, r#"{"detail":"busy"}"#),
         app("running", "running"),
     ]);
-    let doc = Hipc::against(&files.home, &server)
+    let doc = Hippius::against(&files.home, &server)
         .run(&create_args(&files.compose, &["--wait", "--yes"]))
         .ok();
     assert_eq!(doc["boot_phase"], "running");
@@ -1016,7 +1016,7 @@ fn wait_polls_until_the_app_runs() {
 
     // A text-mode run names the app before it waits.
     let server = waiting_server(vec![app("running", "running")]);
-    let run = Hipc::against(&files.home, &server).run(&create_args(
+    let run = Hippius::against(&files.home, &server).run(&create_args(
         &files.compose,
         &["--output", "text", "--wait", "--yes"],
     ));
@@ -1061,7 +1061,7 @@ fn a_wait_that_ends_early_prints_the_app() {
     ];
     for (polls, code, timeout) in cases {
         let server = waiting_server(polls);
-        let run = Hipc::against(&files.home, &server).run(&create_args(
+        let run = Hippius::against(&files.home, &server).run(&create_args(
             &files.compose,
             &["--wait-timeout", timeout, "--yes"],
         ));
@@ -1073,7 +1073,7 @@ fn a_wait_that_ends_early_prints_the_app() {
         assert_eq!(error["error"]["side_effects"], "partial");
         assert_eq!(
             error["error"]["hint"],
-            "run `hipc compute app-engine apps get vm-1a2b` to see where the launch stands"
+            "run `hippius compute app-engine apps get vm-1a2b` to see where the launch stands"
         );
     }
 }
@@ -1087,7 +1087,7 @@ fn a_launch_answer_the_wait_cannot_follow_is_printed() {
         (r#"{"status":"provisioning"}"#, "has no `vm_id`"),
         (
             r#"{"vm_id":"vm/1","status":"provisioning"}"#,
-            "by an id `hipc` cannot poll",
+            "by an id `hippius` cannot poll",
         ),
     ] {
         let server = Server::start(vec![
@@ -1102,7 +1102,7 @@ fn a_launch_answer_the_wait_cannot_follow_is_printed() {
                 Reply::json(202, answer),
             ),
         ]);
-        let run = Hipc::against(&files.home, &server)
+        let run = Hippius::against(&files.home, &server)
             .run(&create_args(&files.compose, &["--wait", "--yes"]));
         assert_eq!(run.code(), Some(1), "{}", run.stderr());
         assert_eq!(run.json(), serde_json::from_str::<Value>(answer).unwrap());
@@ -1111,7 +1111,7 @@ fn a_launch_answer_the_wait_cannot_follow_is_printed() {
     }
     let running = r#"{"vm_id":"vm/1","status":"running","boot_phase":"running"}"#;
     let server = answering_server(&[], Reply::json(202, running));
-    let doc = Hipc::against(&files.home, &server)
+    let doc = Hippius::against(&files.home, &server)
         .run(&create_args(&files.compose, &["--wait", "--yes"]))
         .ok();
     assert_eq!(doc["vm_id"], "vm/1");
@@ -1168,7 +1168,7 @@ fn a_vm_id_that_is_a_secret_value_is_never_printed() {
                 &files.compose,
                 &["--secrets-file", &secrets, "--wait", "--yes"],
             ));
-            let run = Hipc::against(&files.home, &server).run(&args);
+            let run = Hippius::against(&files.home, &server).run(&args);
             assert_eq!(run.code(), Some(1), "{code}: {}", run.stderr());
             assert!(!run.stdout().contains(ID_SECRET), "{}", run.stdout());
             assert!(!run.stderr().contains(ID_SECRET), "{}", run.stderr());
@@ -1183,7 +1183,7 @@ fn a_vm_id_that_is_a_secret_value_is_never_printed() {
                     assert_eq!(run.json()["vm_id"], "<redacted>");
                     assert_eq!(
                         error["error"]["hint"],
-                        "run `hipc compute app-engine apps list` to find the new app"
+                        "run `hippius compute app-engine apps list` to find the new app"
                     );
                 } else {
                     assert_eq!(
@@ -1197,7 +1197,7 @@ fn a_vm_id_that_is_a_secret_value_is_never_printed() {
 }
 
 /// A launch answer without a `vm_id` names no app, so it is internal and partial whether or
-/// not hipc waits, with the redacted answer on stdout.
+/// not hippius waits, with the redacted answer on stdout.
 #[test]
 fn a_launch_answer_without_a_vm_id_fails_with_or_without_a_wait() {
     let files = files();
@@ -1215,7 +1215,8 @@ fn a_launch_answer_without_a_vm_id_fails_with_or_without_a_wait() {
                 Reply::json(202, &answer),
             ),
         ]);
-        let run = Hipc::against(&files.home, &server).run(&with_secrets(&files, &[wait, "--yes"]));
+        let run =
+            Hippius::against(&files.home, &server).run(&with_secrets(&files, &[wait, "--yes"]));
         assert_run_clean(&run);
         assert_eq!(run.code(), Some(1), "{wait}: {}", run.stderr());
         assert_eq!(
@@ -1234,10 +1235,10 @@ fn a_launch_answer_without_a_vm_id_fails_with_or_without_a_wait() {
     }
 }
 
-/// `hipc api` refuses the three App Engine routes whose body sets `secrets`, a dry run
+/// `hippius api` refuses the three App Engine routes whose body sets `secrets`, a dry run
 /// included, and sends them as usual without it.
 #[test]
-fn hipc_api_refuses_a_body_with_secrets() {
+fn hippius_api_refuses_a_body_with_secrets() {
     let home = Home::new();
     let with = path_text(
         &home.file(
@@ -1281,7 +1282,7 @@ fn hipc_api_refuses_a_body_with_secrets() {
         for extra in [&["--yes"][..], &["--dry-run"]] {
             let mut args = vec!["api", method, path, "--body-file", &with];
             args.extend(extra);
-            let run = Hipc::against(&home, &server).run(&args);
+            let run = Hippius::against(&home, &server).run(&args);
             assert_run_clean(&run);
             let error = run.fails(2, "usage");
             assert!(
@@ -1293,7 +1294,7 @@ fn hipc_api_refuses_a_body_with_secrets() {
             );
             assert!(error["hint"].as_str().unwrap().contains(hint), "{error}");
         }
-        let doc = Hipc::against(&home, &server)
+        let doc = Hippius::against(&home, &server)
             .run(&["--dry-run", "api", method, path, "--body-file", &without])
             .ok();
         assert_eq!(draft(&doc)["method"], method);
@@ -1322,7 +1323,7 @@ fn short_value_server(launch: &str, polls: Vec<Reply>) -> Server {
     Server::start(routes)
 }
 
-/// Values as short as `-`, `n`, and `a` cannot change what hipc decides or the fields it
+/// Values as short as `-`, `n`, and `a` cannot change what hippius decides or the fields it
 /// checked by shape: the id, the hash, and the status come out as they came, the wait reaches
 /// `running` or a real terminal state, and only free text is redacted.
 #[test]
@@ -1357,7 +1358,7 @@ fn a_short_secret_value_changes_no_id_hash_or_status() {
     })
     .to_string();
     let server = short_value_server(&launch, vec![]);
-    let doc = Hipc::against(&files.home, &server)
+    let doc = Hippius::against(&files.home, &server)
         .run(&args(&["--no-wait", "--yes"]))
         .ok();
     assert_eq!(doc["vm_id"], "vm-1a2b");
@@ -1367,7 +1368,7 @@ fn a_short_secret_value_changes_no_id_hash_or_status() {
     assert_eq!(doc["name"], "<redacted><redacted> <redacted>pp");
 
     let server = short_value_server(&launch, vec![app("running", "running")]);
-    let doc = Hipc::against(&files.home, &server)
+    let doc = Hippius::against(&files.home, &server)
         .run(&args(&["--wait", "--yes"]))
         .ok();
     assert_eq!(
@@ -1376,7 +1377,7 @@ fn a_short_secret_value_changes_no_id_hash_or_status() {
     );
 
     let server = short_value_server(&launch, vec![app("failed", "running")]);
-    let run = Hipc::against(&files.home, &server).run(&args(&["--wait", "--yes"]));
+    let run = Hippius::against(&files.home, &server).run(&args(&["--wait", "--yes"]));
     assert_eq!(run.code(), Some(1), "{}", run.stderr());
     assert_eq!(run.json()["vm_id"], "vm-1a2b");
     let error: Value = serde_json::from_str(run.stderr().lines().last().unwrap()).unwrap();
@@ -1396,7 +1397,7 @@ fn a_short_secret_value_changes_no_id_hash_or_status() {
         &["DB_PASSWORD", "API_KEY", "OTHER"],
         Reply::json(400, &refused.to_string()),
     );
-    let error = Hipc::against(&files.home, &server)
+    let error = Hippius::against(&files.home, &server)
         .run(&args(&["--yes"]))
         .fails(1, "validation");
     assert_eq!(error["details"]["error"], "app-secret-invalid");
@@ -1439,7 +1440,7 @@ fn a_dropped_field_never_reaches_the_message() {
         for mode in ["json", "text"] {
             let mut all = vec!["--output", mode];
             all.extend(with_secrets(&files, &["--yes"]));
-            let run = Hipc::against(&files.home, &server).run(&all);
+            let run = Hippius::against(&files.home, &server).run(&all);
             assert_eq!(run.code(), Some(1), "{}", run.stderr());
             assert!(!run.stderr().contains("VQ93"), "{body}: {}", run.stderr());
         }
@@ -1450,7 +1451,7 @@ fn a_dropped_field_never_reaches_the_message() {
         &["DB_PASSWORD", "API_KEY"],
         Reply::json(400, &body.to_string()),
     );
-    let error = Hipc::against(&files.home, &server)
+    let error = Hippius::against(&files.home, &server)
         .run(&with_secrets(&files, &["--yes"]))
         .fails(1, "validation");
     assert_eq!(
@@ -1481,7 +1482,7 @@ fn a_value_with_control_characters_is_redacted_in_every_spelling() {
     });
     let server = answering_server(&["DB_PASSWORD"], Reply::json(400, &echoed.to_string()));
     for mode in ["json", "text"] {
-        let run = Hipc::against(&files.home, &server).run(&create_args(
+        let run = Hippius::against(&files.home, &server).run(&create_args(
             &files.compose,
             &["--output", mode, "--secrets-file", &secrets, "--yes"],
         ));
@@ -1507,7 +1508,7 @@ fn overlapping_values_are_one_redacted_span() {
         &["DB_PASSWORD", "API_KEY"],
         Reply::json(202, &answer.to_string()),
     );
-    let run = Hipc::against(&files.home, &server).run(&args);
+    let run = Hippius::against(&files.home, &server).run(&args);
     assert_eq!(run.ok()["note"], "x <redacted> y");
     for part in ["db-pw", "Kx55", "tail-3"] {
         assert!(!run.stderr().contains(part), "{}", run.stderr());
@@ -1517,7 +1518,7 @@ fn overlapping_values_are_one_redacted_span() {
         &["DB_PASSWORD", "API_KEY"],
         Reply::json(400, &refused.to_string()),
     );
-    let run = Hipc::against(&files.home, &server).run(&args);
+    let run = Hippius::against(&files.home, &server).run(&args);
     assert_eq!(
         run.fails(1, "validation")["details"],
         json!({"detail": "x <redacted> y"})
@@ -1535,7 +1536,7 @@ fn the_dry_run_describes_a_name_that_is_not_a_secret_name() {
         "pasted.json",
         format!(r#"{{"DB_PASSWORD":"x","{SENTINEL}":"y"}}"#).as_bytes(),
     ));
-    let run = Hipc::against(&files.home, &Server::start(vec![])).run(&create_args(
+    let run = Hippius::against(&files.home, &Server::start(vec![])).run(&create_args(
         &files.compose,
         &["--secrets-file", &pasted, "--dry-run"],
     ));
@@ -1556,13 +1557,13 @@ fn the_dry_run_describes_a_name_that_is_not_a_secret_name() {
 fn the_question_names_the_os_disk_tier() {
     let files = files();
     let server = launching_server();
-    let error = Hipc::against(&files.home, &server)
+    let error = Hippius::against(&files.home, &server)
         .run(&with_secrets(&files, &["--os-disk-tier", "hdd"]))
         .fails(2, "confirmation_required");
     assert_eq!(
         error["message"],
         "this would launch an app VM of flavor `small` with a public IPv4, with an OS disk on \
-         tier `hdd` or faster, fixed for the VM's life and billed at the `hdd` price that `hipc \
+         tier `hdd` or faster, fixed for the VM's life and billed at the `hdd` price that `hippius \
          compute prices` shows (`vm_by_os_disk_tier`), billed per hour from the balance, and \
          `--yes` was not passed"
     );
@@ -1574,7 +1575,7 @@ fn a_stalled_boot_is_waited_on() {
     let files = files();
     let stalled = r#"{"vm_id":"vm-1a2b","status":"failed","boot_stalled":true}"#;
     let server = waiting_server(vec![Reply::json(200, stalled), app("running", "running")]);
-    let doc = Hipc::against(&files.home, &server)
+    let doc = Hippius::against(&files.home, &server)
         .run(&create_args(&files.compose, &["--wait", "--yes"]))
         .ok();
     assert_eq!(doc["status"], "running");
@@ -1588,7 +1589,7 @@ fn a_stalled_boot_that_does_not_recover_is_timeout() {
     let files = files();
     let stalled = r#"{"vm_id":"vm-1a2b","status":"failed","boot_stalled":true}"#;
     let server = waiting_server(vec![Reply::json(200, stalled)]);
-    let run = Hipc::against(&files.home, &server).run(&create_args(
+    let run = Hippius::against(&files.home, &server).run(&create_args(
         &files.compose,
         &["--wait-timeout", "1", "--yes"],
     ));
@@ -1616,7 +1617,7 @@ fn launch_with(secrets: &str, names: &[&str], reply: Reply) -> Run {
         ),
         route_of(&compute::APP_ENGINE_APP_CREATE, [], reply),
     ]);
-    Hipc::against(&files.home, &server).run(&create_args(
+    Hippius::against(&files.home, &server).run(&create_args(
         &files.compose,
         &["--secrets-file", &path, "--no-wait", "--yes"],
     ))

@@ -12,7 +12,7 @@ use serde_json::Value;
 /// path, URL, and value is quoted (tenet 15).
 ///
 /// A backtick inside `text` is written `\u{60}`, so server text cannot close the literal
-/// early and pass as `hipc`'s own words. A control character (C0, DEL, C1), which is what a
+/// early and pass as `hippius`'s own words. A control character (C0, DEL, C1), which is what a
 /// terminal acts on, is written as Rust escapes it (`\r`, `\n`, `\u{1b}`), so a name the
 /// server chose cannot redraw the confirmation prompt or split an `error:` line, in the JSON
 /// `message` as much as on a terminal. The escape is not reversible; the server's own words
@@ -69,7 +69,7 @@ pub(crate) fn quote_path(path: &Path) -> String {
     quote(path.display())
 }
 
-/// Why a file or stream operation failed, as the end of a message (tenet 15): `hipc`'s own
+/// Why a file or stream operation failed, as the end of a message (tenet 15): `hippius`'s own
 /// words for the kinds a caller can fix, and otherwise the system's text in backticks, so
 /// a sentence like `No such file or directory (os error 2)` is quoted, not adopted.
 pub fn io_reason(error: &io::Error) -> String {
@@ -114,23 +114,23 @@ pub fn join(items: &[impl AsRef<str>], conjunction: &str) -> String {
 }
 
 /// `items`, each in backticks as it is written, joined as [`join`] joins them: for words
-/// `hipc` holds itself, such as field names or ports, which need no escape. Server text goes
+/// `hippius` holds itself, such as field names or ports, which need no escape. Server text goes
 /// through [`quote`] instead.
 pub fn ticked<T: Display>(items: impl IntoIterator<Item = T>, conjunction: &str) -> String {
     let items: Vec<String> = items.into_iter().map(|item| format!("`{item}`")).collect();
     join(&items, conjunction)
 }
 
-/// The command line `hipc` followed by `args` (the words after the program name), as
+/// The command line `hippius` followed by `args` (the words after the program name), as
 /// [`command_line`] writes it, with no flag added: for a hint that runs the same command
 /// again.
 pub fn command(args: &[String]) -> String {
-    let mut words: Vec<String> = vec!["hipc".to_owned()];
+    let mut words: Vec<String> = vec!["hippius".to_owned()];
     words.extend(args.iter().map(|a| shell_word(a)));
     words.join(" ")
 }
 
-/// The command line `hipc` followed by `args` (the words after the program name), with
+/// The command line `hippius` followed by `args` (the words after the program name), with
 /// `added`, a flag and any value it takes, at the end of the arguments, or before a `--`,
 /// after which they would be read as values, not a flag. It is ready to paste into a POSIX
 /// shell: a word with anything but letters, digits, and `-_./:=@%+,` is single-quoted.
@@ -141,16 +141,16 @@ pub fn command_line(args: &[String], added: &[&str]) -> String {
     command(&args)
 }
 
-/// The command `hipc words`, with `--profile` naming `profile` first when one is given, as a
+/// The command `hippius words`, with `--profile` naming `profile` first when one is given, as a
 /// hint names it, ready to paste: the profile is one shell word ([`shell_word`]), joined with
 /// `=` when it starts with `-`, so it is not read as a flag.
-pub fn hipc_command(profile: Option<&str>, words: &str) -> String {
+pub fn hippius_command(profile: Option<&str>, words: &str) -> String {
     match profile {
         Some(profile) => {
             let joiner = if profile.starts_with('-') { '=' } else { ' ' };
-            format!("hipc --profile{joiner}{} {words}", shell_word(profile))
+            format!("hippius --profile{joiner}{} {words}", shell_word(profile))
         }
-        None => format!("hipc {words}"),
+        None => format!("hippius {words}"),
     }
 }
 
@@ -246,14 +246,14 @@ mod tests {
 
     #[test]
     fn a_hint_names_the_profile_as_one_shell_word() {
-        assert_eq!(hipc_command(None, "auth status"), "hipc auth status");
+        assert_eq!(hippius_command(None, "auth status"), "hippius auth status");
         assert_eq!(
-            hipc_command(Some("work"), "auth status"),
-            "hipc --profile work auth status"
+            hippius_command(Some("work"), "auth status"),
+            "hippius --profile work auth status"
         );
         assert_eq!(
-            hipc_command(Some("-x y"), "auth status"),
-            "hipc --profile='-x y' auth status"
+            hippius_command(Some("-x y"), "auth status"),
+            "hippius --profile='-x y' auth status"
         );
     }
 
@@ -305,26 +305,26 @@ mod tests {
                 &args(&["hub", "namespace", "create", "team-a"]),
                 &["--reveal"]
             ),
-            "hipc hub namespace create team-a --reveal"
+            "hippius hub namespace create team-a --reveal"
         );
         assert_eq!(
             command_line(
                 &args(&["s3", "tokens", "create", "--name", "my key", ""]),
                 &["--reveal"]
             ),
-            "hipc s3 tokens create --name 'my key' '' --reveal"
+            "hippius s3 tokens create --name 'my key' '' --reveal"
         );
         assert_eq!(
             command_line(&args(&["x", "it's", "--", "--y"]), &["--replace"]),
-            r"hipc x 'it'\''s' --replace -- --y"
+            r"hippius x 'it'\''s' --replace -- --y"
         );
         assert_eq!(
             command_line(&args(&["x", "--", "--y"]), &["--id", "a b"]),
-            "hipc x --id 'a b' -- --y"
+            "hippius x --id 'a b' -- --y"
         );
     }
 
-    /// The common file failures read in hipc's words; any other is the system's text,
+    /// The common file failures read in hippius's words; any other is the system's text,
     /// quoted.
     #[test]
     fn an_io_failure_is_said_in_hips_words_or_quoted() {

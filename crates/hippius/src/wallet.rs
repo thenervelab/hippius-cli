@@ -9,7 +9,7 @@
 //! of the BIP-39 seed), salted with `mnemonic`, 2048 rounds, cut to 32 bytes (as
 //! `substrate-bip39` computes it), and expanded in Ed25519 mode. The address is SS58 with the
 //! generic prefix 42. For [`WalletKey`], the Ethereum key is derived along `m/44'/60'/0'/0/0`
-//! from the standard BIP-39 seed so that Console, Desktop, Drive, and `hipc auth wallet` map the
+//! from the standard BIP-39 seed so that Console, Desktop, Drive, and `hippius auth wallet` map the
 //! same 12 words to the exact same `ethereum_address` and `substrate_address`.
 //!
 //! The phrase is never kept: [`Hotkey::from_phrase`] and [`WalletKey::from_phrase`] read
@@ -112,7 +112,7 @@ impl Hotkey {
     pub fn sign_gamma_link(&self, message: &str, nonce: &str) -> Result<String> {
         check_gamma_link(message, nonce, &self.ss58_address).map_err(|why| {
             Error::internal(format!(
-                "the gamma link challenge {why}, so `hipc` signed nothing: a message that is not \
+                "the gamma link challenge {why}, so `hippius` signed nothing: a message that is not \
                  a link challenge for this hotkey could be a payment or a sign-in elsewhere"
             ))
         })?;
@@ -197,9 +197,9 @@ impl WalletKey {
         check_wallet_login(message, challenge, self.evm_address(), self.ss58_address()).map_err(
             |why| {
                 Error::internal(format!(
-                    "the wallet sign-in challenge {why}, so `hipc` signed nothing: a message that \
-                     is not a Hippius sign-in challenge could be a hotkey link or an extrinsic \
-                     payload"
+                    "the wallet sign-in challenge {why}, so `hippius` signed nothing: a message \
+                     that is not a Hippius sign-in challenge could be a hotkey link or an \
+                     extrinsic payload"
                 ))
             },
         )?;
@@ -395,7 +395,10 @@ fn check_structured_sign_in(
         }
         idx += 1;
     }
-    if lines.get(idx).and_then(|l| l.strip_prefix("Nonce: ")) != Some(challenge) {
+    if !(8..=128).contains(&challenge.len())
+        || !challenge.bytes().all(|b| b.is_ascii_alphanumeric())
+        || lines.get(idx).and_then(|l| l.strip_prefix("Nonce: ")) != Some(challenge)
+    {
         return Err(NOT_CHALLENGE);
     }
     idx += 1;
@@ -505,10 +508,23 @@ fn is_valid_rfc3339_utc(ts: &str) -> bool {
     };
     year >= 2020
         && (1..=12).contains(&month)
-        && (1..=31).contains(&day)
+        && (1..=days_in_month(year, month)).contains(&day)
         && hour <= 23
         && min <= 59
         && sec <= 60
+}
+
+const fn is_leap_year(year: u32) -> bool {
+    (year.is_multiple_of(4) && !year.is_multiple_of(100)) || year.is_multiple_of(400)
+}
+
+const fn days_in_month(year: u32, month: u32) -> u32 {
+    match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if is_leap_year(year) => 29,
+        _ => 28,
+    }
 }
 
 /// Generates a fresh 12-word English BIP-39 phrase from 128 bits of OS CSPRNG entropy.
@@ -591,8 +607,8 @@ fn concurrent_phrase_conflict(path: &Path) -> Error {
     Error::new(
         crate::error::Failure::Conflict,
         format!(
-            "the wallet phrase file {} was populated while `hipc` was starting, so `hipc` did not \
-             overwrite it",
+            "the wallet phrase file {} was populated while `hippius` was starting, so `hippius` \
+             did not overwrite it",
             crate::phrase::quote_path(path)
         ),
     )
@@ -679,7 +695,7 @@ const PHRASE_WORDS: usize = 12;
 
 /// Whether `text` holds what looks like a seed phrase, such as a hotkey's words or an
 /// account's access key: 12 or more words in a row, each on the English BIP-39 list, in any
-/// letter case. `hipc` refuses a command line that does, on every run and before it parses,
+/// letter case. `hippius` refuses a command line that does, on every run and before it parses,
 /// without quoting it ([`phrase_in_argv`]), since an error that repeats it would copy the
 /// words into a log or a transcript.
 pub fn holds_phrase(text: &str) -> bool {
@@ -751,8 +767,8 @@ pub fn holds_checked_phrase(text: &str) -> bool {
 }
 
 /// The refusal of a command line that holds a seed phrase ([`holds_phrase`]): `usage`, with
-/// nothing of the command line in it. `hipc` takes no account access key, and the only input
-/// that takes such words is the hotkey file of `hipc billing gamma hotkeys create`, so the
+/// nothing of the command line in it. `hippius` takes no account access key, and the only input
+/// that takes such words is the hotkey file of `hippius billing gamma hotkeys create`, so the
 /// hint keeps the two apart: an access key put in the hotkey file would link the account's
 /// own key as a hotkey.
 pub fn phrase_in_argv() -> Error {
@@ -760,7 +776,7 @@ pub fn phrase_in_argv() -> Error {
         "the command line holds what looks like a seed phrase, so it is not repeated here; \
          treat the words as exposed to anyone who can read this machine's process list or shell \
          history",
-        "keep seed phrases off the command line: sign in with a console token at `hipc auth \
+        "keep seed phrases off the command line: sign in with a console token at `hippius auth \
          login`, and pass a Bittensor hotkey's words only in the file `--hotkey-file` names",
     )
 }
@@ -893,7 +909,7 @@ mod tests {
     /// phrase on the command line, and one that exists is named by its flag.
     #[test]
     fn a_hotkey_path_that_holds_a_phrase_is_not_quoted() {
-        let dir = std::env::temp_dir().join(format!("hipc-hotkey-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("hippius-hotkey-{}", std::process::id()));
         std::fs::DirBuilder::new()
             .mode(0o700)
             .recursive(true)
@@ -1133,7 +1149,7 @@ mod tests {
         assert_eq!(
             error.hint(),
             Some(
-                "keep seed phrases off the command line: sign in with a console token at `hipc \
+                "keep seed phrases off the command line: sign in with a console token at `hippius \
                  auth login`, and pass a Bittensor hotkey's words only in the file \
                  `--hotkey-file` names"
             )
@@ -1508,6 +1524,31 @@ mod tests {
                 "message is not a Hippius wallet sign-in challenge",
             ),
             (
+                siwe.replace("Issued At: 2026-12-15T12:00:00Z", "Issued At: 2026-02-31T12:00:00Z"),
+                nonce,
+                "message is not a Hippius wallet sign-in challenge",
+            ),
+            (
+                siwe.replace("Issued At: 2026-12-15T12:00:00Z", "Issued At: 2025-02-29T12:00:00Z"),
+                nonce,
+                "message is not a Hippius wallet sign-in challenge",
+            ),
+            (
+                siwe.replace("Issued At: 2026-12-15T12:00:00Z", "Issued At: 2026-04-31T12:00:00Z"),
+                nonce,
+                "message is not a Hippius wallet sign-in challenge",
+            ),
+            (
+                siwe.replace(nonce, "short77"),
+                "short77",
+                "message is not a Hippius wallet sign-in challenge",
+            ),
+            (
+                siwe.replace(nonce, "bad_nonce_with_underscore"),
+                "bad_nonce_with_underscore",
+                "message is not a Hippius wallet sign-in challenge",
+            ),
+            (
                 format!("{siwe}\nExtra: trailing"),
                 nonce,
                 "message is not a Hippius wallet sign-in challenge",
@@ -1523,6 +1564,9 @@ mod tests {
             assert_eq!(err.code(), crate::error::Code::Internal);
             assert!(err.message().contains(expected));
         }
+        assert!(is_valid_rfc3339_utc("2024-02-29T12:00:00Z"));
+        assert!(is_valid_rfc3339_utc("2400-02-29T12:00:00Z"));
+        assert!(!is_valid_rfc3339_utc("2100-02-29T12:00:00Z"));
         assert!(!is_valid_siwe_domain(""));
         assert!(check_structured_sign_in("a\nb\nc", nonce, evm, ss58).is_err());
         let no_nonce_after_chain = format!(

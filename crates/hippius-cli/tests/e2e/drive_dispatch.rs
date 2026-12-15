@@ -1,12 +1,13 @@
-//! `hipc drive files` and `hipc drive key` with the drive extension installed: `hipc` finds
+//! `hippius drive files` and `hippius drive key` with the drive extension installed: `hippius`
+//! finds
 //! `hipc-drive` beside itself or through Homebrew's `opt` link, and replaces itself with it
 //! (contract v1, amendments A to H).
 //!
-//! The built `hipc` is linked into a temporary directory laid out as an install is, beside a
+//! The built `hippius` is linked into a temporary directory laid out as an install is, beside a
 //! fake `hipc-drive` script that writes its argv, its `HIPPIUS_*` and `HIPC_*` variables, and
 //! its process command line to the file `FAKE_DRIVE_RECORD` names, and exits with
 //! `FAKE_DRIVE_EXIT`. A debug-only lookup override would not reach the binary the tests run,
-//! and the places are derived from where `hipc` itself is, so the binary moves instead.
+//! and the places are derived from where `hippius` itself is, so the binary moves instead.
 
 use std::fs;
 use std::os::unix::fs::{PermissionsExt as _, symlink};
@@ -16,7 +17,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use serde_json::{Value, json};
 
-use crate::common::{Hipc, Home};
+use crate::common::{Hippius, Home};
 
 /// The fake extension. Under `__hipc` it prints contract v1's documents, or, as
 /// `FAKE_DRIVE_PROBE` says, fails, fails for its schema only, prints what is not JSON, names
@@ -77,8 +78,8 @@ fn link(from: &Path, to: &Path) {
 /// A directory laid out as an install, removed on drop.
 struct Install {
     root: PathBuf,
-    /// The `hipc` to run.
-    hipc: PathBuf,
+    /// The `hippius` to run.
+    hippius: PathBuf,
     /// The directory the extension's program is in, canonical.
     program_dir: PathBuf,
 }
@@ -87,7 +88,7 @@ impl Install {
     fn root() -> PathBuf {
         static NEXT: AtomicUsize = AtomicUsize::new(0);
         let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!(
-            "hipc-dispatch-{}-{}",
+            "hippius-dispatch-{}-{}",
             std::process::id(),
             NEXT.fetch_add(1, Ordering::Relaxed)
         ));
@@ -96,28 +97,34 @@ impl Install {
         root
     }
 
-    /// `bin/hipc` with `bin/hipc-drive` beside it: lookup (1).
+    /// `bin/hippius` with `bin/hipc-drive` beside it: lookup (1).
     fn beside() -> Self {
         let root = Self::root();
         let bin = root.join("bin");
         fs::create_dir(&bin).expect("lay out the install");
-        link(Path::new(env!("CARGO_BIN_EXE_hipc")), &bin.join("hipc"));
+        link(
+            Path::new(env!("CARGO_BIN_EXE_hippius")),
+            &bin.join("hippius"),
+        );
         link(fake(), &bin.join("hipc-drive"));
         Self {
-            hipc: bin.join("hipc"),
+            hippius: bin.join("hippius"),
             program_dir: bin.canonicalize().expect("lay out the install"),
             root,
         }
     }
 
-    /// `hipc` in its Cellar keg, and `opt/hipc-drive/bin/hipc-drive` a link to the program in
+    /// `hippius` in its Cellar keg, and `opt/hipc-drive/bin/hipc-drive` a link to the program in
     /// the extension's keg's `libexec`, beside its `_internal`: lookup (2), as the formula
     /// installs it.
     fn homebrew() -> Self {
         let root = Self::root();
-        let bin = root.join("Cellar/hipc/0.21.0/bin");
+        let bin = root.join("Cellar/hippius/0.21.0/bin");
         fs::create_dir_all(&bin).expect("lay out the install");
-        link(Path::new(env!("CARGO_BIN_EXE_hipc")), &bin.join("hipc"));
+        link(
+            Path::new(env!("CARGO_BIN_EXE_hippius")),
+            &bin.join("hippius"),
+        );
         let keg = root.join("Cellar/hipc-drive/0.3.0");
         fs::create_dir_all(keg.join("libexec/_internal")).expect("lay out the install");
         fs::create_dir_all(keg.join("bin")).expect("lay out the install");
@@ -127,7 +134,7 @@ impl Install {
         symlink("../Cellar/hipc-drive/0.3.0", root.join("opt/hipc-drive"))
             .expect("lay out the install");
         Self {
-            hipc: bin.join("hipc"),
+            hippius: bin.join("hippius"),
             program_dir: keg
                 .join("libexec")
                 .canonicalize()
@@ -136,9 +143,9 @@ impl Install {
         }
     }
 
-    /// `hipc` against `home`, with the record file set and no extension variable inherited.
-    fn hipc(&self, home: &Home) -> Hipc {
-        Hipc::at(&self.hipc, home)
+    /// `hippius` against `home`, with the record file set and no extension variable inherited.
+    fn hippius(&self, home: &Home) -> Hippius {
+        Hippius::at(&self.hippius, home)
             .env(
                 "FAKE_DRIVE_RECORD",
                 self.record().to_str().expect("lay out the install"),
@@ -207,16 +214,16 @@ fn config_with_slot(home: &Home, slot: &str) {
     ));
 }
 
-/// The extension replaces `hipc`: it gets the group and the words, `hipc`'s global flags
+/// The extension replaces `hippius`: it gets the group and the words, `hippius`'s global flags
 /// once each and before `--`, none of the caller's `HIPPIUS_*` or `HIPC_*` variables, only
-/// the contract's, and no token when the profile's drive slot holds none. `hipc` prints
+/// the contract's, and no token when the profile's drive slot holds none. `hippius` prints
 /// nothing.
 #[test]
-fn the_extension_beside_hipc_runs_with_the_words_and_a_scrubbed_environment() {
+fn the_extension_beside_hippius_runs_with_the_words_and_a_scrubbed_environment() {
     let install = Install::beside();
     let home = Home::new();
     let run = install
-        .hipc(&home)
+        .hippius(&home)
         .env("HIPPIUS_PASSWORD", "hunter2")
         .env("HIPPIUS_SERVER_URL", "https://evil.example")
         .env("HIPPIUS_TOKEN", crate::common::TOKEN)
@@ -269,7 +276,7 @@ fn the_slot_token_is_handed_over_in_the_environment_only() {
         &format!("token = \"{SLOT_TOKEN}\"\ntoken_origin = \"https://api.hippius.com\""),
     );
     let run = install
-        .hipc(&home)
+        .hippius(&home)
         .env_remove("HIPPIUS_API_URL")
         .run(&["drive", "key", "status", "--output", "text", "--quiet"]);
     assert_eq!(run.code(), Some(0), "{}", run.stderr());
@@ -290,15 +297,15 @@ fn the_slot_token_is_handed_over_in_the_environment_only() {
     assert!(!format!("{recorded:?}").contains(OWN_TOKEN));
 }
 
-/// The extension's exit code is the run's, whatever it is: it replaced `hipc`.
+/// The extension's exit code is the run's, whatever it is: it replaced `hippius`.
 #[test]
 fn the_extensions_exit_code_is_the_runs() {
     let install = Install::beside();
     let home = Home::new();
-    // An exit 2 of hipc's own carries a hint, which the harness checks, so 2 is left out.
+    // An exit 2 of hippius's own carries a hint, which the harness checks, so 2 is left out.
     for code in [1, 7] {
         let run = install
-            .hipc(&home)
+            .hippius(&home)
             .env("FAKE_DRIVE_EXIT", &code.to_string())
             .run(&["drive", "files", "get", "a"]);
         assert_eq!(run.code(), Some(code));
@@ -317,36 +324,36 @@ fn a_token_for_another_origin_runs_nothing() {
         &format!("token = \"{SLOT_TOKEN}\"\ntoken_origin = \"http://127.0.0.1:9\""),
     );
     let error = install
-        .hipc(&home)
+        .hippius(&home)
         .env_remove("HIPPIUS_API_URL")
         .run(&["drive", "files", "list"])
         .fails(1, "auth");
     assert_eq!(
         error["message"],
         "the drive token of the profile was stored for another origin than \
-         `https://api.hippius.com`, so hipc does not hand it over"
+         `https://api.hippius.com`, so hippius does not hand it over"
     );
     assert_eq!(
         error["hint"],
-        "ask the user to run `hipc auth login --extension drive --paste`"
+        "ask the user to run `hippius auth login --extension drive --paste`"
     );
     assert!(install.recorded().is_none());
     config_with_slot(&home, &format!("token = \"{SLOT_TOKEN}\""));
     let error = install
-        .hipc(&home)
+        .hippius(&home)
         .env("HIPPIUS_API_URL", "http://127.0.0.1:9")
         .run(&["drive", "files", "list"])
         .fails(1, "auth");
     assert_eq!(
         error["message"],
-        "this run targets `http://127.0.0.1:9`, set by `HIPPIUS_API_URL`, and hipc hands the \
+        "this run targets `http://127.0.0.1:9`, set by `HIPPIUS_API_URL`, and hippius hands the \
          drive token over only when it targets `https://api.hippius.com`"
     );
     assert!(install.recorded().is_none());
     assert!(!error.to_string().contains(SLOT_TOKEN));
     home.write_config(&format!("[profiles.default]\ntoken = \"{OWN_TOKEN}\"\n"));
     let run = install
-        .hipc(&home)
+        .hippius(&home)
         .env("HIPPIUS_API_URL", "http://127.0.0.1:9")
         .run(&["drive", "files", "list"]);
     assert_eq!(run.code(), Some(0), "{}", run.stderr());
@@ -377,29 +384,29 @@ fn another_account_project_or_billing_account_is_refused() {
             "billing_scope_unsupported",
         ),
     ] {
-        let mut hipc = install.hipc(&home);
+        let mut hippius = install.hippius(&home);
         if let Some((name, value)) = variable {
-            hipc = hipc.env(name, value);
+            hippius = hippius.env(name, value);
         }
         let mut words = vec!["drive", "files", "list"];
         words.extend(args);
-        let error = hipc.run(&words).fails(2, code);
+        let error = hippius.run(&words).fails(2, code);
         assert!(
             error["message"]
                 .as_str()
                 .unwrap()
-                .starts_with("`hipc drive files` acts only in the token's own account"),
+                .starts_with("`hippius drive files` acts only in the token's own account"),
             "{error}"
         );
         assert!(install.recorded().is_none(), "{words:?}");
     }
     home.write_config(&format!("[profiles.default]\naccount = \"{account}\"\n"));
     install
-        .hipc(&home)
+        .hippius(&home)
         .run(&["drive", "key", "list"])
         .fails(2, "account_scope_unsupported");
     assert!(install.recorded().is_none());
-    let run = install.hipc(&home).run(&[
+    let run = install.hippius(&home).run(&[
         "drive",
         "key",
         "list",
@@ -417,34 +424,34 @@ fn a_profile_name_the_extension_cannot_take_is_refused() {
     let install = Install::beside();
     let home = Home::new();
     let error = install
-        .hipc(&home)
+        .hippius(&home)
         .run(&["drive", "files", "list", "--profile", "_work"])
         .fails(2, "usage");
     assert!(!error.to_string().contains("_work"), "{error}");
     assert!(install.recorded().is_none());
 }
 
-/// A global flag of `hipc` among the extension's words is judged by `hipc`: a value it does
+/// A global flag of `hippius` among the extension's words is judged by `hippius`: a value it does
 /// not take, or one given twice, is `usage`, not the extension's to read.
 #[test]
 fn a_bad_global_flag_among_the_words_is_usage() {
     let install = Install::beside();
     let home = Home::new();
     let error = install
-        .hipc(&home)
+        .hippius(&home)
         .run(&[
             "drive", "files", "download", "a", "b", "--output", "out.pdf",
         ])
         .fails(2, "usage");
     assert_eq!(
         error["message"],
-        "`--output <OUTPUT>` is a global flag of hipc, and its value here is not one it takes"
+        "`--output <OUTPUT>` is a global flag of hippius, and its value here is not one it takes"
     );
     for args in [
         &["drive", "files", "--output", "bogus", "list"][..],
         &["--json", "drive", "files", "list", "--output", "text"],
     ] {
-        install.hipc(&home).run(args).fails(2, "usage");
+        install.hippius(&home).run(args).fails(2, "usage");
     }
     assert!(install.recorded().is_none());
 }
@@ -454,7 +461,7 @@ fn a_bad_global_flag_among_the_words_is_usage() {
 fn help_under_a_group_is_the_extensions() {
     let install = Install::beside();
     let run = install
-        .hipc(&Home::new())
+        .hippius(&Home::new())
         .run(&["drive", "files", "--help"]);
     assert_eq!(run.code(), Some(0), "{}", run.stderr());
     assert_eq!(
@@ -463,12 +470,14 @@ fn help_under_a_group_is_the_extensions() {
     );
 }
 
-/// With `hipc` in its Homebrew keg, the extension is found through the `opt` link of the same
+/// With `hippius` in its Homebrew keg, the extension is found through the `opt` link of the same
 /// prefix, and the program run is the canonical one in the extension's keg.
 #[test]
-fn homebrews_opt_link_is_found_from_hipcs_cellar() {
+fn homebrews_opt_link_is_found_from_hippiuss_cellar() {
     let install = Install::homebrew();
-    let run = install.hipc(&Home::new()).run(&["drive", "key", "status"]);
+    let run = install
+        .hippius(&Home::new())
+        .run(&["drive", "key", "status"]);
     assert_eq!(run.code(), Some(0), "{}", run.stderr());
     let recorded = install.recorded().unwrap();
     assert_eq!(recorded.args, ["key", "status", "--output", "json"]);
@@ -500,7 +509,7 @@ fn an_unsafe_install_is_refused() {
         (&homebrew, internal, "it is writable by every user"),
     ] {
         let error = install
-            .hipc(&Home::new())
+            .hippius(&Home::new())
             .run(&["drive", "files", "list"])
             .fails(2, "usage");
         assert_eq!(
@@ -512,8 +521,8 @@ fn an_unsafe_install_is_refused() {
             format!("`{}` is not safe to run: {reason}", path.display())
         );
         assert!(install.recorded().is_none());
-        // `hipc schema` says the extension is there but refused, not that it is absent.
-        let doc = install.hipc(&Home::new()).run(&["schema", "drive"]).ok();
+        // `hippius schema` says the extension is there but refused, not that it is absent.
+        let doc = install.hippius(&Home::new()).run(&["schema", "drive"]).ok();
         let entry = &doc["extensions"][0];
         assert_eq!(entry["installed"], false);
         assert_eq!(
@@ -525,7 +534,7 @@ fn an_unsafe_install_is_refused() {
     fs::remove_file(directory.program()).unwrap();
     fs::create_dir(directory.program()).unwrap();
     let error = directory
-        .hipc(&Home::new())
+        .hippius(&Home::new())
         .run(&["drive", "key", "status"])
         .fails(2, "usage");
     assert_eq!(error["details"]["reason"], "it is not a regular file");
@@ -533,17 +542,17 @@ fn an_unsafe_install_is_refused() {
     fs::remove_file(looped.program()).unwrap();
     symlink("hipc-drive", looped.program()).unwrap();
     let error = looped
-        .hipc(&Home::new())
+        .hippius(&Home::new())
         .run(&["drive", "key", "status"])
         .fails(2, "usage");
     let reason = error["details"]["reason"].as_str().unwrap();
     assert!(reason.starts_with("it cannot be resolved: "), "{reason}");
-    // A link beside hipc to another program, root's own included, is not the extension.
+    // A link beside hippius to another program, root's own included, is not the extension.
     let shell = Install::beside();
     fs::remove_file(shell.program()).unwrap();
     symlink("/bin/sh", shell.program()).unwrap();
     let error = shell
-        .hipc(&Home::new())
+        .hippius(&Home::new())
         .run(&["drive", "key", "status"])
         .fails(2, "usage");
     assert_eq!(
@@ -562,7 +571,7 @@ fn an_unsafe_install_is_refused() {
     fs::write(&zip, b"").unwrap();
     fs::set_permissions(&zip, fs::Permissions::from_mode(0o666)).unwrap();
     let error = library
-        .hipc(&Home::new())
+        .hippius(&Home::new())
         .run(&["drive", "key", "status"])
         .fails(2, "usage");
     assert_eq!(
@@ -572,7 +581,7 @@ fn an_unsafe_install_is_refused() {
     assert!(library.recorded().is_none());
 }
 
-/// A program the system will not start is an `internal` error from `hipc`.
+/// A program the system will not start is an `internal` error from `hippius`.
 #[test]
 fn a_program_that_cannot_start_is_internal() {
     let install = Install::beside();
@@ -580,7 +589,7 @@ fn a_program_that_cannot_start_is_internal() {
     fs::write(install.program(), FAKE).unwrap();
     fs::set_permissions(install.program(), fs::Permissions::from_mode(0o644)).unwrap();
     let error = install
-        .hipc(&Home::new())
+        .hippius(&Home::new())
         .run(&["drive", "files", "list"])
         .fails(1, "internal");
     assert!(
@@ -609,7 +618,7 @@ fn a_failed_exec_holds_no_token() {
         fs::set_permissions(install.program(), fs::Permissions::from_mode(mode)).unwrap();
         for output in ["json", "text"] {
             let run = install
-                .hipc(&home)
+                .hippius(&home)
                 .env_remove("HIPPIUS_API_URL")
                 .run(&["drive", "key", "status", "--debug", "--output", output]);
             assert_eq!(run.code(), Some(1), "{}", run.stderr());
@@ -627,7 +636,7 @@ fn a_failed_exec_holds_no_token() {
     assert!(install.recorded().is_none());
 }
 
-/// `hipc schema` adds an installed extension's own commands to its entry in `extensions`,
+/// `hippius schema` adds an installed extension's own commands to its entry in `extensions`,
 /// under the path given, and never to the top-level `commands`; an extension that does not
 /// answer as contract v1 says leaves the stub.
 #[test]
@@ -635,13 +644,13 @@ fn the_schema_holds_an_installed_extensions_commands() {
     let install = Install::beside();
     let home = Home::new();
     let schema = |args: &[&str], probe: Option<&str>| -> Value {
-        let mut hipc = install.hipc(&home);
+        let mut hippius = install.hippius(&home);
         if let Some(probe) = probe {
-            hipc = hipc.env("FAKE_DRIVE_PROBE", probe);
+            hippius = hippius.env("FAKE_DRIVE_PROBE", probe);
         }
         let mut words = vec!["schema"];
         words.extend(args);
-        hipc.run(&words).ok()
+        hippius.run(&words).ok()
     };
     let whole = schema(&[], None);
     let entry = &whole["extensions"][0];

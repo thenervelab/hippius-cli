@@ -1,16 +1,16 @@
-//! `hipc api <METHOD> <PATH>`.
+//! `hippius api <METHOD> <PATH>`.
 
 use serde_json::json;
 
 use crate::common::{
-    BILLING, Hipc, Home, MEMBER, PROJECT, Reply, Run, Server, TOKEN, draft, route,
+    BILLING, Hippius, Home, MEMBER, PROJECT, Reply, Run, Server, TOKEN, draft, route,
 };
 
 /// The flag that sends a request body from a file.
 const BODY: &str = "--body-file";
 
 /// [`Run::ok`] for a request to a route no command sends: it succeeds, and stderr holds only
-/// the JSON-mode warning that `hipc` does not know the route, beside the body on stdout.
+/// the JSON-mode warning that `hippius` does not know the route, beside the body on stdout.
 fn sent_unknown(run: &Run) -> serde_json::Value {
     assert_eq!(run.code(), Some(0), "stderr: {}", run.stderr());
     let aside: serde_json::Value = serde_json::from_str(run.stderr()).expect("one JSON object");
@@ -34,7 +34,8 @@ fn a_2xx_body_is_printed_byte_for_byte() {
         "/api/registry/subscriptions/",
         Reply::json(200, body),
     )]);
-    let run = Hipc::against(&Home::new(), &server).run(&["api", "GET", "/registry/subscriptions/"]);
+    let run =
+        Hippius::against(&Home::new(), &server).run(&["api", "GET", "/registry/subscriptions/"]);
     assert_eq!(run.code(), Some(0));
     assert_eq!(run.stdout_bytes(), body.as_bytes());
     assert_eq!(run.stderr(), "");
@@ -50,8 +51,11 @@ fn a_head_prints_no_body_even_when_the_server_sends_one() {
         "/api/objectstore/master-tokens/",
         Reply::json(200, r#"{"secret":"s3cr3t-master-token"}"#),
     )]);
-    let run =
-        Hipc::against(&Home::new(), &server).run(&["api", "HEAD", "/objectstore/master-tokens/"]);
+    let run = Hippius::against(&Home::new(), &server).run(&[
+        "api",
+        "HEAD",
+        "/objectstore/master-tokens/",
+    ]);
     assert_eq!(run.code(), Some(0), "{}", run.stderr());
     assert_eq!(run.stdout(), "");
     assert_eq!(run.stderr(), "");
@@ -65,7 +69,7 @@ fn a_body_of_exactly_32_mib_is_read_and_one_byte_more_is_not() {
     let body = |len: usize| format!("\"{}\"", "a".repeat(len - 2));
     let at_cap = body(CAP);
     let server = Server::start(vec![route("GET", "/api/big/", Reply::json(200, &at_cap))]);
-    let run = Hipc::against(&Home::new(), &server).run(&["api", "--reveal", "GET", "/big/"]);
+    let run = Hippius::against(&Home::new(), &server).run(&["api", "--reveal", "GET", "/big/"]);
     assert_eq!(run.code(), Some(0), "{}", run.stderr());
     assert_eq!(run.stdout_bytes().len(), CAP);
 
@@ -74,7 +78,7 @@ fn a_body_of_exactly_32_mib_is_read_and_one_byte_more_is_not() {
         "/api/big/",
         Reply::json(200, &body(CAP + 1)),
     )]);
-    let run = Hipc::against(&Home::new(), &server).run(&["api", "--reveal", "GET", "/big/"]);
+    let run = Hippius::against(&Home::new(), &server).run(&["api", "--reveal", "GET", "/big/"]);
     let error = run.fails(1, "internal");
     assert!(
         error["message"]
@@ -90,7 +94,7 @@ fn a_body_of_exactly_32_mib_is_read_and_one_byte_more_is_not() {
         "/api/big/",
         Reply::json(400, &body(CAP + 1)),
     )]);
-    let run = Hipc::against(&Home::new(), &server).run(&["api", "--reveal", "GET", "/big/"]);
+    let run = Hippius::against(&Home::new(), &server).run(&["api", "--reveal", "GET", "/big/"]);
     let error = run.fails(1, "validation");
     assert!(
         error["message"].as_str().unwrap().ends_with(
@@ -118,7 +122,7 @@ fn a_field_error_never_quotes_a_secret_the_request_sent() {
         "body.json",
         format!(r#"{{"user":{{"Password":"{sent}"}},"name":"n"}}"#).as_bytes(),
     );
-    let run = Hipc::against(&home, &server).run(&[
+    let run = Hippius::against(&home, &server).run(&[
         "api",
         "POST",
         "/x/",
@@ -144,7 +148,7 @@ fn paths_join_under_api_once_and_full_urls_on_the_origin_work() {
     let home = Home::new();
     let full = format!("{}/api/drive/plans/", server.url());
     for path in ["/drive/plans/", "/api/drive/plans/", full.as_str()] {
-        let run = Hipc::against(&home, &server).run(&["api", "get", path]);
+        let run = Hippius::against(&home, &server).run(&["api", "get", path]);
         assert_eq!(run.code(), Some(0), "{path}: {}", run.stderr());
     }
     for request in server.requests() {
@@ -156,7 +160,7 @@ fn paths_join_under_api_once_and_full_urls_on_the_origin_work() {
     }
 }
 
-/// `hipc api` is no general HTTP client: a full URL off the configured origin is refused
+/// `hippius api` is no general HTTP client: a full URL off the configured origin is refused
 /// before anything is sent, whatever the method, body, `--yes`, `--all`, or `--dry-run`,
 /// plain `http` to another loopback port included; the hint names curl.
 #[test]
@@ -190,7 +194,7 @@ fn a_full_url_on_another_origin_is_refused_and_sends_nothing() {
     ];
     let gets = targets.map(|target| vec!["api", "GET", target]);
     for args in gets.iter().map(Vec::as_slice).chain(others) {
-        let error = Hipc::against(&home, &api)
+        let error = Hippius::against(&home, &api)
             .env("HIPPIUS_ACCOUNT", MEMBER)
             .run(args)
             .fails(2, "usage");
@@ -226,7 +230,7 @@ fn a_full_url_on_the_api_origin_in_another_spelling_is_sent() {
         "{}/api/drive/plans/",
         server.url().replace("http://", "HTTP://")
     );
-    let run = Hipc::against(&home, &server).run(&["api", "GET", &upper]);
+    let run = Hippius::against(&home, &server).run(&["api", "GET", &upper]);
     assert_eq!(run.code(), Some(0), "{}", run.stderr());
     assert_eq!(
         server.only_request().header("authorization"),
@@ -257,7 +261,7 @@ fn issue_115_a_full_url_on_the_api_origin_outside_api_sends_nothing() {
         &["api", "GET", &lookalike, "--all"],
     ];
     for args in runs {
-        let error = Hipc::against(&home, &server).run(args).fails(2, "usage");
+        let error = Hippius::against(&home, &server).run(args).fails(2, "usage");
         let message = error["message"].as_str().expect("the message is a string");
         assert!(
             message.starts_with("the URL is not under `/api/`, where every API route is"),
@@ -281,10 +285,10 @@ fn bad_methods_and_paths_are_usage_without_a_request() {
         // `--paginate` was renamed `--all` before 1.0, with no alias.
         &["api", "GET", "/x/", "--paginate"],
     ] {
-        Hipc::against(&home, &server).run(args).fails(2, "usage");
+        Hippius::against(&home, &server).run(args).fails(2, "usage");
     }
     // A path the HTTP library cannot put in a request line is refused before it connects.
-    let error = Hipc::against(&home, &server)
+    let error = Hippius::against(&home, &server)
         .run(&["api", "GET", "/a b/"])
         .fails(2, "usage");
     assert_eq!(
@@ -307,7 +311,7 @@ fn a_write_on_a_pipe_needs_yes_and_sends_nothing_without_it() {
     )]);
     let home = Home::new();
     for method in ["POST", "PUT", "PATCH", "DELETE"] {
-        let error = Hipc::against(&home, &server)
+        let error = Hippius::against(&home, &server)
             .run(&["api", method, "/ssh-keys/"])
             .fails(2, "confirmation_required");
         assert_eq!(error["side_effects"], "none");
@@ -327,7 +331,7 @@ fn a_confirmed_post_sends_the_input_body_as_json() {
         "key.json",
         br#"{"name":"laptop","public_key":"ssh-ed25519 AAAA"}"#,
     );
-    let run = Hipc::against(&home, &server).run(&[
+    let run = Hippius::against(&home, &server).run(&[
         "api",
         "POST",
         "/ssh-keys/",
@@ -343,7 +347,7 @@ fn a_confirmed_post_sends_the_input_body_as_json() {
         request.json(),
         json!({"name": "laptop", "public_key": "ssh-ed25519 AAAA"})
     );
-    let run = Hipc::against(&home, &server)
+    let run = Hippius::against(&home, &server)
         .stdin(br#"{"name":"stdin"}"#)
         .run(&["api", "POST", "/ssh-keys/", BODY, "-", "--yes"]);
     assert_eq!(run.code(), Some(0), "{}", run.stderr());
@@ -370,19 +374,19 @@ fn a_delete_sends_the_input_body_and_one_without_input_sends_none() {
     let items = home.file("items.json", br#"{"items":["203.0.113.7"]}"#);
     let items = items.to_str().unwrap();
     let path = "/cdn/lists/blocked/items/";
-    let dry = Hipc::against(&home, &server)
+    let dry = Hippius::against(&home, &server)
         .run(&["api", "DELETE", path, BODY, items, "--dry-run"])
         .ok();
     assert_eq!(draft(&dry)["method"], "DELETE");
     assert_eq!(draft(&dry)["body"], json!({"items": ["203.0.113.7"]}));
-    Hipc::against(&home, &server)
+    Hippius::against(&home, &server)
         .run(&["api", "DELETE", path, BODY, items])
         .fails(2, "confirmation_required");
     assert!(server.requests().is_empty());
 
-    let run = Hipc::against(&home, &server).run(&["api", "DELETE", path, BODY, items, "--yes"]);
+    let run = Hippius::against(&home, &server).run(&["api", "DELETE", path, BODY, items, "--yes"]);
     assert_eq!(run.code(), Some(0), "{}", run.stderr());
-    let run = Hipc::against(&home, &server).run(&["api", "DELETE", "/ssh-keys/7/", "--yes"]);
+    let run = Hippius::against(&home, &server).run(&["api", "DELETE", "/ssh-keys/7/", "--yes"]);
     assert_eq!(run.code(), Some(0), "{}", run.stderr());
     let requests = server.requests();
     assert_eq!(requests[0].method, "DELETE");
@@ -400,7 +404,7 @@ fn a_write_with_input_still_meets_its_route_rule() {
     let server = Server::start(vec![]);
     let home = Home::new();
     let body = home.file("body.json", b"{}");
-    let error = Hipc::against(&home, &server)
+    let error = Hippius::against(&home, &server)
         .run(&[
             "api",
             "PUT",
@@ -422,12 +426,12 @@ fn input_must_be_readable_json() {
     let not_json = home.file("bad.json", b"{name:");
     let missing = home.path().join("missing.json");
     for path in [&not_json, &missing] {
-        Hipc::against(&home, &server)
+        Hippius::against(&home, &server)
             .run(&["api", "POST", "/x/", BODY, path.to_str().unwrap(), "--yes"])
             .fails(2, "usage");
     }
     let huge = home.file("huge.json", &vec![b' '; 8 * 1024 * 1024 + 1]);
-    Hipc::against(&home, &server)
+    Hippius::against(&home, &server)
         .run(&["api", "PUT", "/x/", BODY, huge.to_str().unwrap(), "--yes"])
         .fails(2, "usage");
     assert!(server.requests().is_empty());
@@ -440,7 +444,7 @@ fn a_non_2xx_puts_the_body_in_details() {
         "/api/compute/vms/abc/",
         Reply::json(404, r#"{"error":"Not found","vm_id":"abc"}"#).header("X-Request-Id", "r-42"),
     )]);
-    let error = Hipc::against(&Home::new(), &server)
+    let error = Hippius::against(&Home::new(), &server)
         .run(&["api", "GET", "/compute/vms/abc/"])
         .fails(1, "not_found");
     assert_eq!(
@@ -463,7 +467,7 @@ fn dry_run_describes_and_sends_nothing() {
     let server = Server::start(vec![]);
     let home = Home::new();
     let input = home.file("body.json", br#"{"plan":"pro","rail":"credits"}"#);
-    let doc = Hipc::against(&home, &server)
+    let doc = Hippius::against(&home, &server)
         .env("HIPPIUS_ACCOUNT", MEMBER)
         .run(&[
             "api",
@@ -495,12 +499,12 @@ fn a_dry_run_redacts_query_values_in_text_mode_only() {
     let server = Server::start(vec![]);
     let home = Home::new();
     let args = ["api", "GET", "/x/?token=s3cr3t&page=2", "--dry-run"];
-    let doc = Hipc::against(&home, &server).run(&args).ok();
+    let doc = Hippius::against(&home, &server).run(&args).ok();
     assert_eq!(
         draft(&doc)["url"],
         format!("{}/api/x/?token=s3cr3t&page=2", server.url())
     );
-    let text = Hipc::against(&home, &server)
+    let text = Hippius::against(&home, &server)
         .run(&[&["--output", "text"][..], &args].concat())
         .stdout()
         .to_owned();
@@ -531,7 +535,7 @@ fn the_account_header_follows_the_route_class() {
     ]);
     let home = Home::new();
     let member = |path: &str| {
-        Hipc::against(&home, &server)
+        Hippius::against(&home, &server)
             .env("HIPPIUS_ACCOUNT", MEMBER)
             .run(&["api", "GET", path])
     };
@@ -576,7 +580,7 @@ fn the_account_header_follows_the_route_class() {
         member(path).fails(2, "account_scope_unsupported");
     }
     assert_eq!(server.requests().len(), 5, "refused routes sent nothing");
-    Hipc::against(&home, &server)
+    Hippius::against(&home, &server)
         .run(&["api", "GET", "/compute/vms/"])
         .code();
     assert_eq!(server.requests()[5].header("x-hippius-account"), None);
@@ -598,11 +602,11 @@ fn agentcore_routes_take_the_account_and_the_project() {
     let home = Home::new();
     let flags = ["--account", MEMBER, "--project", PROJECT];
     let read = ["api", "--reveal", "GET", "/agentcore/instances/"];
-    Hipc::against(&home, &server)
+    Hippius::against(&home, &server)
         .run(&[&flags[..], &read[..]].concat())
         .ok();
     sent_unknown(
-        &Hipc::against(&home, &server)
+        &Hippius::against(&home, &server)
             .env("HIPPIUS_ACCOUNT", MEMBER)
             .env("HIPPIUS_PROJECT", PROJECT)
             .run(&["api", "POST", "/agentcore/instances/vm-1/stop/", "--yes"]),
@@ -638,7 +642,7 @@ fn agentcore_routes_take_the_account_and_the_project() {
         ]
     );
     let path = "/agentcore/instances/vm-1/agent/v1/files";
-    let run = Hipc::against(&home, &server)
+    let run = Hippius::against(&home, &server)
         .run(&[&flags[..], &["api", "--reveal", "GET", path, "--dry-run"]].concat());
     assert_eq!(
         run.dry_ok(),
@@ -654,7 +658,7 @@ fn agentcore_routes_take_the_account_and_the_project() {
     assert_eq!(server.requests().len(), 2, "the dry run sent nothing");
 
     // Agent Core takes no billing account, and a route outside its prefix stays refused.
-    Hipc::against(&home, &server)
+    Hippius::against(&home, &server)
         .run(&[
             "--billing",
             BILLING,
@@ -664,7 +668,7 @@ fn agentcore_routes_take_the_account_and_the_project() {
             "--reveal",
         ])
         .fails(2, "billing_scope_unsupported");
-    Hipc::against(&home, &server)
+    Hippius::against(&home, &server)
         .run(&[
             "--account",
             MEMBER,
@@ -674,7 +678,7 @@ fn agentcore_routes_take_the_account_and_the_project() {
             "--reveal",
         ])
         .fails(2, "account_scope_unsupported");
-    Hipc::against(&home, &server)
+    Hippius::against(&home, &server)
         .run(&[
             "--project",
             PROJECT,
@@ -710,7 +714,7 @@ fn all_follows_next_links_into_one_array() {
             ),
         ),
     ]);
-    let doc = Hipc::against(&Home::new(), &server)
+    let doc = Hippius::against(&Home::new(), &server)
         .run(&["api", "GET", "/ssh-keys/", "--all"])
         .ok();
     assert_eq!(doc, json!([{"id": 1}, {"id": 2}, {"id": 3}]));
@@ -726,7 +730,7 @@ fn all_follows_next_links_into_one_array() {
 
 /// `--all` on a route whose row pages it without `next` links, such as the Hub model index,
 /// reads each page as the row says: a page that says more remain is `internal`, since
-/// `hipc api` follows links only, a short page is `internal` too, and the last page is the
+/// `hippius api` follows links only, a short page is `internal` too, and the last page is the
 /// whole list.
 #[test]
 fn all_on_a_route_paged_without_links_never_prints_part_of_the_list() {
@@ -747,7 +751,7 @@ fn all_on_a_route_paged_without_links_never_prints_part_of_the_list() {
             "/api/models/",
             Reply::json(200, &page(total, held)),
         )]);
-        let error = Hipc::against(&Home::new(), &server)
+        let error = Hippius::against(&Home::new(), &server)
             .run(&["api", "GET", "/models/", "--all"])
             .fails(1, "internal");
         let text = error["message"].as_str().expect("a message");
@@ -759,7 +763,7 @@ fn all_on_a_route_paged_without_links_never_prints_part_of_the_list() {
         "/api/models/",
         Reply::json(200, &page(2, 2)),
     )]);
-    let doc = Hipc::against(&Home::new(), &server)
+    let doc = Hippius::against(&Home::new(), &server)
         .run(&["api", "GET", "/models/", "--all"])
         .ok();
     assert_eq!(doc, json!([{"repo": "m"}, {"repo": "m"}]));
@@ -772,7 +776,7 @@ fn all_refuses_a_next_link_that_loops() {
         "/api/loop/",
         Reply::json(200, r#"{"next":"{base}/api/loop/","results":[1]}"#),
     )]);
-    let error = Hipc::against(&Home::new(), &server)
+    let error = Hippius::against(&Home::new(), &server)
         .run(&["api", "--reveal", "GET", "/loop/", "--all"])
         .fails(1, "internal");
     assert!(error["message"].as_str().unwrap().contains("leads back to"));
@@ -783,7 +787,7 @@ fn all_refuses_a_next_link_that_loops() {
 #[test]
 fn all_dry_run_describes_the_first_page_only() {
     let server = Server::start(vec![]);
-    let doc = Hipc::against(&Home::new(), &server)
+    let doc = Hippius::against(&Home::new(), &server)
         .run(&["api", "GET", "/ssh-keys/", "--all", "--dry-run"])
         .ok();
     assert_eq!(doc["dry_run"], true);
@@ -797,7 +801,7 @@ fn all_takes_a_bare_array_as_one_page() {
         "/api/drive/plans/",
         Reply::json(200, r#"[{"code":"solo"}]"#),
     )]);
-    let doc = Hipc::against(&Home::new(), &server)
+    let doc = Hippius::against(&Home::new(), &server)
         .run(&["api", "GET", "/drive/plans/", "--all"])
         .ok();
     assert_eq!(doc, json!([{"code": "solo"}]));
@@ -818,7 +822,7 @@ fn all_refuses_a_foreign_next_and_a_non_list() {
         route("GET", "/api/string/", Reply::json(200, r#""x""#)),
     ]);
     let home = Home::new();
-    let foreign = Hipc::against(&home, &server)
+    let foreign = Hippius::against(&home, &server)
         .run(&["api", "--reveal", "GET", "/foreign/", "--all"])
         .fails(1, "internal");
     assert!(
@@ -828,7 +832,7 @@ fn all_refuses_a_foreign_next_and_a_non_list() {
             .contains("evil.example")
     );
     for path in ["/object/", "/string/"] {
-        Hipc::against(&home, &server)
+        Hippius::against(&home, &server)
             .run(&["api", "--reveal", "GET", path, "--all"])
             .fails(1, "internal");
     }
@@ -848,7 +852,7 @@ fn a_path_the_server_could_reroute_is_refused_before_sending() {
         "/ssh-keys/\u{ff0e}\u{ff0e}/compute/vms/",
         "/compute/vms/v\u{e9}/",
     ] {
-        Hipc::against(&home, &server)
+        Hippius::against(&home, &server)
             .env("HIPPIUS_ACCOUNT", MEMBER)
             .run(&["api", "GET", path])
             .fails(2, "usage");
@@ -859,7 +863,7 @@ fn a_path_the_server_could_reroute_is_refused_before_sending() {
 #[test]
 fn a_url_in_the_query_is_part_of_the_path() {
     let server = Server::start(vec![route("GET", "/api/x/", Reply::json(200, "{}"))]);
-    let run = Hipc::against(&Home::new(), &server).run(&[
+    let run = Hippius::against(&Home::new(), &server).run(&[
         "api",
         "--reveal",
         "GET",
@@ -883,7 +887,7 @@ fn all_follows_a_next_link_given_as_a_path() {
             Reply::json(200, r#"{"next":"/api/k/?page=2","results":[1]}"#),
         ),
     ]);
-    let doc = Hipc::against(&Home::new(), &server)
+    let doc = Hippius::against(&Home::new(), &server)
         .run(&["api", "--reveal", "GET", "/k/", "--all"])
         .ok();
     assert_eq!(doc, json!([1, 2]));
@@ -892,7 +896,8 @@ fn all_follows_a_next_link_given_as_a_path() {
 #[test]
 fn the_confirmation_question_never_shows_a_query_value() {
     let server = Server::start(vec![]);
-    let run = Hipc::against(&Home::new(), &server).run(&["api", "POST", "/x/?api_key=SUPERSECRET"]);
+    let run =
+        Hippius::against(&Home::new(), &server).run(&["api", "POST", "/x/?api_key=SUPERSECRET"]);
     let error = run.fails(2, "confirmation_required");
     assert!(!run.stderr().contains("SUPERSECRET"), "{error}");
     assert!(
@@ -906,7 +911,7 @@ fn the_confirmation_question_never_shows_a_query_value() {
 #[test]
 fn a_fragment_in_an_api_path_is_refused_before_sending() {
     let server = Server::start(vec![]);
-    Hipc::against(&Home::new(), &server)
+    Hippius::against(&Home::new(), &server)
         .env("HIPPIUS_ACCOUNT", MEMBER)
         .run(&["api", "GET", "/accounts/#/../drive/subscription/"])
         .fails(2, "usage");
@@ -920,7 +925,7 @@ fn a_next_link_the_client_refuses_is_internal_not_usage() {
         "/api/k/",
         Reply::json(200, r#"{"next":"{base}/api/k/../x/?page=2","results":[]}"#),
     )]);
-    Hipc::against(&Home::new(), &server)
+    Hippius::against(&Home::new(), &server)
         .run(&["api", "--reveal", "GET", "/k/", "--all"])
         .fails(1, "internal");
 }
@@ -934,7 +939,7 @@ fn a_url_too_long_to_send_is_refused_with_a_hint_that_fits() {
     let path = format!("/compute/vms/?q={}", "x".repeat(70_000));
     for extra in [&[][..], &["--dry-run"][..]] {
         let args = [&["api", "GET", path.as_str()][..], extra].concat();
-        let error = Hipc::against(&Home::new(), &server)
+        let error = Hippius::against(&Home::new(), &server)
             .run(&args)
             .fails(2, "usage");
         assert_eq!(
@@ -952,7 +957,7 @@ fn a_url_too_long_to_send_is_refused_with_a_hint_that_fits() {
 #[test]
 fn a_first_page_path_the_client_refuses_is_the_callers_usage_error() {
     let server = Server::start(vec![]);
-    Hipc::against(&Home::new(), &server)
+    Hippius::against(&Home::new(), &server)
         .run(&["api", "GET", "/x/../y/", "--all"])
         .fails(2, "usage");
     assert!(server.requests().is_empty());
@@ -961,18 +966,18 @@ fn a_first_page_path_the_client_refuses_is_the_callers_usage_error() {
 #[test]
 fn a_rerun_hint_never_repeats_a_query_value() {
     let server = Server::start(vec![]);
-    let error = Hipc::against(&Home::new(), &server)
+    let error = Hippius::against(&Home::new(), &server)
         .run(&["api", "POST", "/registry/robot/rotate/?sig=s3cr3t", "--yes"])
         .fails(2, "reveal_required");
     assert_eq!(error["hint"], "pass `--reveal` after the command");
     assert!(server.requests().is_empty());
     // Without a query the hint is the whole command line to run.
-    let error = Hipc::against(&Home::new(), &server)
+    let error = Hippius::against(&Home::new(), &server)
         .run(&["api", "POST", "/registry/robot/rotate/", "--yes"])
         .fails(2, "reveal_required");
     assert_eq!(
         error["hint"],
-        "run `hipc api POST /registry/robot/rotate/ --yes --reveal`"
+        "run `hippius api POST /registry/robot/rotate/ --yes --reveal`"
     );
 }
 
@@ -981,11 +986,11 @@ fn a_rerun_hint_never_repeats_a_query_value() {
 #[test]
 fn reveal_is_checked_before_the_account_refusal() {
     let server = Server::start(vec![]);
-    let hipc = || Hipc::against(&Home::new(), &server).env("HIPPIUS_ACCOUNT", MEMBER);
-    hipc()
+    let hippius = || Hippius::against(&Home::new(), &server).env("HIPPIUS_ACCOUNT", MEMBER);
+    hippius()
         .run(&["api", "POST", "/registry/provision/", "--yes"])
         .fails(2, "reveal_required");
-    hipc()
+    hippius()
         .run(&["api", "POST", "/registry/provision/", "--yes", "--reveal"])
         .fails(2, "account_scope_unsupported");
     assert!(server.requests().is_empty());
@@ -1020,7 +1025,7 @@ fn a_post_that_issues_a_one_time_secret_needs_reveal_first() {
         "/objectstore/master-tokens",
         "/registry/keys/7/rotate",
     ] {
-        let error = Hipc::against(&Home::new(), &server)
+        let error = Hippius::against(&Home::new(), &server)
             .run(&["api", "POST", path, "--yes"])
             .fails(2, "reveal_required");
         assert!(
@@ -1029,11 +1034,11 @@ fn a_post_that_issues_a_one_time_secret_needs_reveal_first() {
         );
     }
     // Before the confirmation: --reveal without --yes is the confirmation refusal.
-    Hipc::against(&Home::new(), &server)
+    Hippius::against(&Home::new(), &server)
         .run(&["api", "POST", "/registry/robot/rotate/", "--reveal"])
         .fails(2, "confirmation_required");
     assert!(server.requests().is_empty());
-    let doc = Hipc::against(&Home::new(), &server)
+    let doc = Hippius::against(&Home::new(), &server)
         .run(&[
             "api",
             "POST",
@@ -1044,14 +1049,14 @@ fn a_post_that_issues_a_one_time_secret_needs_reveal_first() {
         .ok();
     assert_eq!(doc["robot_secret"], "s3cr3t");
     // Other routes, a GET, and a dry run need no --reveal.
-    Hipc::against(&Home::new(), &server)
+    Hippius::against(&Home::new(), &server)
         .run(&["api", "POST", "/ssh-keys/", "--yes"])
         .ok();
-    Hipc::against(&Home::new(), &server)
+    Hippius::against(&Home::new(), &server)
         .run(&["api", "POST", "/registry/robot/rotate/", "--dry-run"])
         .ok();
     // Not a secret route, so it is sent, and the server answers 404.
-    Hipc::against(&Home::new(), &server)
+    Hippius::against(&Home::new(), &server)
         .run(&[
             "api",
             "POST",
@@ -1065,7 +1070,7 @@ fn a_post_that_issues_a_one_time_secret_needs_reveal_first() {
         "/registry//keys/",
         "/objectstore/master-tokens//rotate/",
     ] {
-        Hipc::against(&Home::new(), &server)
+        Hippius::against(&Home::new(), &server)
             .run(&["api", "POST", path, "--yes"])
             .fails(2, "usage");
     }
@@ -1088,7 +1093,7 @@ fn the_account_token_route_is_never_sent() {
             Reply::json(200, "[]"),
         ),
     ]);
-    let hipc = || Hipc::against(&Home::new(), &server);
+    let hippius = || Hippius::against(&Home::new(), &server);
     // `client::tests` holds every method on every form of the path; here each method, each
     // form, and each set of flags is sent once, the others held at their first value.
     let methods = ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"]
@@ -1098,11 +1103,11 @@ fn the_account_token_route_is_never_sent() {
         .map(|extra| ("GET", "/auth/token/", extra));
     for (method, path, extra) in methods.into_iter().chain(paths).chain(flags) {
         let args = [&["api", method, path][..], extra].concat();
-        let error = hipc().run(&args).fails(2, "usage");
+        let error = hippius().run(&args).fails(2, "usage");
         assert_eq!(
             error["message"],
             format!(
-                "`hipc api` does not send `{method} /api/auth/token/`: {}",
+                "`hippius api` does not send `{method} /api/auth/token/`: {}",
                 if matches!(method, "GET" | "HEAD") {
                     "its answer is the account's API token"
                 } else {
@@ -1117,12 +1122,12 @@ fn the_account_token_route_is_never_sent() {
              `https://console.hippius.com/dashboard/settings`"
         );
     }
-    hipc()
+    hippius()
         .run(&["api", "GET", "/auth/token/", "--all", "--reveal"])
         .fails(2, "usage");
     assert!(server.requests().is_empty());
     // A GET to a route whose POST issues a secret is a plain read.
-    hipc()
+    hippius()
         .run(&["api", "GET", "/objectstore/master-tokens/"])
         .ok();
     assert_eq!(server.requests().len(), 1);
@@ -1136,24 +1141,24 @@ fn a_terminal_ticket_needs_reveal_first() {
         "/api/compute/vms/vm-1/terminal-ticket/",
         Reply::json(200, r#"{"ticket":"t1ck3t","url":null,"expires_in":60}"#),
     )]);
-    let hipc = || Hipc::against(&Home::new(), &server);
+    let hippius = || Hippius::against(&Home::new(), &server);
     let path = "/compute/vms/vm-1/terminal-ticket/";
-    let error = hipc()
+    let error = hippius()
         .run(&["api", "POST", path, "--yes"])
         .fails(2, "reveal_required");
     assert_eq!(
         error["hint"],
-        format!("run `hipc api POST {path} --yes --reveal`")
+        format!("run `hippius api POST {path} --yes --reveal`")
     );
     // Before the confirmation, as for every secret route.
-    hipc()
+    hippius()
         .run(&["api", "POST", path])
         .fails(2, "reveal_required");
-    hipc()
+    hippius()
         .run(&["api", "POST", path, "--reveal"])
         .fails(2, "confirmation_required");
     assert!(server.requests().is_empty());
-    let doc = sent_unknown(&hipc().run(&["api", "POST", path, "--yes", "--reveal"]));
+    let doc = sent_unknown(&hippius().run(&["api", "POST", path, "--yes", "--reveal"]));
     assert_eq!(doc["ticket"], "t1ck3t");
     assert_eq!(server.requests().len(), 1);
 }
@@ -1171,19 +1176,21 @@ fn an_agent_socket_ticket_needs_reveal_first() {
             r#"{"ticket":"t1ck3t","url":"wss://x","expires_in":30}"#,
         ),
     )]);
-    let hipc = || Hipc::against(&Home::new(), &server);
+    let hippius = || Hippius::against(&Home::new(), &server);
     let path = "/agentcore/instances/vm-1/agent-sockets/";
     let scope = ["--account", MEMBER, "--project", PROJECT];
-    let error = hipc()
+    let error = hippius()
         .run(&[&scope[..], &["api", "POST", path, "--yes"]].concat())
         .fails(2, "reveal_required");
     assert_eq!(
         error["hint"],
-        format!("run `hipc --account {MEMBER} --project {PROJECT} api POST {path} --yes --reveal`")
+        format!(
+            "run `hippius --account {MEMBER} --project {PROJECT} api POST {path} --yes --reveal`"
+        )
     );
     assert!(server.requests().is_empty());
     let doc = sent_unknown(
-        &hipc().run(&[&scope[..], &["api", "POST", path, "--yes", "--reveal"]].concat()),
+        &hippius().run(&[&scope[..], &["api", "POST", path, "--yes", "--reveal"]].concat()),
     );
     assert_eq!(doc["ticket"], "t1ck3t");
     let sent = &server.requests()[0];
@@ -1196,7 +1203,7 @@ fn an_agent_socket_ticket_needs_reveal_first() {
 /// the API does not document, so every request through it but a `HEAD` needs `--reveal`, writes
 /// included, and is refused before anything is sent without it: before the confirmation,
 /// and in a shared account and a project too (#100). With `--reveal --yes` it is sent with
-/// both headers, and a write still warns that `hipc` does not know the route.
+/// both headers, and a write still warns that `hippius` does not know the route.
 #[test]
 fn every_request_through_the_agent_proxy_needs_reveal_first() {
     let proxied = "/api/agentcore/instances/vm-1/agent/v1/files/";
@@ -1207,7 +1214,7 @@ fn every_request_through_the_agent_proxy_needs_reveal_first() {
             .map(|method| route(method, proxied, Reply::json(200, answer)))
             .collect(),
     );
-    let hipc = || Hipc::against(&Home::new(), &server);
+    let hippius = || Hippius::against(&Home::new(), &server);
     let scope = ["--account", MEMBER, "--project", PROJECT];
     let path = "/agentcore/instances/vm-1/agent/v1/files/";
     for method in ["GET", "POST", "PUT", "PATCH", "DELETE"] {
@@ -1220,7 +1227,7 @@ fn every_request_through_the_agent_proxy_needs_reveal_first() {
         ] {
             for extra in [&["--yes"][..], &[]] {
                 let argv = [&["api", method, target][..], extra].concat();
-                let error = hipc().run(&argv).fails(2, "reveal_required");
+                let error = hippius().run(&argv).fails(2, "reveal_required");
                 assert!(
                     error["hint"]
                         .as_str()
@@ -1228,7 +1235,7 @@ fn every_request_through_the_agent_proxy_needs_reveal_first() {
                     "{method} {target}: {error}"
                 );
                 if target == path {
-                    hipc()
+                    hippius()
                         .run(&[&scope[..], &argv].concat())
                         .fails(2, "reveal_required");
                 }
@@ -1238,19 +1245,20 @@ fn every_request_through_the_agent_proxy_needs_reveal_first() {
     assert!(server.requests().is_empty(), "the refusals sent nothing");
 
     // A write still needs `--yes` once it has `--reveal`.
-    hipc()
+    hippius()
         .run(&["api", "POST", path, "--reveal"])
         .fails(2, "confirmation_required");
     assert!(server.requests().is_empty());
 
     for method in ["POST", "PUT", "PATCH", "DELETE"] {
-        let run = hipc().run(&[&scope[..], &["api", method, path, "--yes", "--reveal"]].concat());
+        let run =
+            hippius().run(&[&scope[..], &["api", method, path, "--yes", "--reveal"]].concat());
         assert_eq!(sent_unknown(&run)["token"], "s3cr3t", "{method}");
     }
-    let read = hipc().run(&[&scope[..], &["api", "GET", path, "--reveal"]].concat());
+    let read = hippius().run(&[&scope[..], &["api", "GET", path, "--reveal"]].concat());
     assert_eq!(read.ok()["token"], "s3cr3t");
     // A HEAD answer has no body to print, so it needs no `--reveal`.
-    assert_eq!(hipc().run(&["api", "HEAD", path]).code(), Some(0));
+    assert_eq!(hippius().run(&["api", "HEAD", path]).code(), Some(0));
     let sent: Vec<_> = server
         .requests()
         .iter()
@@ -1291,11 +1299,11 @@ fn every_request_through_the_agent_proxy_needs_reveal_first() {
 #[test]
 fn a_dry_run_through_the_agent_proxy_sends_nothing() {
     let server = Server::start(vec![]);
-    let hipc = || Hipc::against(&Home::new(), &server);
+    let hippius = || Hippius::against(&Home::new(), &server);
     let scope = ["--account", MEMBER, "--project", PROJECT];
     let path = "/agentcore/instances/vm-1/agent/v1/files/";
     for method in ["GET", "POST", "PUT", "PATCH", "DELETE"] {
-        let run = hipc().run(&[&scope[..], &["api", method, path, "--dry-run"]].concat());
+        let run = hippius().run(&[&scope[..], &["api", method, path, "--dry-run"]].concat());
         let mut expected = crate::common::one_request_dry_run(json!({
             "method": method,
             "url": format!("{}/api{path}", server.url()),
@@ -1304,10 +1312,10 @@ fn a_dry_run_through_the_agent_proxy_sends_nothing() {
             "billing_header": null,
             "body": null
         }));
-        // A write `hipc` does not know warns, in the dry run too.
+        // A write `hippius` does not know warns, in the dry run too.
         if method != "GET" {
             expected["warnings"] = json!([format!(
-                "`hipc` does not know `{method} {path}`: no command sends it, so `hipc` \
+                "`hippius` does not know `{method} {path}`: no command sends it, so `hippius` \
                  cannot say what it changes"
             )]);
         }
@@ -1322,7 +1330,7 @@ fn a_dry_run_through_the_agent_proxy_sends_nothing() {
         "/agentcore/instances/vm-1/#/../agent/v1/",
     ] {
         for extra in [&["--dry-run"][..], &["--yes", "--reveal"]] {
-            hipc()
+            hippius()
                 .run(&[&["api", "POST", target][..], extra].concat())
                 .fails(2, "usage");
         }
@@ -1353,7 +1361,8 @@ fn all_refuses_a_next_link_to_another_path() {
             ),
         ),
     ]);
-    let run = Hipc::against(&Home::new(), &server).run(&["api", "GET", "/compute/vms/", "--all"]);
+    let run =
+        Hippius::against(&Home::new(), &server).run(&["api", "GET", "/compute/vms/", "--all"]);
     let error = run.fails(1, "internal");
     assert_eq!(
         error["message"],
@@ -1386,7 +1395,7 @@ fn all_follows_a_next_link_that_only_adds_the_trailing_slash() {
             ),
         ),
     ]);
-    let doc = Hipc::against(&Home::new(), &server)
+    let doc = Hippius::against(&Home::new(), &server)
         .run(&["api", "GET", "/compute/vms", "--all"])
         .ok();
     assert_eq!(doc, json!([1, 2]));
@@ -1406,7 +1415,7 @@ fn a_next_link_onto_a_route_the_membership_cannot_use_is_internal() {
             r#"{"next":"{base}/api/drive/subscription/?page=2","results":[]}"#,
         ),
     )]);
-    let error = Hipc::against(&Home::new(), &server)
+    let error = Hippius::against(&Home::new(), &server)
         .env("HIPPIUS_ACCOUNT", MEMBER)
         .run(&["api", "GET", "/compute/vms/", "--all"])
         .fails(1, "internal");
@@ -1429,7 +1438,7 @@ fn issue_115_a_next_link_outside_api_is_internal() {
         "/api/compute/vms/",
         Reply::json(200, r#"{"next":"{base}/compute/vms/?page=2","results":[]}"#),
     )]);
-    let error = Hipc::against(&Home::new(), &server)
+    let error = Hippius::against(&Home::new(), &server)
         .run(&["api", "GET", "/compute/vms/", "--all"])
         .fails(1, "internal");
     let message = error["message"].as_str().expect("the message is a string");
@@ -1445,7 +1454,7 @@ fn issue_115_a_next_link_outside_api_is_internal() {
     );
 }
 
-/// An account deletion request is left to the console: `hipc api` refuses it whatever the
+/// An account deletion request is left to the console: `hippius api` refuses it whatever the
 /// flags, a dry run and a membership included, and sends nothing.
 #[test]
 fn an_account_deletion_request_is_never_sent() {
@@ -1454,7 +1463,7 @@ fn an_account_deletion_request_is_never_sent() {
         route("GET", "/api/account/deletion/", Reply::json(200, "{}")),
         route("DELETE", "/api/account/deletion/", Reply::json(200, "{}")),
     ]);
-    let hipc = || Hipc::against(&Home::new(), &server);
+    let hippius = || Hippius::against(&Home::new(), &server);
     let full_url = format!("{}/api/account/deletion/", server.url());
     for path in [
         "/account/deletion/",
@@ -1470,7 +1479,7 @@ fn an_account_deletion_request_is_never_sent() {
         ] {
             let mut argv = vec!["api", "POST", path];
             argv.extend(extra);
-            let error = hipc().run(&argv).fails(2, "usage");
+            let error = hippius().run(&argv).fails(2, "usage");
             assert_eq!(
                 error["hint"],
                 "request the deletion in the console, under Settings, Delete Account",
@@ -1479,23 +1488,23 @@ fn an_account_deletion_request_is_never_sent() {
         }
     }
     // Before the account refusal: `/api/account/` cannot act in another account.
-    hipc()
+    hippius()
         .env("HIPPIUS_ACCOUNT", MEMBER)
         .run(&["api", "POST", "/account/deletion/", "--yes"])
         .fails(2, "usage");
     assert!(server.requests().is_empty());
     // Its other methods read or cancel the deletion, and are sent as any request is.
-    hipc()
+    hippius()
         .run(&["api", "--reveal", "GET", "/account/deletion/"])
         .ok();
-    // `hipc` knows the withdrawal (it has a row), so it warns of nothing.
-    hipc()
+    // `hippius` knows the withdrawal (it has a row), so it warns of nothing.
+    hippius()
         .run(&["api", "DELETE", "/account/deletion/", "--yes"])
         .ok();
     assert_eq!(server.requests().len(), 2);
 }
 
-/// A cluster's sealed kubeconfig is reached through `clusters kubeconfig` only: `hipc api`
+/// A cluster's sealed kubeconfig is reached through `clusters kubeconfig` only: `hippius api`
 /// refuses its read, GET or HEAD, whatever the flags, slashless, with a format suffix, under
 /// `--all` and a dry run included, and sends nothing.
 #[test]
@@ -1508,7 +1517,7 @@ fn a_cluster_secrets_read_is_never_sent() {
         ),
         route("GET", "/api/kubernetes/clusters/7/", Reply::json(200, "{}")),
     ]);
-    let hipc = || Hipc::against(&Home::new(), &server);
+    let hippius = || Hippius::against(&Home::new(), &server);
     let full_url = format!("{}/api/kubernetes/clusters/7/secrets/", server.url());
     // `client::tests` holds every form of the path on both methods; here each form and each
     // set of flags is sent once, the others held at their first value. A HEAD runs the GET
@@ -1532,11 +1541,11 @@ fn a_cluster_secrets_read_is_never_sent() {
         .map(|extra| ("HEAD", "/kubernetes/clusters/7/secrets.json", extra));
     for (method, path, extra) in paths.into_iter().chain(flags).chain(heads) {
         let argv = [&["api", method, path][..], extra].concat();
-        let error = hipc().run(&argv).fails(2, "usage");
+        let error = hippius().run(&argv).fails(2, "usage");
         assert_eq!(
             error["message"],
             format!(
-                "`hipc api` does not send `{method} \
+                "`hippius api` does not send `{method} \
                  /api/kubernetes/clusters/<cluster_id>/secrets/`: its answer holds the cluster's \
                  sealed kubeconfig"
             ),
@@ -1544,23 +1553,25 @@ fn a_cluster_secrets_read_is_never_sent() {
         );
         assert_eq!(
             error["hint"],
-            "run `hipc compute kubernetes clusters kubeconfig`, which opens the kubeconfig \
+            "run `hippius compute kubernetes clusters kubeconfig`, which opens the kubeconfig \
              with the cluster key file and writes it to a new file",
             "{argv:?}"
         );
     }
     // Before the token. The route takes a membership and a project, so no selector here
     // could show the order against the account refusals; the account deletion test does.
-    Hipc::tokenless(&Home::new(), &server)
+    Hippius::tokenless(&Home::new(), &server)
         .run(&["api", "GET", "/kubernetes/clusters/7/secrets/"])
         .fails(2, "usage");
     assert!(server.requests().is_empty());
     // The cluster read is sent as any request is.
-    hipc().run(&["api", "GET", "/kubernetes/clusters/7/"]).ok();
+    hippius()
+        .run(&["api", "GET", "/kubernetes/clusters/7/"])
+        .ok();
     assert_eq!(server.requests().len(), 1);
 }
 
-/// A CDN hostname's DNS setup goes through `cdn hostnames dns-setup` only: `hipc api` refuses
+/// A CDN hostname's DNS setup goes through `cdn hostnames dns-setup` only: `hippius api` refuses
 /// it whatever the flags, slashless, with a format suffix, and under a dry run, and sends
 /// nothing, since its body and answer hold a DNS provider credential.
 #[test]
@@ -1578,23 +1589,25 @@ fn a_dns_setup_is_never_sent() {
         for extra in [&["--yes"][..], &["--dry-run"], &["--yes", "--reveal"]] {
             let mut argv = vec!["api", "POST", path, "--body-file", &input];
             argv.extend(extra);
-            let error = Hipc::against(&home, &server).run(&argv).fails(2, "usage");
+            let error = Hippius::against(&home, &server)
+                .run(&argv)
+                .fails(2, "usage");
             assert_eq!(
                 error["message"],
-                "`hipc api` does not send \
+                "`hippius api` does not send \
                  `POST /api/cdn/zones/<zone_id>/hostnames/<hostname>/dns-setup/`: its body and \
                  its answer hold a DNS provider credential",
                 "{argv:?}"
             );
             assert_eq!(
                 error["hint"],
-                "run `hipc cdn hostnames dns-setup`, which reads the credential from a private \
+                "run `hippius cdn hostnames dns-setup`, which reads the credential from a private \
                  file and keeps it out of every output"
             );
         }
     }
     // Before the token: with none configured, the refusal is still `usage`.
-    Hipc::tokenless(&Home::new(), &server)
+    Hippius::tokenless(&Home::new(), &server)
         .run(&[
             "api",
             "POST",
@@ -1607,7 +1620,7 @@ fn a_dns_setup_is_never_sent() {
     assert!(server.requests().is_empty());
 }
 
-/// A Hub subscribe through `hipc api` reads no current plan, so it could start a second paid
+/// A Hub subscribe through `hippius api` reads no current plan, so it could start a second paid
 /// subscription: it is refused whatever the flags, a dry run included, and sends nothing.
 #[test]
 fn a_hub_subscribe_is_never_sent() {
@@ -1628,16 +1641,18 @@ fn a_hub_subscribe_is_never_sent() {
         for extra in [&["--yes"][..], &["--dry-run"], &["--yes", "--reveal"]] {
             let mut argv = vec!["api", "POST", path, "--body-file", &input];
             argv.extend(extra);
-            let error = Hipc::against(&home, &server).run(&argv).fails(2, "usage");
+            let error = Hippius::against(&home, &server)
+                .run(&argv)
+                .fails(2, "usage");
             assert_eq!(
                 error["message"],
-                "`hipc api` does not send `POST /api/registry/subscribe/`: it reads no current \
+                "`hippius api` does not send `POST /api/registry/subscribe/`: it reads no current \
                  plan first, so it could start a second paid Hub subscription",
                 "{argv:?}"
             );
             assert_eq!(
                 error["hint"],
-                "run `hipc hub subscription subscribe`, which refuses a second plan and replaces \
+                "run `hippius hub subscription subscribe`, which refuses a second plan and replaces \
                  one only with `--replace`"
             );
         }
@@ -1656,7 +1671,7 @@ fn signed_urls_and_sign_in_answers_need_reveal_first() {
         "/api/objectstore/buckets/b1/presigned-url/",
         Reply::json(200, ""),
     )]);
-    let hipc = || Hipc::against(&Home::new(), &server);
+    let hippius = || Hippius::against(&Home::new(), &server);
     for (method, path) in [
         ("GET", "/chat/conversations/7/attachments/3/"),
         ("GET", "/support/chat/tickets/7/attachments/3/"),
@@ -1669,12 +1684,12 @@ fn signed_urls_and_sign_in_answers_need_reveal_first() {
         ("POST", "/network/infra/enroll/"),
         ("POST", "/chat/workspaces/w1/invites/"),
     ] {
-        hipc()
+        hippius()
             .run(&["api", method, path, "--yes"])
             .fails(2, "reveal_required");
     }
     assert!(server.requests().is_empty());
-    let run = hipc().run(&["api", "HEAD", "/objectstore/buckets/b1/presigned-url/"]);
+    let run = hippius().run(&["api", "HEAD", "/objectstore/buckets/b1/presigned-url/"]);
     assert_eq!(run.code(), Some(0));
     assert_eq!(server.requests().len(), 1);
 }
@@ -1695,22 +1710,22 @@ fn a_hub_delete_needs_only_yes() {
             Reply::json(200, "{}"),
         ),
     ]);
-    let hipc = || Hipc::against(&Home::new(), &server);
+    let hippius = || Hippius::against(&Home::new(), &server);
     let paths = [
         "/registry/repositories/team/app/",
         "/registry/repositories/app/artifacts/v1/",
     ];
     for path in paths {
-        hipc()
+        hippius()
             .run(&["api", "DELETE", path])
             .fails(2, "confirmation_required");
-        hipc()
+        hippius()
             .run(&["api", "DELETE", path, "--irreversible", "--yes"])
             .fails(2, "usage");
     }
     assert!(server.requests().is_empty());
     for path in paths {
-        hipc().run(&["api", "DELETE", path, "--yes"]).ok();
+        hippius().run(&["api", "DELETE", path, "--yes"]).ok();
     }
     let sent: Vec<String> = server
         .requests()
@@ -1745,10 +1760,10 @@ fn a_network_isolation_change_needs_change_isolation_first() {
     let home = Home::new();
     let body = home.file("body.json", br#"{"mode":"deny_intra"}"#);
     let body = body.to_str().unwrap();
-    let hipc = || Hipc::against(&home, &server);
+    let hippius = || Hippius::against(&home, &server);
     for path in ["/network/isolation/", "/network/isolation"] {
         let argv = ["api", "POST", path, BODY, body, "--yes"];
-        let error = hipc().run(&argv).fails(2, "change_isolation_required");
+        let error = hippius().run(&argv).fails(2, "change_isolation_required");
         assert_eq!(
             error["message"],
             "this would change which peers of the network can reach each other, and \
@@ -1757,15 +1772,15 @@ fn a_network_isolation_change_needs_change_isolation_first() {
         let hint = error["hint"].as_str().unwrap();
         assert!(hint.ends_with(" --change-isolation`"), "{hint}");
     }
-    hipc()
+    hippius()
         .run(&["api", "POST", "/network/isolation/", "--change-isolation"])
         .fails(2, "confirmation_required");
     assert!(server.requests().is_empty());
     // A read of the mode is not guarded.
-    hipc()
+    hippius()
         .run(&["api", "--reveal", "GET", "/network/isolation/"])
         .ok();
-    let doc = hipc().run(&[
+    let doc = hippius().run(&[
         "api",
         "POST",
         "/network/isolation/",
@@ -1833,7 +1848,7 @@ fn a_guard_holds_for_every_write_method_and_letter_case() {
     ];
     for (method, path, body, code) in cases {
         let argv = ["api", method, path, BODY, body, "--yes"];
-        let error = Hipc::against(&home, &server).run(&argv).fails(2, code);
+        let error = Hippius::against(&home, &server).run(&argv).fails(2, code);
         // A borrowed `--public` rule names what the route it comes from opens.
         if code == "public_required" {
             let opens = if path.contains("publicity") {
@@ -1848,7 +1863,7 @@ fn a_guard_holds_for_every_write_method_and_letter_case() {
         }
     }
     // A refusal holds for every write method too, and its message names the method sent.
-    let error = Hipc::against(&home, &server)
+    let error = Hippius::against(&home, &server)
         .run(&[
             "api",
             "PUT",
@@ -1860,15 +1875,15 @@ fn a_guard_holds_for_every_write_method_and_letter_case() {
         error["message"]
             .as_str()
             .unwrap()
-            .starts_with("`hipc api` does not send `PUT /api/cdn/zones/<zone_id>/hostnames/"),
+            .starts_with("`hippius api` does not send `PUT /api/cdn/zones/<zone_id>/hostnames/"),
         "{error}"
     );
-    Hipc::against(&home, &server)
+    Hippius::against(&home, &server)
         .run(&["api", "PATCH", "/registry/subscribe/", "--yes"])
         .fails(2, "usage");
     // The network summary's first read creates the network, in any letter case.
     for path in ["/Network/me/", "/NETWORK/ME"] {
-        Hipc::against(&home, &server)
+        Hippius::against(&home, &server)
             .run(&["api", "GET", path])
             .fails(2, "confirmation_required");
     }
@@ -1879,7 +1894,7 @@ fn a_guard_holds_for_every_write_method_and_letter_case() {
         "/api/account/deletion/",
         Reply::json(200, "{}"),
     )]);
-    Hipc::against(&home, &withdraw)
+    Hippius::against(&home, &withdraw)
         .run(&["api", "DELETE", "/account/deletion/", "--yes"])
         .ok();
     assert_eq!(withdraw.requests().len(), 1);
@@ -1907,49 +1922,49 @@ fn a_zone_that_may_publish_a_bucket_needs_public_first() {
     let moved = home.file("moved.json", br#"{"origin":{"prefix":"site/"}}"#);
     let renamed = home.file("renamed.json", br#"{"name":"z2"}"#);
     let [create, moved, renamed] = [&create, &moved, &renamed].map(|p| p.to_str().unwrap());
-    let hipc = || Hipc::against(&home, &server);
+    let hippius = || Hippius::against(&home, &server);
     for argv in [
         ["api", "POST", "/cdn/zones/", BODY, create, "--yes"],
         ["api", "POST", "/cdn/zones", BODY, create, "--yes"],
         ["api", "PATCH", "/cdn/zones/z1/", BODY, moved, "--yes"],
     ] {
-        let error = hipc().run(&argv).fails(2, "public_required");
+        let error = hippius().run(&argv).fails(2, "public_required");
         assert_eq!(
             error["message"],
             "this may make a private bucket readable by anyone, and `--public` was not passed"
         );
         assert_eq!(
             error["hint"],
-            format!("run `hipc {} --public`", argv.join(" "))
+            format!("run `hippius {} --public`", argv.join(" "))
         );
         // Before the account refusal and the token: a membership, or no token, still meets
         // this refusal first.
-        hipc()
+        hippius()
             .env("HIPPIUS_ACCOUNT", MEMBER)
             .run(&argv)
             .fails(2, "public_required");
-        Hipc::tokenless(&Home::new(), &server)
+        Hippius::tokenless(&Home::new(), &server)
             .run(&argv)
             .fails(2, "public_required");
     }
     // A PATCH that keeps the origin publishes nothing new, so only the question applies.
-    hipc()
+    hippius()
         .run(&["api", "PATCH", "/cdn/zones/z1/", BODY, renamed])
         .fails(2, "confirmation_required");
-    hipc()
+    hippius()
         .run(&["api", "POST", "/cdn/zones/", BODY, create, "--public"])
         .fails(2, "confirmation_required");
     // A dry run sends nothing, so it needs no flag.
-    let doc = hipc()
+    let doc = hippius()
         .run(&["api", "POST", "/cdn/zones/", BODY, create, "--dry-run"])
         .ok();
     assert_eq!(draft(&doc)["method"], "POST");
     assert!(server.requests().is_empty());
     let public = ["--public", "--yes"];
-    hipc()
+    hippius()
         .run(&[&["api", "POST", "/cdn/zones/", BODY, create][..], &public].concat())
         .ok();
-    hipc()
+    hippius()
         .run(
             &[
                 &["api", "PATCH", "/cdn/zones/z1/", BODY, moved][..],
@@ -1958,7 +1973,7 @@ fn a_zone_that_may_publish_a_bucket_needs_public_first() {
             .concat(),
         )
         .ok();
-    hipc()
+    hippius()
         .run(&["api", "PATCH", "/cdn/zones/z1/", BODY, renamed, "--yes"])
         .ok();
     let sent: Vec<String> = server
@@ -1985,7 +2000,7 @@ fn a_whole_list_hint_never_repeats_a_query_value() {
     let rules = home.file("rules.json", br#"{"rules":[]}"#);
     let rules = rules.to_str().unwrap();
     let query = "/cdn/zones/z1/rules/?v=s3cr3t";
-    let error = Hipc::against(&home, &server)
+    let error = Hippius::against(&home, &server)
         .run(&["api", "PUT", query, BODY, rules, "--yes"])
         .fails(2, "remove_others_required");
     assert_eq!(
@@ -1996,7 +2011,7 @@ fn a_whole_list_hint_never_repeats_a_query_value() {
 }
 
 /// The firewall PUT, the cache rules PUT, and a member PATCH that sends `grants` replace a
-/// whole list, so they need `--remove-others`, with the curated commands' code. `hipc api`
+/// whole list, so they need `--remove-others`, with the curated commands' code. `hippius api`
 /// reads nothing first: it refuses outright.
 #[test]
 fn a_whole_list_replace_needs_remove_others_first() {
@@ -2017,7 +2032,7 @@ fn a_whole_list_replace_needs_remove_others_first() {
     );
     let billing = home.file("billing.json", br#"{"can_billing":true}"#);
     let [rules, grants, billing] = [&rules, &grants, &billing].map(|p| p.to_str().unwrap());
-    let hipc = || Hipc::against(&home, &server);
+    let hippius = || Hippius::against(&home, &server);
     let writes = [
         ["api", "PUT", "/compute/vms/vm-1/firewall/", BODY, rules],
         ["api", "PUT", "/cdn/zones/z1/rules", BODY, rules],
@@ -2025,7 +2040,7 @@ fn a_whole_list_replace_needs_remove_others_first() {
     ];
     for write in writes {
         let argv = [&write[..], &["--yes"]].concat();
-        let error = hipc().run(&argv).fails(2, "remove_others_required");
+        let error = hippius().run(&argv).fails(2, "remove_others_required");
         assert_eq!(
             error["message"],
             "this would replace a whole list or document, removing every entry it leaves out, \
@@ -2034,39 +2049,39 @@ fn a_whole_list_replace_needs_remove_others_first() {
         assert_eq!(
             error["hint"],
             format!(
-                "run `hipc {} --remove-others` to replace it whole",
+                "run `hippius {} --remove-others` to replace it whole",
                 argv.join(" ")
             )
         );
-        hipc()
+        hippius()
             .env("HIPPIUS_ACCOUNT", MEMBER)
             .run(&argv)
             .fails(2, "remove_others_required");
-        Hipc::tokenless(&Home::new(), &server)
+        Hippius::tokenless(&Home::new(), &server)
             .run(&argv)
             .fails(2, "remove_others_required");
         // With the flag, the question still applies; a dry run needs no flag and reads
         // nothing.
         let flagged = [&write[..], &["--remove-others"]].concat();
-        hipc().run(&flagged).fails(2, "confirmation_required");
+        hippius().run(&flagged).fails(2, "confirmation_required");
         let dry = [&write[..], &["--dry-run"]].concat();
-        assert!(hipc().run(&dry).ok().get("reads_first").is_none());
+        assert!(hippius().run(&dry).ok().get("reads_first").is_none());
     }
     // A member PATCH that keeps the grants replaces no list.
-    hipc()
+    hippius()
         .run(&["api", "PATCH", "/accounts/members/7/", BODY, billing])
         .fails(2, "confirmation_required");
     // `--public` is the other guard's flag, and does not stand in for this one.
-    hipc()
+    hippius()
         .run(&[&writes[0][..], &["--yes", "--public"]].concat())
         .fails(2, "remove_others_required");
     assert!(server.requests().is_empty());
     for write in writes {
-        hipc()
+        hippius()
             .run(&[&write[..], &["--remove-others", "--yes"]].concat())
             .ok();
     }
-    hipc()
+    hippius()
         .run(&[
             "api",
             "PATCH",
@@ -2093,7 +2108,7 @@ fn a_whole_list_replace_needs_remove_others_first() {
 }
 
 /// A network policy PATCH that sends `ports` and a VPC resource PATCH that sends `groups`
-/// replace a whole list, as `hipc network policies update --port` and `vpcs resources update
+/// replace a whole list, as `hippius network policies update --port` and `vpcs resources update
 /// --group` do, so they need `--remove-others`; a PATCH that sets neither key does not.
 #[test]
 fn a_network_list_replace_needs_remove_others() {
@@ -2110,17 +2125,19 @@ fn a_network_list_replace_needs_remove_others() {
     let groups = home.file("groups.json", br#"{"groups":[5]}"#);
     let name = home.file("name.json", br#"{"name":"x"}"#);
     let [ports, groups, name] = [&ports, &groups, &name].map(|p| p.to_str().unwrap());
-    let hipc = || Hipc::against(&home, &server);
+    let hippius = || Hippius::against(&home, &server);
     for (path, body) in [
         ("/network/policies/9/", ports),
         ("/network/networks/3/resources/7/", groups),
     ] {
         let argv = ["api", "PATCH", path, BODY, body, "--yes"];
-        hipc().run(&argv).fails(2, "remove_others_required");
-        hipc()
+        hippius().run(&argv).fails(2, "remove_others_required");
+        hippius()
             .run(&["api", "PATCH", path, BODY, name])
             .fails(2, "confirmation_required");
-        hipc().run(&[&argv[..], &["--remove-others"]].concat()).ok();
+        hippius()
+            .run(&[&argv[..], &["--remove-others"]].concat())
+            .ok();
     }
     assert_eq!(
         server.calls(),
@@ -2153,24 +2170,24 @@ fn the_uncurated_whole_replaces_need_remove_others() {
     let body = home.file("body.json", br#"{"items":["10.0.0.1"],"rules":[]}"#);
     let described = home.file("described.json", br#"{"description":"x"}"#);
     let [body, described] = [&body, &described].map(|p| p.to_str().unwrap());
-    let hipc = || Hipc::against(&home, &server);
+    let hippius = || Hippius::against(&home, &server);
     for (method, path) in writes {
         let write = ["api", method, path, BODY, body];
-        hipc()
+        hippius()
             .run(&[&write[..], &["--yes"]].concat())
             .fails(2, "remove_others_required");
-        hipc()
+        hippius()
             .run(&[&write[..], &["--remove-others"]].concat())
             .fails(2, "confirmation_required");
     }
     // A list PATCH that keeps the items replaces nothing.
-    hipc()
+    hippius()
         .run(&["api", "PATCH", "/cdn/lists/blocked/", BODY, described])
         .fails(2, "confirmation_required");
     assert!(server.requests().is_empty());
     for (method, path) in writes {
-        let run = hipc().run(&["api", method, path, BODY, body, "--remove-others", "--yes"]);
-        // The operator storage route, which no command sends, is one `hipc` knows too.
+        let run = hippius().run(&["api", method, path, BODY, body, "--remove-others", "--yes"]);
+        // The operator storage route, which no command sends, is one `hippius` knows too.
         run.ok();
     }
     assert_eq!(server.requests().len(), writes.len());
@@ -2188,7 +2205,7 @@ fn a_bucket_acl_set_needs_public_and_remove_others() {
     let home = Home::new();
     let grants = home.file("grants.json", br#"{"grants":{}}"#);
     let grants = grants.to_str().unwrap();
-    let hipc = || Hipc::against(&home, &server);
+    let hippius = || Hippius::against(&home, &server);
     let write = [
         "api",
         "PUT",
@@ -2196,14 +2213,14 @@ fn a_bucket_acl_set_needs_public_and_remove_others() {
         BODY,
         grants,
     ];
-    let error = hipc()
+    let error = hippius()
         .run(&[&write[..], &["--yes"]].concat())
         .fails(2, "public_required");
     assert_eq!(
         error["message"],
         "this may make a private bucket readable by anyone, and `--public` was not passed"
     );
-    let error = hipc()
+    let error = hippius()
         .run(&[&write[..], &["--yes", "--public"]].concat())
         .fails(2, "remove_others_required");
     let hint = error["hint"].as_str().unwrap();
@@ -2211,14 +2228,14 @@ fn a_bucket_acl_set_needs_public_and_remove_others() {
         hint.ends_with("--public --remove-others` to replace it whole"),
         "{hint}"
     );
-    hipc()
+    hippius()
         .run(&[&write[..], &["--remove-others"]].concat())
         .fails(2, "public_required");
-    hipc()
+    hippius()
         .run(&[&write[..], &["--public", "--remove-others"]].concat())
         .fails(2, "confirmation_required");
     assert!(server.requests().is_empty());
-    hipc()
+    hippius()
         .run(&[&write[..], &["--public", "--remove-others", "--yes"]].concat())
         .ok();
     assert_eq!(server.requests().len(), 1);
@@ -2232,7 +2249,7 @@ fn a_bucket_acl_set_needs_public_and_remove_others() {
 fn a_format_suffix_meets_the_guards_of_its_plain_route() {
     let server = Server::start(vec![]);
     let home = Home::new();
-    let hipc = || Hipc::against(&home, &server);
+    let hippius = || Hippius::against(&home, &server);
     let cases = [
         ("POST", "/objectstore/master-tokens", "reveal_required"),
         (
@@ -2250,28 +2267,30 @@ fn a_format_suffix_meets_the_guards_of_its_plain_route() {
     let suffixes = [".json", ".api", ".json/", ".api/"].into_iter().cycle();
     for ((method, path, code), suffix) in cases.into_iter().zip(suffixes) {
         let path = format!("{path}{suffix}");
-        hipc().run(&["api", method, &path, "--yes"]).fails(2, code);
+        hippius()
+            .run(&["api", method, &path, "--yes"])
+            .fails(2, code);
         // A membership is refused later, so the route's own refusal comes first.
-        hipc()
+        hippius()
             .env("HIPPIUS_ACCOUNT", MEMBER)
             .run(&["api", method, &path, "--yes"])
             .fails(2, code);
     }
     // A dry run needs no flag, but the console-only route stays refused even then.
-    hipc()
+    hippius()
         .run(&["api", "POST", "/account/deletion.json", "--dry-run"])
         .fails(2, "usage");
-    let doc = hipc()
+    let doc = hippius()
         .run(&["api", "POST", "/cdn/zones.json", "--dry-run"])
         .ok();
     assert_eq!(draft(&doc)["method"], "POST");
     // A membership is refused on a suffixed route it is refused on without the suffix,
     // and a personal route still goes without the header.
-    hipc()
+    hippius()
         .env("HIPPIUS_ACCOUNT", MEMBER)
         .run(&["api", "GET", "/drive/subscription.json/", "--dry-run"])
         .fails(2, "account_scope_unsupported");
-    let doc = hipc()
+    let doc = hippius()
         .env("HIPPIUS_ACCOUNT", MEMBER)
         .run(&["api", "GET", "/drive/plans.json/", "--dry-run"])
         .ok();
@@ -2279,7 +2298,7 @@ fn a_format_suffix_meets_the_guards_of_its_plain_route() {
     // A project goes on the S3 plan read with a suffix as without, on `GET` only, and the
     // Default project's master keys stay refused one.
     let project = "proj_0a1b2c3d4e5f60718293";
-    let doc = hipc()
+    let doc = hippius()
         .run(&[
             "--project",
             project,
@@ -2294,7 +2313,7 @@ fn a_format_suffix_meets_the_guards_of_its_plain_route() {
         ("POST", "/s3/subscription.json/"),
         ("GET", "/objectstore/master-tokens.json"),
     ] {
-        hipc()
+        hippius()
             .run(&["--project", project, "api", method, path, "--dry-run"])
             .fails(2, "project_scope_unsupported");
     }
@@ -2312,9 +2331,9 @@ fn a_dotted_bucket_name_is_handled_as_any_bucket() {
         Reply::json(200, "{}"),
     )]);
     let home = Home::new();
-    let hipc = || Hipc::against(&home, &server);
+    let hippius = || Hippius::against(&home, &server);
     let project = "proj_0a1b2c3d4e5f60718293";
-    let doc = hipc()
+    let doc = hippius()
         .run(&[
             "--project",
             project,
@@ -2325,7 +2344,7 @@ fn a_dotted_bucket_name_is_handled_as_any_bucket() {
         ])
         .ok();
     assert_eq!(draft(&doc)["project_header"], project);
-    hipc()
+    hippius()
         .run(&[
             "api",
             "PUT",
@@ -2334,7 +2353,7 @@ fn a_dotted_bucket_name_is_handled_as_any_bucket() {
         ])
         .fails(2, "public_required");
     assert!(server.requests().is_empty());
-    hipc()
+    hippius()
         .run(&["api", "--reveal", "GET", "/objectstore/buckets/my.bucket/"])
         .ok();
     assert_eq!(server.requests().len(), 1);
@@ -2362,7 +2381,7 @@ fn a_slashless_path_takes_the_account_header_of_the_slashed_one() {
         ),
     ]);
     let home = Home::new();
-    let member = || Hipc::against(&home, &server).env("HIPPIUS_ACCOUNT", MEMBER);
+    let member = || Hippius::against(&home, &server).env("HIPPIUS_ACCOUNT", MEMBER);
     member().run(&["api", "GET", "/ssh-keys"]).ok();
     let doc = member()
         .run(&["api", "GET", "/billing/invoices", "--all"])
@@ -2391,17 +2410,17 @@ fn a_slashless_path_takes_the_account_header_of_the_slashed_one() {
     );
 }
 
-/// Swagger: the first `GET /api/network/me/` for an account creates its network, so `hipc
+/// Swagger: the first `GET /api/network/me/` for an account creates its network, so `hippius
 /// api` confirms it, whatever form the path takes, and sends nothing without `--yes`. On a
 /// pipe the refusal names the action only, as every confirmation's does; the consequence
-/// `hipc network get` names is shown at the prompt, and that `hipc api` takes the same gate
+/// `hippius network get` names is shown at the prompt, and that `hippius api` takes the same gate
 /// is a unit test of `commands::api`. `--dry-run` describes it and sends nothing. `--all`
 /// is refused before anything else, so the route is never sent unconfirmed to follow
 /// pages. A HEAD is confirmed too: Django runs it through the GET handler.
 #[test]
 fn a_get_that_creates_the_network_needs_yes_in_every_form() {
     let server = Server::start(vec![]);
-    let hipc = || Hipc::against(&Home::new(), &server);
+    let hippius = || Hippius::against(&Home::new(), &server);
     for path in [
         "/network/me/",
         "/network/me",
@@ -2414,7 +2433,7 @@ fn a_get_that_creates_the_network_needs_yes_in_every_form() {
         let shown = path.replace("?x=1", "?x=<redacted>");
         let shown = shown.strip_prefix("/api").unwrap_or(&shown);
         for method in ["GET", "HEAD"] {
-            let error = hipc()
+            let error = hippius()
                 .run(&["api", method, path])
                 .fails(2, "confirmation_required");
             assert_eq!(
@@ -2428,7 +2447,7 @@ fn a_get_that_creates_the_network_needs_yes_in_every_form() {
             assert_eq!(error["hint"], "pass `--yes` to confirm", "{method} {path}");
         }
     }
-    let error = hipc()
+    let error = hippius()
         .run(&["api", "GET", "/network/me/", "--all", "--yes"])
         .fails(2, "usage");
     assert_eq!(
@@ -2437,7 +2456,7 @@ fn a_get_that_creates_the_network_needs_yes_in_every_form() {
          create the account's network"
     );
     assert_eq!(error["hint"], "remove `--all`");
-    let doc = hipc()
+    let doc = hippius()
         .run(&["api", "GET", "/network/me/", "--dry-run"])
         .ok();
     assert_eq!(draft(&doc)["method"], "GET");
@@ -2459,13 +2478,13 @@ fn a_confirmed_network_get_is_sent_and_its_body_printed() {
         route("GET", "/api/network/me.json/", Reply::json(200, SUMMARY)),
         route("HEAD", "/api/network/me/", Reply::json(200, "")),
     ]);
-    let hipc = || Hipc::against(&Home::new(), &server);
+    let hippius = || Hippius::against(&Home::new(), &server);
     for path in ["/network/me/", "/network/me", "/network/me.json/"] {
-        let run = hipc().run(&["api", "GET", path, "--yes"]);
+        let run = hippius().run(&["api", "GET", path, "--yes"]);
         assert_eq!(run.code(), Some(0), "{path}: {}", run.stderr());
         assert_eq!(run.stdout_bytes(), SUMMARY.as_bytes(), "{path}");
     }
-    let run = hipc().run(&["api", "HEAD", "/network/me/", "--yes"]);
+    let run = hippius().run(&["api", "HEAD", "/network/me/", "--yes"]);
     assert_eq!(run.code(), Some(0), "{}", run.stderr());
     let sent: Vec<String> = server
         .requests()
@@ -2495,21 +2514,21 @@ fn a_stored_project_is_refused_on_the_network_get() {
     ]);
     let home = Home::new();
     let project = "proj_0a1b2c3d4e5f60718293";
-    Hipc::new(&home)
+    Hippius::new(&home)
         .run(&["account", "projects", "use", project])
         .ok();
-    let hipc = || Hipc::against(&home, &server);
-    hipc().run(&["api", "GET", "/network/peers/"]).ok();
+    let hippius = || Hippius::against(&home, &server);
+    hippius().run(&["api", "GET", "/network/peers/"]).ok();
     for extra in ["--yes", "--dry-run"] {
         for path in ["/network/me/", "/network/me", "/network/me.json"] {
-            let error = hipc()
+            let error = hippius()
                 .run(&["api", "GET", path, extra])
                 .fails(2, "project_scope_unsupported");
             let message = error["message"].as_str().unwrap();
             assert!(message.contains("`GET "), "{path} {extra}: {message}");
         }
     }
-    hipc()
+    hippius()
         .run(&["api", "HEAD", "/network/me/", "--yes"])
         .fails(2, "project_scope_unsupported");
     let requests = server.requests();
@@ -2518,7 +2537,7 @@ fn a_stored_project_is_refused_on_the_network_get() {
     assert_eq!(requests[0].header("x-hippius-project"), None);
 
     let home = Home::new();
-    Hipc::new(&home)
+    Hippius::new(&home)
         .run(&[
             "account",
             "billing-accounts",
@@ -2526,7 +2545,7 @@ fn a_stored_project_is_refused_on_the_network_get() {
             "bill_9f8e7d6c5b4a39281706",
         ])
         .ok();
-    let doc = Hipc::against(&home, &server)
+    let doc = Hippius::against(&home, &server)
         .run(&["api", "GET", "/network/me/", "--dry-run"])
         .ok();
     assert_eq!(
@@ -2534,7 +2553,7 @@ fn a_stored_project_is_refused_on_the_network_get() {
         Some(&serde_json::Value::Null),
         "{doc}"
     );
-    Hipc::against(&home, &server)
+    Hippius::against(&home, &server)
         .run(&["api", "GET", "/network/me/", "--yes"])
         .ok();
     let requests = server.requests();
@@ -2552,8 +2571,8 @@ fn a_failed_network_get_may_have_created_the_network() {
         route("GET", "/api/network/me/", Reply::never()),
         route("GET", "/api/network/peers/", Reply::never()),
     ]);
-    let hipc = || Hipc::against(&Home::new(), &server);
-    let error = hipc()
+    let hippius = || Hippius::against(&Home::new(), &server);
+    let error = hippius()
         .run(&[
             "api",
             "GET",
@@ -2565,7 +2584,7 @@ fn a_failed_network_get_may_have_created_the_network() {
         .fails(1, "timeout");
     assert_eq!(error["side_effects"], "partial");
     assert_eq!(error["retryable"], false);
-    let error = hipc()
+    let error = hippius()
         .run(&["api", "GET", "/network/peers/", "--request-timeout", "1"])
         .fails(1, "timeout");
     assert_eq!(error["side_effects"], "none");
@@ -2575,7 +2594,7 @@ fn a_failed_network_get_may_have_created_the_network() {
         "/api/network/me/",
         Reply::json(502, r#"{"detail":"bad gateway"}"#),
     )]);
-    let error = Hipc::against(&Home::new(), &failing)
+    let error = Hippius::against(&Home::new(), &failing)
         .run(&["api", "GET", "/network/me/", "--yes"])
         .fails(1, "unavailable");
     assert_eq!(error["side_effects"], "partial");
@@ -2584,7 +2603,7 @@ fn a_failed_network_get_may_have_created_the_network() {
         "/api/network/me/",
         Reply::json(403, r#"{"detail":"suspended"}"#),
     )]);
-    let error = Hipc::against(&Home::new(), &suspended)
+    let error = Hippius::against(&Home::new(), &suspended)
         .run(&["api", "GET", "/network/me/", "--yes"])
         .fails(1, "permission");
     assert_eq!(error["side_effects"], "none");
@@ -2601,7 +2620,7 @@ fn the_neighbours_of_the_network_get_stay_reads() {
         route("GET", "/api/networks/me/", Reply::json(200, "{}")),
     ]);
     let home = Home::new();
-    Hipc::new(&home)
+    Hippius::new(&home)
         .run(&["account", "projects", "use", "proj_0a1b2c3d4e5f60718293"])
         .ok();
     for path in [
@@ -2610,7 +2629,7 @@ fn the_neighbours_of_the_network_get_stay_reads() {
         "/network/peers/",
         "/networks/me/",
     ] {
-        Hipc::against(&home, &server)
+        Hippius::against(&home, &server)
             .run(&["api", "--reveal", "GET", path])
             .ok();
     }
@@ -2626,7 +2645,7 @@ fn the_neighbours_of_the_network_get_stay_reads() {
     }
 }
 
-/// A support write through `hipc api` whose body holds an access key, or a token split by
+/// A support write through `hippius api` whose body holds an access key, or a token split by
 /// whitespace, is refused as one with the token whole is, and the refusal quotes neither.
 #[test]
 fn a_support_write_with_an_access_key_or_a_split_token_is_refused() {
@@ -2662,11 +2681,13 @@ fn a_support_write_with_an_access_key_or_a_split_token_is_refused() {
             file.to_str().unwrap(),
             "--yes",
         ];
-        let error = Hipc::against(&home, &server).run(&argv).fails(2, "usage");
+        let error = Hippius::against(&home, &server)
+            .run(&argv)
+            .fails(2, "usage");
         assert_eq!(
             error["message"],
             format!(
-                "`hipc api` does not send a support ticket write whose body holds {what}, which \
+                "`hippius api` does not send a support ticket write whose body holds {what}, which \
                  a person on the Hippius support team would read"
             )
         );
@@ -2679,8 +2700,8 @@ fn a_support_write_with_an_access_key_or_a_split_token_is_refused() {
     assert!(server.requests().is_empty());
 }
 
-/// A support write through `hipc api` (any method but `GET` and `HEAD` under `/api/support/`)
-/// is refused, as `hipc support tickets create` and `reply` are, when its body holds
+/// A support write through `hippius api` (any method but `GET` and `HEAD` under `/api/support/`)
+/// is refused, as `hippius support tickets create` and `reply` are, when its body holds
 /// `HIPPIUS_TOKEN` or a stored token: as written, inside a key or a nested array, or behind a
 /// `\u` or `%XX` escape. A dry run and `--yes` included, nothing is sent, and the refusal
 /// quotes neither the body nor the path. A body with no token, or another route, is sent.
@@ -2740,10 +2761,12 @@ fn a_support_ticket_write_that_holds_a_token_is_refused() {
     for (body, (method, path), extra) in cases {
         let file = home.file("body.json", body.as_bytes());
         let argv = ["api", method, path, BODY, file.to_str().unwrap(), extra];
-        let error = Hipc::against(&home, &server).run(&argv).fails(2, "usage");
+        let error = Hippius::against(&home, &server)
+            .run(&argv)
+            .fails(2, "usage");
         assert_eq!(
             error["message"],
-            "`hipc api` does not send a support ticket write whose body holds an API \
+            "`hippius api` does not send a support ticket write whose body holds an API \
              token, which a person on the Hippius support team would read",
             "{method} {path} {body}"
         );
@@ -2754,7 +2777,7 @@ fn a_support_ticket_write_that_holds_a_token_is_refused() {
     // Without a token in it the body goes out, and another route is not checked.
     let file = home.file("clean.json", br#"{"body":"hello"}"#);
     let file = file.to_str().unwrap();
-    Hipc::against(&home, &server)
+    Hippius::against(&home, &server)
         .run(&[
             "api",
             "POST",
@@ -2765,7 +2788,7 @@ fn a_support_ticket_write_that_holds_a_token_is_refused() {
         ])
         .ok();
     let file = home.file("vm.json", format!(r#"{{"name":"{stored}"}}"#).as_bytes());
-    Hipc::against(&home, &server)
+    Hippius::against(&home, &server)
         .run(&[
             "api",
             "POST",
@@ -2778,7 +2801,7 @@ fn a_support_ticket_write_that_holds_a_token_is_refused() {
     assert_eq!(server.requests().len(), 2);
 }
 
-/// Each route `hipc api` refuses is refused on every method `hipc schema` says, a dry run
+/// Each route `hippius api` refuses is refused on every method `hippius schema` says, a dry run
 /// included, and the schema's `refused_when` and the long help name it, with the methods it
 /// holds for: a refusal listed for one write method holds for every write method.
 #[test]
@@ -2849,12 +2872,12 @@ fn every_refusal_is_named_in_the_schema_and_the_help_with_its_methods() {
             "A write of /compute/app-engine/validate/ whose body sets secrets is never sent",
         ),
     ];
-    let schema = Hipc::new(&home).run(&["schema", "api"]).ok();
+    let schema = Hippius::new(&home).run(&["schema", "api"]).ok();
     let refused_when = schema["commands"][0]["refused_when"]
         .as_str()
-        .expect("`hipc api` has a refused_when")
+        .expect("`hippius api` has a refused_when")
         .to_owned();
-    let help = Hipc::new(&home).run(&["api", "--help"]);
+    let help = Hippius::new(&home).run(&["api", "--help"]);
     let help = help
         .stdout()
         .split_whitespace()
@@ -2871,11 +2894,15 @@ fn every_refusal_is_named_in_the_schema_and_the_help_with_its_methods() {
             if with_secrets {
                 args.extend(["--body-file", secrets]);
             }
-            Hipc::against(&home, &server).run(&args).fails(2, "usage");
+            Hippius::against(&home, &server)
+                .run(&args)
+                .fails(2, "usage");
             // In another letter case too.
             let upper = path.to_ascii_uppercase();
             args[2] = &upper;
-            Hipc::against(&home, &server).run(&args).fails(2, "usage");
+            Hippius::against(&home, &server)
+                .run(&args)
+                .fails(2, "usage");
         }
     }
     assert!(server.requests().is_empty());
@@ -2885,23 +2912,23 @@ fn every_refusal_is_named_in_the_schema_and_the_help_with_its_methods() {
 /// is sent with it, without repeating a query value. A `HEAD` of it prints no answer and
 /// needs none, and neither does a `GET` of a route a command lists whose answer holds none.
 #[test]
-fn a_read_of_a_route_hipc_does_not_know_needs_reveal() {
+fn a_read_of_a_route_hippius_does_not_know_needs_reveal() {
     let server = Server::start(vec![
         route("GET", "/api/v2/compute/vms/", Reply::json(200, "[]")),
         route("HEAD", "/api/v2/compute/vms/", Reply::json(200, "")),
         route("GET", "/api/compute/vms/", Reply::json(200, "[1]")),
     ]);
-    let hipc = || Hipc::against(&Home::new(), &server);
-    let error = hipc()
+    let hippius = || Hippius::against(&Home::new(), &server);
+    let error = hippius()
         .run(&["api", "GET", "/v2/compute/vms/?q=s3cr3t"])
         .fails(2, "reveal_required");
     assert_eq!(
         error["message"],
-        "`hipc` does not know `GET /v2/compute/vms/?q=<redacted>`, so its answer may hold a \
+        "`hippius` does not know `GET /v2/compute/vms/?q=<redacted>`, so its answer may hold a \
          secret, and the command needs `--reveal` to print it"
     );
     assert!(server.requests().is_empty());
-    let run = hipc().run(&["api", "GET", "/v2/compute/vms/", "--reveal"]);
+    let run = hippius().run(&["api", "GET", "/v2/compute/vms/", "--reveal"]);
     assert_eq!(
         (run.code(), run.stdout()),
         (Some(0), "[]"),
@@ -2909,9 +2936,9 @@ fn a_read_of_a_route_hipc_does_not_know_needs_reveal() {
         run.stderr()
     );
     assert_eq!(run.stderr(), "");
-    let run = hipc().run(&["api", "HEAD", "/v2/compute/vms/"]);
+    let run = hippius().run(&["api", "HEAD", "/v2/compute/vms/"]);
     assert_eq!(run.code(), Some(0), "{}", run.stderr());
-    let run = hipc().run(&["api", "GET", "/compute/vms/"]);
+    let run = hippius().run(&["api", "GET", "/compute/vms/"]);
     assert_eq!(
         (run.code(), run.stdout()),
         (Some(0), "[1]"),
@@ -2919,26 +2946,26 @@ fn a_read_of_a_route_hipc_does_not_know_needs_reveal() {
         run.stderr()
     );
     // A dry run sends nothing, so it needs no `--reveal`.
-    let doc = hipc()
+    let doc = hippius()
         .run(&["api", "GET", "/v2/compute/vms/", "--dry-run"])
         .ok();
     assert_eq!(doc["dry_run"], true);
     assert_eq!(server.requests().len(), 3);
 }
 
-/// A write to a route no command lists needs `--yes` as any write does, and warns that `hipc`
+/// A write to a route no command lists needs `--yes` as any write does, and warns that `hippius`
 /// does not know it: a `warning:` line in text mode, a `warnings` entry in JSON, on the
 /// refusal too. A write to a route a command lists does not warn.
 #[test]
-fn a_write_to_a_route_hipc_does_not_know_warns() {
+fn a_write_to_a_route_hippius_does_not_know_warns() {
     let server = Server::start(vec![
         route("POST", "/api/v2/compute/vms/", Reply::json(201, "{}")),
         route("POST", "/api/compute/vms/", Reply::json(201, "{}")),
     ]);
-    let hipc = || Hipc::against(&Home::new(), &server);
-    let warning = "`hipc` does not know `POST /v2/compute/vms/?q=<redacted>`: no command sends \
-                   it, so `hipc` cannot say what it changes";
-    let refused = hipc().run(&["api", "POST", "/v2/compute/vms/?q=s3cr3t"]);
+    let hippius = || Hippius::against(&Home::new(), &server);
+    let warning = "`hippius` does not know `POST /v2/compute/vms/?q=<redacted>`: no command sends \
+                   it, so `hippius` cannot say what it changes";
+    let refused = hippius().run(&["api", "POST", "/v2/compute/vms/?q=s3cr3t"]);
     assert_eq!(refused.code(), Some(2));
     let object: serde_json::Value =
         serde_json::from_str(refused.stderr()).expect("one JSON object");
@@ -2946,7 +2973,7 @@ fn a_write_to_a_route_hipc_does_not_know_warns() {
     assert_eq!(object["warnings"], json!([warning]));
     assert!(server.requests().is_empty());
 
-    let run = hipc().run(&["api", "POST", "/v2/compute/vms/?q=s3cr3t", "--yes"]);
+    let run = hippius().run(&["api", "POST", "/v2/compute/vms/?q=s3cr3t", "--yes"]);
     assert_eq!(
         (run.code(), run.stdout()),
         (Some(0), "{}"),
@@ -2957,7 +2984,7 @@ fn a_write_to_a_route_hipc_does_not_know_warns() {
         run.stderr(),
         format!("{}\n", json!({ "warnings": [warning] }))
     );
-    let run = hipc().run(&[
+    let run = hippius().run(&[
         "--output",
         "text",
         "api",
@@ -2968,11 +2995,11 @@ fn a_write_to_a_route_hipc_does_not_know_warns() {
     assert_eq!(run.code(), Some(0), "{}", run.stderr());
     assert_eq!(run.stderr(), format!("warning: {warning}\n"));
 
-    let run = hipc().run(&["api", "POST", "/compute/vms/", "--yes"]);
+    let run = hippius().run(&["api", "POST", "/compute/vms/", "--yes"]);
     assert_eq!((run.code(), run.stderr()), (Some(0), ""));
 }
 
-/// An answer that says its route is deprecated, from a curated command or `hipc api`, becomes
+/// An answer that says its route is deprecated, from a curated command or `hippius api`, becomes
 /// a warning that names the route and the dates its headers give: a `warning:` line in text
 /// mode, and a `warnings` entry in JSON, on the document or beside the error. The command does
 /// what it did before.
@@ -2996,26 +3023,26 @@ fn a_deprecated_route_is_a_warning() {
         ),
     ]);
     let warning = "the API marks `GET /api/accounts/` as deprecated as of 2026-07-01, and it may \
-                   stop answering on 2027-01-01: a newer `hipc` may send another route";
-    let hipc = || Hipc::against(&Home::new(), &server);
-    let run = hipc().run(&["account", "list"]);
+                   stop answering on 2027-01-01: a newer `hippius` may send another route";
+    let hippius = || Hippius::against(&Home::new(), &server);
+    let run = hippius().run(&["account", "list"]);
     assert_eq!(run.code(), Some(0), "{}", run.stderr());
     assert_eq!(run.json()["warnings"], json!([warning]));
     assert_eq!(run.stderr(), "");
-    let run = hipc().run(&["--output", "text", "account", "list"]);
+    let run = hippius().run(&["--output", "text", "account", "list"]);
     assert_eq!(run.code(), Some(0), "{}", run.stderr());
     assert_eq!(
         run.stderr(),
         format!("warning: {warning}\nnote: no items\n")
     );
-    // A `hipc api` body keeps its shape, so its warnings go on stderr as one object.
-    let run = hipc().run(&["api", "GET", "/accounts/"]);
+    // A `hippius api` body keeps its shape, so its warnings go on stderr as one object.
+    let run = hippius().run(&["api", "GET", "/accounts/"]);
     assert_eq!(run.stdout(), r#"{"accounts":[]}"#);
     assert_eq!(
         run.stderr(),
         format!("{}\n", json!({ "warnings": [warning] }))
     );
-    let failed = hipc().run(&["api", "GET", "/ssh-keys/"]);
+    let failed = hippius().run(&["api", "GET", "/ssh-keys/"]);
     assert_eq!(failed.code(), Some(1));
     let object: serde_json::Value = serde_json::from_str(failed.stderr()).expect("one object");
     assert_eq!(object["error"]["code"], "not_found");
@@ -3025,27 +3052,28 @@ fn a_deprecated_route_is_a_warning() {
     );
 }
 
-/// A `410` says the API retired the route this `hipc` sends, so the hint is to upgrade.
+/// A `410` says the API retired the route this `hippius` sends, so the hint is to upgrade.
 #[test]
-fn a_retired_route_hints_to_upgrade_hipc() {
+fn a_retired_route_hints_to_upgrade_hippius() {
     let server = Server::start(vec![route(
         "GET",
         "/api/accounts/",
         Reply::json(410, r#"{"detail":"Gone."}"#),
     )]);
-    let error = Hipc::against(&Home::new(), &server)
+    let error = Hippius::against(&Home::new(), &server)
         .run(&["account", "list"])
         .fails(1, "validation");
     assert_eq!(
         error["hint"],
-        "the API has retired this route: upgrade `hipc` to its latest release, which sends the \
+        "the API has retired this route: upgrade `hippius` to its latest release, which sends the \
          routes the API serves now"
     );
 }
 
-/// The reads `hipc billing transactions get`, `hipc billing top-up-status`, and `hipc account
-/// audit-trail` send are routes `hipc` knows, whose answers hold no secret: `hipc api` reads
-/// them without `--reveal` and without the warning about a route it does not know. Its
+/// The reads `hippius billing transactions get`, `hippius billing top-up-status`, and
+/// `hippius account audit-trail` send are routes `hippius` knows, whose answers hold no secret:
+/// `hippius api` reads them without `--reveal` and without the warning about a route it does not
+/// know. Its
 /// `--all` follows `next` links only, so an audit page that names a cursor is `internal`.
 #[test]
 fn the_curated_reads_need_no_reveal_through_api() {
@@ -3062,17 +3090,17 @@ fn the_curated_reads_need_no_reveal_through_api() {
         ),
     ]);
     for path in [&transaction, &status, &"/api/accounts/audit/".to_owned()] {
-        let run = Hipc::against(&Home::new(), &server).run(&["api", "GET", path]);
+        let run = Hippius::against(&Home::new(), &server).run(&["api", "GET", path]);
         assert_eq!(run.code(), Some(0), "{path}: {}", run.stderr());
         assert_eq!(run.stderr(), "", "{path}");
     }
-    let error = Hipc::against(&Home::new(), &server)
+    let error = Hippius::against(&Home::new(), &server)
         .run(&["api", "GET", "/accounts/audit/", "--all"])
         .fails(1, "internal");
     assert_eq!(error["side_effects"], "none");
 }
 
-/// `hipc api --all` reads the Hub repository list as its row pages it, `{repositories,
+/// `hippius api --all` reads the Hub repository list as its row pages it, `{repositories,
 /// next_cursor}`: the last page is the whole list, a page that names a cursor is `internal`
 /// (`--all` follows `next` links only), and an answer that is no cursor page is `internal`
 /// as the curated list reads it (#170).
@@ -3091,7 +3119,7 @@ fn api_all_reads_the_hub_repositories_as_a_cursor_list() {
         (r#"[{"name":"a/b"}]"#, false),
     ] {
         let server = Server::start(vec![route("GET", path, Reply::json(200, body))]);
-        let run = Hipc::against(&Home::new(), &server).run(&[
+        let run = Hippius::against(&Home::new(), &server).run(&[
             "api",
             "GET",
             "/registry/repositories/",

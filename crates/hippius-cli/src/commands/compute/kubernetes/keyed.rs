@@ -24,16 +24,16 @@
 //! answer whose `signing_params` would sign what the question does not name is refused with nothing
 //! signed. The signatures are made after the question, so a declined question uses no key. After
 //! the question, the pools and the operations are read again: a scale of a pool that is no longer
-//! the size the question named (another `hipc`, or the console, scaled the pool), a scale up whose
-//! pool signs other params now, and a replacement of a node that another operation now removes or
-//! replaces, are refused with nothing signed or sent. A scale up is refused since each signature
-//! the masters receive is a node they add and bill; a scale down, which signs nothing, since its
-//! count is applied to the pool as it is then: a pool that grew would lose more nodes than the
-//! question named, and one that shrank below the count would be grown by a POST that signs nothing.
-//! That narrows the window, it does not close it: a change between the second read and the POST
-//! still passes here, and only a check by the server against its own count, if it makes one, closes
-//! it. The signatures are dated by the server's clock, the `Date` of that second read, when it is
-//! within five minutes of the local clock.
+//! the size the question named (another `hippius`, or the console, scaled the pool), a scale up
+//! whose pool signs other params now, and a replacement of a node that another operation now
+//! removes or replaces, are refused with nothing signed or sent. A scale up is refused since each
+//! signature the masters receive is a node they add and bill; a scale down, which signs nothing,
+//! since its count is applied to the pool as it is then: a pool that grew would lose more nodes
+//! than the question named, and one that shrank below the count would be grown by a POST that signs
+//! nothing. That narrows the window, it does not close it: a change between the second read and the
+//! POST still passes here, and only a check by the server against its own count, if it makes one,
+//! closes it. The signatures are dated by the server's clock, the `Date` of that second read, when
+//! it is within five minutes of the local clock.
 
 use std::cmp::Ordering;
 use std::collections::HashSet;
@@ -106,7 +106,7 @@ pub(super) fn scale(ctx: &Context<'_>, args: &NodePoolScale) -> Result<Printed> 
     let post = |action: String| {
         Request::to(&kubernetes::NODE_POOL_SCALE, [&id, &pool_id])
             .about(action)
-            .listed_by(format!("hipc compute kubernetes node-pools list {id}"))
+            .listed_by(format!("hippius compute kubernetes node-pools list {id}"))
     };
     let reads = [
         cluster_get(id),
@@ -159,7 +159,7 @@ pub(super) fn scale(ctx: &Context<'_>, args: &NodePoolScale) -> Result<Printed> 
             ),
         )
         .with_hint(format!(
-            "run `hipc compute kubernetes node-pools list {id}` to see what exists"
+            "run `hippius compute kubernetes node-pools list {id}` to see what exists"
         )));
     };
     let target = Target {
@@ -217,7 +217,7 @@ pub(super) fn replace(ctx: &Context<'_>, args: &NodeReplace) -> Result<Printed> 
     let post = |action: String| {
         Request::to(&kubernetes::NODE_REPLACE, [&id, &node])
             .about(action)
-            .listed_by(format!("hipc compute kubernetes node-pools list {id}"))
+            .listed_by(format!("hippius compute kubernetes node-pools list {id}"))
     };
     let reads = [
         cluster_get(id),
@@ -261,7 +261,7 @@ pub(super) fn replace(ctx: &Context<'_>, args: &NodeReplace) -> Result<Printed> 
             ),
         )
         .with_hint(format!(
-            "run `hipc compute kubernetes node-pools list {id}` to see what exists"
+            "run `hippius compute kubernetes node-pools list {id}` to see what exists"
         )));
     };
     let target = Target {
@@ -415,12 +415,12 @@ impl<'a> Target<'a> {
         };
         Err(Error::usage(
             format!(
-                "{} {what}, not a worker pool: hipc scales and replaces only the nodes of a \
+                "{} {what}, not a worker pool: hippius scales and replaces only the nodes of a \
                  worker pool",
                 self.pool_named()
             ),
             format!(
-                "pick a worker pool from `hipc compute kubernetes node-pools list {}`",
+                "pick a worker pool from `hippius compute kubernetes node-pools list {}`",
                 self.id
             ),
         ))
@@ -453,11 +453,11 @@ impl<'a> Target<'a> {
         let Some(signing) = signing_value.and_then(Value::as_object) else {
             return Err(Error::usage(
                 format!(
-                    "{} has no `signing_params`, so hipc cannot sign a node for it",
+                    "{} has no `signing_params`, so hippius cannot sign a node for it",
                     self.pool_named()
                 ),
                 format!(
-                    "run `hipc compute kubernetes node-pools list {}`, which shows each pool's \
+                    "run `hippius compute kubernetes node-pools list {}`, which shows each pool's \
                      `signing_params`",
                     self.id
                 ),
@@ -496,7 +496,7 @@ impl<'a> Target<'a> {
                     return Err(refused(
                         format!("has a {what} that is not text, {}", literal(other)),
                         &format!(
-                            "the question would not name the {noun} as `hipc compute \
+                            "the question would not name the {noun} as `hippius compute \
                              kubernetes node-pools list {}` shows it",
                             self.id
                         ),
@@ -629,7 +629,7 @@ fn changed(ctx: &Context<'_>, target: &Target<'_>) -> Error {
     Error::new(
         Failure::Conflict,
         format!(
-            "{} changed after hipc read it for the question: its nodes, its operations in \
+            "{} changed after hippius read it for the question: its nodes, its operations in \
              flight, or what a node of it signs are not what the question was about, so \
              nothing was signed or sent",
             target.pool_named()
@@ -675,7 +675,7 @@ fn refuse_busy(target: &Target<'_>, node: &str, operations: &[Operation]) -> Res
             ),
         )
         .with_hint(format!(
-            "run `hipc compute kubernetes operations list {}` to follow that operation",
+            "run `hippius compute kubernetes operations list {}` to follow that operation",
             target.id
         ))),
     }
@@ -769,7 +769,7 @@ mod tests {
         assert_eq!(
             error.message(),
             "the pool `w` (`3`) of the Kubernetes cluster `prod` (`42`) has no \
-             `signing_params`, so hipc cannot sign a node for it"
+             `signing_params`, so hippius cannot sign a node for it"
         );
         for (pool, what) in [
             (

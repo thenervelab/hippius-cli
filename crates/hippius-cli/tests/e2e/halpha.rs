@@ -1,11 +1,11 @@
-//! `hipc billing native-quote` and `hipc billing top-up --method halpha`: the hAlpha quote,
+//! `hippius billing native-quote` and `hippius billing top-up --method halpha`: the hAlpha quote,
 //! the custodial buy, and the follow of its purchase.
 
 use hippius::routes::billing;
 use serde_json::{Value, json};
 
 use crate::common::{
-    BILLING, Hipc, Home, MEMBER, PROJECT, Reply, Route, Server, route_each, route_of,
+    BILLING, Hippius, Home, MEMBER, PROJECT, Reply, Route, Server, route_each, route_of,
 };
 
 const QUOTE: &str = "/api/billing/native/quote/";
@@ -23,10 +23,10 @@ const MIN_CREDITS: &str = "6123333331683333331";
 const KEY: &str = "3f2c9a1e-7b4d-4e8a-9c01-5d6e7f8a9b0c";
 /// The hint of an account that signs its own buys: the console, where such a buy is made.
 const SELF_SIGN_HINT: &str = "top up with hAlpha in the console at `https://console.hippius.com`";
-/// The refusal of an account that signs its own buys: plain, with no promise of a `hipc` that
+/// The refusal of an account that signs its own buys: plain, with no promise of a `hippius` that
 /// signs them.
 const SELF_SIGN: &str = "the account signs its own hAlpha buys (`self_sign`), and those are \
-                         made in the console; a card or Bitcoin top-up works with `hipc` too";
+                         made in the console; a card or Bitcoin top-up works with `hippius` too";
 const ADDRESS: &str = "5DfhGyQdFobKM8NsWvEeAKk5EQQgYe9AydgJ7rMB6E1EqRzV";
 /// The note a text-mode run prints once the buy is accepted, up to its random key.
 const ACCEPTED: &str = "note: the buy was accepted as the purchase `p_1` under the key `";
@@ -122,28 +122,28 @@ fn purchases(statuses: &[&str]) -> Route {
 }
 
 fn top_up(server: &Server, extra: &[&str]) -> crate::common::Run {
-    top_up_with(Hipc::against(&Home::new(), server), extra)
+    top_up_with(Hippius::against(&Home::new(), server), extra)
 }
 
 /// [`top_up`] with the real 3-second poll interval instead of the suite's short one, for a
 /// test that counts the reads a deadline leaves room for.
 fn top_up_at_the_real_interval(server: &Server, extra: &[&str]) -> crate::common::Run {
     top_up_with(
-        Hipc::against(&Home::new(), server).env_remove("HIPC_TEST_POLL_INTERVAL_MS"),
+        Hippius::against(&Home::new(), server).env_remove("HIPPIUS_TEST_POLL_INTERVAL_MS"),
         extra,
     )
 }
 
-fn top_up_with(hipc: Hipc, extra: &[&str]) -> crate::common::Run {
+fn top_up_with(hippius: Hippius, extra: &[&str]) -> crate::common::Run {
     let mut args = vec!["billing", "top-up", "--method", "halpha", "--alpha", "1.5"];
     args.extend_from_slice(extra);
-    hipc.run(&args)
+    hippius.run(&args)
 }
 
 #[test]
 fn the_quote_is_printed_as_sent() {
     let server = Server::start(vec![quote(&json!({}))]);
-    let run = Hipc::against(&Home::new(), &server).run(&["billing", "native-quote"]);
+    let run = Hippius::against(&Home::new(), &server).run(&["billing", "native-quote"]);
     assert_eq!(run.code(), Some(0));
     assert_eq!(run.stdout(), format!("{}\n", quote_body(&json!({}))));
     assert_eq!(server.only_request().header("x-hippius-account"), None);
@@ -152,8 +152,12 @@ fn the_quote_is_printed_as_sent() {
 #[test]
 fn the_quote_shows_decimals_in_text_mode() {
     let server = Server::start(vec![quote(&json!({}))]);
-    let run =
-        Hipc::against(&Home::new(), &server).run(&["--output", "text", "billing", "native-quote"]);
+    let run = Hippius::against(&Home::new(), &server).run(&[
+        "--output",
+        "text",
+        "billing",
+        "native-quote",
+    ]);
     assert_eq!(run.code(), Some(0), "{}", run.stderr());
     let out = run.stdout();
     for shown in ["4.123456789012345678", "0.01", "20"] {
@@ -189,7 +193,7 @@ fn the_halpha_routes_refuse_another_account_project_or_billing_account() {
                     args.push("--dry-run");
                 }
                 args.extend_from_slice(command);
-                Hipc::against(&Home::new(), &server)
+                Hippius::against(&Home::new(), &server)
                     .run(&args)
                     .fails(2, code);
             }
@@ -201,20 +205,20 @@ fn the_halpha_routes_refuse_another_account_project_or_billing_account() {
         "[profiles.default]\nbilling = \"{BILLING}\"\nproject = \"{PROJECT}\"\n"
     ));
     let server = Server::start(vec![quote(&json!({}))]);
-    let run = Hipc::against(&home, &server).run(&quote_args);
+    let run = Hippius::against(&home, &server).run(&quote_args);
     assert_eq!(run.code(), Some(0), "{}", run.stderr());
     let sent = server.only_request();
     assert_eq!(sent.header("x-hippius-billing"), None);
     assert_eq!(sent.header("x-hippius-project"), None);
     // On a write a stored project is refused, and a stored billing account is skipped
     // (tenet 12): the buy spends the signed-in user's own hAlpha either way.
-    Hipc::against(&home, &server)
+    Hippius::against(&home, &server)
         .run(&buy_args)
         .fails(2, "project_scope_unsupported");
     let home = Home::new();
     home.write_config(&format!("[profiles.default]\nbilling = \"{BILLING}\"\n"));
     let server = Server::start(vec![quote(&json!({})), purchases(&[]), buy("completed")]);
-    let run = Hipc::against(&home, &server).run(&buy_args);
+    let run = Hippius::against(&home, &server).run(&buy_args);
     assert_eq!(run.code(), Some(0), "{}", run.stderr());
     for sent in server.requests() {
         assert_eq!(sent.header("x-hippius-billing"), None);
@@ -274,7 +278,7 @@ fn a_purchase_in_flight_blocks_a_second_buy() {
     );
     assert_eq!(
         error["hint"],
-        "run `hipc api GET /billing/native/purchases/` until it is `completed` or `failed`, \
+        "run `hippius api GET /billing/native/purchases/` until it is `completed` or `failed`, \
          then top up again"
     );
     assert_eq!(
@@ -439,7 +443,7 @@ fn a_purchase_the_list_never_shows_says_so_at_the_deadline() {
     assert_eq!(
         after_accepted(run.stderr()),
         "warning: the purchase `p_1` was still `queued` after 1 second, and the purchases \
-         list never showed it; `hipc billing balance` shows the credits once it completes\n"
+         list never showed it; `hippius billing balance` shows the credits once it completes\n"
     );
 }
 
@@ -522,7 +526,7 @@ fn the_follow_reads_again_until_the_purchase_is_final() {
     );
     assert!(
         run.stderr().contains(
-            "note: the purchase `p_1` completed; `hipc billing balance` shows the credits"
+            "note: the purchase `p_1` completed; `hippius billing balance` shows the credits"
         ),
         "{}",
         run.stderr()
@@ -561,7 +565,7 @@ fn the_follow_stops_at_the_wait_timeout_with_the_row_it_has() {
     assert_eq!(
         after_accepted(text.stderr()),
         format!(
-            "warning: the purchase `p_1` was still `submitted` after 1 second; `hipc billing \
+            "warning: the purchase `p_1` was still `submitted` after 1 second; `hippius billing \
              balance` shows the credits once it completes\n{NOTE}"
         )
     );
@@ -613,7 +617,7 @@ fn an_unknown_status_is_a_partial_failure_and_a_missing_id_a_warning() {
     assert_eq!(error["code"], "partial_failure");
     assert_eq!(
         error["message"],
-        "the purchase `p_1` is `refunded`, a status `hipc` does not know"
+        "the purchase `p_1` is `refunded`, a status `hippius` does not know"
     );
     assert_eq!(
         error["details"],
@@ -689,7 +693,7 @@ fn the_follow_waits_out_a_passing_outage_and_reports_a_lasting_one() {
     assert_eq!(error["code"], "permission");
     assert_eq!(
         error["hint"],
-        "run `hipc api GET /billing/native/purchases/` to see where the purchase `p_1` stands"
+        "run `hippius api GET /billing/native/purchases/` to see where the purchase `p_1` stands"
     );
 }
 
@@ -713,18 +717,18 @@ fn the_quote_rules_out_a_buy_before_anything_is_bought() {
             json!({"enabled": false, "reason": "maintenance"}),
             "hAlpha top-ups are off (`enabled` is `false` in the quote): the API says \
              `maintenance`",
-            "run `hipc billing native-quote` until it says `enabled` is `true`, then top up again",
+            "run `hippius billing native-quote` until it says `enabled` is `true`, then top up again",
         ),
         (
             json!({"enabled": false}),
             "hAlpha top-ups are off (`enabled` is `false` in the quote)",
-            "run `hipc billing native-quote` until it says `enabled` is `true`, then top up again",
+            "run `hippius billing native-quote` until it says `enabled` is `true`, then top up again",
         ),
         (
             json!({"stale": true}),
             "the hAlpha price on chain is stale (`stale` is `true` in the quote), and the chain \
              refuses a buy at a stale price",
-            "run `hipc billing native-quote` until it says `stale` is `false`, then top up again",
+            "run `hippius billing native-quote` until it says `stale` is `false`, then top up again",
         ),
         (json!({"custodial": false}), SELF_SIGN, SELF_SIGN_HINT),
         (
@@ -755,7 +759,7 @@ fn the_quote_rules_out_a_buy_before_anything_is_bought() {
 }
 
 #[test]
-fn a_quote_hipc_cannot_read_or_price_is_internal() {
+fn a_quote_hippius_cannot_read_or_price_is_internal() {
     for changes in [
         json!({"stale": "no"}),
         json!({"alpha_price": 4.12}),
@@ -767,7 +771,7 @@ fn a_quote_hipc_cannot_read_or_price_is_internal() {
         let error = top_up(&server, &["--yes"]).fails(1, "internal");
         assert_eq!(
             error["message"],
-            "cannot get the hAlpha quote: the API answered with a shape `hipc` does not read",
+            "cannot get the hAlpha quote: the API answered with a shape `hippius` does not read",
             "{changes}"
         );
     }
@@ -778,7 +782,7 @@ fn a_quote_hipc_cannot_read_or_price_is_internal() {
         error["message"]
             .as_str()
             .unwrap()
-            .contains("larger than `hipc` counts"),
+            .contains("larger than `hippius` counts"),
         "{error}"
     );
 }
@@ -830,7 +834,7 @@ fn a_buy_that_may_have_reached_the_server_names_its_key() {
     assert_eq!(
         error["hint"],
         format!(
-            "run `hipc billing top-up --method halpha --alpha 1.5 --yes --min-credits \
+            "run `hippius billing top-up --method halpha --alpha 1.5 --yes --min-credits \
              6.123333331683333331 --idempotency-key {key}` to retry this exact buy, which the \
              API answers as the first rather than buying again"
         )
@@ -850,7 +854,7 @@ fn the_retry_hint_keeps_the_profile_and_is_not_doubled() {
         )
     };
     let server = Server::start(vec![quote(&json!({})), purchases(&[]), failed()]);
-    let work = Hipc::against(&home, &server)
+    let work = Hippius::against(&home, &server)
         .run(&[
             "--profile",
             "work",
@@ -865,7 +869,7 @@ fn the_retry_hint_keeps_the_profile_and_is_not_doubled() {
         .fails(1, "internal");
     let hint = work["hint"].as_str().unwrap();
     assert!(
-        hint.starts_with("run `hipc --profile work billing top-up --method halpha"),
+        hint.starts_with("run `hippius --profile work billing top-up --method halpha"),
         "{hint}"
     );
     let server = Server::start(vec![quote(&json!({})), failed()]);
@@ -882,13 +886,13 @@ fn the_retry_hint_keeps_the_profile_and_is_not_doubled() {
         KEY,
         "--yes",
     ];
-    let again = Hipc::against(&home, &server)
+    let again = Hippius::against(&home, &server)
         .run(&args)
         .fails(1, "internal");
     assert_eq!(
         again["hint"],
         format!(
-            "run `hipc {}` to retry this exact buy, which the API answers as the first rather \
+            "run `hippius {}` to retry this exact buy, which the API answers as the first rather \
              than buying again",
             args.join(" ")
         )
@@ -958,7 +962,7 @@ fn without_yes_the_question_names_the_credits_after_the_quote() {
 #[test]
 fn a_dry_run_lists_the_three_requests_and_sends_nothing() {
     let server = Server::start(vec![]);
-    let doc = Hipc::tokenless(&Home::new(), &server)
+    let doc = Hippius::tokenless(&Home::new(), &server)
         .run(&[
             "--dry-run",
             "billing",
@@ -1001,7 +1005,7 @@ fn a_dry_run_lists_the_three_requests_and_sends_nothing() {
     assert_eq!(requests[1]["idempotency_key"], "<a new key for this run>");
     assert!(requests[0].get("idempotency_key").is_none());
     assert_eq!(doc["reads_first"], doc["requests"][0]);
-    let doc = Hipc::new(&Home::new())
+    let doc = Hippius::new(&Home::new())
         .run(&[
             "--dry-run",
             "billing",
@@ -1087,7 +1091,7 @@ fn the_amount_flags_belong_to_their_methods() {
     for (flags, message) in cases {
         let mut args = vec!["billing", "top-up", "--yes"];
         args.extend_from_slice(flags);
-        let error = Hipc::against(&Home::new(), &server)
+        let error = Hippius::against(&Home::new(), &server)
             .run(&args)
             .fails(2, "usage");
         assert_eq!(error["message"], message, "{flags:?}");
@@ -1096,10 +1100,10 @@ fn the_amount_flags_belong_to_their_methods() {
 }
 
 #[test]
-fn an_alpha_amount_hipc_cannot_send_exactly_is_usage() {
+fn an_alpha_amount_hippius_cannot_send_exactly_is_usage() {
     let server = Server::start(vec![]);
     for alpha in ["0", "0.009", "1e2", "0.0000000000000000001", "abc", ".5"] {
-        let error = Hipc::against(&Home::new(), &server)
+        let error = Hippius::against(&Home::new(), &server)
             .run(&[
                 "billing", "top-up", "--method", "halpha", "--alpha", alpha, "--yes",
             ])
@@ -1109,7 +1113,7 @@ fn an_alpha_amount_hipc_cannot_send_exactly_is_usage() {
             "{alpha}: {error}"
         );
     }
-    let error = Hipc::against(&Home::new(), &server)
+    let error = Hippius::against(&Home::new(), &server)
         .run(&[
             "billing", "top-up", "--method", "halpha", "--alpha", "0.005", "--yes",
         ])
@@ -1124,7 +1128,7 @@ fn an_alpha_amount_hipc_cannot_send_exactly_is_usage() {
     let halpha = ["billing", "top-up", "--method", "halpha", "--alpha", "1"];
     for timeout in ["0", "901"] {
         let argv = [&halpha[..], &["--wait-timeout", timeout, "--yes"]].concat();
-        let error = Hipc::against(&Home::new(), &server)
+        let error = Hippius::against(&Home::new(), &server)
             .run(&argv)
             .fails(2, "usage");
         assert_eq!(
@@ -1135,7 +1139,7 @@ fn an_alpha_amount_hipc_cannot_send_exactly_is_usage() {
         );
     }
     let argv = [&halpha[..], &["--idempotency-key", "not-a-key", "--yes"]].concat();
-    let error = Hipc::against(&Home::new(), &server)
+    let error = Hippius::against(&Home::new(), &server)
         .run(&argv)
         .fails(2, "usage");
     assert_eq!(
@@ -1147,7 +1151,7 @@ fn an_alpha_amount_hipc_cannot_send_exactly_is_usage() {
     // The longest wait is 900 seconds, which a dry run takes.
     let argv = [&halpha[..], &["--wait-timeout", "900", "--dry-run"]].concat();
     assert_eq!(
-        Hipc::against(&Home::new(), &server).run(&argv).ok()["dry_run"],
+        Hippius::against(&Home::new(), &server).run(&argv).ok()["dry_run"],
         true
     );
 }

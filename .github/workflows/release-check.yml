@@ -45,7 +45,7 @@ jobs:
         env:
           TARGET: ${{ matrix.target }}
         run: |
-          bin="target/${TARGET}/release/hipc"
+          bin="target/${TARGET}/release/hippius"
           scripts/package.sh "${bin}" "${RUNNER_TEMP}/a.tar.gz"
           cargo clean --release --target "${TARGET}" -p hippius-cli -p hippius
           cargo build --release --locked --target "${TARGET}"

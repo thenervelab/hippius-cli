@@ -1,4 +1,4 @@
-# Contributing to hipc
+# Contributing to hippius
 
 Thanks for helping. Bugs and ideas go in an issue first; a security problem goes in a
 private report, as [SECURITY.md](SECURITY.md) says. A small fix can come straight as a pull
@@ -13,7 +13,7 @@ request.
   layout, and the lint, format, and comment policy.
 - `crates/hippius` is the library: HTTP, the config and AWS files, errors, the account,
   project, and billing header rules, and the list shapes. It never prints.
-- `crates/hippius-cli` is the `hipc` binary: argv, the output mode, every byte of output, and
+- `crates/hippius-cli` is the `hippius` binary: argv, the output mode, every byte of output, and
   the steps of each command.
 
 ## Build
@@ -22,7 +22,7 @@ request.
 
 ```sh
 cargo build --locked
-./target/debug/hipc --help
+./target/debug/hippius --help
 ```
 
 ## Checks
@@ -34,11 +34,12 @@ and workflow linters on every pull request.
 cargo fmt --all --check
 cargo clippy --workspace --all-targets --locked -- -D warnings
 RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked
+RUSTDOCFLAGS="-D warnings" cargo doc -p hippius-cli --bin hippius --no-deps --locked
 cargo test --workspace --locked
 cargo deny check
 ```
 
-The `hipc schema` document, its error table and a set of dry runs are held by `insta`
+The `hippius schema` document, its error table and a set of dry runs are held by `insta`
 snapshots (ARCHITECTURE.md, "Tests"). A change that moves any of them fails until the
 snapshot is refreshed with `INSTA_UPDATE=always cargo test -p hippius-cli`; read the diff of
 the `.snap` files and commit it with the change, so a reviewer sees every changed line.
@@ -83,7 +84,7 @@ a design problem: change the design, not the gate.
 
 ## Tests never call the live API
 
-No test reaches `api.hippius.com`. End-to-end tests run the `hipc` binary against a local
+No test reaches `api.hippius.com`. End-to-end tests run the `hippius` binary against a local
 listener on `127.0.0.1` with a fake token. A new command gets such a test, and a row in
 `scripts/release-check.sh`, which maintainers run against a release with a real token. That
 script stays read-only against the live API: only GETs reach it, and every write runs against
@@ -94,7 +95,7 @@ a dead loopback origin.
 `scripts/manual_test.sh` walks a person with a real token through the user journeys in
 [docs/user-journeys.md](docs/user-journeys.md), against the live API: first run and login,
 account and billing, Drive, S3, Hub, compute, CDN, the team, support, agent use, and token
-hygiene. It installs the latest release, or tests `--hipc <path>`. Each scenario runs in a
+hygiene. It installs the latest release, or tests `--hippius <path>`. Each scenario runs in a
 fresh temporary home that logs in and out. Every command is printed with its output, its
 exit code, and PASS or FAIL, and the transcript also goes to `manual_test.log`.
 
@@ -104,7 +105,7 @@ HIPPIUS_TOKEN=<token> scripts/manual_test.sh --tier write   # also creates and d
 scripts/manual_test.sh --list                               # the scenarios and their commands
 ```
 
-The token reaches `hipc auth login` on stdin, never argv, and is masked in the output. The
+The token reaches `hippius auth login` on stdin, never argv, and is masked in the output. The
 account is left as it was found:
 
 - The write tier creates only a bucket, an S3 sub token, an SSH key, and a Hub key, and
@@ -122,31 +123,31 @@ Documentation is part of the command (tenet 16). The layers, each short and poin
 next, are listed in [docs/README.md](docs/README.md): the README, `docs/getting-started.md`,
 `docs/agents.md` and its topic pages under `docs/agents/`, and `docs/user-journeys.md`. The
 binary is the reference: what one command takes and does is said by its `--help` and by
-`hipc schema`, never by a page.
+`hippius schema`, never by a page.
 
 - Help text is the contract's prose. The short help is one sentence in sentence case with no
   final period and the flag the command needs at the end (`; needs --yes`); the long help says
   what the command sends, reads first, and refuses; every page ends with examples that parse.
   No backticks and no `<https://...>` link syntax in help: it is shown unchanged in the
-  terminal, in `hipc schema`, and on the web. The unit tests in `crates/hippius-cli/src/cli.rs`
+  terminal, in `hippius schema`, and on the web. The unit tests in `crates/hippius-cli/src/cli.rs`
   hold the shape (one sentence, sentence case, no final period, no backticks, examples that
   parse); review holds the content (what it sends, reads first, and refuses, and the flag it
   names).
-- A page teaches how to use `hipc`, not what each command takes: the grammar, how to find a
+- A page teaches how to use `hippius`, not what each command takes: the grammar, how to find a
   command, the output and error contract, the safety rules, and a few examples chosen to show a
   point. It does not list a command's flags or every command of a group; it says how to ask
   the binary. So adding or removing a command changes no page unless it changes how an agent
   starts, or a rule that holds across commands.
 - `docs/agents.md` is what an agent reads first, and it stays under 10 KB; each page under
   `docs/agents/` stays under 6 KB and is opened only when a task needs it. A test holds both
-  sizes. Before adding a paragraph, check that `--help` or `hipc schema` cannot say it.
+  sizes. Before adding a paragraph, check that `--help` or `hippius schema` cannot say it.
 
 - A change to a command's surface (a command, a flag, an effect, a confirmation, a guard, an
   error code) updates, in the same pull request: `CHANGELOG.md`; the pages that show the
   command, if any; and, when an
   agent's first steps change, the `llms.txt` and the CLI section of docs.hippius.com (once
   it is published), whose source is the public `hippius-doc` repository. The contract tests
-  run every `hipc` command the README, `docs/getting-started.md`, and the agent pages show,
+  run every `hippius` command the README, `docs/getting-started.md`, and the agent pages show,
   so a renamed command or flag fails until the pages follow.
 - Prose follows tenet 15: plain sentences, literals in backticks, no exclamation marks, no
   "please", and nothing private: no internal repository, file, or person's name.

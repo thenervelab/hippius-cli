@@ -8,18 +8,21 @@ repository.workspace = true
 publish = false
 
 [[bin]]
-name = "hipc"
+name = "hippius"
 path = "src/main.rs"
+# The library crate has the same name, so `cargo doc --workspace` would write both to
+# target/doc/hippius. CI documents this target on its own, for the link check.
+doc = false
 
 [dependencies]
-# `hipc compute ssh-keys create` decodes a public key's base64 to check that the key inside
+# `hippius compute ssh-keys create` decodes a public key's base64 to check that the key inside
 # is whole. Already in the tree, through the library.
 base64ct.workspace = true
 clap.workspace = true
 clap_complete.workspace = true
 hippius.workspace = true
 # The new private files are created in their checked directory's descriptor (`openat`), which
-# the standard library cannot do, and `hipc auth login` reads a token typed at the terminal
+# the standard library cannot do, and `hippius auth login` reads a token typed at the terminal
 # with echo off (termios). rustix is already in the tree, through the library.
 rustix = { workspace = true, features = ["system", "termios"] }
 # A route's body type and a view of an answer are the library's; the binary names their traits
@@ -37,14 +40,14 @@ hippius = { path = "../hippius", features = ["test-support"] }
 # listening, an origin that refuses every connection. rustix is already in the tree, through
 # the library.
 rustix = { workspace = true, features = ["pty", "event", "net"] }
-# The e2e tests verify the signatures `hipc` sends against the test key's public half. Already
+# The e2e tests verify the signatures `hippius` sends against the test key's public half. Already
 # in the tree, through the library; base64ct, which they decode with, is a dependency above.
 ed25519-dalek.workspace = true
 # The script tests read Cargo.toml and packaging/pypi/pyproject.toml as TOML. Already in the
 # tree, through the library.
 toml.workspace = true
 yaml-rust2.workspace = true
-# Snapshots of `hipc schema`, its error table and the dry-run documents (owner decision D7).
+# Snapshots of `hippius schema`, its error table and the dry-run documents (owner decision D7).
 insta.workspace = true
 
 [lints]

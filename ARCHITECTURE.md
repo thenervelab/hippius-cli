@@ -1,6 +1,6 @@
 # Architecture
 
-How the code of `hipc` is laid out and the rules it keeps, for the people who change it.
+How the code of `hippius` is laid out and the rules it keeps, for the people who change it.
 [TENETS.md](TENETS.md) is the contract with callers and wins every disagreement;
 [CONTRIBUTING.md](CONTRIBUTING.md) lists the checks a pull request passes. Nothing here is
 visible to a caller, so breaking a rule below is not a breaking change, but review refuses it
@@ -14,7 +14,7 @@ code is the "today" part, and a change follows that.
 Two crates. A layer calls down, never up.
 
 ```
-crates/hippius-cli   the `hipc` binary: argv, the output mode, every byte of output
+crates/hippius-cli   the `hippius` binary: argv, the output mode, every byte of output
   main.rs            entry point; calls `run::run` and exits with its code
   run.rs             parses argv, builds the context, dispatches one command, hands the result to output
   cli.rs, cli/       the clap grammar, one file per group; its doc comments are the help text.
@@ -26,12 +26,12 @@ crates/hippius-cli   the `hipc` binary: argv, the output mode, every byte of out
                      the steps of each command, one module per group; each returns `Printed`
   context.rs         what a command runs with: global flags, the terminal, and the steps of
                      every request (dry run, confirmation, then the network; tenet 5)
-  spec.rs, spec/     what each command does to the server, for `hipc schema` (tenet 7): one
+  spec.rs, spec/     what each command does to the server, for `hippius schema` (tenet 7): one
                      function of rows per command group (`spec/rows.rs`), and its routes
   output.rs          every byte written to stdout and stderr (tenets 3, 4 and 15)
   extensions.rs, extensions/
                      the closed list of first-party extensions (tenet 1): the groups each
-                     mounts, the `extensions` array of `hipc schema`, and the refusal of a
+                     mounts, the `extensions` array of `hippius schema`, and the refusal of a
                      group whose extension is not installed. lookup.rs finds and checks the
                      program, dispatch.rs `exec`s it with the words, flags, and environment
                      of contract v1, probe.rs reads its `__hipc` documents for the schema.
@@ -40,7 +40,7 @@ crates/hippius-cli   the `hipc` binary: argv, the output mode, every byte of out
   hidden.rs          a secret typed at the terminal, read without echo
 crates/hippius       the library: never prints, never reads argv
   client.rs          the HTTP client: origin, headers, limits, redirects, the answer
-  routes.rs, routes/ every endpoint `hipc` calls, one constant per method and path, one file
+  routes.rs, routes/ every endpoint `hippius` calls, one constant per method and path, one file
                      per service, with its policy: the row decides
   account.rs         which account a request acts in, and the policy of routes with no row
   project.rs         which project and billing account a request acts in
@@ -48,7 +48,7 @@ crates/hippius       the library: never prints, never reads argv
   json.rs            the list shapes of the API and the list envelope
   private_file.rs    files only the caller may read: config, AWS files, secret files
   private_object.rs  a private file that holds one JSON object of secrets
-  aws.rs             the AWS CLI profile that `hipc s3 configure` writes
+  aws.rs             the AWS CLI profile that `hippius s3 configure` writes
   kubernetes.rs      the cluster key: signatures and the sealed kubeconfig
   wallet.rs          BIP-39 phrases and the keys they derive
   app_secrets.rs, dns.rs
@@ -90,7 +90,7 @@ The layering:
 
 ### The table: `hippius::routes`
 
-`crates/hippius/src/routes/` holds every endpoint `hipc` calls, one file per service
+`crates/hippius/src/routes/` holds every endpoint `hippius` calls, one file per service
 (`account`, `billing`, `cdn`, `compute`, `databases`, `drive`, `hub`, `kubernetes`,
 `network`, `runners`, `s3`, `support`). Each is a constant in a `routes!` table:
 
@@ -114,7 +114,7 @@ MEMBER_DELETE: 1 = Route::delete("/api/accounts/members/{member_id}/")
   whether it is `permanent`, whether its 503 means it was `undone_on_503`, how the server
   pages its list (`paged(Paging::Numbered)`, `Totalled`, `UntilShort`, `Cursor`,
   `Continuation`: the query
-  that asks for a page and the answer's shape), and the `guard` `hipc api` holds it back with.
+  that asks for a page and the answer's shape), and the `guard` `hippius api` holds it back with.
 - Names: a list is the plural (`MEMBERS`), one item the singular (`MEMBER`), and a write the
   noun and its verb (`MEMBER_UPDATE`, `MEMBER_DELETE`, `INVITE_CREATE`).
 
@@ -122,12 +122,12 @@ A command builds its request from the constant: `Request::to(&routes::account::M
 [member_id])`. `Route::path` percent-encodes each value as one path segment (a `{name..}`
 value keeps its `/`), and the client refuses a path with a percent-encoding, so a value that
 needs one is refused before anything is sent rather than reaching another route. The
-request keeps its target as `hipc api` takes it, without the base, so a hint that names the
-route (`run hipc api GET /accounts/members/`) reads as a caller types it; the client adds
-`API_BASE` back. `API_BASE` is also where `hipc api` puts a path given without it: the one
+request keeps its target as `hippius api` takes it, without the base, so a hint that names the
+route (`run hippius api GET /accounts/members/`) reads as a caller types it; the client adds
+`API_BASE` back. `API_BASE` is also where `hippius api` puts a path given without it: the one
 place the client knows the base.
 
-`hipc schema` lists each command's `routes` (`spec/routes.rs` maps each command to its
+`hippius schema` lists each command's `routes` (`spec/routes.rs` maps each command to its
 constants), and `scripts/release-check.sh` and `scripts/manual_test.sh` read a route from
 there (`schema_route` in `scripts/lib.sh`) rather than keep their own copy.
 
@@ -138,7 +138,7 @@ server's router picks a route: the template with the most literal segments among
 match, then the method; a `HEAD` reaches the `GET` row) and takes its
 policy: the account class, project and billing handling, whether the answer reveals a
 secret, whether a read provisions, whether the route is permanent, whether a 503 means it was
-undone, and the guard `hipc api` applies. A guard that refuses carries why and the one path to
+undone, and the guard `hippius api` applies. A guard that refuses carries why and the one path to
 the route's effect; the message names the method the request sent, so a write method that
 borrows the guard of another write method of its route names its own. A write method with no
 row borrows only from the rows of the template its path reaches (`routes::route_at`,
@@ -147,7 +147,7 @@ nothing. The path is tried in each form the tables match (slashless, with a form
 in another letter case). The secret, provisioning, permanent-delete, and guard checks also
 read it under every other API version (`account::in_every_version`), so a refused or secret
 route stays so on a version the API adds before a row names it; the row lookup itself
-reads the path only as written, so `hipc api` still treats such a path as a route it does
+reads the path only as written, so `hippius api` still treats such a path as a route it does
 not know. A table pattern that ends in `{..}/` covers a whole subtree, its root included, so
 one entry holds every path under a pass-through such as the Agent Core agent proxy
 (`account::matches_pattern`).
@@ -162,8 +162,8 @@ template that names its placeholder anything else takes any value.
 
 The tables in `account.rs` and `project.rs` (`SCOPED_PREFIXES`, `PERSONAL_PREFIXES`,
 `PERSONAL_PATHS`, the project and billing tables, and the secret and guard tables of the
-routes only `hipc api` reaches) decide only a path no row matches, and fail closed for one
-they do not list either (tenet 12). `hipc api` treats a route with no row as one `hipc`
+routes only `hippius api` reaches) decide only a path no row matches, and fail closed for one
+they do not list either (tenet 12). `hippius api` treats a route with no row as one `hippius`
 does not know: a `GET` needs `--reveal`, and a write warns (TENETS 7 and 9). These tests keep
 the two apart:
 
@@ -176,12 +176,12 @@ the two apart:
 - `routes::tests::every_row_is_reached_by_its_own_path`, and
   `the_most_literal_row_wins_and_a_head_reaches_the_get`: the lookup itself.
 - `spec::tests::every_listed_route_is_a_row_that_pages_as_its_command_does`: every route
-  `hipc schema` lists is a row, and a command takes the page flags exactly when one of its
+  `hippius schema` lists is a row, and a command takes the page flags exactly when one of its
   routes is `paged`; `spec::tests::every_row_is_a_route_some_command_lists`: the converse,
-  so "a route no command lists" in `hipc schema` is exactly a route with no row.
+  so "a route no command lists" in `hippius schema` is exactly a route with no row.
   `pagination::every_route_here_pages_as_its_row_says` holds the end-to-end paging tables
   to the rows too.
-- Every request an end-to-end run sends is checked against the routes `hipc schema` lists for
+- Every request an end-to-end run sends is checked against the routes `hippius schema` lists for
   the command (`tests/e2e/common/routes.rs`), so a command that starts sending to another
   route fails until it is listed.
 
@@ -190,13 +190,13 @@ the two apart:
 Every command builds its requests from `hippius::routes` with `Request::to`, and the
 end-to-end tests serve the same constants (`common::route_of`, and `common::route_each_of` for
 a route that answers several times). Two kinds of request are still built from a written
-target, with `Request::new`, and `commands::tests::only_hipc_api_builds_a_request_from_a_written_target`
+target, with `Request::new`, and `commands::tests::only_hippius_api_builds_a_request_from_a_written_target`
 fails on any other:
 
-- `hipc api` (`commands/api.rs`), which sends the route it is given.
+- `hippius api` (`commands/api.rs`), which sends the route it is given.
 - A dry-run placeholder that `Route::path` would percent-encode, and the client then
-  refuse: `hipc hub subscription subscribe --replace` sends `SUBSCRIPTION_CANCEL`'s template
-  with `{subscription_id}` as it is. (`hipc compute vms create --open-port` builds its dry
+  refuse: `hippius hub subscription subscribe --replace` sends `SUBSCRIPTION_CANCEL`'s template
+  with `{subscription_id}` as it is. (`hippius compute vms create --open-port` builds its dry
   run from `Request::to` with a plain stand-in id, and writes `<the vm_id the launch
   returns>` into the URL afterwards.)
 
@@ -206,7 +206,7 @@ that serve a route with a query string, which `route_of` does not cover.
 
 ## Bodies and views
 
-What `hipc` sends is typed; what the server answers is printed as it came.
+What `hippius` sends is typed; what the server answers is printed as it came.
 
 - **A body** is a `#[derive(Serialize)]` struct in the route's file, `routes/<service>.rs`,
   below the `routes!` table, named after its route: `MEMBER_UPDATE` takes
@@ -281,19 +281,19 @@ way everywhere. `list::run` reads a list the way its route's row says the server
 (`Request::paging`), into one `hippius::Page` whose `Next` is a link or a token
 (`list::read_page`, which holds the readers of the two styles the library does not:
 `Totalled`, by `total`, `UntilShort`, while a page is full, and `Continuation`, held to the
-`--page-token` rules); `hipc s3 tokens list`, `hipc hub usage --repositories`, and `hipc api
---all` walk their pages through the same loop. `hipc api
+`--page-token` rules); `hippius s3 tokens list`, `hippius hub usage --repositories`, and `hippius api
+--all` walk their pages through the same loop. `hippius api
 --all` follows `next` links only, so a page of a route its row says pages by number or token
 that names a next page is `internal` rather than read as the last.
 
-## How `hipc api` says its rules
+## How `hippius api` says its rules
 
-`hipc api`'s `refused_when`, its guards' `when` and its `confirmation_when` in `hipc schema`,
+`hippius api`'s `refused_when`, its guards' `when` and its `confirmation_when` in `hippius schema`,
 the help of `--change-isolation`, `--public` and `--remove-others`, and the refusals in its long
 help are written by `cli/api/rules.rs` from the route rows and the guard table
 (`hippius::api_routes`, `hippius::api_guard`), never by hand. A library test holds `api_guard`
 to the rule the client applies, and `e2e/api.rs` `every_refusal_is_named...` checks each
-refusal's behaviour and both texts. A route only `hipc api` reaches is a row too, listed under
+refusal's behaviour and both texts. A route only `hippius api` reaches is a row too, listed under
 `["api"]` in `spec/routes.rs`.
 
 ## How to add a command (today)
@@ -307,13 +307,13 @@ refusal's behaviour and both texts. A route only `hipc api` reaches is a row too
 2. The steps in `commands/<group>.rs`, returning `Printed`; dispatch from the group's `run`
    (or `run.rs` for `auth` and `account`).
 3. Its row in its group's function in `spec/rows.rs`. A test walks the parser and fails when
-   a command has no row, and the `hipc schema` snapshot shows the row.
+   a command has no row, and the `hippius schema` snapshot shows the row.
 4. Its routes: a constant in `hippius::routes` for each, built with `Request::to`, and the
    command's arm in `spec/routes.rs` (see "How to add a route"). A write's body is a struct
    beside the route, and a field it decides on is read through a view ("Bodies and views").
 5. An end-to-end test in `crates/hippius-cli/tests/e2e/` against the local server, and a row
    in `scripts/release-check.sh` (read-only against the live API), which reads the route
-   from `hipc schema`.
+   from `hippius schema`.
 6. A `CHANGELOG.md` line, and the docs pages that show it, if any (CONTRIBUTING, "Docs").
 
 ## How to add a route or an API version
@@ -334,36 +334,36 @@ ships `GET /api/v2/accounts/members/`, whose answer renames `members` to `result
 
 1. Add `MEMBERS_V2: 0 = Route::get("/api/v2/accounts/members/").scoped();` beside
    `MEMBERS` in `routes/account.rs`. Nothing else: `/api/v2/accounts/` is under no prefix of
-   `SCOPED_PREFIXES`, so without the row a membership would be refused on it, and `hipc api`
+   `SCOPED_PREFIXES`, so without the row a membership would be refused on it, and `hippius api`
    would treat it as a route it does not know. The row decides, which is why it carries the
    class.
 2. Point `members_list` in `commands/account.rs` at `routes::account::MEMBERS_V2`, and
    `["account", "members", ...]` in `spec/routes.rs` at the new constant. Keep the old
-   constant listed by moving it to the `["api"]` arm, which lists the routes only `hipc api`
+   constant listed by moving it to the `["api"]` arm, which lists the routes only `hippius api`
    reaches: a row no command lists fails
-   `spec::tests::every_row_is_a_route_some_command_lists`. If `hipc` reads a renamed field
+   `spec::tests::every_row_is_a_route_some_command_lists`. If `hippius` reads a renamed field
    to decide something (`members` in `member_grants`), change that read in its one place.
 3. A printed document that changes shape needs a new `schema_version` (tenet 15) and a
    `CHANGELOG.md` line. To keep the old shape, add the old field beside the new one before
    printing, the one transformation tenet 15 allows.
 4. Delete `MEMBERS`, and its line in the `["api"]` arm, when no command sends it. Until
-   then `hipc api` knows both versions. After it, `hipc api` treats the old path as a route
+   then `hippius api` knows both versions. After it, `hippius api` treats the old path as a route
    it does not know: a `GET` of it needs `--reveal` and a write warns, which is a
    `CHANGELOG.md` line. A guard or a `reveals` the new row carries still holds for the old
    path, since those checks read a path under every version the table names.
 
-The version is never a client setting, and `hipc` never negotiates it at run time: a release
+The version is never a client setting, and `hippius` never negotiates it at run time: a release
 sends the version of each route it was tested against. A `Deprecation` or `Sunset` header on
 an answer is surfaced as a warning (`Client::take_deprecation_warnings`, which
 `Context::transmit` moves into the run's warnings after each request, one per route), and a
-`410` gets a hint to upgrade `hipc` (tenet 15).
+`410` gets a hint to upgrade `hippius` (tenet 15).
 
 ## Error model
 
 There is one error type, `hippius::Error`, in both crates; neither uses `anyhow` or `eyre`.
 An `Error` carries a `Code` from the closed table of tenet 4 (which fixes its name and exit
 code), a message, an optional hint, optional details, and what was already done
-(`SideEffects`). `Code::ALL` lists every code for `hipc schema`. A new code is a contract
+(`SideEffects`). `Code::ALL` lists every code for `hippius schema`. A new code is a contract
 change, not a refactor. An exit-1 failure is built with `Error::new`, which takes a `Failure`
 (the exit-1 codes alone); every exit-2 code has its own constructor that takes the hint it must
 carry (`Error::usage`, `Error::confirmation_required`, ...), so an exit-2 error without one
@@ -376,7 +376,7 @@ their causes on purpose instead of chaining them.
 
 `output.rs` writes every byte, with `write_all` (a closed pipe must not panic). A command
 returns `Printed`: a `Document`, a `List` (the envelope of tenet 6), `Raw` bytes, or a `Body`
-from `hipc api`. `output` renders it in the mode `run` resolved (JSON or text). In JSON mode
+from `hippius api`. `output` renders it in the mode `run` resolved (JSON or text). In JSON mode
 a failure is exactly one error object on stderr; in text mode a short paragraph. Text for a
 person is escaped so no server value can move the cursor or disguise a name. Notes, prompts
 and `--debug` lines go to stderr through `context`.
@@ -389,13 +389,13 @@ and `--debug` lines go to stderr through `context`.
 - **CLI unit tests**: in `cli.rs` (help shape, examples parse), `spec.rs` (every command has a
   row), `output.rs`, `run.rs`.
 - **End to end**: `crates/hippius-cli/tests/e2e/`, one test binary (`main.rs` declares a
-  module per area). Each test runs the built `hipc` against a local server on `127.0.0.1`
+  module per area). Each test runs the built `hippius` against a local server on `127.0.0.1`
   (`common.rs`), with a fake token, and checks the requests it sent. No test reaches the live
   API.
 - **Waits**: every command that waits on the server (the VM and App Engine launch and
-  `push-secrets` waits, the hAlpha follow, and `hipc auth login --web`'s device-code poll)
+  `push-secrets` waits, the hAlpha follow, and `hippius auth login --web`'s device-code poll)
   pauses through one function, `paced` in `commands/poll.rs`. A debug
-  build reads `HIPC_TEST_POLL_INTERVAL_MS` there, a whole number of milliseconds above
+  build reads `HIPPIUS_TEST_POLL_INTERVAL_MS` there, a whole number of milliseconds above
   zero, and uses it in place of the real interval; any other value is ignored. A
   zero pause (the hAlpha follow's first read) stays zero, and a server's `Retry-After` is
   still honoured. The e2e harness (`common::command`) sets it to 50 for every run, so a
@@ -404,7 +404,7 @@ and `--debug` lines go to stderr through `context`.
   is compiled only with debug assertions, so a release build ignores it; the release-build
   action fails a release binary that holds the name, and `tests/scripts` checks that step
   against the debug binary and checks that the release profile keeps debug assertions off.
-- **Browser opener**: a debug build starts the program `HIPC_TEST_BROWSER_OPENER` names in
+- **Browser opener**: a debug build starts the program `HIPPIUS_TEST_BROWSER_OPENER` names in
   place of the system's (`commands/auth/device.rs`), so no test opens a browser on macOS,
   where the opener is `/usr/bin/open` and not looked up on `PATH`. It is compiled only with
   debug assertions, as the poll interval is.
@@ -420,7 +420,7 @@ and `--debug` lines go to stderr through `context`.
   (`unwrap_or_else(|_| dir.clone())` where the error cannot be produced in a test) raises
   the uncovered-function count; borrow the fallback (`.ok()`, then `unwrap_or(&dir)`) or pass
   a function item (`map_or(Ok(()), create_private_dirs)`).
-- **Snapshots** (`insta`) hold only documents `hipc` wholly owns: the whole `hipc schema`
+- **Snapshots** (`insta`) hold only documents `hippius` wholly owns: the whole `hippius schema`
   document and its error table (`spec.rs`, kept in `src/snapshots/`), and the dry runs of a
   set of commands that covers each way a dry run is built (`tests/e2e/snapshots.rs`, kept in
   `tests/e2e/snapshots/`). A change to a row, a help line, a route or a dry run shows there
@@ -430,7 +430,7 @@ and `--debug` lines go to stderr through `context`.
 
 ## Lint, format and comment policy
 
-`hipc` follows the house Rust style `rust-style` (opted in with `baseline = true` under
+`hippius` follows the house Rust style `rust-style` (opted in with `baseline = true` under
 `[workspace.metadata.house-check]` in `Cargo.toml`, rule REPO-1). Where it and TENETS
 disagree, TENETS wins. Its rule IDs are named in reviews and commit messages, never in code
 comments.
@@ -459,19 +459,19 @@ comments.
   states its invariant, or a test to a comment. A doc comment opens with one sentence, and a
   public library function that can fail says how under `# Errors`.
 
-### Where `hipc` departs from the house templates
+### Where `hippius` departs from the house templates
 
-- **`rustfmt.toml` exists.** The house style keeps none. `hipc` keeps a stable-only one
+- **`rustfmt.toml` exists.** The house style keeps none. `hippius` keeps a stable-only one
   because `rustfmt` run outside cargo (an editor) formats as the 2015 edition without it. Its
   editions must match `Cargo.toml`'s.
 - **Duplicate versions fail** (`multiple-versions = "deny"`, the template warns): the
-  duplicates `hipc` carries are few and listed with their reasons, so a new one is a decision.
+  duplicates `hippius` carries are few and listed with their reasons, so a new one is a decision.
 - **TLS crates are banned** by name in `deny.toml`; the template bans nothing.
 - **Unused template entries are dropped**: `module_name_repetitions` (a restriction lint now,
   off unless named) and the template's custom `cfg` names, which the code does not use.
 - **No `rust-version`.** Both crates are unpublished; the workspace pins its toolchain in
   `rust-toolchain.toml`, as the house rule asks of an application (REPO-11).
-- **No `anyhow` in the binary.** The house allows it in a CLI; `hipc`'s error object is the
+- **No `anyhow` in the binary.** The house allows it in a CLI; `hippius`'s error object is the
   contract (tenet 4), so both crates use `hippius::Error`.
 - **`unreachable!` is linted** (`clippy::unreachable`): an `expect` stating the invariant, or a
   `let ... else` that returns, takes its place, as for `unwrap`.

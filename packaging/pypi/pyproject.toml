@@ -1,8 +1,7 @@
-# The PyPI package `hippius`: a binary-only wheel that installs the `hipc` command, the
+# The PyPI package `hippius`: a binary-only wheel that installs the `hippius` command, the
 # way ruff and uv ship their Rust binaries. maturin builds crates/hippius-cli and puts its
-# `hipc` binary in the wheel's scripts; there is no Python code. The version is the workspace
-# version from Cargo.toml. The package is `hippius` and the command is `hipc`; `hipc` on PyPI
-# is an unrelated project.
+# `hippius` binary in the wheel's scripts; there is no Python code. The version is the workspace
+# version from Cargo.toml. Versions 0.2.x of the package were the retired IPFS SDK.
 
 # One exact maturin, the one the release builds the wheels with (`maturin-version` in
 # .github/actions/release-build/action.yml), so Dependabot (the `pip` entry in
@@ -15,7 +14,7 @@ build-backend = "maturin"
 [project]
 name = "hippius"
 dynamic = ["version"]
-description = "hipc, the Hippius command-line tool"
+description = "The Hippius command-line tool"
 readme = "README.md"
 license = "MIT OR Apache-2.0"
 # Both names are symlinks to the files at the repository root. maturin 1.16 refuses `..` in

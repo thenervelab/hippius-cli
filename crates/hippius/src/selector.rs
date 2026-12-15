@@ -24,7 +24,7 @@ impl AccountId {
         self.0.refusal(what)
     }
 
-    /// Whether the id is the one stored in the profile (`hipc account use`), not one given
+    /// Whether the id is the one stored in the profile (`hippius account use`), not one given
     /// for this run.
     pub fn is_stored(&self) -> bool {
         matches!(self.0.source, Source::Profile { .. })
@@ -209,12 +209,12 @@ impl Selector {
         }
     }
 
-    /// The `hipc` group that lists and stores the ids.
+    /// The `hippius` group that lists and stores the ids.
     fn group(self) -> &'static str {
         match self {
-            Self::Account => "hipc account",
-            Self::Project => "hipc account projects",
-            Self::Billing => "hipc account billing-accounts",
+            Self::Account => "hippius account",
+            Self::Project => "hippius account projects",
+            Self::Billing => "hippius account billing-accounts",
         }
     }
 
@@ -272,7 +272,7 @@ pub(crate) fn is_id(selector: Selector, text: &str) -> bool {
 }
 
 /// Whether `text` names one of `selector`'s kind where a route's path takes it: an id, or
-/// `default`, the Default one, as `hipc account billing-accounts costs default` sends it.
+/// `default`, the Default one, as `hippius account billing-accounts costs default` sends it.
 pub(crate) fn names_one_of(selector: Selector, text: &str) -> bool {
     is_id(selector, text) || text == DEFAULT
 }

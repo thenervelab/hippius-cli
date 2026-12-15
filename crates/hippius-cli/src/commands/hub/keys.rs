@@ -1,4 +1,4 @@
-//! `hipc hub keys`: the namespace's scoped CI keys.
+//! `hippius hub keys`: the namespace's scoped CI keys.
 //!
 //! A key is a registry robot with one role. A create and a rotate answer its secret once,
 //! so both need `--reveal` before anything is sent (tenet 9), and the list never prints a
@@ -19,7 +19,7 @@ use crate::commands::hub::{
 use crate::commands::{Printed, print_list_with, print_with, require_reveal_or_file};
 use crate::context::{Context, Gate};
 
-const KEYS_LIST_COMMAND: &str = "hipc hub keys list";
+const KEYS_LIST_COMMAND: &str = "hippius hub keys list";
 
 pub(crate) fn run(ctx: &Context<'_>, command: &HubKeys) -> Result<Printed> {
     let printed = match command {
@@ -66,7 +66,7 @@ fn get(ctx: &Context<'_>, id: u64) -> Result<Printed> {
 }
 
 /// A key as the list and `get` print it ([`without_robot_secrets`]): `secret: null` (tenet
-/// 9), and the `docker_login_command` `hipc` builds for the key's `login` (null without one).
+/// 9), and the `docker_login_command` `hippius` builds for the key's `login` (null without one).
 /// Swagger says only the create and the rotate answer the secret. `what` names the answer in
 /// the refusal.
 ///
@@ -77,11 +77,11 @@ fn get(ctx: &Context<'_>, id: u64) -> Result<Printed> {
 fn listed_key(row: Value, what: &str) -> Result<Value> {
     let Some(mut row) = without_robot_secrets(row) else {
         return Err(Error::internal(format!(
-            "{what} holds a `docker login` command, which may pass the secret, and `hipc` does \
+            "{what} holds a `docker login` command, which may pass the secret, and `hippius` does \
              not print a key secret"
         ))
         .with_hint(
-            "log in with `docker login --password-stdin`; `hipc hub keys rotate <key_id> --reveal \
+            "log in with `docker login --password-stdin`; `hippius hub keys rotate <key_id> --reveal \
              --yes` issues a new secret",
         ));
     };
@@ -192,7 +192,7 @@ fn delete(ctx: &Context<'_>, id: u64) -> Result<Printed> {
         |response| {
             let body = response.json()?;
             // The key is deleted either way, so a body that cannot be printed whole gives way
-            // to the document `hipc` writes for no body, rather than an error for a done write.
+            // to the document `hippius` writes for no body, rather than an error for a done write.
             let done = json!({ "id": id, "deleted": true });
             Ok(if body.is_null() {
                 done
@@ -203,5 +203,5 @@ fn delete(ctx: &Context<'_>, id: u64) -> Result<Printed> {
     )
 }
 
-/// What a Hub key delete ends, for its question and `hipc api`'s.
+/// What a Hub key delete ends, for its question and `hippius api`'s.
 pub(crate) const DELETED: &str = "every CI job that uses its secret stops working";

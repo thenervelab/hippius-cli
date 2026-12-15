@@ -1,4 +1,4 @@
-//! The routes each command sends to, which `hipc schema` lists under `routes`, so a caller
+//! The routes each command sends to, which `hippius schema` lists under `routes`, so a caller
 //! and the release scripts learn them from the binary rather than keep their own copy.
 //!
 //! An end-to-end check holds every request a command sends in the test suite against the
@@ -23,9 +23,9 @@ fn endpoint<const N: usize>(route: &'static Route<N>) -> &'static Endpoint {
 }
 
 /// The routes the command at `path` may send to, each once: none for a command that sends
-/// nothing. `hipc api` sends to the route it is given; it lists the routes `hipc` knows that
-/// only it reaches, so every route `hipc` knows is listed by some command, and one no command
-/// lists is one `hipc` does not know (`TENETS.md` tenet 7).
+/// nothing. `hippius api` sends to the route it is given; it lists the routes `hippius` knows that
+/// only it reaches, so every route `hippius` knows is listed by some command, and one no command
+/// lists is one `hippius` does not know (`TENETS.md` tenet 7).
 pub(super) fn routes(path: &[&str]) -> Vec<&'static Endpoint> {
     match path {
         ["api"] => sends![
@@ -54,7 +54,7 @@ pub(super) fn routes(path: &[&str]) -> Vec<&'static Endpoint> {
     }
 }
 
-/// The routes of `hipc auth ...`, by the rest of the path.
+/// The routes of `hippius auth ...`, by the rest of the path.
 fn of_auth(path: &[&str]) -> Vec<&'static Endpoint> {
     match path {
         ["login"] => sends![
@@ -69,7 +69,7 @@ fn of_auth(path: &[&str]) -> Vec<&'static Endpoint> {
     }
 }
 
-/// The routes of `hipc account ...`, by the rest of the path.
+/// The routes of `hippius account ...`, by the rest of the path.
 fn of_account(path: &[&str]) -> Vec<&'static Endpoint> {
     match path {
         ["list" | "get"] => sends![account::ACCOUNTS],
@@ -123,7 +123,7 @@ fn of_account(path: &[&str]) -> Vec<&'static Endpoint> {
     }
 }
 
-/// The routes of `hipc billing ...`, by the rest of the path.
+/// The routes of `hippius billing ...`, by the rest of the path.
 fn of_billing(path: &[&str]) -> Vec<&'static Endpoint> {
     match path {
         ["balance"] => sends![billing::BALANCE],
@@ -173,7 +173,7 @@ fn of_billing(path: &[&str]) -> Vec<&'static Endpoint> {
     }
 }
 
-/// The routes of `hipc drive ...`, by the rest of the path.
+/// The routes of `hippius drive ...`, by the rest of the path.
 fn of_drive(path: &[&str]) -> Vec<&'static Endpoint> {
     match path {
         ["plans"] => sends![drive::PLANS],
@@ -187,7 +187,7 @@ fn of_drive(path: &[&str]) -> Vec<&'static Endpoint> {
     }
 }
 
-/// The routes of `hipc s3 ...`, by the rest of the path.
+/// The routes of `hippius s3 ...`, by the rest of the path.
 fn s3(path: &[&str]) -> Vec<&'static Endpoint> {
     match path {
         ["plans"] => sends![s3::PLANS],
@@ -214,7 +214,7 @@ fn s3(path: &[&str]) -> Vec<&'static Endpoint> {
     }
 }
 
-/// The routes of `hipc hub ...`, by the rest of the path.
+/// The routes of `hippius hub ...`, by the rest of the path.
 fn of_hub(path: &[&str]) -> Vec<&'static Endpoint> {
     match path {
         ["plans"] => sends![hub::PLANS],
@@ -252,7 +252,7 @@ fn of_hub(path: &[&str]) -> Vec<&'static Endpoint> {
     }
 }
 
-/// The routes of `hipc compute ...`, by the rest of the path.
+/// The routes of `hippius compute ...`, by the rest of the path.
 fn of_compute(path: &[&str]) -> Vec<&'static Endpoint> {
     match path {
         ["prices"] => sends![compute::PRICES],
@@ -316,7 +316,7 @@ fn of_compute(path: &[&str]) -> Vec<&'static Endpoint> {
     }
 }
 
-/// The routes of `hipc compute app-engine ...`, by the rest of the path.
+/// The routes of `hippius compute app-engine ...`, by the rest of the path.
 fn of_compute_app_engine(path: &[&str]) -> Vec<&'static Endpoint> {
     match path {
         ["get"] => sends![compute::APP_ENGINE_INFO],
@@ -359,7 +359,7 @@ fn of_compute_app_engine(path: &[&str]) -> Vec<&'static Endpoint> {
     }
 }
 
-/// The routes of `hipc compute runners ...`, by the rest of the path.
+/// The routes of `hippius compute runners ...`, by the rest of the path.
 fn of_compute_runners(path: &[&str]) -> Vec<&'static Endpoint> {
     match path {
         ["settings", "get"] => sends![runners::SETTINGS],
@@ -375,7 +375,7 @@ fn of_compute_runners(path: &[&str]) -> Vec<&'static Endpoint> {
     }
 }
 
-/// The routes of `hipc compute databases ...`, by the rest of the path.
+/// The routes of `hippius compute databases ...`, by the rest of the path.
 fn of_compute_databases(path: &[&str]) -> Vec<&'static Endpoint> {
     match path {
         ["list"] => sends![databases::DATABASES],
@@ -393,7 +393,7 @@ fn of_compute_databases(path: &[&str]) -> Vec<&'static Endpoint> {
     }
 }
 
-/// The routes of `hipc compute kubernetes ...`, by the rest of the path.
+/// The routes of `hippius compute kubernetes ...`, by the rest of the path.
 fn of_compute_kubernetes(path: &[&str]) -> Vec<&'static Endpoint> {
     match path {
         ["clusters", "list"] => sends![kubernetes::CLUSTERS],
@@ -426,7 +426,7 @@ fn of_compute_kubernetes(path: &[&str]) -> Vec<&'static Endpoint> {
     }
 }
 
-/// The routes of `hipc cdn ...`, by the rest of the path.
+/// The routes of `hippius cdn ...`, by the rest of the path.
 fn of_cdn(path: &[&str]) -> Vec<&'static Endpoint> {
     match path {
         ["prices"] => sends![cdn::PRICES],
@@ -478,7 +478,7 @@ fn of_cdn(path: &[&str]) -> Vec<&'static Endpoint> {
     }
 }
 
-/// The routes of `hipc dns ...`, by the rest of the path.
+/// The routes of `hippius dns ...`, by the rest of the path.
 fn of_dns(path: &[&str]) -> Vec<&'static Endpoint> {
     match path {
         ["prices"] => sends![dns::PRICES],
@@ -503,7 +503,7 @@ fn of_dns(path: &[&str]) -> Vec<&'static Endpoint> {
     }
 }
 
-/// The routes of `hipc support ...`, by the rest of the path.
+/// The routes of `hippius support ...`, by the rest of the path.
 fn of_support(path: &[&str]) -> Vec<&'static Endpoint> {
     match path {
         ["tickets", "list"] => sends![support::TICKETS],
@@ -517,7 +517,7 @@ fn of_support(path: &[&str]) -> Vec<&'static Endpoint> {
     }
 }
 
-/// The routes of `hipc network ...`, by the rest of the path.
+/// The routes of `hippius network ...`, by the rest of the path.
 fn of_network(path: &[&str]) -> Vec<&'static Endpoint> {
     match path {
         ["get"] => sends![network::ME],
@@ -559,7 +559,7 @@ fn of_network(path: &[&str]) -> Vec<&'static Endpoint> {
     }
 }
 
-/// The routes of `hipc sandbox ...`, by the rest of the path.
+/// The routes of `hippius sandbox ...`, by the rest of the path.
 fn of_sandbox(path: &[&str]) -> Vec<&'static Endpoint> {
     match path {
         ["list"] => sends![sandboxes::SANDBOXES],

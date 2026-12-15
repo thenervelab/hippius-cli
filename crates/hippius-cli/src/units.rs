@@ -1,4 +1,4 @@
-//! Exact decimal amounts: the one grammar every amount `hipc` reads or compares is held to, and
+//! Exact decimal amounts: the one grammar every amount `hippius` reads or compares is held to, and
 //! the money types built on it.
 //!
 //! An amount is plain digits, then optionally a point and more digits: no sign, no exponent,

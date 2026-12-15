@@ -25,7 +25,7 @@ routes! {
     GROUP_DELETE: 1 = Route::delete("/api/network/groups/{group_id}/").scoped();
 
     /// Adds one peer to a group, or removes one: the body says which. An explicit remove is
-    /// not a list replace, so `hipc api` needs nothing beyond `--yes` for it.
+    /// not a list replace, so `hippius api` needs nothing beyond `--yes` for it.
     GROUP_MEMBERS_UPDATE: 1 = Route::post("/api/network/groups/{group_id}/members/").scoped();
 
     /// The network policies.
@@ -34,8 +34,8 @@ routes! {
     /// Creates a policy.
     POLICY_CREATE: 0 = Route::post("/api/network/policies/").scoped();
 
-    /// Changes a policy. `ports` replaces the policy's whole list, so `hipc api` needs
-    /// `--remove-others` on a body that sets it, as `hipc network policies update --port` does;
+    /// Changes a policy. `ports` replaces the policy's whole list, so `hippius api` needs
+    /// `--remove-others` on a body that sets it, as `hippius network policies update --port` does;
     /// the delete carries the guard too, as every write method of the route takes it.
     POLICY_UPDATE: 1 = Route::patch("/api/network/policies/{policy_id}/")
         .scoped()
@@ -73,8 +73,8 @@ routes! {
     /// Adds a resource to a VPC.
     VPC_RESOURCE_CREATE: 1 = Route::post("/api/network/networks/{vpc_id}/resources/").scoped();
 
-    /// Changes a resource of a VPC. `groups` replaces the resource's whole list, so `hipc api`
-    /// needs `--remove-others` on a body that sets it, as `hipc network vpcs resources update
+    /// Changes a resource of a VPC. `groups` replaces the resource's whole list, so `hippius api`
+    /// needs `--remove-others` on a body that sets it, as `hippius network vpcs resources update
     /// --group` does; the delete carries the guard too, as every write method of the route
     /// takes it.
     VPC_RESOURCE_UPDATE: 2 =

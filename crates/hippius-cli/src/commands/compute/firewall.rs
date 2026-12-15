@@ -1,4 +1,4 @@
-//! `hipc compute firewall update`: the rules file, read and checked rule by rule, and the
+//! `hippius compute firewall update`: the rules file, read and checked rule by rule, and the
 //! guarded replace of a VM's inbound rules. The rules a file holds and the rules the server
 //! answers are read by one reader ([`Rule::read`]) and compared as entries ([`Rule::entry`]),
 //! so a rule the file leaves out is seen.
@@ -62,7 +62,7 @@ pub(super) fn update(ctx: &Context<'_>, args: &FirewallUpdate) -> Result<Printed
     };
     let current = |answer: Value| {
         let unreadable = || crate::commands::unreadable(&read_action);
-        // `--remove-others` compares nothing, so a server rule `hipc` does not read must not
+        // `--remove-others` compares nothing, so a server rule `hippius` does not read must not
         // refuse a replace the person has said yes to: only the revision is read.
         let entries = if args.remove_others {
             Vec::new()
@@ -366,7 +366,7 @@ fn firewall_rules(path: &Path) -> Result<(Vec<Value>, Vec<Rule>)> {
                 "the firewall rule list from {file} is not a JSON object with a `rules` array, \
                  or an array of rules"
             ),
-            "write the rules as `{\"rules\": [...]}`, the shape `hipc compute firewall get` \
+            "write the rules as `{\"rules\": [...]}`, the shape `hippius compute firewall get` \
              prints, or as a bare array",
         )
     };
@@ -629,7 +629,7 @@ mod tests {
     }
 
     /// Each malformed rule of a file, port, and source is refused with what is wrong; the e2e
-    /// suite pins one of each through `hipc` (`public_ip::a_malformed_rule_refuses_...`).
+    /// suite pins one of each through `hippius` (`public_ip::a_malformed_rule_refuses_...`).
     #[test]
     fn a_malformed_rule_port_or_source_is_refused_with_what_is_wrong() {
         let problem = |rule: &str| {

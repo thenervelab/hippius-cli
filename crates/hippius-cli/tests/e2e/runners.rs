@@ -1,11 +1,11 @@
-//! `hipc compute runners`: GitHub Actions runner settings, installations, jobs, and the
+//! `hippius compute runners`: GitHub Actions runner settings, installations, jobs, and the
 //! connect URL.
 
 use hippius::routes::runners;
 use serde_json::{Value, json};
 
 use crate::common::{
-    Hipc, Home, MEMBER, PROJECT, Reply, Route, Run, Server, draft, parsed, route, route_of,
+    Hippius, Home, MEMBER, PROJECT, Reply, Route, Run, Server, draft, parsed, route, route_of,
 };
 
 /// The settings, shaped as the live answer was on 2026-10-27 (values made up).
@@ -38,14 +38,14 @@ const CONNECT: &str = concat!(
     r#""state":"s1.sig","expires_in":600}"#
 );
 
-fn hipc(server: &Server, args: &[&str]) -> Run {
-    Hipc::against(&Home::new(), server).run(&runners(args))
+fn hippius(server: &Server, args: &[&str]) -> Run {
+    Hippius::against(&Home::new(), server).run(&runners(args))
 }
 
 fn text(server: &Server, args: &[&str]) -> Run {
     let mut argv = vec!["--output", "text"];
     argv.extend(runners(args));
-    Hipc::against(&Home::new(), server).run(&argv)
+    Hippius::against(&Home::new(), server).run(&argv)
 }
 
 fn runners<'a>(args: &[&'a str]) -> Vec<&'a str> {
@@ -71,7 +71,10 @@ fn settings_get_prints_the_settings_as_sent() {
         [],
         Reply::json(200, SETTINGS),
     )]);
-    assert_eq!(hipc(&server, &["settings", "get"]).ok(), parsed(SETTINGS));
+    assert_eq!(
+        hippius(&server, &["settings", "get"]).ok(),
+        parsed(SETTINGS)
+    );
     let request = server.only_request();
     assert_eq!(request.method, "GET");
     assert_eq!(request.target, "/api/runners/settings/");
@@ -124,7 +127,7 @@ fn settings_update_sends_only_the_flags_given() {
     for (flags, body) in cases {
         let mut argv = vec!["settings", "update", "--yes"];
         argv.extend(flags);
-        assert_eq!(hipc(&server, &argv).ok(), parsed(SETTINGS), "{flags:?}");
+        assert_eq!(hippius(&server, &argv).ok(), parsed(SETTINGS), "{flags:?}");
         let request = server.requests().pop().expect("one request per case");
         assert_eq!(request.method, "PUT");
         assert_eq!(request.target, "/api/runners/settings/");
@@ -175,7 +178,7 @@ fn settings_update_needs_yes_and_its_question_names_every_change() {
     for (flags, what) in cases {
         let mut argv = vec!["settings", "update"];
         argv.extend(flags);
-        let error = hipc(&server, &argv).fails(2, "confirmation_required");
+        let error = hippius(&server, &argv).fails(2, "confirmation_required");
         assert_eq!(
             error["message"],
             format!("this would {what}, and `--yes` was not passed"),
@@ -219,7 +222,7 @@ fn settings_update_sends_a_cut_unasked() {
     ] {
         let mut argv = vec!["settings", "update"];
         argv.extend(flags);
-        hipc(&server, &argv).ok();
+        hippius(&server, &argv).ok();
         let put = server.requests().pop().expect("the PUT");
         assert_eq!(put.method, "PUT", "{flags:?}");
     }
@@ -231,21 +234,21 @@ fn settings_update_sends_a_cut_unasked() {
     ] {
         let mut argv = vec!["settings", "update"];
         argv.extend(flags);
-        hipc(&server, &argv).ok();
+        hippius(&server, &argv).ok();
         assert_eq!(server.requests().pop().unwrap().method, "PUT", "{flags:?}");
     }
     assert_eq!(server.requests().len(), 22);
     // `0` at once may mean no cap, so it asks as a raise does, unless the setting is `0`.
-    hipc(&server, &["settings", "update", "--max-concurrent", "0"])
+    hippius(&server, &["settings", "update", "--max-concurrent", "0"])
         .fails(2, "confirmation_required");
     let zero = r#"{"enabled":true,"max_concurrent":0}"#;
     let at_zero = Server::start(vec![
         route_of(&runners::SETTINGS, [], Reply::json(200, zero)),
         route_of(&runners::SETTINGS_UPDATE, [], Reply::json(200, zero)),
     ]);
-    hipc(&at_zero, &["settings", "update", "--max-concurrent", "0"]).ok();
+    hippius(&at_zero, &["settings", "update", "--max-concurrent", "0"]).ok();
     assert_eq!(at_zero.requests().pop().unwrap().method, "PUT");
-    // A setting the read does not hold as hipc compares it may be a raise, so it asks.
+    // A setting the read does not hold as hippius compares it may be a raise, so it asks.
     let odd = r#"{"enabled":"yes","max_concurrent":"4","allowed_sizes":"small","default_region":null,"allow_public_repos":null}"#;
     let server = Server::start(vec![route_of(
         &runners::SETTINGS,
@@ -260,7 +263,7 @@ fn settings_update_sends_a_cut_unasked() {
     ] {
         let mut argv = vec!["settings", "update"];
         argv.extend(flags);
-        hipc(&server, &argv).fails(2, "confirmation_required");
+        hippius(&server, &argv).fails(2, "confirmation_required");
     }
     // Turning runners off, closing public repositories, or a region never asks, whatever the
     // read holds.
@@ -268,7 +271,7 @@ fn settings_update_sends_a_cut_unasked() {
         route_of(&runners::SETTINGS, [], Reply::json(200, odd)),
         route_of(&runners::SETTINGS_UPDATE, [], Reply::json(200, on)),
     ]);
-    hipc(
+    hippius(
         &server,
         &[
             "settings",
@@ -289,7 +292,7 @@ fn settings_update_sends_a_cut_unasked() {
         Reply::json(502, r#"{"error":"x"}"#),
     )]);
     let error =
-        hipc(&server, &["settings", "update", "--enabled", "false"]).fails(1, "unavailable");
+        hippius(&server, &["settings", "update", "--enabled", "false"]).fails(1, "unavailable");
     assert_eq!(error["side_effects"], "none");
     assert_eq!(server.only_request().method, "GET");
 }
@@ -297,8 +300,8 @@ fn settings_update_sends_a_cut_unasked() {
 #[test]
 fn settings_update_refuses_bad_flags_before_any_request_or_token() {
     let server = Server::start(vec![]);
-    // The parser asks for one of the settings, as `hipc schema` lists them in a group.
-    let error = Hipc::tokenless(&Home::new(), &server)
+    // The parser asks for one of the settings, as `hippius schema` lists them in a group.
+    let error = Hippius::tokenless(&Home::new(), &server)
         .run(&runners(&["settings", "update", "--yes"]))
         .fails(2, "usage");
     let message = error["message"].as_str().expect("a message");
@@ -311,7 +314,7 @@ fn settings_update_refuses_bad_flags_before_any_request_or_token() {
     ] {
         assert!(message.contains(flag), "{flag}: {message}");
     }
-    let error = hipc(
+    let error = hippius(
         &server,
         &[
             "settings",
@@ -340,7 +343,7 @@ fn settings_update_refuses_bad_flags_before_any_request_or_token() {
     ] {
         let mut argv = vec!["settings", "update", "--yes"];
         argv.extend(flags);
-        hipc(&server, &argv).fails(2, "usage");
+        hippius(&server, &argv).fails(2, "usage");
     }
     assert!(server.requests().is_empty());
 }
@@ -366,7 +369,7 @@ fn settings_update_errors_map_to_their_codes() {
             route_of(&runners::SETTINGS, [], Reply::json(200, SETTINGS)),
             route_of(&runners::SETTINGS_UPDATE, [], Reply::json(status, body)),
         ]);
-        let error = hipc(
+        let error = hippius(
             &server,
             &["settings", "update", "--enabled", "true", "--yes"],
         )
@@ -384,7 +387,7 @@ fn installations_list_prints_the_envelope_from_a_bare_array() {
         [],
         Reply::json(200, &format!("[{INSTALLATION}]")),
     )]);
-    let doc = hipc(&server, &["installations", "list"]).ok();
+    let doc = hippius(&server, &["installations", "list"]).ok();
     assert_eq!(
         doc,
         json!({"items": [parsed(INSTALLATION)], "next_page_token": null})
@@ -398,7 +401,7 @@ fn installations_list_prints_the_envelope_from_a_bare_array() {
         [],
         Reply::json(200, r#"{"installations":[]}"#),
     )]);
-    hipc(&odd, &["installations", "list"]).fails(1, "internal");
+    hippius(&odd, &["installations", "list"]).fails(1, "internal");
 }
 
 #[test]
@@ -408,14 +411,15 @@ fn installations_delete_needs_yes_and_prints_a_document_on_204() {
         [&7],
         Reply::json(204, ""),
     )]);
-    let error = hipc(&server, &["installations", "delete", "7"]).fails(2, "confirmation_required");
+    let error =
+        hippius(&server, &["installations", "delete", "7"]).fails(2, "confirmation_required");
     assert_eq!(
         error["message"],
         "this would unlink the GitHub App installation `7` from the account, and `--yes` was \
          not passed"
     );
     assert!(server.requests().is_empty());
-    let doc = hipc(&server, &["installations", "delete", "7", "--yes"]).ok();
+    let doc = hippius(&server, &["installations", "delete", "7", "--yes"]).ok();
     assert_eq!(doc, json!({"id": 7, "deleted": true}));
     let request = server.only_request();
     assert_eq!(request.method, "DELETE");
@@ -432,17 +436,17 @@ fn installations_delete_prints_a_body_and_maps_a_missing_one_to_not_found() {
         [&7],
         Reply::json(200, r#"{"id":7,"deleted":true,"note":"x"}"#),
     )]);
-    let doc = hipc(&server, &["installations", "delete", "7", "--yes"]).ok();
+    let doc = hippius(&server, &["installations", "delete", "7", "--yes"]).ok();
     assert_eq!(doc["note"], "x");
     let missing = Server::start(vec![route_of(
         &runners::INSTALLATION_DELETE,
         [&8],
         Reply::not_found(),
     )]);
-    let error = hipc(&missing, &["installations", "delete", "8", "--yes"]).fails(1, "not_found");
+    let error = hippius(&missing, &["installations", "delete", "8", "--yes"]).fails(1, "not_found");
     assert_eq!(error["http_status"], 404);
     for bad in ["x", "-1", "7/../8", ""] {
-        hipc(&missing, &["installations", "delete", bad, "--yes"]).fails(2, "usage");
+        hippius(&missing, &["installations", "delete", bad, "--yes"]).fails(2, "usage");
     }
     assert_eq!(missing.requests().len(), 1);
 }
@@ -457,7 +461,7 @@ fn jobs_reads_the_cursor_into_the_page_token() {
         ),
         jobs("", &first),
     ]);
-    let doc = hipc(&server, &["jobs"]).ok();
+    let doc = hippius(&server, &["jobs"]).ok();
     assert_eq!(
         doc,
         json!({"items": [parsed(REFUSED_JOB)], "next_page_token": "812"})
@@ -465,10 +469,10 @@ fn jobs_reads_the_cursor_into_the_page_token() {
     // The refusal is on the row, printed as sent: not an error of the command.
     assert_eq!(doc["items"][0]["refusal"]["code"], "compute_runway");
     assert_eq!(server.only_request().target, "/api/runners/jobs/");
-    let next = hipc(&server, &["jobs", "--page-token", "812"]).ok();
+    let next = hippius(&server, &["jobs", "--page-token", "812"]).ok();
     assert_eq!(next, json!({"items": [{"id": 5}], "next_page_token": null}));
     // A token with leading zeros is the same cursor.
-    hipc(&server, &["jobs", "--page-token", "0812"]).ok();
+    hippius(&server, &["jobs", "--page-token", "0812"]).ok();
     let targets: Vec<String> = server.requests().into_iter().map(|r| r.target).collect();
     assert_eq!(
         targets,
@@ -490,7 +494,7 @@ fn jobs_all_follows_the_cursor_until_it_is_null() {
         jobs("?before=2", r#"{"results":[{"id":1}],"next_before":null}"#),
         jobs("", r#"{"results":[{"id":3}],"next_before":3}"#),
     ]);
-    let all = hipc(&server, &["jobs", "--all"]).ok();
+    let all = hippius(&server, &["jobs", "--all"]).ok();
     assert_eq!(all, json!([{"id": 3}, {"id": 2}, {"id": 1}]));
     assert_eq!(server.requests().len(), 3);
 }
@@ -502,7 +506,7 @@ fn jobs_all_stops_on_a_repeated_cursor() {
         jobs("?before=8", r#"{"results":[],"next_before":9}"#),
         jobs("", r#"{"results":[],"next_before":9}"#),
     ]);
-    let error = hipc(&server, &["jobs", "--all"]).fails(1, "internal");
+    let error = hippius(&server, &["jobs", "--all"]).fails(1, "internal");
     assert_eq!(
         error["message"],
         "the API's next page leads back to `9`, which was already read"
@@ -521,9 +525,9 @@ fn jobs_refuses_a_limit_a_bad_token_and_a_page_that_is_not_a_cursor_page() {
         &["jobs", "--page-token", "99999999999999999999"],
         &["jobs", "--page-token", "3", "--all"],
     ] {
-        hipc(&server, args).fails(2, "usage");
+        hippius(&server, args).fails(2, "usage");
     }
-    let error = Hipc::tokenless(&Home::new(), &server)
+    let error = Hippius::tokenless(&Home::new(), &server)
         .run(&runners(&["jobs", "--page-token", "x"]))
         .fails(2, "usage");
     assert!(
@@ -538,7 +542,7 @@ fn jobs_refuses_a_limit_a_bad_token_and_a_page_that_is_not_a_cursor_page() {
         "[]",
     ] {
         let odd = Server::start(vec![jobs("", body)]);
-        hipc(&odd, &["jobs"]).fails(1, "internal");
+        hippius(&odd, &["jobs"]).fails(1, "internal");
     }
 }
 
@@ -549,7 +553,7 @@ fn connect_prints_the_url_document_and_says_the_console_finishes_the_link() {
         [],
         Reply::json(201, CONNECT),
     )]);
-    assert_eq!(hipc(&server, &["connect"]).ok(), parsed(CONNECT));
+    assert_eq!(hippius(&server, &["connect"]).ok(), parsed(CONNECT));
     let request = server.only_request();
     assert_eq!(request.method, "POST");
     assert_eq!(request.target, "/api/runners/github/connect/");
@@ -578,7 +582,7 @@ fn connect_errors_map_to_their_codes() {
         let run = text(&server, &["connect"]);
         assert_eq!(run.code(), Some(1), "{}", run.stderr());
         assert!(!run.stderr().contains("open the"), "{}", run.stderr());
-        let error = hipc(&server, &["connect"]).fails(1, code);
+        let error = hippius(&server, &["connect"]).fails(1, code);
         assert_eq!(error["side_effects"], effects, "{status}");
         assert_eq!(error["retryable"], false, "{status}");
     }
@@ -602,7 +606,7 @@ fn a_membership_sends_the_account_header_on_every_route() {
         &["jobs"],
         &["connect"],
     ] {
-        Hipc::against(&Home::new(), &server)
+        Hippius::against(&Home::new(), &server)
             .env("HIPPIUS_ACCOUNT", MEMBER)
             .run(&runners(args))
             .ok();
@@ -616,7 +620,7 @@ fn a_membership_sends_the_account_header_on_every_route() {
     // The settings update reads the settings first.
     assert_eq!(server.requests().len(), 7);
     let own = Server::start(vec![jobs("", r#"{"results":[],"next_before":null}"#)]);
-    hipc(&own, &["jobs"]).ok();
+    hippius(&own, &["jobs"]).ok();
     assert_eq!(own.only_request().header("x-hippius-account"), None);
 }
 
@@ -651,7 +655,7 @@ fn these_runners_commands_dry_run_without_a_token_or_a_request() {
     ] {
         let mut argv = runners(args);
         argv.push("--dry-run");
-        let doc = Hipc::tokenless(&Home::new(), &server)
+        let doc = Hippius::tokenless(&Home::new(), &server)
             .env("HIPPIUS_ACCOUNT", MEMBER)
             .run(&argv)
             .ok();
@@ -664,7 +668,7 @@ fn these_runners_commands_dry_run_without_a_token_or_a_request() {
         );
         assert_eq!(draft(&doc)["account_header"], MEMBER, "{args:?}");
     }
-    let doc = hipc(
+    let doc = hippius(
         &server,
         &["settings", "update", "--max-concurrent", "4", "--dry-run"],
     )
@@ -683,7 +687,7 @@ const USAGE: &str = r#"{"period":"2026-11","total_credits":"3.25","jobs":4}"#;
 const BASE_UNITS: &str = "20000000000000000000";
 
 /// A limit answer shaped as the CDN cap's: `monthly_cap` in base units and the credits in
-/// `monthly_cap_credits`, given as a JSON value; `null` makes both `null`. hipc never reads the
+/// `monthly_cap_credits`, given as a JSON value; `null` makes both `null`. hippius never reads the
 /// base units, so they stay the same whatever the credits say.
 fn limit(credits: &str) -> String {
     let base = if credits == "null" {
@@ -724,9 +728,9 @@ fn methods(server: &Server) -> Vec<String> {
     server.requests().into_iter().map(|r| r.method).collect()
 }
 
-const NOT_ENABLED: &str = "the runner spend limit is not enabled on this server; run `hipc compute \
+const NOT_ENABLED: &str = "the runner spend limit is not enabled on this server; run `hippius compute \
                            runners settings get`, then lower `--max-concurrent` or \
-                           `--allowed-size` with `hipc compute runners settings update`";
+                           `--allowed-size` with `hippius compute runners settings update`";
 
 const SET_UNKNOWN: &str = "set the monthly runner spend cap to `50` credits, where the cap in \
                            force is unknown: the limit has no amount in `monthly_cap_credits`";
@@ -738,14 +742,14 @@ const REMOVE_UNKNOWN: &str = "remove the monthly runner spend cap, whose current
 /// nothing, then sends `body` with `--yes`.
 fn asks(answer: &str, cap: &str, what: &str, body: &Value) {
     let server = limit_server(answer, &applied(body));
-    let error = hipc(&server, &update(cap)).fails(2, "confirmation_required");
+    let error = hippius(&server, &update(cap)).fails(2, "confirmation_required");
     assert_eq!(
         error["message"],
         format!("this would {what}, and `--yes` was not passed"),
         "{answer} {cap}"
     );
     assert_eq!(methods(&server), ["GET"], "{answer} {cap}");
-    let doc = hipc(&server, &with_yes(&update(cap))).ok();
+    let doc = hippius(&server, &with_yes(&update(cap))).ok();
     assert_eq!(doc, parsed(&applied(body)), "{answer} {cap}");
     let sent = server.requests();
     assert_eq!(methods(&server), ["GET", "GET", "PUT"], "{answer} {cap}");
@@ -756,7 +760,7 @@ fn asks(answer: &str, cap: &str, what: &str, body: &Value) {
 #[test]
 fn usage_prints_the_spend_as_sent() {
     let server = Server::start(vec![route_of(&runners::USAGE, [], Reply::json(200, USAGE))]);
-    assert_eq!(hipc(&server, &["usage"]).ok(), parsed(USAGE));
+    assert_eq!(hippius(&server, &["usage"]).ok(), parsed(USAGE));
     let request = server.only_request();
     assert_eq!(request.method, "GET");
     assert_eq!(request.target, "/api/runners/usage/");
@@ -768,17 +772,17 @@ fn usage_prints_the_spend_as_sent() {
         [],
         Reply::json(403, r#"{"error":"x"}"#),
     )]);
-    let error = hipc(&failing, &["usage"]).fails(1, "permission");
+    let error = hippius(&failing, &["usage"]).fails(1, "permission");
     assert_eq!(error["side_effects"], "none");
 }
 
-/// The usage target `hipc compute runners usage <args>` sends, after checking it sent one
+/// The usage target `hippius compute runners usage <args>` sends, after checking it sent one
 /// request and printed the answer as sent.
 fn usage_target(args: &[&str]) -> String {
     let server = Server::start(vec![route_of(&runners::USAGE, [], Reply::json(200, USAGE))]);
     let mut argv = vec!["usage"];
     argv.extend(args);
-    assert_eq!(hipc(&server, &argv).ok(), parsed(USAGE), "{args:?}");
+    assert_eq!(hippius(&server, &argv).ok(), parsed(USAGE), "{args:?}");
     let request = server.only_request();
     assert_eq!(request.method, "GET", "{args:?}");
     request.target
@@ -821,7 +825,7 @@ fn usage_refuses_a_bad_period_or_range_before_any_request_or_token() {
     let refused = |args: &[&str]| {
         let mut argv = vec!["usage"];
         argv.extend(args);
-        Hipc::tokenless(&Home::new(), &server)
+        Hippius::tokenless(&Home::new(), &server)
             .run(&runners(&argv))
             .fails(2, "usage")
     };
@@ -897,7 +901,7 @@ fn usage_refuses_a_bad_period_or_range_before_any_request_or_token() {
 fn limit_get_prints_the_limit_as_sent() {
     let body = limit("\"50.000000\"");
     let server = Server::start(vec![route_of(&runners::LIMIT, [], Reply::json(200, &body))]);
-    assert_eq!(hipc(&server, &["limit", "get"]).ok(), parsed(&body));
+    assert_eq!(hippius(&server, &["limit", "get"]).ok(), parsed(&body));
     let request = server.only_request();
     assert_eq!(request.method, "GET");
     assert_eq!(request.target, "/api/runners/limit/");
@@ -911,7 +915,7 @@ fn limit_get_prints_the_limit_as_sent() {
 #[test]
 fn a_404_on_reading_the_limit_is_not_found_with_a_hint_that_it_is_not_enabled() {
     let off = Server::start(vec![route_of(&runners::LIMIT, [], Reply::not_found())]);
-    let error = hipc(&off, &["limit", "get"]).fails(1, "not_found");
+    let error = hippius(&off, &["limit", "get"]).fails(1, "not_found");
     assert_eq!(error["http_status"], 404);
     assert_eq!(error["hint"], NOT_ENABLED);
     let run = text(&off, &["limit", "get"]);
@@ -922,7 +926,7 @@ fn a_404_on_reading_the_limit_is_not_found_with_a_hint_that_it_is_not_enabled() 
         run.stderr()
     );
     // The update's read meets the same 404, and nothing is written.
-    let error = hipc(&off, &with_yes(&update("50"))).fails(1, "not_found");
+    let error = hippius(&off, &with_yes(&update("50"))).fails(1, "not_found");
     assert_eq!(error["hint"], NOT_ENABLED);
     assert_eq!(error["side_effects"], "none");
     assert!(methods(&off).iter().all(|m| m == "GET"));
@@ -930,7 +934,7 @@ fn a_404_on_reading_the_limit_is_not_found_with_a_hint_that_it_is_not_enabled() 
         route_of(&runners::LIMIT, [], Reply::json(200, &limit("\"20\""))),
         route_of(&runners::LIMIT_UPDATE, [], Reply::not_found()),
     ]);
-    let error = hipc(&late, &update("5")).fails(1, "not_found");
+    let error = hippius(&late, &update("5")).fails(1, "not_found");
     assert_eq!(error["http_status"], 404);
     let hint = error["hint"].as_str().unwrap_or_default();
     assert!(!hint.contains("not enabled"), "{error}");
@@ -941,7 +945,7 @@ fn a_404_on_reading_the_limit_is_not_found_with_a_hint_that_it_is_not_enabled() 
         [],
         Reply::json(403, r#"{"code":"insufficient_grant","error":"x"}"#),
     )]);
-    let error = hipc(&denied, &["limit", "get"]).fails(1, "insufficient_grant");
+    let error = hippius(&denied, &["limit", "get"]).fails(1, "insufficient_grant");
     assert_ne!(error["hint"], NOT_ENABLED);
 }
 
@@ -1010,7 +1014,7 @@ fn limit_update_needs_no_yes_when_it_lowers_or_keeps_the_cap() {
     ];
     for (answer, cap, body) in cases {
         let server = limit_server(&answer, &applied(&body));
-        let doc = hipc(&server, &update(cap)).ok();
+        let doc = hippius(&server, &update(cap)).ok();
         assert_eq!(doc, parsed(&applied(&body)), "{answer} {cap}");
         let sent = server.requests();
         assert_eq!(methods(&server), ["GET", "PUT"], "{answer} {cap}");
@@ -1031,7 +1035,7 @@ fn limit_update_needs_no_yes_when_it_lowers_or_keeps_the_cap() {
 fn limit_update_refuses_an_answer_that_does_not_show_the_cap_sent() {
     let set = "set the monthly runner spend cap to `5` credits";
     let removed = "remove the monthly runner spend cap of `20` credits";
-    let hint = "run `hipc compute runners limit get` to see the cap in force, and report what \
+    let hint = "run `hippius compute runners limit get` to see the cap in force, and report what \
                 it prints at `https://github.com/thenervelab/hippius-cli/issues`";
     let without = "the API answered without an amount in `monthly_cap_credits`";
     let base_and_null = format!(r#"{{"monthly_cap":"{BASE_UNITS}","monthly_cap_credits":null}}"#);
@@ -1080,7 +1084,7 @@ fn limit_update_refuses_an_answer_that_does_not_show_the_cap_sent() {
         ),
     ] {
         let server = limit_server(&limit("\"20\""), &put);
-        let run = Hipc::against(&Home::new(), &server).run(&runners(&with_yes(&update(cap))));
+        let run = Hippius::against(&Home::new(), &server).run(&runners(&with_yes(&update(cap))));
         let error = run.fails(1, "internal");
         assert_eq!(
             error["message"],
@@ -1097,7 +1101,7 @@ fn limit_update_refuses_an_answer_that_does_not_show_the_cap_sent() {
     }
     // An empty 2xx is refused before the cap is looked at, with the default hint.
     let empty = limit_server(&limit("\"20\""), "");
-    let error = hipc(&empty, &update("5")).fails(1, "internal");
+    let error = hippius(&empty, &update("5")).fails(1, "internal");
     assert_eq!(error["side_effects"], "partial");
     assert_ne!(error["hint"], hint);
     // The amount the answer shows, in any exact spelling of the one sent, is the change.
@@ -1109,7 +1113,7 @@ fn limit_update_refuses_an_answer_that_does_not_show_the_cap_sent() {
         ("none", limit("null")),
     ] {
         let server = limit_server(&limit("\"20\""), &put);
-        let doc = hipc(&server, &with_yes(&update(cap))).ok();
+        let doc = hippius(&server, &with_yes(&update(cap))).ok();
         assert_eq!(doc, parsed(&put), "{cap} {put}");
     }
 }
@@ -1131,13 +1135,13 @@ fn limit_update_refuses_a_bad_cap_before_any_request_or_token() {
     ] {
         // `=` keeps a value that starts with `-` from reading as a flag.
         let flag = format!("--monthly-cap={cap}");
-        let error = Hipc::tokenless(&Home::new(), &server)
+        let error = Hippius::tokenless(&Home::new(), &server)
             .run(&runners(&["limit", "update", &flag, "--yes"]))
             .fails(2, "usage");
         let message = error["message"].as_str().expect("the message is a string");
         assert!(message.contains(says), "{cap}: {message}");
     }
-    hipc(&server, &["limit", "update", "--yes"]).fails(2, "usage");
+    hippius(&server, &["limit", "update", "--yes"]).fails(2, "usage");
     assert!(server.requests().is_empty());
 }
 
@@ -1156,7 +1160,7 @@ fn limit_update_errors_map_to_their_codes() {
                 Reply::json(status, r#"{"error":"x"}"#),
             ),
         ]);
-        let error = hipc(&server, &update("5")).fails(1, code);
+        let error = hippius(&server, &update("5")).fails(1, code);
         assert_eq!(error["http_status"], status);
         assert_eq!(error["side_effects"], effects, "{status}");
         assert_ne!(error["hint"], NOT_ENABLED, "{status}");
@@ -1179,7 +1183,7 @@ fn the_limit_and_usage_routes_take_a_membership_and_a_project() {
     ]);
     let home = Home::new();
     let scoped = |args: &[&str]| {
-        Hipc::against(&home, &server)
+        Hippius::against(&home, &server)
             .env("HIPPIUS_ACCOUNT", MEMBER)
             .env("HIPPIUS_PROJECT", PROJECT)
             .run(&runners(args))
@@ -1222,7 +1226,7 @@ fn the_limit_and_usage_commands_dry_run_without_a_token_or_a_request() {
     let dry = |args: &[&str]| {
         let mut argv = runners(args);
         argv.push("--dry-run");
-        Hipc::tokenless(&Home::new(), &server)
+        Hippius::tokenless(&Home::new(), &server)
             .env("HIPPIUS_ACCOUNT", MEMBER)
             .run(&argv)
             .ok()

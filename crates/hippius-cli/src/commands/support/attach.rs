@@ -1,4 +1,4 @@
-//! `hipc support tickets messages attach`: upload one file to a message of a ticket.
+//! `hippius support tickets messages attach`: upload one file to a message of a ticket.
 //!
 //! The file goes to a person on the support team, so it is held to what a ticket's text is
 //! held to and to two local limits the API does not document (see [`MAX_BYTES`] and
@@ -38,7 +38,7 @@ pub(super) fn run(ctx: &Context<'_>, args: &MessageAttach) -> Result<Printed> {
         return Err(Error::usage(
             format!(
                 "{} is not a PNG, JPEG, GIF, WebP, or PDF file, nor UTF-8 text, the types \
-                 hipc attaches",
+                 hippius attaches",
                 input.name()
             ),
             "save it as one of those, such as a screenshot as PNG or a log as plain text",
@@ -59,7 +59,7 @@ pub(super) fn run(ctx: &Context<'_>, args: &MessageAttach) -> Result<Printed> {
         args.ticket_id
     ))
     .listed_by(format!(
-        "hipc support tickets messages list {}",
+        "hippius support tickets messages list {}",
         args.ticket_id
     ))
     .file_form(form);
@@ -70,7 +70,7 @@ pub(super) fn run(ctx: &Context<'_>, args: &MessageAttach) -> Result<Printed> {
     print_body(ctx, &client, &request, gate)
 }
 
-/// The type a file is sent as, read from its first bytes, or `None` for a type hipc does not
+/// The type a file is sent as, read from its first bytes, or `None` for a type hippius does not
 /// attach. The file name is not looked at: a name says nothing a person reading the ticket
 /// can rely on, and the server reads the bytes as well (swagger: "refused file"). Pictures, a
 /// PDF, and text cover what a ticket needs: a screenshot, an invoice, a log.

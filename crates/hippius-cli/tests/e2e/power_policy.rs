@@ -1,11 +1,11 @@
-//! `hipc compute vms power-policy get | update`: what a VM does when its own operating system
+//! `hippius compute vms power-policy get | update`: what a VM does when its own operating system
 //! powers it off. The read is the policy fields of the VM; the update is not confirmed, as
-//! `hipc compute vms start` and `stop` are not.
+//! `hippius compute vms start` and `stop` are not.
 
 use hippius::routes::compute;
 use serde_json::{Value, json};
 
-use crate::common::{Hipc, Home, MEMBER, Reply, Run, Server, VM, draft, route_of};
+use crate::common::{Hippius, Home, MEMBER, Reply, Run, Server, VM, draft, route_of};
 
 /// A VM in the shape of swagger `GET /api/compute/vms/{vm_id}/`, with the policy fields; a
 /// pending policy awaits the acknowledgement of the VM's server.
@@ -36,10 +36,10 @@ fn policy_path() -> String {
     format!("/api/compute/vms/{VM}/power-policy/")
 }
 
-fn hipc(server: &Server, args: &[&str]) -> Run {
+fn hippius(server: &Server, args: &[&str]) -> Run {
     let mut argv = vec!["compute", "vms", "power-policy"];
     argv.extend(args);
-    Hipc::against(&Home::new(), server).run(&argv)
+    Hippius::against(&Home::new(), server).run(&argv)
 }
 
 /// The read is `GET` of the VM, and prints its `vm_id` and the policy fields, each `null` when
@@ -52,7 +52,7 @@ fn get_prints_the_policy_fields_of_the_vm() {
         [&VM],
         Reply::json(200, &vm("stop", true)),
     )]);
-    let doc = hipc(&server, &["get", VM]).ok();
+    let doc = hippius(&server, &["get", VM]).ok();
     assert_eq!(
         doc,
         json!({
@@ -73,7 +73,7 @@ fn get_prints_the_policy_fields_of_the_vm() {
         [&VM],
         Reply::json(200, r#"{"on_guest_poweroff":"restart"}"#),
     )]);
-    let doc = Hipc::against(&Home::new(), &sparse)
+    let doc = Hippius::against(&Home::new(), &sparse)
         .run(&[
             "--account",
             MEMBER,
@@ -111,7 +111,7 @@ fn get_prints_a_policy_swagger_does_not_list() {
         [&VM],
         Reply::json(200, r#"{"vm_id":null,"on_guest_poweroff":"hibernate"}"#),
     )]);
-    let doc = hipc(&server, &["get", VM]).ok();
+    let doc = hippius(&server, &["get", VM]).ok();
     assert_eq!(doc["on_guest_poweroff"], "hibernate");
     assert_eq!(doc["vm_id"], VM);
 }
@@ -120,7 +120,7 @@ fn get_prints_a_policy_swagger_does_not_list() {
 #[test]
 fn get_refuses_an_empty_answer() {
     let server = Server::start(vec![route_of(&compute::VM, [&VM], Reply::json(200, ""))]);
-    let error = hipc(&server, &["get", VM]).fails(1, "internal");
+    let error = hippius(&server, &["get", VM]).fails(1, "internal");
     assert!(
         error["message"]
             .as_str()
@@ -142,7 +142,7 @@ fn get_refuses_an_answer_without_the_policy() {
         "[]",
     ] {
         let server = Server::start(vec![route_of(&compute::VM, [&VM], Reply::json(200, body))]);
-        let error = hipc(&server, &["get", VM]).fails(1, "internal");
+        let error = hippius(&server, &["get", VM]).fails(1, "internal");
         assert_eq!(
             error["message"],
             format!(
@@ -158,7 +158,7 @@ fn get_refuses_an_answer_without_the_policy() {
         [&VM],
         Reply::json(404, r#"{"detail":"Not found."}"#),
     )]);
-    hipc(&missing, &["get", VM]).fails(1, "not_found");
+    hippius(&missing, &["get", VM]).fails(1, "not_found");
 }
 
 /// The update is one `PUT` of `on_guest_poweroff`, without `--yes` or a question, and prints
@@ -171,7 +171,7 @@ fn update_puts_the_policy_and_prints_it() {
             [&VM],
             Reply::json(200, &vm(value, false)),
         )]);
-        let doc = hipc(&server, &["update", VM, "--on-guest-poweroff", value]).ok();
+        let doc = hippius(&server, &["update", VM, "--on-guest-poweroff", value]).ok();
         assert_eq!(doc["on_guest_poweroff"], value);
         assert_eq!(doc["vm_id"], VM);
         assert_eq!(doc.get("flavor"), None, "only the policy is printed");
@@ -212,7 +212,7 @@ fn update_refuses_an_answer_with_another_policy() {
             Reply::json(200, &body),
         )]);
         let error =
-            hipc(&server, &["update", VM, "--on-guest-poweroff", "stop"]).fails(1, "internal");
+            hippius(&server, &["update", VM, "--on-guest-poweroff", "stop"]).fails(1, "internal");
         assert_eq!(
             error["message"],
             format!(
@@ -233,7 +233,7 @@ const HOST_UNSUPPORTED: &str = "note: the VM's server does not support `stop` ye
                                 restarts the VM meanwhile when its own operating system powers \
                                 it off\n";
 
-/// Runs `hipc --output text compute vms power-policy update VM --on-guest-poweroff <policy>`
+/// Runs `hippius --output text compute vms power-policy update VM --on-guest-poweroff <policy>`
 /// against a server that answers with `body`, and returns what it printed on stderr.
 fn text_update_notes(policy: &str, body: &str) -> String {
     let server = Server::start(vec![route_of(
@@ -241,7 +241,7 @@ fn text_update_notes(policy: &str, body: &str) -> String {
         [&VM],
         Reply::json(200, body),
     )]);
-    let run = Hipc::against(&Home::new(), &server).run(&[
+    let run = Hippius::against(&Home::new(), &server).run(&[
         "--output",
         "text",
         "compute",
@@ -282,7 +282,7 @@ fn update_notes_the_bill_and_a_policy_the_server_has_not_applied() {
         [&VM],
         Reply::json(200, &vm("stop", true)),
     )]);
-    let run = Hipc::against(&Home::new(), &server).run(&[
+    let run = Hippius::against(&Home::new(), &server).run(&[
         "compute",
         "vms",
         "power-policy",
@@ -309,7 +309,7 @@ fn get_notes_a_pending_policy_by_its_reason() {
         (vm("stop", false), ""),
     ] {
         let server = Server::start(vec![route_of(&compute::VM, [&VM], Reply::json(200, &body))]);
-        let run = Hipc::against(&Home::new(), &server).run(&[
+        let run = Hippius::against(&Home::new(), &server).run(&[
             "--output",
             "text",
             "compute",
@@ -327,7 +327,7 @@ fn get_notes_a_pending_policy_by_its_reason() {
 #[test]
 fn update_dry_run_is_the_put() {
     let server = Server::start(vec![]);
-    let doc = Hipc::tokenless(&Home::new(), &server)
+    let doc = Hippius::tokenless(&Home::new(), &server)
         .run(&[
             "--dry-run",
             "compute",
@@ -364,7 +364,7 @@ fn update_refuses_a_bad_policy_or_vm_id() {
         &["update", "../ssh-keys", "--on-guest-poweroff", "stop"],
         &["get", "../ssh-keys"],
     ] {
-        hipc(&server, args).fails(2, "usage");
+        hippius(&server, args).fails(2, "usage");
     }
     assert!(server.requests().is_empty());
 }
@@ -378,7 +378,8 @@ fn update_reports_a_host_without_stop() {
         [&VM],
         Reply::json(409, r#"{"error":"power-policy-unsupported-on-host"}"#),
     )]);
-    let error = hipc(&server, &["update", VM, "--on-guest-poweroff", "stop"]).fails(1, "conflict");
+    let error =
+        hippius(&server, &["update", VM, "--on-guest-poweroff", "stop"]).fails(1, "conflict");
     assert!(
         error["message"]
             .as_str()

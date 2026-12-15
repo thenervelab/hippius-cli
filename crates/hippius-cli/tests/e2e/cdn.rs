@@ -1,10 +1,10 @@
-//! `hipc cdn`: prices, regions, the estimate, zones, the spend cap, hostnames, purges, rules,
+//! `hippius cdn`: prices, regions, the estimate, zones, the spend cap, hostnames, purges, rules,
 //! and stats.
 
 use hippius::routes::cdn;
 use serde_json::{Value, json};
 
-use crate::common::{Hipc, Home, MEMBER, Recorded, Reply, Route, Run, Server, draft, route_of};
+use crate::common::{Hippius, Home, MEMBER, Recorded, Reply, Route, Run, Server, draft, route_of};
 
 const ZONE: &str = "zab12cd34ef56";
 
@@ -13,17 +13,17 @@ const ZONE_BODY: &str = concat!(
     r#""origin":{"kind":"s3","bucket":"web","prefix":"site/","private":false}}"#
 );
 
-fn hipc(server: &Server, args: &[&str]) -> Run {
+fn hippius(server: &Server, args: &[&str]) -> Run {
     let mut argv = vec!["cdn"];
     argv.extend(args);
-    Hipc::against(&Home::new(), server).run(&argv)
+    Hippius::against(&Home::new(), server).run(&argv)
 }
 
-/// Runs `hipc cdn` in text mode, as a person at a terminal would see it.
+/// Runs `hippius cdn` in text mode, as a person at a terminal would see it.
 fn text(server: &Server, args: &[&str]) -> Run {
     let mut argv = vec!["--output", "text", "cdn"];
     argv.extend(args);
-    Hipc::against(&Home::new(), server).run(&argv)
+    Hippius::against(&Home::new(), server).run(&argv)
 }
 
 #[test]
@@ -33,7 +33,7 @@ fn prices_need_no_token_and_print_as_sent() {
         r#""requests":{"unit":"10000 requests","unit_price":"2000000000000000"}}"#
     );
     let server = Server::start(vec![route_of(&cdn::PRICES, [], Reply::json(200, prices))]);
-    let run = Hipc::tokenless(&Home::new(), &server).run(&["cdn", "prices"]);
+    let run = Hippius::tokenless(&Home::new(), &server).run(&["cdn", "prices"]);
     assert_eq!(run.stdout().trim_end(), prices);
     assert_eq!(run.code(), Some(0));
     assert_eq!(server.only_request().header("authorization"), None);
@@ -59,20 +59,20 @@ fn objects_print_as_the_server_sent_them() {
             Reply::json(200, r#"{"step_s":3600,"series":[]}"#),
         ),
     ]);
-    assert_eq!(hipc(&server, &["regions"]).ok()["domain"], "c.x");
-    assert_eq!(hipc(&server, &["zones", "get", ZONE]).ok()["id"], ZONE);
+    assert_eq!(hippius(&server, &["regions"]).ok()["domain"], "c.x");
+    assert_eq!(hippius(&server, &["zones", "get", ZONE]).ok()["id"], ZONE);
     // The cap is printed as sent, in base units and in credits: never converted.
-    let shown = hipc(&server, &["cap", "get", ZONE]);
+    let shown = hippius(&server, &["cap", "get", ZONE]);
     assert_eq!(shown.stdout().trim_end(), cap);
     assert_eq!(
-        hipc(&server, &["rules", "get", ZONE]).ok(),
+        hippius(&server, &["rules", "get", ZONE]).ok(),
         json!({"rules": []})
     );
     assert_eq!(
-        hipc(&server, &["purges", "get", ZONE, "7"]).ok()["status"],
+        hippius(&server, &["purges", "get", ZONE, "7"]).ok()["status"],
         "done"
     );
-    assert_eq!(hipc(&server, &["stats", ZONE]).ok()["step_s"], 3600);
+    assert_eq!(hippius(&server, &["stats", ZONE]).ok()["step_s"], 3600);
     let paths: Vec<String> = server.requests().iter().map(|r| r.target.clone()).collect();
     assert_eq!(
         paths,
@@ -92,7 +92,7 @@ fn objects_print_as_the_server_sent_them() {
 fn zones_list_keeps_beta_beside_the_items() {
     let body = format!(r#"{{"zones":[{ZONE_BODY}],"beta":false}}"#);
     let server = Server::start(vec![route_of(&cdn::ZONES, [], Reply::json(200, &body))]);
-    let doc = hipc(&server, &["zones", "list"]).ok();
+    let doc = hippius(&server, &["zones", "list"]).ok();
     assert_eq!(doc["items"][0]["id"], ZONE);
     assert_eq!(doc["beta"], false);
     assert_eq!(doc["next_page_token"], json!(null));
@@ -116,7 +116,7 @@ fn hostname_and_purge_lists_read_an_object_or_a_bare_array() {
             Reply::json(200, r#"[{"id":7},{"id":8}]"#),
         ),
     ]);
-    let hostnames = hipc(&server, &["hostnames", "list", ZONE]).ok();
+    let hostnames = hippius(&server, &["hostnames", "list", ZONE]).ok();
     assert_eq!(
         hostnames,
         json!({
@@ -125,7 +125,7 @@ fn hostname_and_purge_lists_read_an_object_or_a_bare_array() {
             "next_page_token": null,
         })
     );
-    let purges = hipc(&server, &["purges", "list", ZONE]).ok();
+    let purges = hippius(&server, &["purges", "list", ZONE]).ok();
     assert_eq!(purges["items"][1]["id"], 8);
     assert_eq!(purges["next_page_token"], json!(null));
 }
@@ -137,7 +137,7 @@ fn a_list_object_without_its_key_is_internal() {
         [&ZONE],
         Reply::json(200, r#"{"items":[]}"#),
     )]);
-    let error = hipc(&server, &["purges", "list", ZONE]).fails(1, "internal");
+    let error = hippius(&server, &["purges", "list", ZONE]).fails(1, "internal");
     assert_eq!(
         error["message"],
         format!(
@@ -150,7 +150,7 @@ fn a_list_object_without_its_key_is_internal() {
 #[test]
 fn zones_create_needs_yes_and_sends_nothing_without_it() {
     let server = Server::start(vec![]);
-    let error = hipc(
+    let error = hippius(
         &server,
         &[
             "zones", "create", "--name", "site", "--bucket", "web", "--public",
@@ -168,7 +168,7 @@ fn zones_create_needs_yes_and_sends_nothing_without_it() {
 #[test]
 fn zones_create_dry_run_sends_only_the_flags_given() {
     let server = Server::start(vec![]);
-    let doc = hipc(
+    let doc = hippius(
         &server,
         &[
             "zones",
@@ -186,7 +186,7 @@ fn zones_create_dry_run_sends_only_the_flags_given() {
         draft(&doc)["body"],
         json!({"name": "site", "origin": {"kind": "s3", "bucket": "web"}})
     );
-    let doc = hipc(
+    let doc = hippius(
         &server,
         &[
             "zones",
@@ -262,7 +262,7 @@ fn zones_create_says_in_text_mode_when_it_made_the_prefix_public() {
     );
     // JSON mode prints the zone and no note; `origin.private` says the same thing.
     assert_eq!(
-        hipc(&made_public, &confirmed).ok()["origin"]["private"],
+        hippius(&made_public, &confirmed).ok()["origin"]["private"],
         true
     );
     assert_eq!(text(&public, &confirmed).stderr(), "");
@@ -274,7 +274,7 @@ fn zones_create_says_in_text_mode_when_it_made_the_prefix_public() {
 #[test]
 fn zones_create_answered_with_an_empty_body_is_internal_and_partial() {
     let server = Server::start(vec![route_of(&cdn::ZONE_CREATE, [], Reply::json(201, ""))]);
-    let error = hipc(
+    let error = hippius(
         &server,
         &[
             "zones", "create", "--name", "site", "--bucket", "web", "--public", "--yes",
@@ -291,14 +291,14 @@ fn zones_update_sends_only_the_keys_passed() {
         [&ZONE],
         Reply::json(200, ZONE_BODY),
     )]);
-    let doc = hipc(
+    let doc = hippius(
         &server,
         &["zones", "update", ZONE, "--name", "new", "--yes"],
     )
     .ok();
     assert_eq!(doc["id"], ZONE);
     assert_eq!(server.only_request().json(), json!({"name": "new"}));
-    let doc = hipc(
+    let doc = hippius(
         &server,
         &[
             "zones",
@@ -340,7 +340,7 @@ fn a_zone_name_outside_the_label_rules_is_usage() {
             ],
             vec!["zones", "update", ZONE, "--name", bad, "--dry-run"],
         ] {
-            let error = hipc(&server, &args).fails(2, "usage");
+            let error = hippius(&server, &args).fails(2, "usage");
             assert!(
                 error["message"]
                     .as_str()
@@ -354,7 +354,7 @@ fn a_zone_name_outside_the_label_rules_is_usage() {
         }
     }
     let longest = "n".repeat(64);
-    hipc(
+    hippius(
         &server,
         &["zones", "update", ZONE, "--name", &longest, "--dry-run"],
     )
@@ -371,7 +371,7 @@ fn zones_update_of_the_prefix_alone_sends_the_whole_origin() {
         route_of(&cdn::ZONE, [&ZONE], Reply::json(200, ZONE_BODY)),
         route_of(&cdn::ZONE_UPDATE, [&ZONE], Reply::json(200, ZONE_BODY)),
     ]);
-    let doc = hipc(
+    let doc = hippius(
         &server,
         &[
             "zones",
@@ -396,7 +396,7 @@ fn zones_update_of_the_prefix_alone_sends_the_whole_origin() {
         }})
     );
     assert!(server.requests().is_empty());
-    hipc(
+    hippius(
         &server,
         &[
             "zones", "update", ZONE, "--prefix", "www/", "--public", "--yes",
@@ -416,7 +416,7 @@ fn zones_update_of_the_prefix_alone_sends_the_whole_origin() {
         [&ZONE],
         Reply::json(200, r#"{"id":"zab12cd34ef56","origin":{"kind":"s3"}}"#),
     )]);
-    let error = hipc(
+    let error = hippius(
         &bare,
         &[
             "zones", "update", ZONE, "--prefix", "www/", "--public", "--yes",
@@ -448,7 +448,7 @@ fn zones_take_a_whole_cors_policy_from_a_file() {
     let none = home.file("none.json", b" null\n");
     let none = none.to_str().unwrap();
     let policy: Value = serde_json::from_str(CORS).expect("a JSON fixture");
-    let cdn = |args: &[&str]| Hipc::against(&home, &server).run(&[&["cdn"][..], args].concat());
+    let cdn = |args: &[&str]| Hippius::against(&home, &server).run(&[&["cdn"][..], args].concat());
 
     let create = [
         "zones", "create", "--name", "site", "--bucket", "web", "--public",
@@ -514,7 +514,7 @@ fn a_cors_file_that_is_not_an_object_or_null_is_refused() {
         ("huge.json", &huge),
     ] {
         let path = home.file(name, contents);
-        let error = Hipc::against(&home, &server)
+        let error = Hippius::against(&home, &server)
             .run(&[
                 "cdn",
                 "zones",
@@ -528,7 +528,7 @@ fn a_cors_file_that_is_not_an_object_or_null_is_refused() {
         let hint = error["hint"].as_str().unwrap();
         assert!(hint.contains("`--cors-file`"), "{name}: {hint}");
     }
-    let error = Hipc::against(&home, &server)
+    let error = Hippius::against(&home, &server)
         .run(&[
             "cdn",
             "zones",
@@ -557,20 +557,20 @@ fn a_cors_file_that_is_not_an_object_or_null_is_refused() {
 #[test]
 fn zones_update_with_nothing_to_change_is_usage_and_always_needs_yes() {
     let server = Server::start(vec![]);
-    let error = hipc(&server, &["zones", "update", ZONE, "--yes"]).fails(2, "usage");
+    let error = hippius(&server, &["zones", "update", ZONE, "--yes"]).fails(2, "usage");
     assert_eq!(
         error["hint"],
         "pass at least one field to change, such as `--name`"
     );
-    let error =
-        hipc(&server, &["zones", "update", ZONE, "--name", "n"]).fails(2, "confirmation_required");
+    let error = hippius(&server, &["zones", "update", ZONE, "--name", "n"])
+        .fails(2, "confirmation_required");
     assert!(
         error["message"]
             .as_str()
             .unwrap()
             .contains(&format!("`{ZONE}`"))
     );
-    let error = hipc(
+    let error = hippius(
         &server,
         &["zones", "update", ZONE, "--bucket", "b", "--public"],
     )
@@ -596,7 +596,7 @@ fn zones_update_names_each_change_in_the_question() {
     )]);
     let refused = |args: &[&str]| {
         let args = [&["zones", "update", ZONE][..], args].concat();
-        hipc(&server, &args).fails(2, "confirmation_required")["message"]
+        hippius(&server, &args).fails(2, "confirmation_required")["message"]
             .as_str()
             .expect("a message")
             .to_owned()
@@ -650,17 +650,17 @@ fn zones_delete_prints_a_document_for_204_and_maps_404() {
         Reply::json(204, ""),
     )]);
     assert_eq!(
-        hipc(&server, &["zones", "delete", ZONE, "--yes"]).ok(),
+        hippius(&server, &["zones", "delete", ZONE, "--yes"]).ok(),
         json!({"zone_id": ZONE, "deleted": true})
     );
-    hipc(&server, &["zones", "delete", ZONE]).fails(2, "confirmation_required");
+    hippius(&server, &["zones", "delete", ZONE]).fails(2, "confirmation_required");
     assert_eq!(server.requests().len(), 1);
     let gone = Server::start(vec![route_of(
         &cdn::ZONE_DELETE,
         [&ZONE],
         Reply::json(404, r#"{"error":"zone not found","code":"not_found"}"#),
     )]);
-    hipc(&gone, &["zones", "delete", ZONE, "--yes"]).fails(1, "not_found");
+    hippius(&gone, &["zones", "delete", ZONE, "--yes"]).fails(1, "not_found");
 }
 
 #[test]
@@ -671,7 +671,7 @@ fn cap_update_sends_the_cap_as_a_string_and_nothing_else() {
         route_of(&cdn::CAP, [&ZONE], Reply::json(200, in_force)),
         route_of(&cdn::CAP_UPDATE, [&ZONE], Reply::json(200, cap)),
     ]);
-    let run = hipc(
+    let run = hippius(
         &server,
         &["cap", "update", ZONE, "--monthly-cap", "25", "--yes"],
     );
@@ -682,7 +682,7 @@ fn cap_update_sends_the_cap_as_a_string_and_nothing_else() {
     assert_eq!(sent[1].method, "PATCH");
     assert_eq!(sent[1].body, br#"{"monthly_cap":"25"}"#);
     // A raise over the cap the read shows asks, and names both amounts.
-    let error = hipc(&server, &["cap", "update", ZONE, "--monthly-cap", "25"])
+    let error = hippius(&server, &["cap", "update", ZONE, "--monthly-cap", "25"])
         .fails(2, "confirmation_required");
     assert_eq!(
         error["message"],
@@ -706,7 +706,7 @@ fn cap_update_sends_the_cap_as_a_string_and_nothing_else() {
         "1.0000000000000000001",
         "20.0000000000000000001",
     ] {
-        hipc(
+        hippius(
             &server,
             &["cap", "update", ZONE, "--monthly-cap", bad, "--yes"],
         )
@@ -743,7 +743,7 @@ fn cap_update_asks_only_for_a_raise() {
             ),
             route_of(&cdn::CAP_UPDATE, [&ZONE], Reply::json(200, "{}")),
         ]);
-        hipc(&server, &["cap", "update", ZONE, "--monthly-cap", cap]).ok();
+        hippius(&server, &["cap", "update", ZONE, "--monthly-cap", cap]).ok();
         let sent = server.requests();
         assert_eq!(sent.len(), 2, "{base} {credits} {cap}");
         assert_eq!(sent[1].method, "PATCH");
@@ -780,7 +780,7 @@ fn cap_update_asks_only_for_a_raise() {
             [&ZONE],
             Reply::json(200, &in_force(base, credits)),
         )]);
-        let error = hipc(&server, &["cap", "update", ZONE, "--monthly-cap", cap])
+        let error = hippius(&server, &["cap", "update", ZONE, "--monthly-cap", cap])
             .fails(2, "confirmation_required");
         let message = error["message"].as_str().unwrap();
         assert!(message.contains(words), "{base} {credits}: {message}");
@@ -788,10 +788,11 @@ fn cap_update_asks_only_for_a_raise() {
     }
     // A read without either field is unknown too.
     let server = Server::start(vec![route_of(&cdn::CAP, [&ZONE], Reply::json(200, "{}"))]);
-    hipc(&server, &["cap", "update", ZONE, "--monthly-cap", "1"]).fails(2, "confirmation_required");
+    hippius(&server, &["cap", "update", ZONE, "--monthly-cap", "1"])
+        .fails(2, "confirmation_required");
     // A failed read sends no PATCH.
     let server = Server::start(vec![route_of(&cdn::CAP, [&ZONE], Reply::not_found())]);
-    hipc(
+    hippius(
         &server,
         &["cap", "update", ZONE, "--monthly-cap", "1", "--yes"],
     )
@@ -802,7 +803,7 @@ fn cap_update_asks_only_for_a_raise() {
 #[test]
 fn cap_update_dry_run_lists_the_read_and_the_patch() {
     let server = Server::start(vec![]);
-    let doc = hipc(
+    let doc = hippius(
         &server,
         &["cap", "update", ZONE, "--monthly-cap", "5", "--dry-run"],
     )
@@ -830,19 +831,19 @@ fn purge_needs_exactly_one_target_and_no_confirmation() {
         &["purges", "create", ZONE, "--path", "/a", "--prefix", "/b/"],
         &["purges", "create", ZONE, "--everything", "--prefix", "/b/"],
     ] {
-        hipc(&server, args).fails(2, "usage");
+        hippius(&server, args).fails(2, "usage");
     }
     assert!(server.requests().is_empty());
     assert_eq!(
-        hipc(&server, &["purges", "create", ZONE, "--everything"]).ok()["id"],
+        hippius(&server, &["purges", "create", ZONE, "--everything"]).ok()["id"],
         9
     );
-    hipc(
+    hippius(
         &server,
         &["purges", "create", ZONE, "--path", "/a", "--path", "/b"],
     )
     .ok();
-    hipc(&server, &["purges", "create", ZONE, "--prefix", "/img/"]).ok();
+    hippius(&server, &["purges", "create", ZONE, "--prefix", "/img/"]).ok();
     let bodies: Vec<_> = server.requests().iter().map(Recorded::json).collect();
     assert_eq!(
         bodies,
@@ -856,7 +857,7 @@ fn purge_needs_exactly_one_target_and_no_confirmation() {
 
 /// The parsed message of a usage refusal, for the checks below.
 fn refused(server: &Server, args: &[&str]) -> String {
-    let error = hipc(server, args).fails(2, "usage");
+    let error = hippius(server, args).fails(2, "usage");
     error["message"]
         .as_str()
         .expect("the message is a string")
@@ -909,11 +910,11 @@ fn purge_paths_and_prefixes_are_checked_without_a_request() {
         );
     }
     assert!(server.requests().is_empty());
-    hipc(&server, &many("--path", "/a", 1000)).ok();
-    hipc(&server, &many("--prefix", "/a/", 1000)).ok();
+    hippius(&server, &many("--path", "/a", 1000)).ok();
+    hippius(&server, &many("--prefix", "/a/", 1000)).ok();
     let encoded = "/a%20b/c-d_e.f~g!$&'()*+,;=:@%C3%A9";
-    hipc(&server, &["purges", "create", ZONE, "--path", encoded]).ok();
-    hipc(&server, &["purges", "create", ZONE, "--prefix", "/"]).ok();
+    hippius(&server, &["purges", "create", ZONE, "--path", encoded]).ok();
+    hippius(&server, &["purges", "create", ZONE, "--prefix", "/"]).ok();
     let bodies: Vec<_> = server.requests().iter().map(Recorded::json).collect();
     assert_eq!(bodies[0]["paths"].as_array().map(Vec::len), Some(1000));
     assert_eq!(bodies[1]["prefixes"].as_array().map(Vec::len), Some(1000));
@@ -953,7 +954,7 @@ fn zone_prefixes_and_spa_exclusions_are_checked_without_a_request() {
             assert!(message.ends_with(&prefix_rule), "{prefix}: {message}");
         }
     }
-    hipc(&server, &create(&["--spa-fallback-exclude", "/"])).ok();
+    hippius(&server, &create(&["--spa-fallback-exclude", "/"])).ok();
     for exclude in ["assets/", "/assets", ""] {
         let flags = ["--spa-fallback-exclude", exclude];
         for args in [create(&flags), update(&flags)] {
@@ -974,14 +975,14 @@ fn zone_prefixes_and_spa_exclusions_are_checked_without_a_request() {
             "`--spa-fallback-exclude` is given 17 times, and a zone keeps at most 16"
         );
     }
-    let doc = hipc(&server, &create(&excludes(16))).ok();
+    let doc = hippius(&server, &create(&excludes(16))).ok();
     assert_eq!(
         draft(&doc)["body"]["spa_fallback_exclude"]
             .as_array()
             .map(Vec::len),
         Some(16)
     );
-    let doc = hipc(&server, &update(&["--prefix", "a/b/"])).ok();
+    let doc = hippius(&server, &update(&["--prefix", "a/b/"])).ok();
     assert_eq!(draft(&doc)["body"]["origin"]["prefix"], "a/b/");
     assert!(server.requests().is_empty());
 }
@@ -1003,7 +1004,7 @@ fn estimate_values_past_the_api_limits_are_usage_without_a_request() {
     for flag in ["--requests", "--custom-hostnames"] {
         refused(&server, &["estimate", flag, "1000000000000001"]);
     }
-    let doc = hipc(
+    let doc = hippius(
         &server,
         &[
             "estimate",
@@ -1039,7 +1040,7 @@ fn rules_update_sends_the_file_bytes_unchanged() {
     let file = home.file("rules.json", rules);
     // `--remove-others` reads nothing first, so the PUT is the only request.
     let path = file.to_str().unwrap();
-    let doc = Hipc::against(&home, &server)
+    let doc = Hippius::against(&home, &server)
         .run(&[
             "cdn",
             "rules",
@@ -1057,7 +1058,7 @@ fn rules_update_sends_the_file_bytes_unchanged() {
         server.only_request().header("content-type"),
         Some("application/json")
     );
-    Hipc::against(&home, &server)
+    Hippius::against(&home, &server)
         .stdin(b"[]")
         .run(&[
             "cdn",
@@ -1071,7 +1072,7 @@ fn rules_update_sends_the_file_bytes_unchanged() {
         ])
         .ok();
     assert_eq!(server.requests()[1].body, b"[]");
-    Hipc::against(&home, &server)
+    Hippius::against(&home, &server)
         .run(&[
             "cdn",
             "rules",
@@ -1151,7 +1152,7 @@ fn rules_update_refuses_a_file_that_is_not_json_or_cannot_be_read() {
     let server = Server::start(vec![]);
     let home = Home::new();
     let file = home.file("rules.json", b"rules: []");
-    let error = Hipc::against(&home, &server)
+    let error = Hippius::against(&home, &server)
         .run(&[
             "cdn",
             "rules",
@@ -1167,7 +1168,7 @@ fn rules_update_refuses_a_file_that_is_not_json_or_cannot_be_read() {
         "{error}"
     );
     let missing = home.path().join("missing.json");
-    Hipc::against(&home, &server)
+    Hippius::against(&home, &server)
         .run(&[
             "cdn",
             "rules",
@@ -1196,10 +1197,10 @@ fn hostnames_create_verify_and_delete() {
             Reply::json(204, ""),
         ),
     ]);
-    hipc(&server, &["hostnames", "create", ZONE, "cdn.example.com"])
+    hippius(&server, &["hostnames", "create", ZONE, "cdn.example.com"])
         .fails(2, "confirmation_required");
     assert!(server.requests().is_empty());
-    let created = hipc(
+    let created = hippius(
         &server,
         &["hostnames", "create", ZONE, "cdn.example.com", "--yes"],
     )
@@ -1210,18 +1211,18 @@ fn hostnames_create_verify_and_delete() {
         json!({"hostname": "cdn.example.com"})
     );
     // A verify checks the DNS records again: it needs no confirmation.
-    let verified = hipc(&server, &["hostnames", "verify", ZONE, "cdn.example.com"]).ok();
+    let verified = hippius(&server, &["hostnames", "verify", ZONE, "cdn.example.com"]).ok();
     assert_eq!(verified["hostname"], "cdn.example.com");
     assert_eq!(server.requests()[1].body, b"");
     assert_eq!(
-        hipc(
+        hippius(
             &server,
             &["hostnames", "delete", ZONE, "cdn.example.com", "--yes"]
         )
         .ok(),
         json!({"zone_id": ZONE, "hostname": "cdn.example.com", "deleted": true})
     );
-    let error = hipc(&server, &["hostnames", "delete", ZONE, "cdn.example.com"])
+    let error = hippius(&server, &["hostnames", "delete", ZONE, "cdn.example.com"])
         .fails(2, "confirmation_required");
     assert!(
         error["message"]
@@ -1247,8 +1248,8 @@ fn a_zone_id_or_hostname_that_could_change_the_route_is_refused() {
         "yab12cd34ef56",
         "",
     ] {
-        hipc(&server, &["zones", "get", bad_zone]).fails(2, "usage");
-        hipc(&server, &["stats", bad_zone]).fails(2, "usage");
+        hippius(&server, &["zones", "get", bad_zone]).fails(2, "usage");
+        hippius(&server, &["stats", bad_zone]).fails(2, "usage");
     }
     for bad_host in [
         "a/b.com",
@@ -1264,13 +1265,13 @@ fn a_zone_id_or_hostname_that_could_change_the_route_is_refused() {
         long_label.as_str(),
         long_name.as_str(),
     ] {
-        hipc(&server, &["hostnames", "delete", ZONE, bad_host, "--yes"]).fails(2, "usage");
+        hippius(&server, &["hostnames", "delete", ZONE, bad_host, "--yes"]).fails(2, "usage");
     }
     assert!(server.requests().is_empty());
     // Upper case and digits are DNS names too.
     let ok = vec!["a".repeat(63); 3].join(".") + ".abcdefghijklmnopqrstuvwxyz0123456789-a";
     assert!(ok.len() <= 253);
-    hipc(
+    hippius(
         &server,
         &[
             "hostnames",
@@ -1281,11 +1282,11 @@ fn a_zone_id_or_hostname_that_could_change_the_route_is_refused() {
         ],
     )
     .ok();
-    hipc(&server, &["hostnames", "verify", ZONE, &ok, "--dry-run"]).ok();
-    hipc(&server, &["zones", "get", "zAB12CD34EF56", "--dry-run"]).ok();
+    hippius(&server, &["hostnames", "verify", ZONE, &ok, "--dry-run"]).ok();
+    hippius(&server, &["zones", "get", "zAB12CD34EF56", "--dry-run"]).ok();
 }
 
-/// An estimate is a POST that changes nothing (`hipc schema`: `read_only`), so a 503 is a
+/// An estimate is a POST that changes nothing (`hippius schema`: `read_only`), so a 503 is a
 /// read's failure: nothing changed, and a retry is safe. A hostname verify
 /// checks the records again and stays a write.
 #[test]
@@ -1295,7 +1296,7 @@ fn a_failed_estimate_is_a_read_that_changed_nothing() {
         [],
         Reply::json(503, r#"{"detail":"Busy"}"#),
     )]);
-    let error = hipc(&server, &["estimate", "--requests", "5"]).fails(1, "unavailable");
+    let error = hippius(&server, &["estimate", "--requests", "5"]).fails(1, "unavailable");
     assert_eq!(error["side_effects"], "none");
     assert_eq!(error["retryable"], true);
 }
@@ -1307,7 +1308,7 @@ fn estimate_sends_only_the_keys_given_without_confirmation() {
         [],
         Reply::json(201, r#"{"total":"1000000000000000000"}"#),
     )]);
-    let run = hipc(
+    let run = hippius(
         &server,
         &[
             "estimate",
@@ -1335,14 +1336,14 @@ fn estimate_sends_only_the_keys_given_without_confirmation() {
         .as_bytes()
     );
     assert_eq!(
-        hipc(&server, &["estimate", "--dry-run"]).ok()["requests"][0]["body"],
+        hippius(&server, &["estimate", "--dry-run"]).ok()["requests"][0]["body"],
         json!({})
     );
-    let doc = hipc(&server, &["estimate", "--requests", "5", "--dry-run"]).ok();
+    let doc = hippius(&server, &["estimate", "--requests", "5", "--dry-run"]).ok();
     assert_eq!(draft(&doc)["body"], json!({"requests": 5}));
     // A region is uppercased, so one written in two cases is one region given twice.
     for second in ["FR=2", "fr=2"] {
-        let error = hipc(
+        let error = hippius(
             &server,
             &["estimate", "--traffic", "FR=1", "--traffic", second],
         )
@@ -1352,10 +1353,10 @@ fn estimate_sends_only_the_keys_given_without_confirmation() {
             "`--traffic` names the region `FR` more than once"
         );
     }
-    let doc = hipc(&server, &["estimate", "--traffic", "au=1", "--dry-run"]).ok();
+    let doc = hippius(&server, &["estimate", "--traffic", "au=1", "--dry-run"]).ok();
     assert_eq!(draft(&doc)["body"], json!({"gb": {"AU": 1}}));
     for bad in ["FR", "FR=", "FR=-1", "=1", "F1=2", "FR=ten", "FRA=1", "F=1"] {
-        hipc(&server, &["estimate", "--traffic", bad]).fails(2, "usage");
+        hippius(&server, &["estimate", "--traffic", bad]).fails(2, "usage");
     }
     assert_eq!(server.requests().len(), 1);
 }
@@ -1363,8 +1364,8 @@ fn estimate_sends_only_the_keys_given_without_confirmation() {
 #[test]
 fn stats_sends_only_the_query_parameters_given() {
     let server = Server::start(vec![route_of(&cdn::STATS, [&ZONE], Reply::json(200, "{}"))]);
-    hipc(&server, &["stats", ZONE]).ok();
-    hipc(
+    hippius(&server, &["stats", ZONE]).ok();
+    hippius(
         &server,
         &[
             "stats",
@@ -1380,8 +1381,8 @@ fn stats_sends_only_the_query_parameters_given() {
         ],
     )
     .ok();
-    hipc(&server, &["stats", ZONE, "--step", "1d"]).ok();
-    hipc(&server, &["stats", ZONE, "--step", "1h"]).ok();
+    hippius(&server, &["stats", ZONE, "--step", "1d"]).ok();
+    hippius(&server, &["stats", ZONE, "--step", "1h"]).ok();
     let targets: Vec<String> = server.requests().iter().map(|r| r.target.clone()).collect();
     let stats = format!("/api/cdn/zones/{ZONE}/stats/");
     assert_eq!(
@@ -1399,7 +1400,7 @@ fn stats_sends_only_the_query_parameters_given() {
             format!("{stats}?step=1h"),
         ]
     );
-    hipc(&server, &["stats", ZONE, "--step", "1w"]).fails(2, "usage");
+    hippius(&server, &["stats", ZONE, "--step", "1w"]).fails(2, "usage");
     assert_eq!(server.requests().len(), 4);
 }
 
@@ -1408,7 +1409,7 @@ fn stats_sends_only_the_query_parameters_given() {
 #[test]
 fn issue_175_a_stats_window_is_checked_before_the_token() {
     let server = Server::start(vec![]);
-    let error = hipc(&server, &["stats", ZONE, "--from", "2026-10-01"]).fails(2, "usage");
+    let error = hippius(&server, &["stats", ZONE, "--from", "2026-10-01"]).fails(2, "usage");
     assert_eq!(
         error["message"],
         "invalid value `2026-10-01` for `--from <DATETIME>`: a time is RFC 3339 with `Z` or an \
@@ -1424,7 +1425,7 @@ fn issue_175_a_stats_window_is_checked_before_the_token() {
         "2026-12-01T00:00:00Z",
     ];
     // No token at all: the range is refused first.
-    let error = Hipc::new(&Home::new()).run(&reversed).fails(2, "usage");
+    let error = Hippius::new(&Home::new()).run(&reversed).fails(2, "usage");
     assert_eq!(error["message"], "`--from` is after `--to`");
     assert!(server.requests().is_empty());
 }
@@ -1503,7 +1504,7 @@ fn a_membership_sends_the_account_header_on_every_route() {
         let mut argv = vec!["cdn"];
         argv.extend(args);
         argv.push("--yes");
-        Hipc::against(&home, &server)
+        Hippius::against(&home, &server)
             .env("HIPPIUS_ACCOUNT", MEMBER)
             .run(&argv)
             .ok();
@@ -1531,7 +1532,7 @@ fn a_server_refusal_passes_through_by_its_code() {
             r#"{"code":"insufficient_grant","error":"needs S3 admin"}"#,
         ),
     )]);
-    let error = hipc(
+    let error = hippius(
         &server,
         &[
             "zones", "update", ZONE, "--bucket", "private", "--public", "--yes",
@@ -1579,7 +1580,7 @@ fn these_cdn_commands_dry_run_without_a_request() {
         argv.extend(args);
         argv.push("--dry-run");
         // No token: a dry run needs none (tenet 5).
-        let doc = Hipc::tokenless(&home, &server).run(&argv).ok();
+        let doc = Hippius::tokenless(&home, &server).run(&argv).ok();
         assert_eq!(doc["dry_run"], true, "{args:?}");
     }
     assert!(server.requests().is_empty());
@@ -1588,7 +1589,7 @@ fn these_cdn_commands_dry_run_without_a_request() {
 #[test]
 fn cdn_needs_a_token_except_for_prices() {
     let server = Server::start(vec![]);
-    let no_token = |args: &[&str]| Hipc::tokenless(&Home::new(), &server).run(args);
+    let no_token = |args: &[&str]| Hippius::tokenless(&Home::new(), &server).run(args);
     no_token(&["cdn", "zones", "list"]).fails(1, "auth");
     no_token(&["cdn", "zones", "delete", ZONE, "--yes"]).fails(1, "auth");
     assert!(server.requests().is_empty());
@@ -1603,7 +1604,7 @@ const CACHE_RULES: &str = concat!(
 fn rules_update(server: &Server, rules: &str, extra: &[&str]) -> Run {
     let mut argv = vec!["cdn", "rules", "update", ZONE, "--rules-file", "-"];
     argv.extend(extra);
-    Hipc::against(&Home::new(), server)
+    Hippius::against(&Home::new(), server)
         .stdin(rules.as_bytes())
         .run(&argv)
 }
@@ -1642,7 +1643,7 @@ fn rules_update_that_drops_a_rule_is_refused_without_remove_others() {
         assert_eq!(
             error["hint"],
             format!(
-                "run `hipc cdn rules update {ZONE} --rules-file - --yes --remove-others` to \
+                "run `hippius cdn rules update {ZONE} --rules-file - --yes --remove-others` to \
                  remove {second}"
             )
         );
@@ -1795,7 +1796,7 @@ fn rules_update_dry_run_names_the_read_and_a_bad_shape_is_usage() {
         );
         assert_eq!(
             error["hint"],
-            "write the rules as `{\"rules\": [...]}`, the shape `hipc cdn rules get` prints"
+            "write the rules as `{\"rules\": [...]}`, the shape `hippius cdn rules get` prints"
         );
     }
     assert!(server.requests().is_empty());
@@ -1810,7 +1811,7 @@ fn rules_update_whose_read_has_another_shape_is_internal_without_a_put() {
             error["message"],
             format!(
                 "cannot get the cache rules of the CDN zone `{ZONE}`: the API answered with a \
-                 shape `hipc` does not read"
+                 shape `hippius` does not read"
             )
         );
         assert_eq!(
@@ -1820,7 +1821,7 @@ fn rules_update_whose_read_has_another_shape_is_internal_without_a_put() {
     }
 }
 
-/// The publishing guard: hipc cannot tell before the write whether the bucket is
+/// The publishing guard: hippius cannot tell before the write whether the bucket is
 /// private, so every create, and every update that moves the origin, needs `--public`. The
 /// refusal sends nothing, comes before the token check, and a dry run does not need it.
 #[test]
@@ -1833,7 +1834,7 @@ fn a_zone_that_may_publish_a_bucket_needs_public() {
     let create = [
         "zones", "create", "--name", "site", "--bucket", "web", "--prefix", "site/", "--yes",
     ];
-    let error = hipc(&server, &create).fails(2, "public_required");
+    let error = hippius(&server, &create).fails(2, "public_required");
     assert_eq!(
         error["message"],
         "the CDN zone would make `web/site/` readable by anyone if the bucket `web` is private, \
@@ -1841,12 +1842,12 @@ fn a_zone_that_may_publish_a_bucket_needs_public() {
     );
     assert_eq!(
         error["hint"],
-        "run `hipc cdn zones create --name site --bucket web --prefix site/ --yes --public`"
+        "run `hippius cdn zones create --name site --bucket web --prefix site/ --yes --public`"
     );
     for moved in [&["--bucket", "other"][..], &["--prefix", "www/"]] {
         let mut update = vec!["zones", "update", ZONE, "--yes"];
         update.extend(moved);
-        let error = hipc(&server, &update).fails(2, "public_required");
+        let error = hippius(&server, &update).fails(2, "public_required");
         assert_eq!(
             error["message"],
             format!(
@@ -1855,14 +1856,14 @@ fn a_zone_that_may_publish_a_bucket_needs_public() {
             )
         );
     }
-    let no_token = Hipc::tokenless(&Home::new(), &server).run(&[&["cdn"][..], &create].concat());
+    let no_token = Hippius::tokenless(&Home::new(), &server).run(&[&["cdn"][..], &create].concat());
     no_token.fails(2, "public_required");
     assert!(server.requests().is_empty());
 
-    let doc = hipc(&server, &[&create[..], &["--dry-run"]].concat()).ok();
+    let doc = hippius(&server, &[&create[..], &["--dry-run"]].concat()).ok();
     assert_eq!(draft(&doc)["method"], "POST");
-    hipc(&server, &[&create[..], &["--public"]].concat()).ok();
-    hipc(
+    hippius(&server, &[&create[..], &["--public"]].concat()).ok();
+    hippius(
         &server,
         &[
             "zones", "update", ZONE, "--prefix", "www/", "--public", "--yes",
@@ -1870,7 +1871,7 @@ fn a_zone_that_may_publish_a_bucket_needs_public() {
     )
     .ok();
     // A change that keeps the origin publishes nothing new.
-    hipc(&server, &["zones", "update", ZONE, "--name", "n", "--yes"]).ok();
+    hippius(&server, &["zones", "update", ZONE, "--name", "n", "--yes"]).ok();
     assert_eq!(
         server.targets(),
         [

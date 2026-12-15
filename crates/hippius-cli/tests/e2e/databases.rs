@@ -1,4 +1,4 @@
-//! `hipc compute databases`: managed PostgreSQL and its one-time credentials.
+//! `hippius compute databases`: managed PostgreSQL and its one-time credentials.
 
 use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
 use std::path::{Path, PathBuf};
@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use hippius::routes::databases;
 use serde_json::{Value, json};
 
-use crate::common::{self, Hipc, Home, MEMBER, Reply, Run, Server, draft, route, route_of};
+use crate::common::{self, Hippius, Home, MEMBER, Reply, Run, Server, draft, route, route_of};
 
 const PASSWORD: &str = "pw-0n3-t1me-9f2c";
 const CLIENT_KEY: &str = "MIIclientkey0f3a";
@@ -66,10 +66,10 @@ fn created(status: &str) -> String {
     with_credentials(database(status)).to_string()
 }
 
-fn hipc(server: &Server, args: &[&str]) -> Run {
+fn hippius(server: &Server, args: &[&str]) -> Run {
     let mut argv = vec!["compute", "databases"];
     argv.extend(args);
-    Hipc::against(&Home::new(), server).run(&argv)
+    Hippius::against(&Home::new(), server).run(&argv)
 }
 
 /// The create arguments every test uses, then `extra`.
@@ -90,7 +90,7 @@ fn create_args<'a>(extra: &[&'a str]) -> Vec<&'a str> {
 }
 
 fn create(server: &Server, extra: &[&str]) -> Run {
-    Hipc::against(&Home::new(), server).run(&create_args(extra))
+    Hippius::against(&Home::new(), server).run(&create_args(extra))
 }
 
 /// Every secret is on stdout, and none on stderr.
@@ -126,13 +126,13 @@ fn list_and_get_print_the_documents_and_never_a_credential() {
             ),
         ),
     ]);
-    let run = hipc(&server, &["list"]);
+    let run = hippius(&server, &["list"]);
     assert_eq!(
         run.ok(),
         json!({ "items": [database("running")], "next_page_token": null })
     );
     no_secret(&run);
-    let run = hipc(&server, &["get", "7"]);
+    let run = hippius(&server, &["get", "7"]);
     assert_eq!(run.ok(), json!({ "id": 7, "nested": [{}] }));
     no_secret(&run);
     let paths: Vec<String> = server
@@ -141,7 +141,7 @@ fn list_and_get_print_the_documents_and_never_a_credential() {
         .map(|r| format!("{} {}", r.method, r.path()))
         .collect();
     assert_eq!(paths, ["GET /api/databases/", "GET /api/databases/7/"]);
-    let text = Hipc::against(&Home::new(), &server).run(&[
+    let text = Hippius::against(&Home::new(), &server).run(&[
         "--output",
         "text",
         "compute",
@@ -171,17 +171,17 @@ fn reads_map_their_errors() {
             Reply::json(503, r#"{"error":"down"}"#),
         ),
     ]);
-    let error = hipc(&server, &["list"]).fails(1, "unavailable");
+    let error = hippius(&server, &["list"]).fails(1, "unavailable");
     assert_eq!(error["retryable"], true);
     for args in [&["get", "7"][..], &["events", "7"], &["metrics", "7"]] {
-        let error = hipc(&server, args).fails(1, "not_found");
+        let error = hippius(&server, args).fails(1, "not_found");
         assert_eq!(error["side_effects"], "none", "{args:?}");
         assert_eq!(
-            error["hint"], "run `hipc compute databases list` to see what exists",
+            error["hint"], "run `hippius compute databases list` to see what exists",
             "{args:?}"
         );
     }
-    let error = hipc(&server, &["metrics", "8"]).fails(1, "unavailable");
+    let error = hippius(&server, &["metrics", "8"]).fails(1, "unavailable");
     assert_eq!(error["retryable"], true);
 }
 
@@ -199,8 +199,8 @@ fn metrics_print_the_series_as_sent_without_credentials() {
         Reply::json(200, metrics),
     )]);
     let parsed: Value = serde_json::from_str(metrics).expect("a JSON fixture");
-    assert_eq!(hipc(&server, &["metrics", "7"]).ok(), parsed);
-    let run = hipc(&server, &["metrics", "7", "--debug"]);
+    assert_eq!(hippius(&server, &["metrics", "7"]).ok(), parsed);
+    let run = hippius(&server, &["metrics", "7", "--debug"]);
     assert_eq!(run.code(), Some(0), "{}", run.stderr());
     assert_eq!(
         run.stderr(),
@@ -214,7 +214,7 @@ fn metrics_print_the_series_as_sent_without_credentials() {
         [&7],
         Reply::json(200, &created("running")),
     )]);
-    let run = hipc(&stripped, &["metrics", "7"]);
+    let run = hippius(&stripped, &["metrics", "7"]);
     assert_eq!(run.ok(), database("running"));
     no_secret(&run);
 }
@@ -249,11 +249,11 @@ fn events_and_refusals_print_the_list_envelope_without_credentials() {
         doc
     };
     assert_eq!(
-        hipc(&server, &["events", "7"]).ok(),
+        hippius(&server, &["events", "7"]).ok(),
         enveloped(events, "events")
     );
     assert_eq!(
-        hipc(&server, &["refusals"]).ok(),
+        hippius(&server, &["refusals"]).ok(),
         enveloped(refusals, "refusals")
     );
     // A bare array or a page of events is the list too; a `next` link is not printed as data.
@@ -278,18 +278,18 @@ fn events_and_refusals_print_the_list_envelope_without_credentials() {
         ),
     ]);
     assert_eq!(
-        hipc(&pages, &["events", "7"]).ok(),
+        hippius(&pages, &["events", "7"]).ok(),
         json!({"items": [{"kind": "boot"}], "next_page_token": null})
     );
-    hipc(&pages, &["events", "8"]).fails(1, "internal");
-    hipc(&pages, &["refusals"]).fails(1, "internal");
+    hippius(&pages, &["events", "8"]).fails(1, "internal");
+    hippius(&pages, &["refusals"]).fails(1, "internal");
     // A `credentials` field at any depth is removed.
     let stripped = Server::start(vec![route_of(
         &databases::DATABASE_REFUSALS,
         [],
         Reply::json(200, &format!(r#"{{"refusals":[{}]}}"#, created("failed"))),
     )]);
-    let run = hipc(&stripped, &["refusals"]);
+    let run = hippius(&stripped, &["refusals"]);
     assert_eq!(run.ok()["items"][0], database("failed"));
     no_secret(&run);
 }
@@ -298,7 +298,7 @@ fn events_and_refusals_print_the_list_envelope_without_credentials() {
 fn create_checks_usage_then_reveal_then_the_token_then_confirmation_with_zero_requests() {
     let server = Server::start(vec![]);
     // A bad value is usage even without `--reveal`.
-    let run = Hipc::against(&Home::new(), &server).run(&[
+    let run = Hippius::against(&Home::new(), &server).run(&[
         "compute",
         "databases",
         "create",
@@ -322,7 +322,8 @@ fn create_checks_usage_then_reveal_then_the_token_then_confirmation_with_zero_re
     );
     assert!(server.requests().is_empty());
     // With no token, `--reveal` is still checked first, and the token before the question.
-    let no_token = |extra: &[&str]| Hipc::tokenless(&Home::new(), &server).run(&create_args(extra));
+    let no_token =
+        |extra: &[&str]| Hippius::tokenless(&Home::new(), &server).run(&create_args(extra));
     no_token(&[]).fails(2, "reveal_required");
     no_token(&["--reveal"]).fails(1, "auth");
     assert!(server.requests().is_empty());
@@ -356,7 +357,7 @@ fn bad_tiers_sizes_versions_and_wait_flags_are_usage_with_zero_requests() {
         base("starter", "s", "-18"),
         base("starter", "s", ""),
     ] {
-        Hipc::against(&Home::new(), &server)
+        Hippius::against(&Home::new(), &server)
             .run(&argv)
             .fails(2, "usage");
     }
@@ -364,12 +365,12 @@ fn bad_tiers_sizes_versions_and_wait_flags_are_usage_with_zero_requests() {
     for extra in [&["--no-wait"][..], &["--wait-timeout", "5"]] {
         let mut argv = create_args(extra);
         argv.extend(["--reveal", "--yes"]);
-        Hipc::against(&Home::new(), &server)
+        Hippius::against(&Home::new(), &server)
             .run(&argv)
             .fails(2, "usage");
     }
     // A required flag left out.
-    Hipc::against(&Home::new(), &server)
+    Hippius::against(&Home::new(), &server)
         .run(&[
             "compute",
             "databases",
@@ -418,7 +419,7 @@ fn every_tier_size_and_version_is_sent_as_its_api_code() {
         ("ha", "l", "18"),
         ("ha", "xl", "16"),
     ] {
-        let doc = Hipc::against(&Home::new(), &server)
+        let doc = Hippius::against(&Home::new(), &server)
             .run(&[
                 "compute",
                 "databases",
@@ -457,7 +458,7 @@ fn create_sends_exactly_the_flags_and_prints_the_credentials_on_stdout_only() {
         request.json(),
         json!({ "tier": "starter", "size": "s", "engine_version": "18" })
     );
-    let run = Hipc::against(&Home::new(), &server).run(&[
+    let run = Hippius::against(&Home::new(), &server).run(&[
         "compute",
         "databases",
         "create",
@@ -500,14 +501,14 @@ fn delete_needs_yes_and_prints_the_decommissioning_database() {
         [&7],
         Reply::json(202, &created("decommissioning")),
     )]);
-    let error = hipc(&server, &["delete", "7"]).fails(2, "confirmation_required");
+    let error = hippius(&server, &["delete", "7"]).fails(2, "confirmation_required");
     assert_eq!(
         error["message"],
         "this would decommission the database `7` and every VM behind it, and `--yes` was not \
          passed"
     );
     assert!(server.requests().is_empty());
-    let run = hipc(&server, &["delete", "7", "--yes"]);
+    let run = hippius(&server, &["delete", "7", "--yes"]);
     assert_eq!(run.ok(), database("decommissioning"));
     no_secret(&run);
     let request = server.only_request();
@@ -519,7 +520,7 @@ fn delete_needs_yes_and_prints_the_decommissioning_database() {
             [&7],
             Reply::json(status, r#"{"error":"Already decommissioned"}"#),
         )]);
-        let error = hipc(&server, &["delete", "7", "--yes"]).fails(1, code);
+        let error = hippius(&server, &["delete", "7", "--yes"]).fails(1, code);
         assert_eq!(error["side_effects"], "none");
         assert_eq!(error["http_status"], status);
     }
@@ -529,7 +530,7 @@ fn delete_needs_yes_and_prints_the_decommissioning_database() {
         [&7],
         Reply::json(202, &created("decommissioning")),
     )]);
-    let run = Hipc::against(&Home::new(), &server).run(&[
+    let run = Hippius::against(&Home::new(), &server).run(&[
         "--output",
         "text",
         "compute",
@@ -543,8 +544,8 @@ fn delete_needs_yes_and_prints_the_decommissioning_database() {
         run.stderr(),
         "note: the server keeps the backup bucket `hippius-db-7-backups` and the S3 sub token \
          `db-7-backup-writer` it made for the database: empty the bucket with an S3 client and \
-         run `hipc s3 buckets delete hippius-db-7-backups --yes`, and revoke the token with \
-         `hipc s3 tokens revoke --kind sub` and its id from `hipc s3 tokens list`\n"
+         run `hippius s3 buckets delete hippius-db-7-backups --yes`, and revoke the token with \
+         `hippius s3 tokens revoke --kind sub` and its id from `hippius s3 tokens list`\n"
     );
 }
 
@@ -556,20 +557,20 @@ fn restart_needs_yes_sends_no_body_and_notes_that_it_is_queued() {
         [&7],
         Reply::json(201, answer),
     )]);
-    let error = hipc(&server, &["restart", "7"]).fails(2, "confirmation_required");
+    let error = hippius(&server, &["restart", "7"]).fails(2, "confirmation_required");
     assert_eq!(
         error["message"],
         "this would restart PostgreSQL on the database `7`, and `--yes` was not passed"
     );
-    let dry = hipc(&server, &["restart", "7", "--dry-run"]).ok();
+    let dry = hippius(&server, &["restart", "7", "--dry-run"]).ok();
     assert_eq!(draft(&dry)["method"], "POST");
     assert!(server.requests().is_empty());
-    let doc = hipc(&server, &["restart", "7", "--yes"]).ok();
+    let doc = hippius(&server, &["restart", "7", "--yes"]).ok();
     assert_eq!(doc["restart"]["pending"], true);
     let request = server.only_request();
     assert_eq!(request.path(), "/api/databases/7/restart/");
     assert_eq!(request.header("content-length"), Some("0"));
-    let run = Hipc::against(&Home::new(), &server).run(&[
+    let run = Hippius::against(&Home::new(), &server).run(&[
         "--output",
         "text",
         "compute",
@@ -582,9 +583,9 @@ fn restart_needs_yes_sends_no_body_and_notes_that_it_is_queued() {
     assert_eq!(
         run.stderr(),
         "note: the restart is queued until the guest's next heartbeat; `restart.pending` in \
-         `hipc compute databases get 7` clears once it is done\n"
+         `hippius compute databases get 7` clears once it is done\n"
     );
-    let dry = Hipc::against(&Home::new(), &server).run(&[
+    let dry = Hippius::against(&Home::new(), &server).run(&[
         "--output",
         "text",
         "compute",
@@ -607,16 +608,16 @@ fn restore_checks_reveal_then_confirmation_and_sends_the_target_time() {
         ),
     )]);
     let time = "2026-10-27T09:30:00Z";
-    hipc(&server, &["restore", "7"]).fails(2, "reveal_required");
-    hipc(&server, &["restore", "7", "--yes"]).fails(2, "reveal_required");
-    let error = hipc(&server, &["restore", "7", "--reveal"]).fails(2, "confirmation_required");
+    hippius(&server, &["restore", "7"]).fails(2, "reveal_required");
+    hippius(&server, &["restore", "7", "--yes"]).fails(2, "reveal_required");
+    let error = hippius(&server, &["restore", "7", "--reveal"]).fails(2, "confirmation_required");
     assert_eq!(
         error["message"],
         "this would create a new database from the backups of the database `7`, up to the \
          end of its backups, and `--yes` was not passed"
     );
     let argv = ["restore", "7", "--target-time", time, "--reveal"];
-    let error = hipc(&server, &argv).fails(2, "confirmation_required");
+    let error = hippius(&server, &argv).fails(2, "confirmation_required");
     assert_eq!(
         error["message"],
         format!(
@@ -626,23 +627,23 @@ fn restore_checks_reveal_then_confirmation_and_sends_the_target_time() {
     );
     for bad in ["yesterday", "2026-10-27", "2026-10-27 09:30:00Z"] {
         let argv = ["restore", "7", "--target-time", bad, "--reveal", "--yes"];
-        hipc(&server, &argv).fails(2, "usage");
+        hippius(&server, &argv).fails(2, "usage");
     }
     assert!(server.requests().is_empty());
-    let dry = hipc(
+    let dry = hippius(
         &server,
         &["restore", "7", "--target-time", time, "--dry-run"],
     )
     .ok();
     assert_eq!(draft(&dry)["body"], json!({ "target_time": time }));
     assert!(server.requests().is_empty());
-    let run = hipc(
+    let run = hippius(
         &server,
         &["restore", "7", "--target-time", time, "--reveal", "--yes"],
     );
     assert_eq!(run.ok(), json!({ "id": 8, "credentials": credentials() }));
     secrets_on_stdout_only(&run);
-    hipc(&server, &["restore", "7", "--reveal", "--yes"]).ok();
+    hippius(&server, &["restore", "7", "--reveal", "--yes"]).ok();
     let requests = server.requests();
     assert_eq!(requests.len(), 2);
     assert_eq!(requests[0].path(), "/api/databases/7/restore/");
@@ -670,7 +671,7 @@ fn an_unreadable_create_or_restore_answer_is_printed_as_unparsed_answer() {
             path,
             Reply::bytes(202, "text/html", &raw),
         )]);
-        let run = Hipc::against(&Home::new(), &server).run(&argv);
+        let run = Hippius::against(&Home::new(), &server).run(&argv);
         assert_eq!(run.code(), Some(1), "{}", run.stderr());
         assert_eq!(
             run.json(),
@@ -690,13 +691,13 @@ fn an_unreadable_create_or_restore_answer_is_printed_as_unparsed_answer() {
             path,
             Reply::bytes(202, "text/html", &large),
         )]);
-        let run = Hipc::against(&Home::new(), &server).run(&argv);
+        let run = Hippius::against(&Home::new(), &server).run(&argv);
         assert_eq!(run.code(), Some(1), "{}", run.stderr());
         let kept = run.json()["unparsed_answer"].as_str().unwrap().len();
         assert_eq!(kept, 1 << 20);
 
         let server = Server::start(vec![route("POST", path, Reply::json(202, " "))]);
-        let error = Hipc::against(&Home::new(), &server)
+        let error = Hippius::against(&Home::new(), &server)
             .run(&argv)
             .fails(1, "internal");
         assert_eq!(error["side_effects"], "partial");
@@ -711,7 +712,7 @@ fn restore_errors_map_to_their_codes_without_a_credential() {
             [&7],
             Reply::json(status, &created("running")),
         )]);
-        let run = hipc(&server, &["restore", "7", "--reveal", "--yes"]);
+        let run = hippius(&server, &["restore", "7", "--reveal", "--yes"]);
         let error = run.fails(1, code);
         assert_eq!(error["side_effects"], "none");
         no_secret(&run);
@@ -729,22 +730,22 @@ fn exposure_create_and_delete_need_yes_and_print_what_was_done() {
             Reply::json(204, ""),
         ),
     ]);
-    let error = hipc(&server, &["exposure", "create", "7"]).fails(2, "confirmation_required");
+    let error = hippius(&server, &["exposure", "create", "7"]).fails(2, "confirmation_required");
     assert_eq!(
         error["message"],
         "this would publish the primary of the database `7` on the public edge, where anyone \
          can reach it, and `--yes` was not passed"
     );
-    let error = hipc(&server, &["exposure", "delete", "7"]).fails(2, "confirmation_required");
+    let error = hippius(&server, &["exposure", "delete", "7"]).fails(2, "confirmation_required");
     assert_eq!(
         error["message"],
         "this would take the primary of the database `7` off the public edge, and `--yes` was \
          not passed"
     );
     assert!(server.requests().is_empty());
-    let doc = hipc(&server, &["exposure", "create", "7", "--yes"]).ok();
+    let doc = hippius(&server, &["exposure", "create", "7", "--yes"]).ok();
     assert_eq!(doc["host"], "db-7.edge.example");
-    let doc = hipc(&server, &["exposure", "delete", "7", "--yes"]).ok();
+    let doc = hippius(&server, &["exposure", "delete", "7", "--yes"]).ok();
     assert_eq!(doc, json!({ "id": 7, "exposed": false }));
     let paths: Vec<String> = server
         .requests()
@@ -763,7 +764,7 @@ fn exposure_create_and_delete_need_yes_and_print_what_was_done() {
         [&7],
         Reply::json(200, &created("running")),
     )]);
-    let run = hipc(&with_body, &["exposure", "delete", "7", "--yes"]);
+    let run = hippius(&with_body, &["exposure", "delete", "7", "--yes"]);
     assert_eq!(run.ok(), database("running"));
     no_secret(&run);
 }
@@ -782,7 +783,7 @@ fn an_id_that_is_not_a_number_is_usage_with_zero_requests() {
             &["events", id],
             &["metrics", id],
         ] {
-            hipc(&server, args).fails(2, "usage");
+            hippius(&server, args).fails(2, "usage");
         }
     }
     assert!(server.requests().is_empty());
@@ -835,7 +836,7 @@ fn a_membership_sends_the_header_on_every_route() {
     let member = |args: &[&str]| {
         let mut argv = vec!["compute", "databases"];
         argv.extend(args);
-        Hipc::against(&home, &server)
+        Hippius::against(&home, &server)
             .env("HIPPIUS_ACCOUNT", MEMBER)
             .run(&argv)
     };
@@ -941,20 +942,20 @@ fn text_mode_says_the_credentials_are_shown_only_now_and_how_to_follow_the_creat
             [],
             Reply::json(202, answer),
         )]);
-        Hipc::against(&Home::new(), &server).run(&argv)
+        Hippius::against(&Home::new(), &server).run(&argv)
     };
     let run = text(&created("provisioning"));
     assert_eq!(run.code(), Some(0), "{}", run.stderr());
     assert_eq!(
         run.stderr(),
         "note: the `credentials` are shown only now, in this document; run \
-         `hipc compute databases get 7` to follow the database to `running`\n"
+         `hippius compute databases get 7` to follow the database to `running`\n"
     );
     secrets_on_stdout_only(&run);
     let run = text(&database("provisioning").to_string());
     assert_eq!(
         run.stderr(),
-        "note: the answer holds no `credentials`; run `hipc compute databases get 7` to follow the \
+        "note: the answer holds no `credentials`; run `hippius compute databases get 7` to follow the \
          database to `running`\n"
     );
     // Without an `id` there is nothing to follow, and the answer is still printed whole.
@@ -971,7 +972,7 @@ fn text_mode_says_the_credentials_are_shown_only_now_and_how_to_follow_the_creat
         [],
         Reply::json(202, &created("provisioning")),
     )]);
-    let quiet = Hipc::against(&Home::new(), &server).run(&argv);
+    let quiet = Hippius::against(&Home::new(), &server).run(&argv);
     assert_eq!(quiet.code(), Some(0));
     assert_eq!(quiet.stderr(), "");
 }
@@ -989,7 +990,7 @@ fn create_into(home: &Home, server: &Server, dir: &Path, extra: &[&str]) -> Run 
     let dir = dir.to_str().expect("the test directory is UTF-8");
     let mut argv = create_args(&["--credentials-dir", dir, "--reveal", "--yes"]);
     argv.extend(extra);
-    Hipc::against(home, server).run(&argv)
+    Hippius::against(home, server).run(&argv)
 }
 
 /// A directory under `home` named `name`, created empty.
@@ -1038,8 +1039,8 @@ fn env_for(dir: &Path) -> String {
     let dir = std::path::absolute(dir).expect("the test fixture holds");
     let at = |file: &str| dir.join(file).display().to_string();
     format!(
-        "# libpq settings for this database, written once by hipc; add PGHOST and PGPORT from\n\
-         # `hipc compute databases get` when they are missing. Load with: set -a; . ./.env; set +a\n\
+        "# libpq settings for this database, written once by hippius; add PGHOST and PGPORT from\n\
+         # `hippius compute databases get` when they are missing. Load with: set -a; . ./.env; set +a\n\
          PGPORT='5432'\n\
          PGUSER='app'\n\
          PGPASSWORD='{PASSWORD}'\n\
@@ -1124,13 +1125,13 @@ fn credentials_dir_needs_no_reveal() {
     let dir = empty_dir(&home, "created");
     let path = dir.to_str().unwrap();
     let run =
-        Hipc::against(&home, &server).run(&create_args(&["--credentials-dir", path, "--yes"]));
+        Hippius::against(&home, &server).run(&create_args(&["--credentials-dir", path, "--yes"]));
     assert_eq!(run.ok(), saved_in(&dir));
     files_written(&dir);
     no_secret(&run);
     let dir = empty_dir(&home, "restored");
     let path = dir.to_str().unwrap();
-    let run = Hipc::against(&home, &server).run(&[
+    let run = Hippius::against(&home, &server).run(&[
         "compute",
         "databases",
         "restore",
@@ -1159,7 +1160,7 @@ fn credentials_dir_env_paths_are_absolute_and_name_a_known_host() {
     let home = Home::new();
     let dir = empty_dir(&home, "rel");
     let argv = create_args(&["--credentials-dir", "rel", "--reveal", "--yes"]);
-    let run = Hipc::against(&home, &server)
+    let run = Hippius::against(&home, &server)
         .current_dir(home.path())
         .run(&argv);
     let doc = run.ok();
@@ -1583,7 +1584,7 @@ fn note_for(dir: &Path) -> String {
     let quoted = |file: &str| format!("`{}`", dir.join(file).display());
     format!(
         "note: the `credentials` are in {}, {}, {}, {}, and {}, and only there: no command \
-         shows them again; run `hipc compute databases get 7` to follow the database to \
+         shows them again; run `hippius compute databases get 7` to follow the database to \
          `running`\n",
         quoted("client.crt"),
         quoted("client.key"),
@@ -1607,7 +1608,7 @@ fn restore_into(home: &Home, server: &Server, dir: &Path, extra: &[&str]) -> Run
         "--yes",
     ];
     argv.extend(extra);
-    Hipc::against(home, server).run(&argv)
+    Hippius::against(home, server).run(&argv)
 }
 
 /// A server whose restore of the database `7` answers `answer`, the new database.
@@ -1817,7 +1818,7 @@ fn credentials_dir_redacts_a_withheld_value_in_a_number_or_a_field_name() {
 
 /// A withheld value repeated in another spelling, percent-encoded in a URL or escaped in a
 /// JSON string, is redacted too; and a short withheld value does not rewrite the file paths
-/// `hipc` names, nor a marker.
+/// `hippius` names, nor a marker.
 #[test]
 fn credentials_dir_redacts_every_spelling_and_keeps_its_own_paths() {
     let mut answer = with_credentials(database("provisioning"));
@@ -1881,7 +1882,7 @@ fn a_create_refused_for_the_balance_names_the_reads_that_size_it() {
         error["hint"]
             .as_str()
             .unwrap()
-            .starts_with("run `hipc billing summary` and `hipc compute quota`"),
+            .starts_with("run `hippius billing summary` and `hippius compute quota`"),
         "{error}"
     );
 }

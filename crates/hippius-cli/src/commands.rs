@@ -57,21 +57,21 @@ pub(crate) fn set_up_first(error: &Error, route: &str) -> bool {
             .is_some_and(|detail| detail == format!("You must call {route} first."))
 }
 
-/// A hint that runs `hipc <words>` with the profile, origin, and selectors this run was
+/// A hint that runs `hippius <words>` with the profile, origin, and selectors this run was
 /// given, so a copied line acts where this one did, then says `why`. When one of those
 /// cannot be written as typed ([`Context::next_command`]), it names the bare command.
 pub(crate) fn run_hint(ctx: &Context<'_>, words: &str, why: &str) -> String {
     let command = ctx
         .next_command(words)
-        .unwrap_or_else(|| format!("hipc {words}"));
+        .unwrap_or_else(|| format!("hippius {words}"));
     format!("run `{command}` {why}")
 }
 
-/// The error for a read, named by its action, whose answer has a shape `hipc` does not read
+/// The error for a read, named by its action, whose answer has a shape `hippius` does not read
 /// (`internal`): every command that reads a field it depends on from an answer.
 pub(crate) fn unreadable(action: &str) -> Error {
     Error::internal(format!(
-        "cannot {action}: the API answered with a shape `hipc` does not read"
+        "cannot {action}: the API answered with a shape `hippius` does not read"
     ))
 }
 
@@ -81,15 +81,15 @@ pub(crate) enum Printed {
     /// A JSON document, rendered by the output mode.
     Document(Value),
     /// The list envelope (`TENETS.md` tenet 6) of a command that prints one, or the bare
-    /// array `--all` prints: every list command, and `hipc hub subscription get`, which reads
+    /// array `--all` prints: every list command, and `hippius hub subscription get`, which reads
     /// the subscriptions whole as a list. Only such a command returns it, so text mode prints a
     /// table and the `--page-token` hint for this and never for a `get` whose answer happens
     /// to hold `items` and `next_page_token`.
     List(Value),
-    /// Bytes hipc wrote that are the output itself, in every mode: a completion script, or
+    /// Bytes hippius wrote that are the output itself, in every mode: a completion script, or
     /// the schema (which exists for programs, so it is JSON even on a terminal).
     Raw(Vec<u8>),
-    /// The body `hipc api` received. Byte for byte on a pipe in JSON mode (tenet 7).
+    /// The body `hippius api` received. Byte for byte on a pipe in JSON mode (tenet 7).
     /// Whenever a person may read stdout (text mode, or a terminal in any mode), its
     /// control and invisible characters are escaped, so a value from the server cannot
     /// write the clipboard (OSC 52) or retitle the window.
@@ -143,7 +143,7 @@ impl Input<'_> {
 
     /// Reads at most `limit` bytes. A path other than `-` must name a regular file: a
     /// symlink is not followed, since one to the config file would send its token, and a
-    /// FIFO or a device is refused, since its read could wait for ever. The hipc config file
+    /// FIFO or a device is refused, since its read could wait for ever. The hippius config file
     /// and the AWS credentials file are refused whatever path or link names them, and so is
     /// stdin when it is one of them ([`Input::refuse_secret_store_with`]).
     pub(crate) fn read(&self, limit: u64) -> Result<Vec<u8>> {
@@ -206,7 +206,7 @@ impl Input<'_> {
 
     /// Opens a regular local file whose bytes are sent away, without accepting `-` for stdin. A
     /// symlink as the file name is refused, and one earlier in the path too, unless the system made
-    /// it, such as `/tmp` and `/var` on macOS ([`hippius::resolve_system_links`]). The hipc config
+    /// it, such as `/tmp` and `/var` on macOS ([`hippius::resolve_system_links`]). The hippius config
     /// file, the sandbox owner key files (the default one and `owner_key_file`, which
     /// `--owner-key-file` names), the VM SSH private key, and the AWS CLI files are refused by
     /// path and by inode.
@@ -253,7 +253,7 @@ impl Input<'_> {
     }
 
     /// Opens a regular file for `--identity-file` and `--ssh-identity-file`, permitting
-    /// `~/.config/hippius/vm_ssh/id_ed25519` while still refusing the hipc config file, sandbox
+    /// `~/.config/hippius/vm_ssh/id_ed25519` while still refusing the hippius config file, sandbox
     /// owner key, seal vault/state files, and AWS CLI files.
     pub(crate) fn open_regular_file_for_vm_ssh_identity(&self) -> Result<std::fs::File> {
         let mut stores = secret_store_paths();
@@ -311,8 +311,9 @@ impl Input<'_> {
         Ok(file)
     }
 
-    /// Refuses the file at `checked_path` or whose metadata is `opened` when it is the hipc config
-    /// file, which holds the token, or the AWS credentials or config file, which can hold S3 keys.
+    /// Refuses the file at `checked_path` or whose metadata is `opened` when it is the hippius
+    /// config file, which holds the token, or the AWS credentials or config file, which can hold S3
+    /// keys.
     ///
     /// Matches by:
     /// 1. lexical and parent-canonicalized path equality (catching concurrent multi-rename atomic
@@ -382,7 +383,7 @@ impl Input<'_> {
     pub(crate) fn too_large(&self, limit: u64) -> Error {
         Error::usage(
             format!(
-                "{} is larger than {limit} bytes, the most hipc reads for the {}",
+                "{} is larger than {limit} bytes, the most hippius reads for the {}",
                 self.name(),
                 self.what
             ),
@@ -565,9 +566,9 @@ fn from_working_dir(path: &Path) -> PathBuf {
 }
 
 const VM_SSH_PRIVATE_KEY_STORE: &str =
-    "the hipc VM SSH private key file, which authenticates VM SSH sessions";
+    "the hippius VM SSH private key file, which authenticates VM SSH sessions";
 
-/// Candidate paths of the hipc config file, the default sandbox Ed25519 owner key file, the
+/// Candidate paths of the hippius config file, the default sandbox Ed25519 owner key file, the
 /// default VM SSH private key file, and the AWS credentials/config files (both default and
 /// environment-overridden), paired with the refusal phrase for each.
 fn secret_store_paths() -> Vec<(PathBuf, &'static str)> {
@@ -592,24 +593,24 @@ fn secret_store_paths() -> Vec<(PathBuf, &'static str)> {
     config
         .into_iter()
         .flatten()
-        .map(|path| (path, "the hipc config file, which holds the token"))
+        .map(|path| (path, "the hippius config file, which holds the token"))
         .chain(sandbox_owner_key.map(|path| {
             (
                 path,
-                "the hipc sandbox owner key file, which signs sandbox mTLS sessions",
+                "the hippius sandbox owner key file, which signs sandbox mTLS sessions",
             )
         }))
         .chain(vm_ssh_key.map(|path| (path, VM_SSH_PRIVATE_KEY_STORE)))
         .chain(seal_vault.map(|path| {
             (
                 path,
-                "the hipc seal vault file, which holds the encrypted customer disk-key seed",
+                "the hippius seal vault file, which holds the encrypted customer disk-key seed",
             )
         }))
         .chain(seal_state.map(|path| {
             (
                 path,
-                "the hipc seal state file, which tracks anti-rollback volume stamps",
+                "the hippius seal state file, which tracks anti-rollback volume stamps",
             )
         }))
         .chain(
@@ -825,7 +826,7 @@ impl Catalog<'_> {
 }
 
 /// Sends `write`, confirmed with `consequence`, once `catalog`, when given, lists the code it
-/// sends, as `hipc hub subscription subscribe` resolves its plan: the question first, then the
+/// sends, as `hippius hub subscription subscribe` resolves its plan: the question first, then the
 /// catalog read, then the write. A code the catalog does not list is refused (`usage`) after
 /// the read, and nothing is written ([`Catalog::check`]). A dry run reads nothing and lists
 /// the read and the write. Without a catalog this is [`Context::call_confirmed`].
@@ -974,10 +975,10 @@ pub(crate) fn plan_setting(
     ))
 }
 
-/// The top-level field tenet 3 reserves for the `hipc` command that goes on with what a
-/// person completes in a browser. Agents are told to run it, so only `hipc` sets it, on
-/// three flows: a Drive or S3 card subscribe ([`subscribed`]), `hipc billing auto-reload
-/// card-setup`, and `hipc cdn hostnames domain-connect`.
+/// The top-level field tenet 3 reserves for the `hippius` command that goes on with what a
+/// person completes in a browser. Agents are told to run it, so only `hippius` sets it, on
+/// three flows: a Drive or S3 card subscribe ([`subscribed`]), `hippius billing auto-reload
+/// card-setup`, and `hippius cdn hostnames domain-connect`.
 pub(crate) const NEXT_STEP: &str = "next_step";
 
 /// Removes every [`NEXT_STEP`] from `document`, a server's answer, at any depth, a list's
@@ -1003,7 +1004,7 @@ pub(crate) fn drop_next_step(document: &mut Value) {
 ///
 /// `next_step` is the field tenet 3 allows on a document that waits for a person:
 /// JSON mode prints no note, so without it an agent would not learn how the flow goes on.
-/// It is always a `hipc` command that runs as printed, so it is added only for an
+/// It is always a `hippius` command that runs as printed, so it is added only for an
 /// `intent_id` the checkout command accepts and that cannot be read as a flag; such an id
 /// needs no shell quoting. It repeats the run's profile, origin, and selectors, quoted where
 /// a shell needs it, and is left out when one of them is not printable ASCII
@@ -1049,7 +1050,7 @@ pub(crate) fn local_dry_run(action: &str, fields: Map<String, Value>) -> Value {
     Value::Object(doc)
 }
 
-/// A JSON object of `fields`, in order: a document `hipc` builds whole.
+/// A JSON object of `fields`, in order: a document `hippius` builds whole.
 pub(crate) fn object<const N: usize>(fields: [(&str, Value); N]) -> Map<String, Value> {
     fields
         .into_iter()
@@ -1058,10 +1059,11 @@ pub(crate) fn object<const N: usize>(fields: [(&str, Value); N]) -> Map<String, 
 }
 
 /// Stores a selection in the profile with `set`, and prints `{"profile", <field>: <value>}`:
-/// `hipc account use`, `hipc account projects use`, and `hipc account billing-accounts use`. No
-/// request is sent; a dry run writes nothing, and its `action` is `action`. `profile` picks
-/// the profile from the file and the overrides, or refuses: [`ConfigFile::profile_name`], or
-/// [`ConfigFile::selection_profile`] for a project or billing account.
+/// `hippius account use`, `hippius account projects use`, and
+/// `hippius account billing-accounts use`. No request is sent; a dry run writes nothing, and its
+/// `action` is `action`. `profile` picks the profile from the file and the overrides, or refuses:
+/// [`ConfigFile::profile_name`], or [`ConfigFile::selection_profile`] for a project or billing
+/// account.
 pub(crate) fn store_selection(
     ctx: &Context<'_>,
     action: &str,
@@ -1144,12 +1146,12 @@ pub(crate) fn keyed_page(mut body: Map<String, Value>, key: &str) -> Option<Resu
     Some(hippius::page_beside(items, body))
 }
 
-/// `hipc status`: `GET /api/services/status/` (swagger `services_status_list`), the state of
+/// `hippius status`: `GET /api/services/status/` (swagger `services_status_list`), the state of
 /// each product, printed as sent. Swagger documents it under the API's bearer security, for
 /// the signed-in user, so it needs a token as every account read does; it is not a public
 /// status page. The route is in no scoped or personal list, so a membership given for this
 /// run (`--account`, `HIPPIUS_ACCOUNT`) is refused rather than answered with the caller's own
-/// products (tenet 12). A membership stored by `hipc account use` is skipped instead (the
+/// products (tenet 12). A membership stored by `hippius account use` is skipped instead (the
 /// route's row says so, [`hippius::routes::support::SERVICES_STATUS`]), as a stored project is
 /// on a read that takes none: the read goes out without the header and reports the signed-in
 /// user's own products, as the console's banners do, so checking them does not need the
@@ -1199,11 +1201,11 @@ mod tests {
 
     /// A command builds every request from a route constant (`Request::to`), so only the
     /// table spells a path and the row decides its policy. Two exceptions build one from a
-    /// written target: `hipc api`, which sends the route it is given, and the one dry-run
-    /// stand-in a route cannot build, the cancel `hipc hub subscription subscribe --replace`
+    /// written target: `hippius api`, which sends the route it is given, and the one dry-run
+    /// stand-in a route cannot build, the cancel `hippius hub subscription subscribe --replace`
     /// may send first, whose `{subscription_id}` `Route::path` would percent-encode.
     #[test]
-    fn only_hipc_api_builds_a_request_from_a_written_target() {
+    fn only_hippius_api_builds_a_request_from_a_written_target() {
         let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
         let allowed = [("commands/api.rs", None), ("commands/hub.rs", Some(1))];
         // Built here, so this file does not hold what it looks for.
@@ -1273,7 +1275,7 @@ mod tests {
     #[test]
     fn secret_store_refusal_resists_concurrent_atomic_renames_and_hard_links() {
         let base = std::fs::canonicalize(std::env::temp_dir()).expect("system temp_dir exists");
-        let dir = base.join(format!("hipc-toctou-{}", std::process::id()));
+        let dir = base.join(format!("hippius-toctou-{}", std::process::id()));
         drop(std::fs::remove_dir_all(&dir));
         std::fs::create_dir_all(&dir).unwrap();
 
@@ -1301,7 +1303,7 @@ mod tests {
 
         let stores = vec![(
             config_path.clone(),
-            "the hipc config file, which holds the token",
+            "the hippius config file, which holds the token",
         )];
         let pre_inodes = snapshot_store_inodes(&stores);
         let opened_old = std::fs::File::open(&hard_link).unwrap();
@@ -1326,7 +1328,7 @@ mod tests {
             )
             .unwrap_err();
         assert_eq!(err.code(), Code::Usage);
-        assert!(err.message().contains("the hipc config file"));
+        assert!(err.message().contains("the hippius config file"));
 
         // Even if `pre_inodes` were empty and `config.toml` was renamed again (`I_1 -> I_2 -> I_3`)
         // so neither pre-open nor post-open `(dev, ino)` matched `opened_mid`, lexical /
@@ -1350,7 +1352,7 @@ mod tests {
             )
             .unwrap_err();
         assert_eq!(err_lex.code(), Code::Usage);
-        assert!(err_lex.message().contains("the hipc config file"));
+        assert!(err_lex.message().contains("the hippius config file"));
 
         std::fs::remove_dir_all(&dir).unwrap();
     }
@@ -1358,7 +1360,7 @@ mod tests {
     #[test]
     fn an_upload_source_goes_through_no_symlink_of_a_user_and_is_never_an_owner_key_file() {
         let base = std::fs::canonicalize(std::env::temp_dir()).expect("system temp_dir exists");
-        let dir = base.join(format!("hipc-upload-source-{}", std::process::id()));
+        let dir = base.join(format!("hippius-upload-source-{}", std::process::id()));
         drop(std::fs::remove_dir_all(&dir));
         std::fs::create_dir_all(dir.join("real")).unwrap();
         std::fs::write(dir.join("real/data.bin"), b"bytes").unwrap();

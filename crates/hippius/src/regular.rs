@@ -1,4 +1,4 @@
-//! Opening a file whose bytes `hipc` sends, refusing what a caller did not mean to send: a
+//! Opening a file whose bytes `hippius` sends, refusing what a caller did not mean to send: a
 //! symlink, which could point at the config file and upload its tokens, and anything but a
 //! regular file, such as a FIFO, whose read would wait for a writer that never comes.
 //!
@@ -163,7 +163,7 @@ mod tests {
 
     fn temp_dir(name: &str) -> PathBuf {
         let base = std::fs::canonicalize(std::env::temp_dir()).expect("system temp_dir exists");
-        let dir = base.join(format!("hipc-regular-{name}-{}", std::process::id()));
+        let dir = base.join(format!("hippius-regular-{name}-{}", std::process::id()));
         drop(std::fs::remove_dir_all(&dir));
         std::fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
         std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();

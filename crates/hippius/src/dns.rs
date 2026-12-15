@@ -1,4 +1,4 @@
-//! The DNS provider credential that `hipc cdn hostnames dns-setup` sends once, read from a
+//! The DNS provider credential that `hippius cdn hostnames dns-setup` sends once, read from a
 //! private file.
 //!
 //! Swagger (`cdn_zones_hostnames_dns-setup_create`) takes the credential in the body, for that

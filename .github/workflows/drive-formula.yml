@@ -4,7 +4,7 @@ name: Drive formula
 # 1 and 13), for a release of thenervelab/hippius-drive-sdk, and uploads it as an artifact.
 # Started by hand: hippius-cli owns the tap's formulas, and this repository's release
 # workflow already holds the tap token. Nothing here pushes to the tap yet; a maintainer
-# commits the artifact to thenervelab/homebrew-tap until the push is wired as hipc's is.
+# commits the artifact to thenervelab/homebrew-tap until the push is wired as hippius's is.
 on:
   workflow_dispatch:
     inputs:

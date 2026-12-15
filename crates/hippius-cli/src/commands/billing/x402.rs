@@ -1,4 +1,4 @@
-//! Programmatic `x402` USDC top-up (`hipc billing top-up --method x402`): two-step HTTP 402
+//! Programmatic `x402` USDC top-up (`hippius billing top-up --method x402`): two-step HTTP 402
 //! EIP-3009 challenge discovery and signed `PAYMENT-SIGNATURE` / `X-PAYMENT` settlement against
 //! `POST /api/billing/x402/topup/?amount=<USD>`.
 
@@ -19,7 +19,7 @@ const LEAST: Usd = Usd::from_cents(100);
 const MOST: Usd = Usd::from_cents(10_000 * 100);
 const SIG_FLAG: &str = "--payment-signature-file";
 
-/// Runs `hipc billing top-up --method x402`.
+/// Runs `hippius billing top-up --method x402`.
 pub(super) fn top_up(ctx: &Context<'_>, top_up: &TopUp) -> Result<Printed> {
     let amount = validate_x402_args(top_up)?;
     let signature = top_up

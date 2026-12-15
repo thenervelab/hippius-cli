@@ -1,4 +1,4 @@
-//! The grammar of `hipc dns`: Hippius Authoritative DNS (`hippiusdns.com`).
+//! The grammar of `hippius dns`: Hippius Authoritative DNS (`hippiusdns.com`).
 
 use std::path::PathBuf;
 
@@ -19,31 +19,31 @@ pub(crate) enum Dns {
     /// 5000 records, a 10-second minimum TTL, 30-day analytics, health-check failover, and GeoDNS
     /// steering.
     #[command(after_help = examples(&[
-        "hipc dns prices",
+        "hippius dns prices",
     ]))]
     Prices,
     /// List connectable S3 buckets, Compute VMs, and App Engine apps in the selected project
     ///
-    /// GET /api/dns/targets/ returns the resources that hipc dns records create can link directly
-    /// with --target-s3-bucket, --target-vm, or --target-app.
+    /// GET /api/dns/targets/ returns the resources that hippius dns records create can link
+    /// directly with --target-s3-bucket, --target-vm, or --target-app.
     #[command(after_help = examples(&[
-        "hipc dns targets",
+        "hippius dns targets",
     ]))]
     Targets,
     /// Authoritative DNS zones, NS delegation verification, BIND zonefiles, DNSSEC, and analytics
     #[command(subcommand, after_help = examples(&[
-        "hipc dns zones list",
-        "hipc dns zones create example.com --yes",
-        "hipc dns zones verify dz_a1b2c3d4e5f6a7b8",
-        "hipc dns zones dnssec update dz_a1b2c3d4e5f6a7b8 --enable --yes",
+        "hippius dns zones list",
+        "hippius dns zones create example.com --yes",
+        "hippius dns zones verify dz_a1b2c3d4e5f6a7b8",
+        "hippius dns zones dnssec update dz_a1b2c3d4e5f6a7b8 --enable --yes",
     ]))]
     Zones(DnsZones),
     /// DNS resource records (A, AAAA, CNAME, ALIAS, MX, TXT, SRV, CAA, NS, TLSA) inside a zone
     #[command(subcommand, after_help = examples(&[
-        "hipc dns records list dz_a1b2c3d4e5f6a7b8",
-        "hipc dns records create dz_a1b2c3d4e5f6a7b8 --record-type A --name @ --content 203.0.113.10",
-        "hipc dns records create dz_a1b2c3d4e5f6a7b8 --record-type TXT --name _acme-challenge --content token123 --ttl 60",
-        "hipc dns records delete dz_a1b2c3d4e5f6a7b8 dr_1a2b3c4d5e6f7a8b --yes",
+        "hippius dns records list dz_a1b2c3d4e5f6a7b8",
+        "hippius dns records create dz_a1b2c3d4e5f6a7b8 --record-type A --name @ --content 203.0.113.10",
+        "hippius dns records create dz_a1b2c3d4e5f6a7b8 --record-type TXT --name _acme-challenge --content token123 --ttl 60",
+        "hippius dns records delete dz_a1b2c3d4e5f6a7b8 dr_1a2b3c4d5e6f7a8b --yes",
     ]))]
     Records(DnsRecords),
 }
@@ -55,7 +55,7 @@ pub(crate) enum DnsZones {
     /// GET /api/dns/zones/ returns the zones in items alongside quota (zones_used and
     /// free_zones_limit).
     #[command(after_help = examples(&[
-        "hipc dns zones list",
+        "hippius dns zones list",
     ]))]
     List,
     /// Read one DNS zone, its assigned nameservers, delegation state, and DNSSEC status
@@ -64,7 +64,7 @@ pub(crate) enum DnsZones {
     /// is served by authoritative POPs only once delegation to its two assigned
     /// *.ns.hippiusdns.com nameservers is verified.
     #[command(after_help = examples(&[
-        "hipc dns zones get dz_a1b2c3d4e5f6a7b8",
+        "hippius dns zones get dz_a1b2c3d4e5f6a7b8",
     ]))]
     Get(DnsZoneTarget),
     /// Claim a domain as an authoritative DNS zone; needs --yes
@@ -75,8 +75,8 @@ pub(crate) enum DnsZones {
     /// Text mode notes the assigned nameservers and warns if the parent TLD currently publishes a
     /// DS record that must be removed before changing nameservers.
     #[command(after_help = examples(&[
-        "hipc dns zones create example.com --yes",
-        "hipc dns zones create example.com --tier pro --no-scan --yes",
+        "hippius dns zones create example.com --yes",
+        "hippius dns zones create example.com --tier pro --no-scan --yes",
     ]))]
     Create(DnsZoneCreate),
     /// Change a DNS zone's tier between free and pro; needs --yes
@@ -85,8 +85,8 @@ pub(crate) enum DnsZones {
     /// minimum TTLs, 5000 records, 30-day analytics, failover, and GeoDNS steering, billed hourly
     /// unless covered by an active paid WAF.
     #[command(after_help = examples(&[
-        "hipc dns zones update dz_a1b2c3d4e5f6a7b8 --tier pro --yes",
-        "hipc dns zones update dz_a1b2c3d4e5f6a7b8 --tier free --yes",
+        "hippius dns zones update dz_a1b2c3d4e5f6a7b8 --tier pro --yes",
+        "hippius dns zones update dz_a1b2c3d4e5f6a7b8 --tier free --yes",
     ]))]
     Update(DnsZoneUpdate),
     /// Delete a DNS zone and stop serving its records; needs --yes
@@ -94,7 +94,7 @@ pub(crate) enum DnsZones {
     /// DELETE /api/dns/zones/<zone_id>/ deletes the zone and stops any Pro tier hourly billing.
     /// Update the domain's registrar nameservers first if the domain still serves live traffic.
     #[command(after_help = examples(&[
-        "hipc dns zones delete dz_a1b2c3d4e5f6a7b8 --yes",
+        "hippius dns zones delete dz_a1b2c3d4e5f6a7b8 --yes",
     ]))]
     Delete(DnsZoneTarget),
     /// Check live NS delegation and parent DS records to activate a pending zone
@@ -103,7 +103,7 @@ pub(crate) enum DnsZones {
     /// for the zone's domain, transitioning pending_ns to active once the observed NS set matches
     /// the zone's assigned *.ns.hippiusdns.com pair.
     #[command(after_help = examples(&[
-        "hipc dns zones verify dz_a1b2c3d4e5f6a7b8",
+        "hippius dns zones verify dz_a1b2c3d4e5f6a7b8",
     ]))]
     Verify(DnsZoneTarget),
     /// Discover common public DNS records for a zone, or create them with --apply; needs --yes
@@ -112,8 +112,8 @@ pub(crate) enum DnsZones {
     /// POST /api/dns/zones/<zone_id>/scan/ runs in preview mode by default and changes nothing on
     /// the server. Pass --apply (with --yes) to create the discovered records in the zone.
     #[command(after_help = examples(&[
-        "hipc dns zones scan dz_a1b2c3d4e5f6a7b8",
-        "hipc dns zones scan dz_a1b2c3d4e5f6a7b8 --apply --yes",
+        "hippius dns zones scan dz_a1b2c3d4e5f6a7b8",
+        "hippius dns zones scan dz_a1b2c3d4e5f6a7b8 --apply --yes",
     ]))]
     Scan(DnsZoneScan),
     /// Preview or import records from an RFC 1035 BIND zonefile; needs --yes with --apply
@@ -123,9 +123,9 @@ pub(crate) enum DnsZones {
     /// --yes) to write the records into the zone, and --replace-existing (also spelled --replace)
     /// to replace existing records instead of skipping duplicates.
     #[command(after_help = examples(&[
-        "hipc dns zones import dz_a1b2c3d4e5f6a7b8 --file zone.txt",
-        "hipc dns zones import dz_a1b2c3d4e5f6a7b8 --file zone.txt --apply --yes",
-        "hipc dns zones import dz_a1b2c3d4e5f6a7b8 --file zone.txt --apply --replace-existing --yes",
+        "hippius dns zones import dz_a1b2c3d4e5f6a7b8 --file zone.txt",
+        "hippius dns zones import dz_a1b2c3d4e5f6a7b8 --file zone.txt --apply --yes",
+        "hippius dns zones import dz_a1b2c3d4e5f6a7b8 --file zone.txt --apply --replace-existing --yes",
     ]))]
     Import(DnsZoneImport),
     /// Export a zone's records as an RFC 1035 BIND zonefile, optionally saving it to a new file
@@ -134,15 +134,15 @@ pub(crate) enum DnsZones {
     /// given, the zonefile text is also written byte for byte to a new mode-0600 file at that
     /// path, refusing to overwrite an existing file or follow a symlink.
     #[command(after_help = examples(&[
-        "hipc dns zones export dz_a1b2c3d4e5f6a7b8",
-        "hipc dns zones export dz_a1b2c3d4e5f6a7b8 --output-file exported.zone",
+        "hippius dns zones export dz_a1b2c3d4e5f6a7b8",
+        "hippius dns zones export dz_a1b2c3d4e5f6a7b8 --output-file exported.zone",
     ]))]
     Export(DnsZoneExport),
     /// Offline control-plane ECDSAP256SHA256 DNSSEC signing and DS record for a zone
     #[command(subcommand, after_help = examples(&[
-        "hipc dns zones dnssec get dz_a1b2c3d4e5f6a7b8",
-        "hipc dns zones dnssec update dz_a1b2c3d4e5f6a7b8 --enable --yes",
-        "hipc dns zones dnssec update dz_a1b2c3d4e5f6a7b8 --disable --yes",
+        "hippius dns zones dnssec get dz_a1b2c3d4e5f6a7b8",
+        "hippius dns zones dnssec update dz_a1b2c3d4e5f6a7b8 --enable --yes",
+        "hippius dns zones dnssec update dz_a1b2c3d4e5f6a7b8 --disable --yes",
     ]))]
     Dnssec(DnsZoneDnssec),
     /// Query volume, NXDOMAIN, proxied queries, regional breakdown, and QTYPE breakdown for a zone
@@ -150,8 +150,8 @@ pub(crate) enum DnsZones {
     /// GET /api/dns/zones/<zone_id>/analytics/ returns query totals and breakdowns over --window
     /// (24h, 7d, or 30d; 30d requires a Pro or WAF-waived Pro zone).
     #[command(after_help = examples(&[
-        "hipc dns zones analytics dz_a1b2c3d4e5f6a7b8",
-        "hipc dns zones analytics dz_a1b2c3d4e5f6a7b8 --window 7d",
+        "hippius dns zones analytics dz_a1b2c3d4e5f6a7b8",
+        "hippius dns zones analytics dz_a1b2c3d4e5f6a7b8 --window 7d",
     ]))]
     Analytics(DnsZoneAnalytics),
 }
@@ -222,7 +222,7 @@ pub(crate) enum DnsZoneDnssec {
     /// algorithm 13 ECDSAP256SHA256, key_tag, digest_type 2 SHA-256, digest, ds_record, and
     /// public_key_b64). Text mode notes the DS record when DNSSEC is enabled.
     #[command(after_help = examples(&[
-        "hipc dns zones dnssec get dz_a1b2c3d4e5f6a7b8",
+        "hippius dns zones dnssec get dz_a1b2c3d4e5f6a7b8",
     ]))]
     Get(DnsZoneTarget),
     /// Enable or disable offline control-plane ECDSAP256SHA256 DNSSEC signing; needs --yes
@@ -232,8 +232,8 @@ pub(crate) enum DnsZoneDnssec {
     /// record to publish at the domain's registrar when enabled, or reminds you to remove any
     /// parent DS record at the registrar when disabled.
     #[command(after_help = examples(&[
-        "hipc dns zones dnssec update dz_a1b2c3d4e5f6a7b8 --enable --yes",
-        "hipc dns zones dnssec update dz_a1b2c3d4e5f6a7b8 --disable --yes",
+        "hippius dns zones dnssec update dz_a1b2c3d4e5f6a7b8 --enable --yes",
+        "hippius dns zones dnssec update dz_a1b2c3d4e5f6a7b8 --disable --yes",
     ]))]
     Update(DnsZoneDnssecUpdate),
 }
@@ -271,20 +271,20 @@ pub(crate) enum DnsRecords {
     /// GET /api/dns/zones/<zone_id>/records/ returns the zone's resource records in the standard
     /// list envelope.
     #[command(after_help = examples(&[
-        "hipc dns records list dz_a1b2c3d4e5f6a7b8",
-        "hipc dns records list dz_a1b2c3d4e5f6a7b8 --record-type TXT --query _acme-challenge",
+        "hippius dns records list dz_a1b2c3d4e5f6a7b8",
+        "hippius dns records list dz_a1b2c3d4e5f6a7b8 --record-type TXT --query _acme-challenge",
     ]))]
     List(DnsRecordList),
     /// Read one DNS record in a zone
     ///
     /// GET /api/dns/zones/<zone_id>/records/<record_id>/ returns the record document.
     #[command(after_help = examples(&[
-        "hipc dns records get dz_a1b2c3d4e5f6a7b8 dr_1a2b3c4d5e6f7a8b",
+        "hippius dns records get dz_a1b2c3d4e5f6a7b8 dr_1a2b3c4d5e6f7a8b",
     ]))]
     Get {
         #[command(flatten)]
         zone: DnsZoneTarget,
-        /// The record_id from hipc dns records list
+        /// The record_id from hippius dns records list
         #[arg(value_parser = DnsRecordId::parse)]
         record_id: DnsRecordId,
     },
@@ -297,10 +297,10 @@ pub(crate) enum DnsRecords {
     /// proxied for --target-vm; direct_ratls or proxied for --target-app). Non-global IP addresses
     /// are refused by the server on proxied origins and ALIAS answers.
     #[command(after_help = examples(&[
-        "hipc dns records create dz_a1b2c3d4e5f6a7b8 --record-type A --name @ --content 203.0.113.10 --ttl 300",
-        "hipc dns records create dz_a1b2c3d4e5f6a7b8 --record-type TXT --name _acme-challenge --content token123 --ttl 60",
-        "hipc dns records create dz_a1b2c3d4e5f6a7b8 --name assets --target-s3-bucket my-bucket",
-        "hipc dns records create dz_a1b2c3d4e5f6a7b8 --name app --target-app vm-1a2b --target-mode direct_ratls",
+        "hippius dns records create dz_a1b2c3d4e5f6a7b8 --record-type A --name @ --content 203.0.113.10 --ttl 300",
+        "hippius dns records create dz_a1b2c3d4e5f6a7b8 --record-type TXT --name _acme-challenge --content token123 --ttl 60",
+        "hippius dns records create dz_a1b2c3d4e5f6a7b8 --name assets --target-s3-bucket my-bucket",
+        "hippius dns records create dz_a1b2c3d4e5f6a7b8 --name app --target-app vm-1a2b --target-mode direct_ratls",
     ]))]
     Create(DnsRecordCreate),
     /// Update fields of an existing DNS record in a zone
@@ -309,8 +309,8 @@ pub(crate) enum DnsRecords {
     /// --proxied to turn Anycast HTTP/HTTPS proxying on, or --no-proxied to return to DNS-only
     /// answers. At least one field to change is required.
     #[command(after_help = examples(&[
-        "hipc dns records update dz_a1b2c3d4e5f6a7b8 dr_1a2b3c4d5e6f7a8b --content 203.0.113.20 --ttl 60",
-        "hipc dns records update dz_a1b2c3d4e5f6a7b8 dr_1a2b3c4d5e6f7a8b --no-proxied",
+        "hippius dns records update dz_a1b2c3d4e5f6a7b8 dr_1a2b3c4d5e6f7a8b --content 203.0.113.20 --ttl 60",
+        "hippius dns records update dz_a1b2c3d4e5f6a7b8 dr_1a2b3c4d5e6f7a8b --no-proxied",
     ]))]
     Update(DnsRecordUpdate),
     /// Delete a DNS record from a zone; needs --yes
@@ -318,12 +318,12 @@ pub(crate) enum DnsRecords {
     /// DELETE /api/dns/zones/<zone_id>/records/<record_id>/ permanently removes the record from
     /// the zone and increments the zone's SOA serial.
     #[command(after_help = examples(&[
-        "hipc dns records delete dz_a1b2c3d4e5f6a7b8 dr_1a2b3c4d5e6f7a8b --yes",
+        "hippius dns records delete dz_a1b2c3d4e5f6a7b8 dr_1a2b3c4d5e6f7a8b --yes",
     ]))]
     Delete {
         #[command(flatten)]
         zone: DnsZoneTarget,
-        /// The record_id from hipc dns records list
+        /// The record_id from hippius dns records list
         #[arg(value_parser = DnsRecordId::parse)]
         record_id: DnsRecordId,
     },
@@ -380,7 +380,7 @@ pub(crate) struct DnsRecordCreate {
         conflicts_with_all = ["target_vm", "target_app", "target_mode"]
     )]
     pub(crate) target_s3_bucket: Option<BucketName>,
-    /// Link the record to a Hippius Compute VM (vm_id from hipc dns targets)
+    /// Link the record to a Hippius Compute VM (vm_id from hippius dns targets)
     #[arg(
         long,
         value_name = "VM_ID",
@@ -388,7 +388,7 @@ pub(crate) struct DnsRecordCreate {
         conflicts_with_all = ["target_s3_bucket", "target_app"]
     )]
     pub(crate) target_vm: Option<VmId>,
-    /// Link the record to a Hippius App Engine app (vm_id from hipc dns targets)
+    /// Link the record to a Hippius App Engine app (vm_id from hippius dns targets)
     #[arg(
         long,
         value_name = "VM_ID",
@@ -406,7 +406,7 @@ pub(crate) struct DnsRecordCreate {
 pub(crate) struct DnsRecordUpdate {
     #[command(flatten)]
     pub(crate) zone: DnsZoneTarget,
-    /// The record_id from hipc dns records list
+    /// The record_id from hippius dns records list
     #[arg(value_parser = DnsRecordId::parse)]
     pub(crate) record_id: DnsRecordId,
     /// New owner name relative to the zone (@ for apex, or a subdomain such as www)
@@ -452,7 +452,7 @@ impl DnsTier {
     }
 }
 
-/// The time window for `hipc dns zones analytics`.
+/// The time window for `hippius dns zones analytics`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub(crate) enum DnsAnalyticsWindow {
     #[value(name = "24h")]

@@ -1,4 +1,4 @@
-//! Every endpoint of the console API that `hipc` calls, one constant per method and path,
+//! Every endpoint of the console API that `hippius` calls, one constant per method and path,
 //! with what the route does with the selector headers and what guards it needs.
 //!
 //! A route is spelled here once, with its API version in the path
@@ -7,13 +7,13 @@
 //! version is never a client setting: a release sends the version of each route it was
 //! tested against.
 //!
-//! The row decides. The client, for a curated command and for `hipc api` alike, asks
+//! The row decides. The client, for a curated command and for `hippius api` alike, asks
 //! `row` for the row of a request's method and path first, and takes its policy: its
 //! account class, how it takes a project and a billing account, whether its answer reveals a
 //! secret, whether a read provisions, whether it cannot be undone, whether its 503 means
-//! nothing was done, and what `hipc api` holds it back for. Only a path no row matches falls
+//! nothing was done, and what `hippius api` holds it back for. Only a path no row matches falls
 //! back to the prefix tables in `account.rs` and `project.rs`, which fail closed for a route
-//! they do not list either (tenet 12), and `hipc api` treats such a route as one `hipc` does
+//! they do not list either (tenet 12), and `hippius api` treats such a route as one `hippius` does
 //! not know.
 //!
 //! The type carries the number of placeholders, so a request built from a route fills each
@@ -31,7 +31,7 @@ macro_rules! routes {
 }
 
 /// Declares a server vocabulary, the values a field of an answer takes, as an enum with one
-/// variant per value `hipc` acts on and `Other` for any other text, so a value the
+/// variant per value `hippius` acts on and `Other` for any other text, so a value the
 /// server adds is not an error. `as_str` gives the server's spelling back, for a message.
 macro_rules! vocabulary {
     (
@@ -43,7 +43,7 @@ macro_rules! vocabulary {
         #[serde(from = "String")]
         pub enum $name {
             $($(#[$variant_doc])* $variant,)+
-            /// A value `hipc` does not act on, as the API spells it.
+            /// A value `hippius` does not act on, as the API spells it.
             Other(String),
         }
 
@@ -96,7 +96,7 @@ use crate::selector::{Selector, names_one_of};
 use crate::url::with_trailing_slash;
 
 /// The path every route of the console API sits under, before its version or service. A
-/// path `hipc api` is given without it is sent under it.
+/// path `hippius api` is given without it is sent under it.
 pub const API_BASE: &str = "/api";
 
 /// How a route treats `X-Hippius-Account`.
@@ -135,22 +135,22 @@ pub(crate) enum Take {
     Refuse,
 }
 
-/// A flag `hipc api` needs beyond `--yes` to send a route whose effect reaches the whole
+/// A flag `hippius api` needs beyond `--yes` to send a route whose effect reaches the whole
 /// account, or is one a curated command guards with its own flag, because an agent passes
 /// `--yes` by habit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RouteFlag {
     /// Changes which peers of the account's network can reach each other.
     ChangeIsolation,
-    /// Lets a CDN zone serve a bucket that may be private, as `hipc cdn zones create` does.
+    /// Lets a CDN zone serve a bucket that may be private, as `hippius cdn zones create` does.
     Public,
-    /// Lets a write that replaces a whole list remove the entries it leaves out, as `hipc
+    /// Lets a write that replaces a whole list remove the entries it leaves out, as `hippius
     /// compute firewall update` does.
     RemoveOthers,
 }
 
 impl RouteFlag {
-    /// Every flag, in the order `hipc schema` lists `hipc api`'s guards. A test matches each
+    /// Every flag, in the order `hippius schema` lists `hippius api`'s guards. A test matches each
     /// variant to its place here with no catch-all arm, so a new variant does not compile
     /// until it is listed.
     pub const ALL: [Self; 3] = [Self::ChangeIsolation, Self::Public, Self::RemoveOthers];
@@ -165,7 +165,7 @@ impl RouteFlag {
         }
     }
 
-    /// The code `hipc api` refuses with when the flag is missing, the one whose flag this is
+    /// The code `hippius api` refuses with when the flag is missing, the one whose flag this is
     /// (tenet 4): the curated commands' code for a flag they share.
     pub const fn code(self) -> Code {
         match self {
@@ -176,10 +176,10 @@ impl RouteFlag {
     }
 }
 
-/// What `hipc api` needs, beyond `--yes` on a write, to send a route. A refusal carries why
+/// What `hippius api` needs, beyond `--yes` on a write, to send a route. A refusal carries why
 /// and the one path to the route's effect; the message that names the request's method and
 /// route is built when it refuses, so a write that borrows the refusal of another write
-/// method of its route names its own method. `hipc api`'s help and `hipc schema` say each
+/// method of its route names its own method. `hippius api`'s help and `hippius schema` say each
 /// guard from [`crate::api_routes`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Guard {
@@ -195,7 +195,7 @@ pub enum Guard {
     },
     /// Refused as [`Guard::Refused`] is when the body sets `key`, a dry run included, and
     /// otherwise sent as usual. A body that is not a JSON object counts as setting it, so a
-    /// shape `hipc` does not read fails closed.
+    /// shape `hippius` does not read fails closed.
     RefusedWhenSet {
         /// The top-level key of the body that the refusal is about.
         key: &'static str,
@@ -211,7 +211,7 @@ pub enum Guard {
     /// Sent only with each of these flags, at least one.
     Needs(&'static [RouteFlag]),
     /// Sent only with each of these flags when the body sets this top-level key. A body
-    /// that is not a JSON object counts as setting it, so a shape `hipc` does not read fails
+    /// that is not a JSON object counts as setting it, so a shape `hippius` does not read fails
     /// closed.
     NeedsWhenSet(&'static [RouteFlag], &'static str),
     /// Sent without these flags only when the body is a JSON object whose top-level key is
@@ -288,7 +288,7 @@ pub struct Endpoint {
 }
 
 /// How the server pages the list a route answers (tenet 6): the query that asks for a page,
-/// and the shape of the answer, which `hipc`'s page loop reads by it. A route that changes
+/// and the shape of the answer, which `hippius`'s page loop reads by it. A route that changes
 /// how it pages changes its row, and a list read the old way is never taken for complete.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Paging {
@@ -371,13 +371,13 @@ impl Endpoint {
         self.template
     }
 
-    /// Whether the answer holds a secret, so `hipc api` needs `--reveal` to print it
+    /// Whether the answer holds a secret, so `hippius api` needs `--reveal` to print it
     /// (tenet 9).
     pub fn reveals(&self) -> bool {
         self.reveals
     }
 
-    /// Whether a read may create something, so `hipc api` confirms it as a write.
+    /// Whether a read may create something, so `hippius api` confirms it as a write.
     pub fn provisions(&self) -> bool {
         self.provisions
     }
@@ -412,7 +412,7 @@ impl Endpoint {
         self.undone_on_503
     }
 
-    /// What `hipc api` needs, beyond `--yes` on a write, to send the route.
+    /// What `hippius api` needs, beyond `--yes` on a write, to send the route.
     pub fn guard(&self) -> Guard {
         self.guard
     }
@@ -602,8 +602,8 @@ pub struct SettingChangeBody<'a> {
 ///   so a row that names one in its path (which takes no selector header) is not reached by
 ///   another word, such as `/api/accounts/projects/bulk/`, which the tables then decide and
 ///   refuse with a selection, as they decide every path no row matches.
-/// - `model`: two segments, `namespace/repository`, as `hipc hub models list` prints a model
-///   and `hipc hub models get` takes it, so `/api/models/acme/llama/v1/` is a version of the
+/// - `model`: two segments, `namespace/repository`, as `hippius hub models list` prints a model
+///   and `hippius hub models get` takes it, so `/api/models/acme/llama/v1/` is a version of the
 ///   model `acme/llama`, not a model of three segments.
 fn fits(name: &str, value: &[&str]) -> bool {
     let one = |shape: fn(&str) -> bool| matches!(value, [segment] if shape(segment));
@@ -779,7 +779,7 @@ impl<const N: usize> Route<N> {
         self
     }
 
-    /// What `hipc api` holds it back for.
+    /// What `hippius api` holds it back for.
     ///
     /// # Panics
     ///
@@ -944,8 +944,8 @@ pub(crate) fn matching(form: &str) -> impl Iterator<Item = &'static Endpoint> {
 }
 
 /// Every endpoint of every service: what the client consults first for a request
-/// (`row`), what `hipc api`'s help lists of the routes that reveal a secret or provision,
-/// and what the tests in both crates check `hipc schema` and the end-to-end requests against.
+/// (`row`), what `hippius api`'s help lists of the routes that reveal a secret or provision,
+/// and what the tests in both crates check `hippius schema` and the end-to-end requests against.
 pub fn all() -> impl Iterator<Item = &'static Endpoint> {
     [
         account::ALL,

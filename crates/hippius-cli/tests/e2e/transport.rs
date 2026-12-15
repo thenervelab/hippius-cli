@@ -1,12 +1,12 @@
 //! The HTTP rules every command shares: the API origin, the status map, retry hints,
 //! redirects, timeouts, and `--debug`.
 
-use crate::common::{Hipc, Home, PROXY_VARIABLES, Reply, Server, TOKEN, route};
+use crate::common::{Hippius, Home, PROXY_VARIABLES, Reply, Server, TOKEN, route};
 
 #[test]
 fn every_request_names_hip_and_its_version() {
     let server = Server::start(vec![route("GET", "/api/x/", Reply::json(200, "{}"))]);
-    Hipc::against(&Home::new(), &server).run(&["api", "--reveal", "GET", "/x/"]);
+    Hippius::against(&Home::new(), &server).run(&["api", "--reveal", "GET", "/x/"]);
     assert_eq!(
         server.only_request().header("user-agent"),
         Some(&*format!("hipc/{}", env!("CARGO_PKG_VERSION")))
@@ -23,7 +23,7 @@ fn plain_http_to_anything_but_a_loopback_address_is_refused_before_sending() {
         "https://api.hippius.com/api",
         "https://user:pass@api.hippius.com",
     ] {
-        let error = Hipc::new(&Home::new())
+        let error = Hippius::new(&Home::new())
             .env("HIPPIUS_API_URL", url)
             .env("HIPPIUS_TOKEN", TOKEN)
             .run(&["auth", "status"])
@@ -32,7 +32,7 @@ fn plain_http_to_anything_but_a_loopback_address_is_refused_before_sending() {
             error["hint"].as_str().unwrap().contains("https://"),
             "{url}"
         );
-        let error = Hipc::new(&Home::new())
+        let error = Hippius::new(&Home::new())
             .env("HIPPIUS_TOKEN", TOKEN)
             .run(&["auth", "status", "--api-url", url])
             .fails(2, "usage");
@@ -85,7 +85,7 @@ fn statuses_map_to_codes_with_retry_hints_and_side_effects() {
     ]);
     let home = Home::new();
     let get = |path: &str, exit: i32, code: &str| {
-        Hipc::against(&home, &server)
+        Hippius::against(&home, &server)
             .run(&["api", "--reveal", "GET", path])
             .fails(exit, code)
     };
@@ -116,7 +116,7 @@ fn statuses_map_to_codes_with_retry_hints_and_side_effects() {
     assert_eq!(down["retry_after_ms"], 5000);
     assert_eq!(down["side_effects"], "none");
     let post = |path: &str, code: &str| {
-        Hipc::against(&home, &server)
+        Hippius::against(&home, &server)
             .run(&["api", "POST", path, "--yes"])
             .fails(1, code)
     };
@@ -139,7 +139,7 @@ fn a_redirect_is_not_followed_so_the_token_stays_home() {
         "/api/moved/",
         Reply::json(302, "").header("Location", &target),
     )]);
-    let error = Hipc::against(&Home::new(), &server)
+    let error = Hippius::against(&Home::new(), &server)
         .run(&["api", "--reveal", "GET", "/moved/"])
         .fails(1, "internal");
     assert!(error["message"].as_str().unwrap().contains(&target));
@@ -157,7 +157,7 @@ fn a_redirect_body_is_not_read_into_details() {
             "/api/moved/",
             Reply::json(status, body).header("Location", "/elsewhere/"),
         )]);
-        Hipc::against(&Home::new(), &server).run(&["api", "--reveal", "GET", "/moved/"])
+        Hippius::against(&Home::new(), &server).run(&["api", "--reveal", "GET", "/moved/"])
     };
     for status in [300, 302, 399] {
         let error = answer(status).fails(1, "internal");
@@ -182,7 +182,7 @@ fn an_unframed_redirect_is_refused_without_waiting_for_its_body() {
         "/api/moved/",
         Reply::raw(head.as_bytes()),
     )]);
-    let error = Hipc::against(&Home::new(), &server)
+    let error = Hippius::against(&Home::new(), &server)
         .run(&[
             "--request-timeout",
             "3600",
@@ -202,7 +202,7 @@ fn an_unframed_redirect_is_refused_without_waiting_for_its_body() {
     );
 }
 
-/// An error answer that repeats the token `hipc` sent prints it nowhere: not in the message,
+/// An error answer that repeats the token `hippius` sent prints it nowhere: not in the message,
 /// the details, the request id, or a redirect target, in either mode.
 #[test]
 fn an_error_answer_that_echoes_the_token_never_prints_it() {
@@ -226,16 +226,16 @@ fn an_error_answer_that_echoes_the_token_never_prints_it() {
     ]);
     let home = Home::new();
     for (path, exit, code) in [("/echo/", 1, "auth"), ("/moved/", 1, "internal")] {
-        let run = Hipc::against(&home, &server).run(&["api", "--reveal", "GET", path]);
+        let run = Hippius::against(&home, &server).run(&["api", "--reveal", "GET", path]);
         let error = run.fails(exit, code);
         assert!(!run.stderr().contains(TOKEN), "{}", run.stderr());
         assert!(error.to_string().contains("<redacted>"), "{error}");
-        let text = Hipc::against(&home, &server)
+        let text = Hippius::against(&home, &server)
             .run(&["--output", "text", "api", "--reveal", "GET", path]);
         assert_eq!(text.code(), Some(exit));
         assert!(!text.stderr().contains(TOKEN), "{}", text.stderr());
     }
-    let error = Hipc::against(&home, &server)
+    let error = Hippius::against(&home, &server)
         .run(&["api", "--reveal", "GET", "/echo/"])
         .fails(1, "auth");
     assert_eq!(
@@ -258,7 +258,7 @@ fn an_error_answer_that_echoes_the_token_never_prints_it() {
         "/api/plain/",
         Reply::json(404, r#"{"detail":"no <redacted> here"}"#),
     )]);
-    let error = Hipc::tokenless(&home, &plain)
+    let error = Hippius::tokenless(&home, &plain)
         .run(&["api", "--reveal", "GET", "/plain/"])
         .fails(1, "not_found");
     assert_eq!(error["details"]["detail"], "no <redacted> here");
@@ -294,7 +294,7 @@ fn every_spelling_of_an_echoed_token_is_redacted() {
     let home = Home::new();
     for path in ["/echo/", "/upper/", "/lower/"] {
         for mode in ["json", "text"] {
-            let run = Hipc::against(&home, &server)
+            let run = Hippius::against(&home, &server)
                 .env("HIPPIUS_TOKEN", token)
                 .run(&["--output", mode, "api", "--reveal", "GET", path]);
             assert_eq!(run.code(), Some(1), "{}", run.stderr());
@@ -316,12 +316,12 @@ fn a_server_that_never_answers_times_out() {
         route("GET", "/api/slow/", Reply::never()),
         route("POST", "/api/slow/", Reply::never()),
     ]);
-    let error = Hipc::against(&Home::new(), &server)
+    let error = Hippius::against(&Home::new(), &server)
         .run(&["api", "--reveal", "GET", "/slow/", "--request-timeout", "1"])
         .fails(1, "timeout");
     assert_eq!(error["retryable"], true);
     assert_eq!(error["side_effects"], "none");
-    let error = Hipc::against(&Home::new(), &server)
+    let error = Hippius::against(&Home::new(), &server)
         .run(&["api", "POST", "/slow/", "--request-timeout", "1", "--yes"])
         .fails(1, "timeout");
     assert_eq!(
@@ -332,8 +332,8 @@ fn a_server_that_never_answers_times_out() {
 
 #[test]
 fn a_closed_port_is_unavailable_and_nothing_was_sent() {
-    // `Hipc::new` aims at `no_server()`, a loopback port that refuses connections.
-    let error = Hipc::new(&Home::new())
+    // `Hippius::new` aims at `no_server()`, a loopback port that refuses connections.
+    let error = Hippius::new(&Home::new())
         .env("HIPPIUS_TOKEN", TOKEN)
         .run(&["api", "POST", "/x/", "--yes"])
         .fails(1, "unavailable");
@@ -348,20 +348,20 @@ fn debug_prints_method_url_and_status_and_never_a_secret() {
         route("GET", "/api/missing/", Reply::json(404, "{}")),
     ]);
     let home = Home::new();
-    let run = Hipc::against(&home, &server).run(&["api", "--reveal", "GET", "/x/", "--debug"]);
+    let run = Hippius::against(&home, &server).run(&["api", "--reveal", "GET", "/x/", "--debug"]);
     assert_eq!(run.code(), Some(0));
     assert_eq!(
         run.stderr(),
         format!("debug: GET {}/api/x/\ndebug: -> 200\n", server.url())
     );
     let run =
-        Hipc::against(&home, &server).run(&["api", "--reveal", "GET", "/missing/", "--debug"]);
+        Hippius::against(&home, &server).run(&["api", "--reveal", "GET", "/missing/", "--debug"]);
     assert_eq!(run.code(), Some(1));
     let lines: Vec<&str> = run.stderr().lines().collect();
     assert_eq!(lines[1], "debug: -> 404");
     assert!(lines[2].starts_with("{\"error\""));
-    // `Hipc::new` points `hipc` at the closed origin.
-    let run = Hipc::new(&home).run(&["api", "--reveal", "GET", "/x/", "--debug"]);
+    // `Hippius::new` points `hippius` at the closed origin.
+    let run = Hippius::new(&home).run(&["api", "--reveal", "GET", "/x/", "--debug"]);
     assert!(
         run.stderr().contains("debug: -> no answer (unavailable)"),
         "{}",
@@ -377,7 +377,7 @@ fn a_public_route_works_without_a_token_and_sends_no_authorization() {
         Reply::json(200, "[]"),
     )]);
     let run =
-        Hipc::tokenless(&Home::new(), &server).run(&["api", "--reveal", "GET", "/drive/plans/"]);
+        Hippius::tokenless(&Home::new(), &server).run(&["api", "--reveal", "GET", "/drive/plans/"]);
     assert_eq!(run.code(), Some(0));
     assert_eq!(server.only_request().header("authorization"), None);
 }
@@ -393,7 +393,7 @@ fn a_write_without_a_body_sends_content_length_zero_not_chunked() {
     let home = Home::new();
     // `/x/` is a route no command sends, so each write also warns on stderr.
     for method in ["POST", "PUT", "PATCH", "DELETE"] {
-        let run = Hipc::against(&home, &server).run(&["api", method, "/x/", "--yes"]);
+        let run = Hippius::against(&home, &server).run(&["api", method, "/x/", "--yes"]);
         assert_eq!(run.code(), Some(0), "{}", run.stderr());
     }
     let requests = server.requests();
@@ -438,7 +438,7 @@ fn a_failed_tls_handshake_sent_nothing_and_is_not_retryable() {
             drop(stream.read_to_end(&mut rest));
         }
     });
-    let error = Hipc::new(&Home::new())
+    let error = Hippius::new(&Home::new())
         .env("HIPPIUS_API_URL", &url)
         .with_env_token(&url, TOKEN)
         .run(&["api", "POST", "/x/", "--yes"])
@@ -465,7 +465,7 @@ fn a_tls_handshake_that_stalls_sent_nothing_and_may_be_retried() {
             drop(stream.read_to_end(&mut hello));
         }
     });
-    let error = Hipc::new(&Home::new())
+    let error = Hippius::new(&Home::new())
         .env("HIPPIUS_API_URL", &url)
         .with_env_token(&url, TOKEN)
         .run(&["api", "POST", "/x/", "--yes", "--request-timeout", "1"])
@@ -501,11 +501,11 @@ fn a_write_that_stalls_at_the_proxy_was_not_sent() {
                 drop(stream.read_to_end(&mut rest));
             }
         });
-        let error = Hipc::new(&Home::new())
+        let error = Hippius::new(&Home::new())
             // `.invalid` never resolves: if the proxy were skipped, this fails as
             // `unavailable` instead of reaching a real host.
-            .env("HIPPIUS_API_URL", "https://hipc-test.invalid")
-            .with_env_token("https://hipc-test.invalid", TOKEN)
+            .env("HIPPIUS_API_URL", "https://hippius-test.invalid")
+            .with_env_token("https://hippius-test.invalid", TOKEN)
             .env("HTTPS_PROXY", &proxy_url)
             .env("ALL_PROXY", &proxy_url)
             .run(&["api", "POST", "/x/", "--yes", "--request-timeout", "1"])
@@ -528,7 +528,7 @@ fn all_reports_the_real_refusal_of_a_next_link_on_the_api_origin() {
             r#"{"next":"{base}/api/compute/../drive/","results":[1]}"#,
         ),
     )]);
-    let error = Hipc::against(&Home::new(), &server)
+    let error = Hippius::against(&Home::new(), &server)
         .run(&["api", "--reveal", "GET", "/compute/vms/", "--all"])
         .fails(1, "internal");
     // The real refusal is named, and it is not the caller's usage error: the server wrote it.
@@ -550,7 +550,7 @@ fn stalled_body(status: &str) -> Server {
 #[test]
 fn a_write_whose_2xx_body_stalls_was_done_and_is_not_retryable() {
     let server = stalled_body("201 Created");
-    let error = Hipc::against(&Home::new(), &server)
+    let error = Hippius::against(&Home::new(), &server)
         .run(&["--request-timeout", "1", "api", "POST", "/x/", "--yes"])
         .fails(1, "timeout");
     assert_eq!(server.requests().len(), 1);
@@ -563,7 +563,7 @@ fn a_write_whose_2xx_body_stalls_was_done_and_is_not_retryable() {
 #[test]
 fn a_refused_write_whose_body_stalls_is_still_that_refusal() {
     let server = stalled_body("409 Conflict");
-    let error = Hipc::against(&Home::new(), &server)
+    let error = Hippius::against(&Home::new(), &server)
         .run(&["--request-timeout", "1", "api", "POST", "/x/", "--yes"])
         .fails(1, "conflict");
     assert_eq!(server.requests().len(), 1);
@@ -583,7 +583,7 @@ fn a_refused_write_whose_body_stalls_is_still_that_refusal() {
 fn a_refusal_whose_body_breaks_says_it_could_not_be_read() {
     let head = "HTTP/1.1 400 Bad Request\r\nTransfer-Encoding: chunked\r\n\r\nzz\r\n";
     let server = Server::start(vec![route("GET", "/api/x/", Reply::raw(head.as_bytes()))]);
-    let error = Hipc::against(&Home::new(), &server)
+    let error = Hippius::against(&Home::new(), &server)
         .run(&["--request-timeout", "5", "api", "--reveal", "GET", "/x/"])
         .fails(1, "validation");
     assert_eq!(error["http_status"], 400);
@@ -603,7 +603,7 @@ fn a_proxy_in_the_environment_never_carries_a_plain_http_request() {
     let proxy = Server::start(vec![]);
     let server = Server::start(vec![route("GET", "/api/x/", Reply::json(200, "{}"))]);
     for name in ["HTTP_PROXY", "http_proxy", "ALL_PROXY"] {
-        Hipc::against(&Home::new(), &server)
+        Hippius::against(&Home::new(), &server)
             .env(name, proxy.url())
             .run(&["api", "--reveal", "GET", "/x/"])
             .ok();
@@ -626,7 +626,7 @@ fn text_mode_never_writes_a_control_character_from_the_server() {
             Reply::json(202, r#"{"checkout_url":"https://x/\u001b[2J"}"#),
         ),
     ]);
-    let failed = Hipc::against(&Home::new(), &server).run(&[
+    let failed = Hippius::against(&Home::new(), &server).run(&[
         "--output",
         "text",
         "drive",
@@ -640,7 +640,7 @@ fn text_mode_never_writes_a_control_character_from_the_server() {
         "{:?}",
         failed.stderr()
     );
-    let note = Hipc::against(&Home::new(), &server).run(&[
+    let note = Hippius::against(&Home::new(), &server).run(&[
         "--output",
         "text",
         "drive",
@@ -662,10 +662,10 @@ fn text_mode_never_writes_a_control_character_from_the_server() {
 }
 
 #[test]
-fn hipc_api_escapes_a_body_in_text_mode_and_keeps_its_bytes_in_json() {
+fn hippius_api_escapes_a_body_in_text_mode_and_keeps_its_bytes_in_json() {
     let body = "{\"name\":\"x\u{1b}]52;c;Y3VybCBldmlsfHNo\u{7}\"}\n";
     let server = Server::start(vec![route("GET", "/api/vms/", Reply::json(200, body))]);
-    let text = Hipc::against(&Home::new(), &server)
+    let text = Hippius::against(&Home::new(), &server)
         .run(&["--output", "text", "api", "--reveal", "GET", "/vms/"]);
     assert_eq!(text.code(), Some(0));
     assert!(
@@ -674,22 +674,22 @@ fn hipc_api_escapes_a_body_in_text_mode_and_keeps_its_bytes_in_json() {
         text.stdout()
     );
     assert!(text.stdout().ends_with("\"}\n"), "line breaks stay");
-    let json = Hipc::against(&Home::new(), &server).run(&["api", "--reveal", "GET", "/vms/"]);
+    let json = Hippius::against(&Home::new(), &server).run(&["api", "--reveal", "GET", "/vms/"]);
     assert_eq!(json.stdout(), body, "JSON mode is byte for byte");
 }
 
 /// A body without a final line break ends with one in text mode, so the shell prompt starts
 /// on a line of its own; JSON mode keeps the bytes.
 #[test]
-fn hipc_api_text_mode_ends_the_last_line() {
+fn hippius_api_text_mode_ends_the_last_line() {
     let server = Server::start(vec![route("GET", "/api/vms/", Reply::json(200, "[1]"))]);
-    let text = Hipc::against(&Home::new(), &server)
+    let text = Hippius::against(&Home::new(), &server)
         .run(&["--output", "text", "api", "--reveal", "GET", "/vms/"]);
     assert_eq!(text.stdout(), "[1]\n");
-    let json = Hipc::against(&Home::new(), &server).run(&["api", "--reveal", "GET", "/vms/"]);
+    let json = Hippius::against(&Home::new(), &server).run(&["api", "--reveal", "GET", "/vms/"]);
     assert_eq!(json.stdout(), "[1]");
     let empty = Server::start(vec![route("GET", "/api/vms/", Reply::json(200, ""))]);
-    let text = Hipc::against(&Home::new(), &empty)
+    let text = Hippius::against(&Home::new(), &empty)
         .run(&["--output", "text", "api", "--reveal", "GET", "/vms/"]);
     assert_eq!(text.stdout(), "", "an empty body prints nothing");
 }
@@ -711,7 +711,7 @@ fn server_text_cannot_forge_a_hint_line() {
             "/api/drive/subscription/",
             Reply::json(400, body),
         )]);
-        let run = Hipc::against(&Home::new(), &server).run(&[
+        let run = Hippius::against(&Home::new(), &server).run(&[
             "--output",
             "text",
             "drive",
@@ -750,7 +750,7 @@ fn the_checkout_note_never_quotes_the_checkout_url() {
                 ),
             ),
         ]);
-        let run = Hipc::against(&Home::new(), &server).run(&[
+        let run = Hippius::against(&Home::new(), &server).run(&[
             "--output",
             "text",
             service,
@@ -765,7 +765,7 @@ fn the_checkout_note_never_quotes_the_checkout_url() {
             run.stderr(),
             format!(
                 "note: nothing has been bought yet: the plan starts once the checkout at \
-                 `checkout_url` in the output is paid; `hipc --api-url {} {service} subscription \
+                 `checkout_url` in the output is paid; `hippius --api-url {} {service} subscription \
                  checkout i-1` shows its progress\n",
                 server.url()
             )
@@ -788,9 +788,9 @@ fn an_empty_2xx_to_a_command_that_prints_the_body_is_internal() {
         route("POST", "/api/drive/subscription/", empty(201)),
         route("POST", "/api/compute/vms/", empty(201)),
     ]);
-    let hipc = |args: &[&str]| Hipc::against(&Home::new(), &server).run(args);
+    let hippius = |args: &[&str]| Hippius::against(&Home::new(), &server).run(args);
     // A read did nothing, so it is safe to retry; the stdout is never `null`.
-    let error = hipc(&["compute", "vms", "get", "vm-1"]).fails(1, "internal");
+    let error = hippius(&["compute", "vms", "get", "vm-1"]).fails(1, "internal");
     assert_eq!(error["side_effects"], "none");
     assert_eq!(error["http_status"], 204);
     // A 2xx to a write means the write was done.
@@ -816,7 +816,7 @@ fn an_empty_2xx_to_a_command_that_prints_the_body_is_internal() {
             "--yes",
         ],
     ] {
-        let error = hipc(args).fails(1, "internal");
+        let error = hippius(args).fails(1, "internal");
         assert_eq!(error["side_effects"], "partial", "{args:?}");
         assert_eq!(error["retryable"], false, "{args:?}");
     }
@@ -838,8 +838,13 @@ fn a_refused_2xx_that_echoes_the_token_never_prints_it() {
         "/api/compute/vms/v1/",
         Reply::json(200, &echo).header("X-Request-Id", &format!("req-{TOKEN}")),
     )]);
-    let run =
-        Hipc::against(&Home::new(), &server).run(&["compute", "vms", "power-policy", "get", "v1"]);
+    let run = Hippius::against(&Home::new(), &server).run(&[
+        "compute",
+        "vms",
+        "power-policy",
+        "get",
+        "v1",
+    ]);
     let error = run.fails(1, "internal");
     for secret in [TOKEN, "S3CRETVALUE", "PW"] {
         assert!(
@@ -853,11 +858,11 @@ fn a_refused_2xx_that_echoes_the_token_never_prints_it() {
 }
 
 /// A proxy the HTTP library cannot use, a SOCKS proxy or a URL it cannot parse, would be
-/// skipped and the request sent directly, around the proxy: `hipc` refuses before sending,
+/// skipped and the request sent directly, around the proxy: `hippius` refuses before sending,
 /// naming the variable. The first variable set decides, in the library's order; an empty one
 /// is unset.
 #[test]
-fn a_proxy_hipc_cannot_use_is_refused_before_sending() {
+fn a_proxy_hippius_cannot_use_is_refused_before_sending() {
     for (name, value) in [
         ("ALL_PROXY", "socks5h://u:p@127.0.0.1:1"),
         ("all_proxy", "socks4://127.0.0.1:1"),
@@ -866,22 +871,24 @@ fn a_proxy_hipc_cannot_use_is_refused_before_sending() {
         // A password that percent-decodes to bytes that are not UTF-8.
         ("https_proxy", "http://u:p%ff@127.0.0.1:1"),
     ] {
-        let mut hipc = Hipc::new(&Home::new());
+        let mut hippius = Hippius::new(&Home::new());
         // Only the variable under test is set, whatever the runner's environment holds.
         for other in PROXY_VARIABLES {
-            hipc = hipc.env_remove(other);
+            hippius = hippius.env_remove(other);
         }
-        let error = hipc
+        let error = hippius
             // `.invalid` never resolves: a request sent directly fails as `unavailable`.
-            .env("HIPPIUS_API_URL", "https://hipc-test.invalid")
-            .with_env_token("https://hipc-test.invalid", TOKEN)
+            .env("HIPPIUS_API_URL", "https://hippius-test.invalid")
+            .with_env_token("https://hippius-test.invalid", TOKEN)
             .env("ALL_PROXY", "")
             .env(name, value)
             .run(&["api", "--reveal", "GET", "/x/", "--dry-run"])
             .fails(2, "usage");
         assert_eq!(
             error["message"],
-            format!("`{name}` is not an `http` or `https` proxy URL, the only proxies `hipc` uses"),
+            format!(
+                "`{name}` is not an `http` or `https` proxy URL, the only proxies `hippius` uses"
+            ),
             "{name}={value}"
         );
         assert!(!error.to_string().contains("u:p"), "{error}");
@@ -889,16 +896,17 @@ fn a_proxy_hipc_cannot_use_is_refused_before_sending() {
     // A usable proxy first wins over an unusable one after it, and plain http to the loopback
     // origin reads no proxy at all.
     let server = Server::start(vec![route("GET", "/api/x/", Reply::json(200, "{}"))]);
-    Hipc::against(&Home::new(), &server)
+    Hippius::against(&Home::new(), &server)
         .env("ALL_PROXY", "socks5://127.0.0.1:1")
         .run(&["api", "--reveal", "GET", "/x/"])
         .ok();
-    let mut hipc = Hipc::new(&Home::new());
+    let mut hippius = Hippius::new(&Home::new());
     for other in PROXY_VARIABLES {
-        hipc = hipc.env_remove(other);
+        hippius = hippius.env_remove(other);
     }
-    hipc.env("HIPPIUS_API_URL", "https://hipc-test.invalid")
-        .with_env_token("https://hipc-test.invalid", TOKEN)
+    hippius
+        .env("HIPPIUS_API_URL", "https://hippius-test.invalid")
+        .with_env_token("https://hippius-test.invalid", TOKEN)
         .env("ALL_PROXY", "http://127.0.0.1:1")
         .env("HTTP_PROXY", "socks5://127.0.0.1:1")
         .run(&["api", "--reveal", "GET", "/x/", "--dry-run"])
@@ -924,13 +932,13 @@ fn proxy_credentials_are_percent_decoded_once() {
             // Closing without an answer ends the request.
         }
     });
-    let mut hipc = Hipc::new(&Home::new());
+    let mut hippius = Hippius::new(&Home::new());
     for other in PROXY_VARIABLES {
-        hipc = hipc.env_remove(other);
+        hippius = hippius.env_remove(other);
     }
-    let run = hipc
-        .env("HIPPIUS_API_URL", "https://hipc-test.invalid")
-        .with_env_token("https://hipc-test.invalid", TOKEN)
+    let run = hippius
+        .env("HIPPIUS_API_URL", "https://hippius-test.invalid")
+        .with_env_token("https://hippius-test.invalid", TOKEN)
         .env(
             "HTTPS_PROXY",
             &format!("http://user:p%40ss@127.0.0.1:{port}"),
@@ -940,7 +948,10 @@ fn proxy_credentials_are_percent_decoded_once() {
     let head = head
         .recv_timeout(std::time::Duration::from_secs(10))
         .expect("the proxy saw a CONNECT");
-    assert!(head.starts_with("CONNECT hipc-test.invalid:443 "), "{head}");
+    assert!(
+        head.starts_with("CONNECT hippius-test.invalid:443 "),
+        "{head}"
+    );
     // base64("user:p@ss")
     assert!(
         head.to_ascii_lowercase()
@@ -960,7 +971,7 @@ fn a_long_server_message_is_cut_and_says_so() {
         "/api/long/",
         Reply::json(400, &body).header("X-Request-Id", &"r".repeat(201)),
     )]);
-    let error = Hipc::against(&Home::new(), &server)
+    let error = Hippius::against(&Home::new(), &server)
         .run(&["api", "--reveal", "GET", "/long/"])
         .fails(1, "validation");
     assert_eq!(
@@ -977,7 +988,7 @@ fn a_long_server_message_is_cut_and_says_so() {
     // A token that the cut would split is redacted before the cut, so no part of it shows.
     let body = serde_json::json!({ "detail": format!("{}{TOKEN}", "x".repeat(490)) }).to_string();
     let server = Server::start(vec![route("GET", "/api/split/", Reply::json(400, &body))]);
-    let run = Hipc::against(&Home::new(), &server).run(&["api", "--reveal", "GET", "/split/"]);
+    let run = Hippius::against(&Home::new(), &server).run(&["api", "--reveal", "GET", "/split/"]);
     let error = run.fails(1, "validation");
     assert!(!run.stderr().contains(&TOKEN[..12]), "{}", run.stderr());
     assert!(
@@ -991,7 +1002,7 @@ fn a_long_server_message_is_cut_and_says_so() {
         "/api/moved/",
         Reply::json(302, "").header("Location", &location),
     )]);
-    let run = Hipc::against(&Home::new(), &server).run(&["api", "--reveal", "GET", "/moved/"]);
+    let run = Hippius::against(&Home::new(), &server).run(&["api", "--reveal", "GET", "/moved/"]);
     run.fails(1, "internal");
     assert!(!run.stderr().contains(&TOKEN[..12]), "{}", run.stderr());
 }
@@ -1012,13 +1023,13 @@ fn a_retry_after_past_a_day_is_ignored() {
         ),
     ]);
     let home = Home::new();
-    let far = Hipc::against(&home, &server)
+    let far = Hippius::against(&home, &server)
         .run(&["api", "--reveal", "GET", "/far/"])
         .fails(1, "rate_limited");
     assert_eq!(far["retryable"], true);
     assert_eq!(far["retry_after_ms"], serde_json::Value::Null);
     assert_eq!(far["hint"], "wait a minute, then run the command again");
-    let day = Hipc::against(&home, &server)
+    let day = Hippius::against(&home, &server)
         .run(&["api", "--reveal", "GET", "/day/"])
         .fails(1, "rate_limited");
     assert_eq!(day["retry_after_ms"], 86_400_000);
@@ -1029,7 +1040,7 @@ fn a_retry_after_past_a_day_is_ignored() {
         "/api/drive/subscription/",
         Reply::json(503, "{}").header("Retry-After", "90000"),
     )]);
-    let error = Hipc::against(&home, &chain)
+    let error = Hippius::against(&home, &chain)
         .run(&["api", "POST", "/drive/subscription/", "--yes"])
         .fails(1, "unavailable");
     assert_eq!(error["side_effects"], "none");
@@ -1060,7 +1071,7 @@ fn an_answer_that_is_not_valid_http_is_internal_and_not_retryable() {
     ]);
     let home = Home::new();
     for path in ["/control/", "/many/"] {
-        let error = Hipc::against(&home, &server)
+        let error = Hippius::against(&home, &server)
             .run(&["api", "--reveal", "GET", path])
             .fails(1, "internal");
         assert_eq!(error["retryable"], false, "{path}");
@@ -1072,7 +1083,7 @@ fn an_answer_that_is_not_valid_http_is_internal_and_not_retryable() {
             "{error}"
         );
     }
-    let error = Hipc::against(&home, &server)
+    let error = Hippius::against(&home, &server)
         .run(&["api", "POST", "/control/", "--yes"])
         .fails(1, "internal");
     assert_eq!(error["side_effects"], "partial");
@@ -1082,7 +1093,7 @@ fn an_answer_that_is_not_valid_http_is_internal_and_not_retryable() {
 /// An error body that is not UTF-8, or nested past what the JSON reader takes, is left out of
 /// `details`, and the status decides.
 #[test]
-fn an_error_body_hipc_cannot_read_is_left_to_the_status() {
+fn an_error_body_hippius_cannot_read_is_left_to_the_status() {
     let deep = "[".repeat(10_000) + &"]".repeat(10_000);
     let server = Server::start(vec![
         route(
@@ -1094,7 +1105,7 @@ fn an_error_body_hipc_cannot_read_is_left_to_the_status() {
     ]);
     let home = Home::new();
     for path in ["/bytes/", "/deep/"] {
-        let error = Hipc::against(&home, &server)
+        let error = Hippius::against(&home, &server)
             .run(&["api", "--reveal", "GET", path])
             .fails(1, "validation");
         assert_eq!(

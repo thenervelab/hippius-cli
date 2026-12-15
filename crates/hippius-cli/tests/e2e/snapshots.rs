@@ -1,22 +1,22 @@
 //! Snapshots of the `--dry-run` documents of a set of commands that covers each way a dry run is
 //! built: one request, a read before the write with placeholders, a guard flag, a conditional
-//! and an unconditional confirmation, a write that is not confirmed, `hipc api`, the selectors,
-//! and a change to the local config. A dry run is wholly `hipc`'s, so the whole document is
+//! and an unconditional confirmation, a write that is not confirmed, `hippius api`, the selectors,
+//! and a change to the local config. A dry run is wholly `hippius`'s, so the whole document is
 //! the contract (tenet 5), and a change to any of them shows as one diff to review.
 //!
 //! Nothing is sent: the origin is the dead port of `common::no_server`, written as `[origin]`
 //! in the snapshot, since its port differs on each run. Refresh a snapshot with
 //! `INSTA_UPDATE=always cargo test -p hippius-cli --test e2e snapshots::`, then read the diff.
 
-use crate::common::{self, Hipc, Home, PROJECT, TOKEN, VM};
+use crate::common::{self, Hippius, Home, PROJECT, TOKEN, VM};
 
-/// The `--dry-run` document of `hipc <args> --dry-run`, pretty-printed, with the test origin
+/// The `--dry-run` document of `hippius <args> --dry-run`, pretty-printed, with the test origin
 /// written as `[origin]`.
 fn dry_run(args: &[&str]) -> String {
     let home = Home::new();
     let origin = common::no_server();
     let args = [args, &["--dry-run"]].concat();
-    let document = Hipc::new(&home)
+    let document = Hippius::new(&home)
         .with_env_token(origin, TOKEN)
         .run(&args)
         .ok();

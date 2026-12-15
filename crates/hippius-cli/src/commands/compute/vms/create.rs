@@ -1,4 +1,4 @@
-//! `hipc compute vms create`: the launch, the ports `--open-port` opens, and the warnings
+//! `hippius compute vms create`: the launch, the ports `--open-port` opens, and the warnings
 //! it ends with.
 
 use hippius::routes::compute::{self, Vm};
@@ -21,7 +21,7 @@ use crate::context::{Confirmed, ConfirmedStep, Context};
 ///
 /// With `--public-ip` the action names the address and where its price is shown, so the
 /// refusal an agent reads says the launch spends on both. The price is not read before
-/// the question: the one read tenet 5 allows there names the target, and `hipc compute
+/// the question: the one read tenet 5 allows there names the target, and `hippius compute
 /// public-ip availability` already shows the price. So a dry run and a refusal send
 /// nothing, and `--yes`, where nobody reads the question, costs no extra request.
 pub(super) fn create(ctx: &Context<'_>, client: &Client, args: &VmCreate) -> Result<Printed> {
@@ -168,7 +168,7 @@ fn finish_create_launch(
 /// "Why the backups asked for at launch were not turned on (yet)". The printed VM decides: the
 /// 202's value (`launched`) counts only when the printed VM omits the field, unlike
 /// `public_ip_error`. A null there means no failure is reported yet, which does not prove the
-/// backups are on: they turn on after `running`, and a later failure shows only in `hipc compute
+/// backups are on: they turn on after `running`, and a later failure shows only in `hippius compute
 /// vms get`. Unverified: whether a pending 202 carries a "not yet" reason, which would make every
 /// `--no-wait` launch with `--backup-interval` warn.
 fn backup_warning(ctx: &Context<'_>, vm: &Value, launched: &Slot<String>) {
@@ -240,7 +240,7 @@ fn open_ports_rule(ports: &[u16]) -> Value {
     json!({
         "protocol": "tcp",
         "ports": ports,
-        "description": "opened at launch by hipc",
+        "description": "opened at launch by hippius",
     })
 }
 
@@ -325,7 +325,7 @@ fn open_launched_ports(
             "the launch answer has no usable `vm_id`, so the firewall rule was not set",
         )
         .with_hint(format!(
-            "run `{VMS_LIST_COMMAND}` to find the new VM, then open its ports with `hipc \
+            "run `{VMS_LIST_COMMAND}` to find the new VM, then open its ports with `hippius \
              compute firewall update`"
         ))
         .after_write(launched.clone()));
@@ -336,7 +336,7 @@ fn open_launched_ports(
             let later = if public_ip {
                 ""
             } else {
-                "; the VM has no public IPv4 yet, and the rule applies once `hipc compute \
+                "; the VM has no public IPv4 yet, and the rule applies once `hippius compute \
                  public-ip create` attaches one"
             };
             ctx.note(&format!(
@@ -416,13 +416,13 @@ fn dedicated_disks(disks: &[DedicatedDisk]) -> Result<Option<Dedicated>> {
 }
 
 /// What the launch does, for the question and the refusal: the flavor, then one clause per
-/// option that bills more, each naming where its price is shown. `hipc` holds no price and
+/// option that bills more, each naming where its price is shown. `hippius` holds no price and
 /// reads none before the question: a dry run and a refusal send nothing.
 fn launch_action(args: &VmCreate, dedicated: Option<Dedicated>, ports: &[u16]) -> String {
     let mut clauses = Vec::new();
     if args.public_ip {
         clauses.push(
-            "a public IPv4, billed per second at the price that `hipc compute public-ip \
+            "a public IPv4, billed per second at the price that `hippius compute public-ip \
              availability` shows (`price_hourly`, or free until `free_until` while it is set, \
              then `price_hourly_after_free`)"
                 .to_owned(),
@@ -434,7 +434,7 @@ fn launch_action(args: &VmCreate, dedicated: Option<Dedicated>, ports: &[u16]) -
     if let Some(Dedicated { disk, count }) = dedicated {
         clauses.push(format!(
             "{} of at least {} GiB on tier `{}` or faster, each billed per GiB-hour at its size \
-             class (floored to 100 GiB), while the VM is stopped too, at the price that `hipc \
+             class (floored to 100 GiB), while the VM is stopped too, at the price that `hippius \
              compute prices` shows (`dedicated_disks`); the disks pin the VM to its server: no \
              backup, migration, or failover",
             phrase::count(count, "dedicated disk"),
@@ -481,7 +481,7 @@ fn wait_with_sealed_auto_unlock(
             };
             return Err(err
                 .with_hint(format!(
-                    "the sealed VM was launched; run `hipc compute vms unlock {hint_id}` to unlock \
+                    "the sealed VM was launched; run `hippius compute vms unlock {hint_id}` to unlock \
                      its first boot"
                 ))
                 .after_write(launched));

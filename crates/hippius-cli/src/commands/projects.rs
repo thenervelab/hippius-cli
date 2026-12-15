@@ -1,11 +1,11 @@
-//! `hipc account projects` and `hipc account billing-accounts`: the ids `--project` and
+//! `hippius account projects` and `hippius account billing-accounts`: the ids `--project` and
 //! `--billing` take, a billing account's costs, and the selection stored in the profile.
 //!
 //! The routes are under `/api/accounts/`, so a membership sends `X-Hippius-Account`, and
 //! they take neither selector: the accounts API is the account's own. A selected project or
 //! billing account refuses them, and `--project default` or `--billing default` reads them.
 //! Swagger gives none of them an answer shape, and none of the writes a body; the shapes
-//! `hipc` expects and sends are the ones the console reads and sends.
+//! `hippius` expects and sends are the ones the console reads and sends.
 //!
 //! The project transfers, `/api/accounts/project-transfers/`, are personal: they are the
 //! token's own account's whichever account is selected, so they never take the header.
@@ -31,16 +31,16 @@ use crate::commands::{
 use crate::context::{Context, Gate, WritePlan};
 use crate::output::Mode;
 
-const BILLING_ACCOUNTS_LIST_COMMAND: &str = "hipc account billing-accounts list";
+const BILLING_ACCOUNTS_LIST_COMMAND: &str = "hippius account billing-accounts list";
 
-const PROJECTS_LIST_COMMAND: &str = "hipc account projects list";
+const PROJECTS_LIST_COMMAND: &str = "hippius account projects list";
 
-const TRANSFERS_LIST_COMMAND: &str = "hipc account project-transfers list";
+const TRANSFERS_LIST_COMMAND: &str = "hippius account project-transfers list";
 
 /// The most alert thresholds a budget takes: the console's limit.
 const MAX_ALERTS: usize = 5;
 
-/// `hipc account projects`.
+/// `hippius account projects`.
 pub(crate) fn projects(ctx: &Context<'_>, command: &Projects) -> Result<Printed> {
     match command {
         Projects::List => print_keyed_list(
@@ -115,13 +115,14 @@ pub(crate) fn projects(ctx: &Context<'_>, command: &Projects) -> Result<Printed>
     }
 }
 
-/// Clears the stored project `project_id` of `profile` once it is archived, as `hipc account
+/// Clears the stored project `project_id` of `profile` once it is archived, as `hippius account
 /// projects use default` would: every later command would otherwise act in a project that is
 /// gone. The archive is done whatever happens here, so a failure is a warning, not an error.
-/// Only `hipc account projects delete` clears it: a `hipc api DELETE` of the project does not.
+/// Only `hippius account projects delete` clears it: a `hippius api DELETE` of the project does
+/// not.
 ///
 /// `config` was read before the archive, so the stored project is compared again under the
-/// file's lock: a `hipc account projects use` that another run stored meanwhile is kept.
+/// file's lock: a `hippius account projects use` that another run stored meanwhile is kept.
 fn forget_archived(ctx: &Context<'_>, config: &ConfigFile, profile: &str, project_id: &str) {
     let cleared = ConfigFile::edit(config.path().to_path_buf(), |config| {
         Ok(config.clear_project_if(profile, project_id))
@@ -134,13 +135,13 @@ fn forget_archived(ctx: &Context<'_>, config: &ConfigFile, profile: &str, projec
         )),
         Err(error) => ctx.warning(&format!(
             "the archived project `{project_id}` is still the stored selection, since {}: run \
-             `hipc account projects use default`",
+             `hippius account projects use default`",
             error.message()
         )),
     }
 }
 
-/// `hipc account billing-accounts`.
+/// `hippius account billing-accounts`.
 pub(crate) fn billing_accounts(ctx: &Context<'_>, command: &BillingAccounts) -> Result<Printed> {
     match command {
         BillingAccounts::List => print_keyed_list(
@@ -311,7 +312,7 @@ fn transfer(ctx: &Context<'_>, args: &ProjectTransfer) -> Result<Printed> {
             String::new()
         } else {
             let id = own_account_id(ctx.send(&client, &accounts)?.json()?)?;
-            // A state `hipc` read that rules the write out (tenet 4): `conflict`.
+            // A state `hippius` read that rules the write out (tenet 4): `conflict`.
             if id == args.to_account.as_str() {
                 let same = Error::new(Failure::Conflict, same_account(args.to_account.as_str()));
                 return Err(same.with_hint(SAME_ACCOUNT_HINT));
@@ -327,7 +328,7 @@ fn transfer(ctx: &Context<'_>, args: &ProjectTransfer) -> Result<Printed> {
 
 /// The token's own account's id, from the account the answer marks with `is_owner`
 /// ([`account::own_account`]), not from its place in the list. The answer is read as
-/// `hipc account list` reads it ([`account::accounts_page`]).
+/// `hippius account list` reads it ([`account::accounts_page`]).
 ///
 /// # Errors
 ///
@@ -357,7 +358,7 @@ const MAX_HELD: usize = 5;
 /// reworded to name what the project still holds, each as the console names it, `{kind,
 /// id, name}`, so the caller knows what to remove; `details` keeps the whole body. The rest
 /// are counted, those without a kind or an id among them. Any other error, a `409` with
-/// another code, or one whose resources `hipc` can name none of, is returned as it is.
+/// another code, or one whose resources `hippius` can name none of, is returned as it is.
 fn still_holds(error: Error, project_id: &str) -> Error {
     let details = error.details();
     let code = details
@@ -562,7 +563,7 @@ fn quota_update(ctx: &Context<'_>, args: &QuotaUpdate) -> Result<Printed> {
     )
 }
 
-/// `hipc account project-transfers`. Every route is personal, so a membership sends no
+/// `hippius account project-transfers`. Every route is personal, so a membership sends no
 /// header and the question names the token's own account.
 pub(crate) fn project_transfers(ctx: &Context<'_>, command: &ProjectTransfers) -> Result<Printed> {
     let client = ctx.load_authed_client()?;
@@ -745,9 +746,9 @@ fn principal_as(
 
 /// The transfers answer, `{incoming, outgoing}`, as one list envelope: the incoming ones,
 /// then the outgoing ones, each as sent plus `direction`, `incoming` or `outgoing`, which is
-/// `hipc`'s own field, so a reader of the one list still knows which way each goes. The
+/// `hippius`'s own field, so a reader of the one list still knows which way each goes. The
 /// answer's other fields stay beside `items`. A transfer that is not an object is kept as
-/// sent, without the field. Should the API send a `direction` of its own, `hipc`'s value
+/// sent, without the field. Should the API send a `direction` of its own, `hippius`'s value
 /// wins: it comes from the list the transfer was in, which is what the field promises.
 ///
 /// # Errors

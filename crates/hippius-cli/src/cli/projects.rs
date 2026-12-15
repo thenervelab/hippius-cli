@@ -1,4 +1,4 @@
-//! The grammar of the project and billing-account writes under `hipc account`: create,
+//! The grammar of the project and billing-account writes under `hippius account`: create,
 //! rename, archive, a project's budget and quota, and the project transfers.
 //!
 //! The API documents none of these bodies; the fields and their rules are the ones the
@@ -11,7 +11,7 @@ use crate::cli::values::{Spaces, label};
 use crate::cli::{BillingAccount, ProjectTarget, examples, number};
 use crate::units::{Usd, usd, whole_number};
 
-/// `hipc account projects create`.
+/// `hippius account projects create`.
 #[derive(Debug, Args)]
 pub(crate) struct ProjectCreate {
     /// The project's name, 1 to 64 characters on one line, none invisible, sent trimmed
@@ -19,7 +19,7 @@ pub(crate) struct ProjectCreate {
     pub(crate) name: String,
 }
 
-/// `hipc account projects update`.
+/// `hippius account projects update`.
 #[derive(Debug, Args)]
 pub(crate) struct ProjectUpdate {
     #[command(flatten)]
@@ -29,7 +29,7 @@ pub(crate) struct ProjectUpdate {
     pub(crate) name: String,
 }
 
-/// `hipc account projects transfer`.
+/// `hippius account projects transfer`.
 #[derive(Debug, Args)]
 pub(crate) struct ProjectTransfer {
     #[command(flatten)]
@@ -46,7 +46,7 @@ pub(crate) enum Budget {
     /// monthly_limit is null when the project has no budget. Amounts are credits as decimal
     /// strings (1 credit = $1). The Default project has no id here, so it has no budget.
     #[command(after_help = examples(&[
-        "hipc account projects budget get proj_0a1b2c3d4e5f60718293",
+        "hippius account projects budget get proj_0a1b2c3d4e5f60718293",
     ]))]
     Get(ProjectTarget),
     /// Set a project's monthly budget; needs --yes
@@ -57,21 +57,21 @@ pub(crate) enum Budget {
     /// adds cost starts once the limit is reached; what runs keeps running and is billed.
     ///
     /// A budget needs a project other than Default, which has no id here. To cap what launches
-    /// spend in a month, create a project with hipc account projects create, launch in it with
-    /// --project or after hipc account projects use, then set its budget.
+    /// spend in a month, create a project with hippius account projects create, launch in it with
+    /// --project or after hippius account projects use, then set its budget.
     #[command(after_help = examples(&[
-        "hipc account projects budget update proj_0a1b2c3d4e5f60718293 --monthly-limit 100 \
+        "hippius account projects budget update proj_0a1b2c3d4e5f60718293 --monthly-limit 100 \
          --alert-at 50 --alert-at 90 --alert-at 100 --block-launches false --yes",
     ]))]
     Update(BudgetUpdate),
     /// Remove a project's monthly budget, so only the account's limits hold; needs --yes
     #[command(after_help = examples(&[
-        "hipc account projects budget delete proj_0a1b2c3d4e5f60718293 --yes",
+        "hippius account projects budget delete proj_0a1b2c3d4e5f60718293 --yes",
     ]))]
     Delete(ProjectTarget),
 }
 
-/// `hipc account projects budget update`.
+/// `hippius account projects budget update`.
 #[derive(Debug, Args)]
 pub(crate) struct BudgetUpdate {
     #[command(flatten)]
@@ -101,7 +101,7 @@ pub(crate) enum Quota {
     /// A limit of null means the project has none of its own: only the account's, which holds
     /// for all its projects together, applies.
     #[command(after_help = examples(&[
-        "hipc account projects quota get proj_0a1b2c3d4e5f60718293",
+        "hippius account projects quota get proj_0a1b2c3d4e5f60718293",
     ]))]
     Get(ProjectTarget),
     /// Change the project's own compute limits given; the others are kept; needs --yes
@@ -109,13 +109,13 @@ pub(crate) enum Quota {
     /// Each limit is a whole number up to 2147483647, or none to leave only the account's
     /// limit. The server refuses a limit above the account's.
     #[command(after_help = examples(&[
-        "hipc account projects quota update proj_0a1b2c3d4e5f60718293 --vms 5 --memory 64 --yes",
-        "hipc account projects quota update proj_0a1b2c3d4e5f60718293 --vcpus none --yes",
+        "hippius account projects quota update proj_0a1b2c3d4e5f60718293 --vms 5 --memory 64 --yes",
+        "hippius account projects quota update proj_0a1b2c3d4e5f60718293 --vcpus none --yes",
     ]))]
     Update(QuotaUpdate),
 }
 
-/// `hipc account projects quota update`. The flags are the dimensions the console names,
+/// `hippius account projects quota update`. The flags are the dimensions the console names,
 /// in its order, which is the order they are sent in.
 #[derive(Debug, Args)]
 #[command(group(
@@ -173,11 +173,11 @@ pub(crate) enum ProjectTransfers {
     /// The project transfers of the token's own account: offered to it, then offered by it
     ///
     /// A personal route: it reads the token's own account's transfers whichever account is
-    /// selected. hipc adds direction to each, incoming or outgoing, which the API does not
+    /// selected. hippius adds direction to each, incoming or outgoing, which the API does not
     /// send; from_account and to_account name the accounts. Text mode shows the project and
     /// the accounts by name and id.
     #[command(after_help = examples(&[
-        "hipc account project-transfers list",
+        "hippius account project-transfers list",
     ]))]
     List,
     /// Accept a project offered to the token's own account; needs --yes
@@ -187,11 +187,11 @@ pub(crate) enum ProjectTransfers {
     /// first, so the question names the project and the account offering it, and an id not
     /// offered to the token's own account is refused.
     #[command(after_help = examples(&[
-        "hipc account project-transfers accept 5 --yes",
-        "hipc account project-transfers accept 5 --bill-to bill_9f8e7d6c5b4a39281706 --yes",
+        "hippius account project-transfers accept 5 --yes",
+        "hippius account project-transfers accept 5 --bill-to bill_9f8e7d6c5b4a39281706 --yes",
     ]))]
     Accept {
-        /// The transfer id from hipc account project-transfers list
+        /// The transfer id from hippius account project-transfers list
         #[arg(value_parser = number(TRANSFER_ID))]
         transfer_id: u64,
         /// The billing account of the token's own account that pays for the project:
@@ -206,10 +206,10 @@ pub(crate) enum ProjectTransfers {
     /// The transfers are read first, so the question names the project and the account
     /// offering it, and an id not offered to the token's own account is refused.
     #[command(after_help = examples(&[
-        "hipc account project-transfers decline 5 --yes",
+        "hippius account project-transfers decline 5 --yes",
     ]))]
     Decline {
-        /// The transfer id from hipc account project-transfers list
+        /// The transfer id from hippius account project-transfers list
         #[arg(value_parser = number(TRANSFER_ID))]
         transfer_id: u64,
     },
@@ -218,17 +218,17 @@ pub(crate) enum ProjectTransfers {
     /// The transfers are read first, so the question names the project and the account it
     /// was offered to, and an id the token's own account did not offer is refused.
     #[command(after_help = examples(&[
-        "hipc account project-transfers cancel 5 --yes",
+        "hippius account project-transfers cancel 5 --yes",
     ]))]
     Cancel {
-        /// The transfer id from hipc account project-transfers list
+        /// The transfer id from hippius account project-transfers list
         #[arg(value_parser = number(TRANSFER_ID))]
         transfer_id: u64,
     },
 }
 
 const TRANSFER_ID: &str =
-    "a transfer id is a whole number, from `hipc account project-transfers list`";
+    "a transfer id is a whole number, from `hippius account project-transfers list`";
 
 /// The most characters a project or billing account name may have: the console's limit.
 const MAX_NAME: usize = 64;
@@ -330,7 +330,7 @@ mod tests {
     /// itself and no project or billing account these routes take, is refused at parse time.
     #[test]
     fn a_malformed_or_default_id_is_refused_by_each_command() {
-        let project = "a project id is `proj_` and 20 lowercase hex characters, from `hipc \
+        let project = "a project id is `proj_` and 20 lowercase hex characters, from `hippius \
                        account projects list`; the Default project has none";
         let mut parser = Cli::command();
         for id in [
@@ -368,7 +368,7 @@ mod tests {
             refuses(
                 &mut parser,
                 &["account", "billing-accounts", "update", id, "--name", "x"],
-                "a billing account id is `bill_` and 20 lowercase hex characters, from `hipc \
+                "a billing account id is `bill_` and 20 lowercase hex characters, from `hippius \
                  account billing-accounts list`; the Default billing account has none",
             );
         }
@@ -391,7 +391,7 @@ mod tests {
                 refuses(
                     &mut parser,
                     &["account", "project-transfers", verb, id],
-                    "a transfer id is a whole number, from `hipc account project-transfers list`",
+                    "a transfer id is a whole number, from `hippius account project-transfers list`",
                 );
             }
         }
@@ -406,7 +406,7 @@ mod tests {
                 "bill_x",
             ],
             "a billing account is `default`, or `bill_` and 20 lowercase hex characters, from \
-             `hipc account billing-accounts list`",
+             `hippius account billing-accounts list`",
         );
     }
 

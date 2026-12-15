@@ -1,6 +1,6 @@
-//! `hipc sandbox convert-to-vm`: zero-knowledge promotion of a confidential sandbox (`/workspace`
-//! and `/home/sandbox` exported over hardware-attested RA-TLS mTLS and transferred over end-to-end
-//! encrypted OpenSSH) into a full persistent Ubuntu 24.04 VM.
+//! `hippius sandbox convert-to-vm`: zero-knowledge promotion of a confidential sandbox
+//! (`/workspace` and `/home/sandbox` exported over hardware-attested RA-TLS mTLS and transferred
+//! over end-to-end encrypted OpenSSH) into a full persistent Ubuntu 24.04 VM.
 
 use std::collections::BTreeMap;
 use std::fs::Permissions;
@@ -220,7 +220,7 @@ impl ConversionProgress<'_> {
             "files_migrated": self.files_migrated,
             "archive_sha256": self.archive_sha256,
             "sandbox_deleted": self.sandbox_deleted,
-            "ssh_command": format!("hipc compute vms ssh {}", self.vm_id),
+            "ssh_command": format!("hippius compute vms ssh {}", self.vm_id),
         })
     }
 }
@@ -635,7 +635,7 @@ fn finish_post_launch_migration(
                 Value::Array(vec![part]),
                 SideEffects::Partial,
             )
-            .with_hint(format!("run `hipc sandbox delete {id} --yes`")));
+            .with_hint(format!("run `hippius sandbox delete {id} --yes`")));
         }
         sandbox_deleted = true;
     }
@@ -650,7 +650,7 @@ fn finish_post_launch_migration(
         sandbox_deleted,
     };
     ctx.note(&format!(
-        "promoted `{id}` to `{vm_id}`; connect with `hipc compute vms ssh {vm_id}`"
+        "promoted `{id}` to `{vm_id}`; connect with `hippius compute vms ssh {vm_id}`"
     ));
     Ok(Printed::Document(done.to_json()))
 }
@@ -806,7 +806,7 @@ fn conv_fs_ok<T>(res: std::io::Result<T>, action: &str, path: &Path) -> Result<T
 
 fn create_private_temp_archive_dir(base: &Path) -> Result<TempArchiveGuard> {
     let token = new_idempotency_key()?;
-    let dir = base.join(format!("hipc-promote-{token}"));
+    let dir = base.join(format!("hippius-promote-{token}"));
     let mk_res = std::fs::create_dir(&dir);
     conv_fs_ok(mk_res, "create temporary directory", &dir)?;
     let perm_res = std::fs::set_permissions(&dir, Permissions::from_mode(0o700));
@@ -887,7 +887,7 @@ fn send_convert_request(
             if err.code() == Code::Conflict && slug.is("already_converted") {
                 return Err(err.with_hint(
                     "pass `--force-new` to launch another VM from this sandbox, or inspect the \
-                     existing `converted_vm_id` with `hipc compute vms get`",
+                     existing `converted_vm_id` with `hippius compute vms get`",
                 ));
             }
             return Err(err);
@@ -1253,7 +1253,7 @@ with tarfile.open(out, 'w:gz') as tf:
         s2.linkname = 'c1'
         tf.addfile(s2)
 ";
-        let dir = std::env::temp_dir().join(format!("hipc-tarval-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("hippius-tarval-{}", std::process::id()));
         drop(std::fs::remove_dir_all(&dir));
         std::fs::create_dir_all(&dir).unwrap();
         for (case, should_pass) in [
@@ -1297,7 +1297,7 @@ with tarfile.open(out, 'w:gz') as tf:
         use crate::commands::compute::app_engine::test_support::AttestedEnv;
 
         let att_env = AttestedEnv::new("sandbox-convert");
-        let dir = std::env::temp_dir().join(format!("hipc-sbx-conv-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("hippius-sbx-conv-{}", std::process::id()));
         drop(std::fs::remove_dir_all(&dir));
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::set_permissions(&dir, Permissions::from_mode(0o700)).unwrap();
@@ -1486,7 +1486,7 @@ with tarfile.open(out, 'w:gz') as tf:
             config_path: Some(&cfg_path),
         };
         let cli = Cli::try_parse_from([
-            "hipc",
+            "hippius",
             "sandbox",
             "convert-to-vm",
             "sbx_conv99",
@@ -1537,7 +1537,7 @@ with tarfile.open(out, 'w:gz') as tf:
         use crate::commands::compute::app_engine::test_support::AttestedEnv;
 
         let att_env = AttestedEnv::new("sandbox-convert-ws");
-        let dir = std::env::temp_dir().join(format!("hipc-sbx-conv-ws-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("hippius-sbx-conv-ws-{}", std::process::id()));
         drop(std::fs::remove_dir_all(&dir));
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::set_permissions(&dir, Permissions::from_mode(0o700)).unwrap();
@@ -1718,7 +1718,7 @@ with tarfile.open(out, 'w:gz') as tf:
             config_path: Some(&cfg_path),
         };
         let cli = Cli::try_parse_from([
-            "hipc",
+            "hippius",
             "sandbox",
             "convert-to-vm",
             "sbx_ws_conv",
@@ -1745,7 +1745,7 @@ with tarfile.open(out, 'w:gz') as tf:
         assert_eq!(doc["files_migrated"], true);
         assert_eq!(doc["archive_sha256"], archive_sha);
         assert_eq!(doc["sandbox_deleted"], true);
-        assert_eq!(doc["ssh_command"], "hipc compute vms ssh vm-promoted-ws");
+        assert_eq!(doc["ssh_command"], "hippius compute vms ssh vm-promoted-ws");
         assert_eq!(std::fs::read(&captured_tgz).unwrap(), archive_bytes);
         let argv_dump = std::fs::read_to_string(&captured_argv).unwrap();
         assert!(argv_dump.contains("HashKnownHosts=no\n---ARG---\n"));

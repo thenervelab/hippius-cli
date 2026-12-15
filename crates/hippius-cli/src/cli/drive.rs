@@ -1,4 +1,4 @@
-//! The grammar of `hipc drive`, and the groups the drive extension mounts under it.
+//! The grammar of `hippius drive`, and the groups the drive extension mounts under it.
 
 use std::ffi::OsString;
 
@@ -11,28 +11,28 @@ use crate::extensions::group_about;
 pub(crate) enum Drive {
     /// The Drive plan catalog; needs no token
     #[command(after_help = examples(&[
-        "hipc drive plans",
+        "hippius drive plans",
     ]))]
     Plans,
     /// Read, buy, change, or cancel the Drive plan, and read its history
     #[command(subcommand)]
     #[command(after_help = examples(&[
-        "hipc drive subscription get",
-        "hipc drive subscription subscribe --plan solo --yes",
+        "hippius drive subscription get",
+        "hippius drive subscription subscribe --plan solo --yes",
     ]))]
     Subscription(DriveSubscription),
     // The drive extension's groups (`crate::extensions`). Each takes whatever follows it, its
-    // own --help included, since the grammar under it is the extension's; `hipc` refuses a call
-    // with `extension_missing`. `hipc schema` lists them under `extensions`, not `commands`.
+    // own --help included, since the grammar under it is the extension's; `hippius` refuses a call
+    // with `extension_missing`. `hippius schema` lists them under `extensions`, not `commands`.
     #[command(about = group_about(&["drive"], "files"), disable_help_flag = true)]
     #[command(after_help = examples(&[
-        "hipc drive files list work",
-        "hipc drive files upload report.pdf work/report.pdf",
+        "hippius drive files list work",
+        "hippius drive files upload report.pdf work/report.pdf",
     ]))]
     Files(Mounted),
     #[command(about = group_about(&["drive"], "key"), disable_help_flag = true)]
     #[command(after_help = examples(&[
-        "hipc drive key status",
+        "hippius drive key status",
     ]))]
     Key(Mounted),
 }
@@ -54,22 +54,22 @@ pub(crate) struct Mounted {
 pub(crate) enum DriveSubscription {
     /// The Drive plan, or {"active": false} on Free
     ///
-    /// next_charge_unix_day counts days since 1970-01-01 UTC, as the server sends it; hipc adds
+    /// next_charge_unix_day counts days since 1970-01-01 UTC, as the server sends it; hippius adds
     /// next_charge_date beside it, the same day as YYYY-MM-DD.
     #[command(after_help = examples(&[
-        "hipc drive subscription get",
+        "hippius drive subscription get",
     ]))]
     Get,
     /// Buy a Drive plan; spends money: needs --yes
     ///
     /// Paid from the balance by default, which buys it now. --pay-from card starts a Stripe
     /// checkout and prints its URL: nothing is bought until it is paid. A wallet-only (12-word key)
-    /// account has no Free plan. An account on a paid plan switches to another with hipc drive
+    /// account has no Free plan. An account on a paid plan switches to another with hippius drive
     /// subscription change --plan.
     #[command(after_help = examples(&[
-        "hipc drive subscription subscribe --plan solo --yes",
-        "hipc drive subscription subscribe --plan duo --period annual --yes",
-        "hipc drive subscription subscribe --plan solo --pay-from card --yes",
+        "hippius drive subscription subscribe --plan solo --yes",
+        "hippius drive subscription subscribe --plan duo --period annual --yes",
+        "hippius drive subscription subscribe --plan solo --pay-from card --yes",
     ]))]
     Subscribe(DriveSubscribe),
     /// Switch the Drive plan, how its renewals are paid, or its overage cap; spends money:
@@ -78,9 +78,9 @@ pub(crate) enum DriveSubscription {
     /// Takes one of --plan, --pay-from, and --storage-cap. A plan switch is paid from the
     /// balance.
     #[command(after_help = examples(&[
-        "hipc drive subscription change --plan duo --yes",
-        "hipc drive subscription change --pay-from card --yes",
-        "hipc drive subscription change --storage-cap default --yes",
+        "hippius drive subscription change --plan duo --yes",
+        "hippius drive subscription change --pay-from card --yes",
+        "hippius drive subscription change --storage-cap default --yes",
     ]))]
     Change(DriveChange),
     /// Cancel the Drive plan; needs --yes
@@ -89,14 +89,14 @@ pub(crate) enum DriveSubscription {
     /// Then a Google, GitHub, or Apple account goes back to Free Drive. A wallet-only (12-word
     /// key) account has no Free plan, so it is left with no Drive plan.
     #[command(after_help = examples(&[
-        "hipc drive subscription cancel --yes",
+        "hippius drive subscription cancel --yes",
     ]))]
     Cancel,
     /// The progress of a card checkout: pending, paid, then fulfilled, or failed
     ///
     /// The plan is active only at fulfilled. Owner only.
     #[command(after_help = examples(&[
-        "hipc drive subscription checkout pi_3Nabc",
+        "hippius drive subscription checkout pi_3Nabc",
     ]))]
     Checkout {
         /// The intent_id the card subscribe printed
@@ -109,8 +109,8 @@ pub(crate) enum DriveSubscription {
     /// The token's own account only.
     #[command(mut_arg("limit", history_limit))]
     #[command(after_help = examples(&[
-        "hipc drive subscription history",
-        "hipc drive subscription history --limit 20",
+        "hippius drive subscription history",
+        "hippius drive subscription history --limit 20",
     ]))]
     History(ListArgs),
 }

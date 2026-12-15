@@ -52,7 +52,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
       "repeats": false,
       "possible_values": [],
       "default": null,
-      "help": "The account to act in: self, or an id from hipc account list; overrides HIPPIUS_ACCOUNT"
+      "help": "The account to act in: self, or an id from hippius account list; overrides HIPPIUS_ACCOUNT"
     },
     {
       "name": "--project",
@@ -61,7 +61,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
       "repeats": false,
       "possible_values": [],
       "default": null,
-      "help": "The project to act in: default, or an id from hipc account projects list; overrides HIPPIUS_PROJECT"
+      "help": "The project to act in: default, or an id from hippius account projects list; overrides HIPPIUS_PROJECT"
     },
     {
       "name": "--billing",
@@ -70,7 +70,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
       "repeats": false,
       "possible_values": [],
       "default": null,
-      "help": "The billing account to act on: default, or an id from hipc account billing-accounts list; overrides HIPPIUS_BILLING"
+      "help": "The billing account to act on: default, or an id from hippius account billing-accounts list; overrides HIPPIUS_BILLING"
     },
     {
       "name": "--yes",
@@ -840,7 +840,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The member id from hipc account members list"
+          "help": "The member id from hippius account members list"
         }
       ],
       "flags": [
@@ -922,7 +922,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The member id from hipc account members list"
+          "help": "The member id from hippius account members list"
         }
       ],
       "flags": [],
@@ -1093,7 +1093,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The invite id from hipc account invites list"
+          "help": "The invite id from hippius account invites list"
         }
       ],
       "flags": [],
@@ -1262,7 +1262,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The project id, proj_ and 20 lowercase hex characters, from hipc account projects list"
+          "help": "The project id, proj_ and 20 lowercase hex characters, from hippius account projects list"
         }
       ],
       "flags": [
@@ -1307,7 +1307,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The project id, proj_ and 20 lowercase hex characters, from hipc account projects list"
+          "help": "The project id, proj_ and 20 lowercase hex characters, from hippius account projects list"
         }
       ],
       "flags": [],
@@ -1342,7 +1342,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The project id, proj_ and 20 lowercase hex characters, from hipc account projects list"
+          "help": "The project id, proj_ and 20 lowercase hex characters, from hippius account projects list"
         }
       ],
       "flags": [
@@ -1396,7 +1396,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The project id, proj_ and 20 lowercase hex characters, from hipc account projects list"
+          "help": "The project id, proj_ and 20 lowercase hex characters, from hippius account projects list"
         }
       ],
       "flags": [],
@@ -1432,7 +1432,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The project id, proj_ and 20 lowercase hex characters, from hipc account projects list"
+          "help": "The project id, proj_ and 20 lowercase hex characters, from hippius account projects list"
         }
       ],
       "flags": [
@@ -1499,7 +1499,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The project id, proj_ and 20 lowercase hex characters, from hipc account projects list"
+          "help": "The project id, proj_ and 20 lowercase hex characters, from hippius account projects list"
         }
       ],
       "flags": [],
@@ -1535,7 +1535,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The project id, proj_ and 20 lowercase hex characters, from hipc account projects list"
+          "help": "The project id, proj_ and 20 lowercase hex characters, from hippius account projects list"
         }
       ],
       "flags": [],
@@ -1571,7 +1571,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The project id, proj_ and 20 lowercase hex characters, from hipc account projects list"
+          "help": "The project id, proj_ and 20 lowercase hex characters, from hippius account projects list"
         }
       ],
       "flags": [
@@ -1748,7 +1748,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The transfer id from hipc account project-transfers list"
+          "help": "The transfer id from hippius account project-transfers list"
         }
       ],
       "flags": [
@@ -1797,7 +1797,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The transfer id from hipc account project-transfers list"
+          "help": "The transfer id from hippius account project-transfers list"
         }
       ],
       "flags": [],
@@ -1836,7 +1836,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The transfer id from hipc account project-transfers list"
+          "help": "The transfer id from hippius account project-transfers list"
         }
       ],
       "flags": [],
@@ -1935,7 +1935,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The billing account id, bill_ and 20 lowercase hex characters, from hipc account billing-accounts list"
+          "help": "The billing account id, bill_ and 20 lowercase hex characters, from hippius account billing-accounts list"
         }
       ],
       "flags": [
@@ -1980,7 +1980,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The billing account: default, or an id from hipc account billing-accounts list"
+          "help": "The billing account: default, or an id from hippius account billing-accounts list"
         }
       ],
       "flags": [
@@ -2137,7 +2137,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The referral link id, from hipc account referrals list"
+          "help": "The referral link id, from hippius account referrals list"
         }
       ],
       "flags": [
@@ -2339,7 +2339,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The transaction id, from hipc billing transactions list"
+          "help": "The transaction id, from hippius billing transactions list"
         }
       ],
       "flags": [],
@@ -2509,7 +2509,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The invoice id, from hipc billing invoices list"
+          "help": "The invoice id, from hippius billing invoices list"
         }
       ],
       "flags": [
@@ -2602,7 +2602,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
       "confirmation": true,
       "reveal": false,
       "pagination": false,
-      "confirmation_when": "the update leaves auto-reload on, and the setting it reads first is off, is in a state other than `armed`, has a lower `threshold`, `target`, or `monthly_cap` (`null` is no cap, the highest), or holds one of those in a shape hipc cannot compare",
+      "confirmation_when": "the update leaves auto-reload on, and the setting it reads first is off, is in a state other than `armed`, has a lower `threshold`, `target`, or `monthly_cap` (`null` is no cap, the highest), or holds one of those in a shape hippius cannot compare",
       "reveal_when": null,
       "refused_when": null,
       "guards": [],
@@ -2902,7 +2902,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
         "hotkeys",
         "create"
       ],
-      "about": "Link the hotkey whose words --hotkey-file holds: hipc signs the server's challenge with it, and the words go nowhere else",
+      "about": "Link the hotkey whose words --hotkey-file holds: hippius signs the server's challenge with it, and the words go nowhere else",
       "effect": "non_idempotent",
       "confirmation": false,
       "reveal": false,
@@ -2959,7 +2959,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The hotkey's SS58 address, as hipc billing gamma get lists it"
+          "help": "The hotkey's SS58 address, as hippius billing gamma get lists it"
         }
       ],
       "flags": [],
@@ -2996,7 +2996,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The linked hotkey whose deposit pays, as hipc billing gamma get lists it"
+          "help": "The linked hotkey whose deposit pays, as hippius billing gamma get lists it"
         },
         {
           "name": "--amount",
@@ -3094,7 +3094,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The conversion id, from the answer of hipc billing gamma conversions create or list"
+          "help": "The conversion id, from the answer of hippius billing gamma conversions create or list"
         }
       ],
       "flags": [],
@@ -3233,7 +3233,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
         "billing",
         "top-up-status"
       ],
-      "about": "Whether a card top-up was paid, by the transaction_id hipc billing top-up printed",
+      "about": "Whether a card top-up was paid, by the transaction_id hippius billing top-up printed",
       "effect": "read_only",
       "confirmation": false,
       "reveal": false,
@@ -3250,7 +3250,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The top-up's transaction_id, as hipc billing top-up --method card printed it"
+          "help": "The top-up's transaction_id, as hippius billing top-up --method card printed it"
         }
       ],
       "flags": [],
@@ -4645,7 +4645,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The token's id (a UUID), from hipc s3 tokens list"
+          "help": "The token's id (a UUID), from hippius s3 tokens list"
         }
       ],
       "flags": [
@@ -4697,7 +4697,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The token's id (a UUID), from hipc s3 tokens list"
+          "help": "The token's id (a UUID), from hippius s3 tokens list"
         }
       ],
       "flags": [
@@ -4776,7 +4776,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The file holding the JSON that hipc s3 tokens create --reveal or rotate --reveal printed"
+          "help": "The file holding the JSON that hippius s3 tokens create --reveal or rotate --reveal printed"
         },
         {
           "name": "--access-key-id",
@@ -4887,7 +4887,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The plan: its numeric id, or its name from hipc hub plans in any case"
+          "help": "The plan: its numeric id, or its name from hippius hub plans in any case"
         },
         {
           "name": "--replace",
@@ -4942,7 +4942,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The subscription_id from hipc hub subscription get"
+          "help": "The subscription_id from hippius hub subscription get"
         }
       ],
       "flags": [],
@@ -5303,7 +5303,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The key id, from hipc hub keys list"
+          "help": "The key id, from hippius hub keys list"
         }
       ],
       "flags": [],
@@ -5409,7 +5409,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The key id, from hipc hub keys list"
+          "help": "The key id, from hippius hub keys list"
         }
       ],
       "flags": [
@@ -5463,7 +5463,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The key id, from hipc hub keys list"
+          "help": "The key id, from hippius hub keys list"
         }
       ],
       "flags": [],
@@ -5542,7 +5542,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The repository with its namespace, such as my-team/app, from hipc hub repositories list"
+          "help": "The repository with its namespace, such as my-team/app, from hippius hub repositories list"
         }
       ],
       "flags": [],
@@ -5577,7 +5577,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The repository with its namespace, such as my-team/app, from hipc hub repositories list"
+          "help": "The repository with its namespace, such as my-team/app, from hippius hub repositories list"
         }
       ],
       "flags": [],
@@ -5612,7 +5612,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The repository with its namespace, such as my-team/app, from hipc hub repositories list"
+          "help": "The repository with its namespace, such as my-team/app, from hippius hub repositories list"
         }
       ],
       "flags": [],
@@ -5647,7 +5647,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The repository with its namespace, such as my-team/app, from hipc hub repositories list"
+          "help": "The repository with its namespace, such as my-team/app, from hippius hub repositories list"
         },
         {
           "name": "reference",
@@ -5691,7 +5691,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The repository with its namespace, such as my-team/app, from hipc hub repositories list"
+          "help": "The repository with its namespace, such as my-team/app, from hippius hub repositories list"
         },
         {
           "name": "reference",
@@ -5838,7 +5838,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The model as namespace/repository, such as my-team/llama, from hipc hub models list"
+          "help": "The model as namespace/repository, such as my-team/llama, from hippius hub models list"
         }
       ],
       "flags": [
@@ -6630,7 +6630,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The vm_id from hipc compute app-engine apps list"
+          "help": "The vm_id from hippius compute app-engine apps list"
         }
       ],
       "flags": [],
@@ -6667,7 +6667,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The flavor code from hipc compute flavors; hipc compute app-engine get names the smallest an app takes (min_flavor)"
+          "help": "The flavor code from hippius compute flavors; hippius compute app-engine get names the smallest an app takes (min_flavor)"
         },
         {
           "name": "--compose-file",
@@ -6703,7 +6703,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The region: a two-letter country code from hipc compute regions, such as FR"
+          "help": "The region: a two-letter country code from hippius compute regions, such as FR"
         },
         {
           "name": "--placement-group",
@@ -6832,7 +6832,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The vm_id from hipc compute app-engine apps list"
+          "help": "The vm_id from hippius compute app-engine apps list"
         }
       ],
       "flags": [
@@ -6895,7 +6895,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The vm_id from hipc compute app-engine apps list"
+          "help": "The vm_id from hippius compute app-engine apps list"
         }
       ],
       "flags": [],
@@ -6931,7 +6931,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The vm_id from hipc compute app-engine apps list"
+          "help": "The vm_id from hippius compute app-engine apps list"
         }
       ],
       "flags": [
@@ -7025,7 +7025,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The vm_id from hipc compute app-engine apps list"
+          "help": "The vm_id from hippius compute app-engine apps list"
         }
       ],
       "flags": [
@@ -7128,7 +7128,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The vm_id from hipc compute app-engine apps list"
+          "help": "The vm_id from hippius compute app-engine apps list"
         }
       ],
       "flags": [
@@ -7226,7 +7226,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The vm_id from hipc compute app-engine apps list"
+          "help": "The vm_id from hippius compute app-engine apps list"
         }
       ],
       "flags": [],
@@ -7262,7 +7262,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The vm_id from hipc compute app-engine apps list"
+          "help": "The vm_id from hippius compute app-engine apps list"
         }
       ],
       "flags": [
@@ -7312,7 +7312,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The vm_id from hipc compute app-engine apps list"
+          "help": "The vm_id from hippius compute app-engine apps list"
         }
       ],
       "flags": [],
@@ -7395,7 +7395,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The flavor code from hipc compute flavors"
+          "help": "The flavor code from hippius compute flavors"
         },
         {
           "name": "--region",
@@ -7476,7 +7476,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The vm_id from hipc compute vms list"
+          "help": "The vm_id from hippius compute vms list"
         }
       ],
       "flags": [],
@@ -7511,7 +7511,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The vm_id from hipc compute vms list"
+          "help": "The vm_id from hippius compute vms list"
         }
       ],
       "flags": [],
@@ -7546,7 +7546,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The vm_id from hipc compute vms list"
+          "help": "The vm_id from hippius compute vms list"
         }
       ],
       "flags": [],
@@ -7582,7 +7582,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The flavor code from hipc compute flavors"
+          "help": "The flavor code from hippius compute flavors"
         },
         {
           "name": "--name",
@@ -7600,7 +7600,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The image name from hipc compute images"
+          "help": "The image name from hippius compute images"
         },
         {
           "name": "--region",
@@ -7609,7 +7609,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The region: a two-letter country code from hipc compute regions, such as FR"
+          "help": "The region: a two-letter country code from hippius compute regions, such as FR"
         },
         {
           "name": "--ssh-key-id",
@@ -7618,7 +7618,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": true,
           "possible_values": [],
           "default": null,
-          "help": "A key id from hipc compute ssh-keys list; repeat it to install several, up to 20"
+          "help": "A key id from hippius compute ssh-keys list; repeat it to install several, up to 20"
         },
         {
           "name": "--ssh-public-key-file",
@@ -7839,7 +7839,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The vm_id from hipc compute vms list"
+          "help": "The vm_id from hippius compute vms list"
         }
       ],
       "flags": [
@@ -7906,7 +7906,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The vm_id from hipc compute vms list"
+          "help": "The vm_id from hippius compute vms list"
         },
         {
           "name": "remote_cmd",
@@ -7978,7 +7978,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The vm_id from hipc compute vms list"
+          "help": "The vm_id from hippius compute vms list"
         }
       ],
       "flags": [],
@@ -8013,7 +8013,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The vm_id from hipc compute vms list"
+          "help": "The vm_id from hippius compute vms list"
         }
       ],
       "flags": [],
@@ -8048,7 +8048,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The vm_id from hipc compute vms list"
+          "help": "The vm_id from hippius compute vms list"
         }
       ],
       "flags": [],
@@ -8083,7 +8083,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The vm_id from hipc compute vms list"
+          "help": "The vm_id from hippius compute vms list"
         }
       ],
       "flags": [],
@@ -8118,7 +8118,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The vm_id from hipc compute vms list"
+          "help": "The vm_id from hippius compute vms list"
         }
       ],
       "flags": [],
@@ -8153,7 +8153,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The vm_id from hipc compute vms list"
+          "help": "The vm_id from hippius compute vms list"
         }
       ],
       "flags": [
@@ -8164,7 +8164,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The flavor code from hipc compute vms resize-options"
+          "help": "The flavor code from hippius compute vms resize-options"
         }
       ],
       "required_groups": [],
@@ -8198,7 +8198,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The vm_id from hipc compute vms list"
+          "help": "The vm_id from hippius compute vms list"
         },
         {
           "name": "resize_id",
@@ -8207,7 +8207,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The resize id that hipc compute vms resize printed"
+          "help": "The resize id that hippius compute vms resize printed"
         }
       ],
       "flags": [],
@@ -8243,7 +8243,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The vm_id from hipc compute vms list"
+          "help": "The vm_id from hippius compute vms list"
         }
       ],
       "flags": [],
@@ -8279,7 +8279,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The vm_id from hipc compute vms list"
+          "help": "The vm_id from hippius compute vms list"
         }
       ],
       "flags": [
@@ -8327,7 +8327,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The vm_id from hipc compute vms list"
+          "help": "The vm_id from hippius compute vms list"
         }
       ],
       "flags": [],
@@ -8494,7 +8494,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The vm_id from hipc compute vms list"
+          "help": "The vm_id from hippius compute vms list"
         }
       ],
       "flags": [
@@ -8552,7 +8552,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The vm_id from hipc compute vms list"
+          "help": "The vm_id from hippius compute vms list"
         }
       ],
       "flags": [],
@@ -8683,7 +8683,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The vm_id from hipc compute vms list"
+          "help": "The vm_id from hippius compute vms list"
         }
       ],
       "flags": [],
@@ -8718,7 +8718,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The vm_id from hipc compute vms list"
+          "help": "The vm_id from hippius compute vms list"
         }
       ],
       "flags": [],
@@ -8753,7 +8753,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The vm_id from hipc compute vms list"
+          "help": "The vm_id from hippius compute vms list"
         }
       ],
       "flags": [],
@@ -8788,7 +8788,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The vm_id from hipc compute vms list"
+          "help": "The vm_id from hippius compute vms list"
         }
       ],
       "flags": [
@@ -8838,7 +8838,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The vm_id from hipc compute vms list"
+          "help": "The vm_id from hippius compute vms list"
         }
       ],
       "flags": [],
@@ -8879,7 +8879,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The vm_id from hipc compute vms list"
+          "help": "The vm_id from hippius compute vms list"
         }
       ],
       "flags": [
@@ -8899,7 +8899,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The revision from hipc compute firewall get: the server refuses the update with conflict when the rules changed since"
+          "help": "The revision from hippius compute firewall get: the server refuses the update with conflict when the rules changed since"
         },
         {
           "name": "--remove-others",
@@ -8946,7 +8946,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The vm_id from hipc compute vms list"
+          "help": "The vm_id from hippius compute vms list"
         }
       ],
       "flags": [],
@@ -8981,7 +8981,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The vm_id from hipc compute vms list"
+          "help": "The vm_id from hippius compute vms list"
         }
       ],
       "flags": [
@@ -9051,7 +9051,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The vm_id from hipc compute vms list"
+          "help": "The vm_id from hippius compute vms list"
         },
         {
           "name": "exposure_id",
@@ -9060,7 +9060,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The exposure id from hipc compute exposures list"
+          "help": "The exposure id from hippius compute exposures list"
         }
       ],
       "flags": [],
@@ -9121,7 +9121,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The vm_id from hipc compute vms list"
+          "help": "The vm_id from hippius compute vms list"
         }
       ],
       "flags": [],
@@ -9157,7 +9157,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The vm_id from hipc compute vms list"
+          "help": "The vm_id from hippius compute vms list"
         }
       ],
       "flags": [
@@ -9219,7 +9219,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The vm_id from hipc compute vms list"
+          "help": "The vm_id from hippius compute vms list"
         }
       ],
       "flags": [],
@@ -9254,7 +9254,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The vm_id from hipc compute vms list"
+          "help": "The vm_id from hippius compute vms list"
         }
       ],
       "flags": [],
@@ -9289,7 +9289,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The vm_id from hipc compute vms list"
+          "help": "The vm_id from hippius compute vms list"
         }
       ],
       "flags": [
@@ -9300,7 +9300,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The backup's run_id from hipc compute backups list, one marked restorable"
+          "help": "The backup's run_id from hippius compute backups list, one marked restorable"
         },
         {
           "name": "--accept-rollback",
@@ -9347,7 +9347,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The vm_id from hipc compute vms list"
+          "help": "The vm_id from hippius compute vms list"
         }
       ],
       "flags": [],
@@ -9382,7 +9382,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The vm_id from hipc compute vms list"
+          "help": "The vm_id from hippius compute vms list"
         },
         {
           "name": "run_id",
@@ -9391,7 +9391,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The backup's run_id from hipc compute backups list"
+          "help": "The backup's run_id from hippius compute backups list"
         }
       ],
       "flags": [
@@ -9460,7 +9460,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
       "confirmation": true,
       "reveal": false,
       "pagination": false,
-      "confirmation_when": "against the settings it reads first, `--enabled` or `--allow-public-repos` is `true` where the setting is not, `--max-concurrent` is higher than `max_concurrent` or is `0` where `max_concurrent` is not, or an `--allowed-size` is not in `allowed_sizes`; a setting hipc cannot compare counts as higher",
+      "confirmation_when": "against the settings it reads first, `--enabled` or `--allow-public-repos` is `true` where the setting is not, `--max-concurrent` is higher than `max_concurrent` or is `0` where `max_concurrent` is not, or an `--allowed-size` is not in `allowed_sizes`; a setting hippius cannot compare counts as higher",
       "reveal_when": null,
       "refused_when": null,
       "guards": [],
@@ -9591,7 +9591,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The installation id from hipc compute runners installations list"
+          "help": "The installation id from hippius compute runners installations list"
         }
       ],
       "flags": [],
@@ -9872,7 +9872,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The key id from hipc compute ssh-keys list"
+          "help": "The key id from hippius compute ssh-keys list"
         }
       ],
       "flags": [],
@@ -9951,7 +9951,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The key id from hipc compute ssh-keys list"
+          "help": "The key id from hippius compute ssh-keys list"
         }
       ],
       "flags": [],
@@ -10035,7 +10035,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The database id from hipc compute databases list"
+          "help": "The database id from hippius compute databases list"
         }
       ],
       "flags": [],
@@ -10150,7 +10150,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The database id from hipc compute databases list"
+          "help": "The database id from hippius compute databases list"
         }
       ],
       "flags": [],
@@ -10185,7 +10185,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The database id from hipc compute databases list"
+          "help": "The database id from hippius compute databases list"
         }
       ],
       "flags": [],
@@ -10220,7 +10220,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The database id from hipc compute databases list"
+          "help": "The database id from hippius compute databases list"
         }
       ],
       "flags": [
@@ -10284,7 +10284,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The database id from hipc compute databases list"
+          "help": "The database id from hippius compute databases list"
         }
       ],
       "flags": [],
@@ -10320,7 +10320,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The database id from hipc compute databases list"
+          "help": "The database id from hippius compute databases list"
         }
       ],
       "flags": [],
@@ -10355,7 +10355,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The database id from hipc compute databases list"
+          "help": "The database id from hippius compute databases list"
         }
       ],
       "flags": [],
@@ -10390,7 +10390,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The database id from hipc compute databases list"
+          "help": "The database id from hippius compute databases list"
         }
       ],
       "flags": [],
@@ -10477,7 +10477,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The cluster id from hipc compute kubernetes clusters list"
+          "help": "The cluster id from hippius compute kubernetes clusters list"
         }
       ],
       "flags": [],
@@ -10513,7 +10513,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The cluster id from hipc compute kubernetes clusters list"
+          "help": "The cluster id from hippius compute kubernetes clusters list"
         }
       ],
       "flags": [],
@@ -10553,7 +10553,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The cluster id from hipc compute kubernetes clusters list"
+          "help": "The cluster id from hippius compute kubernetes clusters list"
         }
       ],
       "flags": [],
@@ -10615,7 +10615,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The cluster id from hipc compute kubernetes clusters list"
+          "help": "The cluster id from hippius compute kubernetes clusters list"
         }
       ],
       "flags": [
@@ -10674,7 +10674,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The cluster id from hipc compute kubernetes clusters list"
+          "help": "The cluster id from hippius compute kubernetes clusters list"
         }
       ],
       "flags": [
@@ -10720,7 +10720,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The cluster id from hipc compute kubernetes clusters list"
+          "help": "The cluster id from hippius compute kubernetes clusters list"
         }
       ],
       "flags": [],
@@ -10756,7 +10756,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The cluster id from hipc compute kubernetes clusters list"
+          "help": "The cluster id from hippius compute kubernetes clusters list"
         }
       ],
       "flags": [
@@ -10776,7 +10776,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The flavor of the pool's nodes, a code from hipc compute flavors"
+          "help": "The flavor of the pool's nodes, a code from hippius compute flavors"
         },
         {
           "name": "--label",
@@ -10829,7 +10829,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The cluster id from hipc compute kubernetes clusters list"
+          "help": "The cluster id from hippius compute kubernetes clusters list"
         },
         {
           "name": "pool_id",
@@ -10838,7 +10838,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The node pool id from hipc compute kubernetes node-pools list"
+          "help": "The node pool id from hippius compute kubernetes node-pools list"
         }
       ],
       "flags": [
@@ -10905,7 +10905,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The cluster id from hipc compute kubernetes clusters list"
+          "help": "The cluster id from hippius compute kubernetes clusters list"
         }
       ],
       "flags": [],
@@ -10941,7 +10941,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The cluster id from hipc compute kubernetes clusters list"
+          "help": "The cluster id from hippius compute kubernetes clusters list"
         },
         {
           "name": "operation_id",
@@ -10950,7 +10950,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The operation id from hipc compute kubernetes operations list"
+          "help": "The operation id from hippius compute kubernetes operations list"
         }
       ],
       "flags": [],
@@ -10990,7 +10990,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The cluster id from hipc compute kubernetes clusters list"
+          "help": "The cluster id from hippius compute kubernetes clusters list"
         },
         {
           "name": "operation_id",
@@ -10999,7 +10999,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The operation id from hipc compute kubernetes operations list"
+          "help": "The operation id from hippius compute kubernetes operations list"
         }
       ],
       "flags": [],
@@ -11039,7 +11039,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The cluster id from hipc compute kubernetes clusters list"
+          "help": "The cluster id from hippius compute kubernetes clusters list"
         },
         {
           "name": "node_name",
@@ -11048,7 +11048,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The node's name from hipc compute kubernetes node-pools list"
+          "help": "The node's name from hippius compute kubernetes node-pools list"
         }
       ],
       "flags": [],
@@ -11084,7 +11084,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The cluster id from hipc compute kubernetes clusters list"
+          "help": "The cluster id from hippius compute kubernetes clusters list"
         },
         {
           "name": "node_name",
@@ -11093,7 +11093,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The node's name from hipc compute kubernetes node-pools list"
+          "help": "The node's name from hippius compute kubernetes node-pools list"
         }
       ],
       "flags": [
@@ -11288,7 +11288,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The zone id from hipc cdn zones list"
+          "help": "The zone id from hippius cdn zones list"
         }
       ],
       "flags": [],
@@ -11357,7 +11357,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The region whose nodes fetch from the bucket, a code from hipc cdn regions"
+          "help": "The region whose nodes fetch from the bucket, a code from hippius cdn regions"
         },
         {
           "name": "--index-document",
@@ -11454,7 +11454,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The zone id from hipc cdn zones list"
+          "help": "The zone id from hippius cdn zones list"
         }
       ],
       "flags": [
@@ -11504,7 +11504,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The region whose nodes fetch from the bucket, a code from hipc cdn regions"
+          "help": "The region whose nodes fetch from the bucket, a code from hippius cdn regions"
         },
         {
           "name": "--index-document",
@@ -11590,7 +11590,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The zone id from hipc cdn zones list"
+          "help": "The zone id from hippius cdn zones list"
         }
       ],
       "flags": [],
@@ -11625,7 +11625,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The zone id from hipc cdn zones list"
+          "help": "The zone id from hippius cdn zones list"
         }
       ],
       "flags": [],
@@ -11648,7 +11648,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
       "confirmation": true,
       "reveal": false,
       "pagination": false,
-      "confirmation_when": "`--monthly-cap` is higher than the cap's `monthly_cap` in base units, or, when that is not a digit string, its `monthly_cap_credits`, or hipc cannot compare the two",
+      "confirmation_when": "`--monthly-cap` is higher than the cap's `monthly_cap` in base units, or, when that is not a digit string, its `monthly_cap_credits`, or hippius cannot compare the two",
       "reveal_when": null,
       "refused_when": null,
       "guards": [],
@@ -11660,7 +11660,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The zone id from hipc cdn zones list"
+          "help": "The zone id from hippius cdn zones list"
         }
       ],
       "flags": [
@@ -11709,7 +11709,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The zone id from hipc cdn zones list"
+          "help": "The zone id from hippius cdn zones list"
         }
       ],
       "flags": [],
@@ -11744,7 +11744,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The zone id from hipc cdn zones list"
+          "help": "The zone id from hippius cdn zones list"
         },
         {
           "name": "hostname",
@@ -11788,7 +11788,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The zone id from hipc cdn zones list"
+          "help": "The zone id from hippius cdn zones list"
         },
         {
           "name": "hostname",
@@ -11832,7 +11832,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The zone id from hipc cdn zones list"
+          "help": "The zone id from hippius cdn zones list"
         },
         {
           "name": "hostname",
@@ -11898,7 +11898,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The zone id from hipc cdn zones list"
+          "help": "The zone id from hippius cdn zones list"
         },
         {
           "name": "hostname",
@@ -11942,7 +11942,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The zone id from hipc cdn zones list"
+          "help": "The zone id from hippius cdn zones list"
         },
         {
           "name": "hostname",
@@ -11986,7 +11986,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The zone id from hipc cdn zones list"
+          "help": "The zone id from hippius cdn zones list"
         }
       ],
       "flags": [
@@ -12058,7 +12058,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The zone id from hipc cdn zones list"
+          "help": "The zone id from hippius cdn zones list"
         }
       ],
       "flags": [],
@@ -12093,7 +12093,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The zone id from hipc cdn zones list"
+          "help": "The zone id from hippius cdn zones list"
         },
         {
           "name": "purge_id",
@@ -12102,7 +12102,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The purge id that hipc cdn purges create printed"
+          "help": "The purge id that hippius cdn purges create printed"
         }
       ],
       "flags": [],
@@ -12137,7 +12137,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The zone id from hipc cdn zones list"
+          "help": "The zone id from hippius cdn zones list"
         }
       ],
       "flags": [],
@@ -12178,7 +12178,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The zone id from hipc cdn zones list"
+          "help": "The zone id from hippius cdn zones list"
         }
       ],
       "flags": [
@@ -12235,7 +12235,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The zone id from hipc cdn zones list"
+          "help": "The zone id from hippius cdn zones list"
         }
       ],
       "flags": [
@@ -12277,7 +12277,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "One serving region, a code from hipc cdn regions"
+          "help": "One serving region, a code from hippius cdn regions"
         }
       ],
       "required_groups": [],
@@ -12311,7 +12311,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The zone id from hipc cdn zones list"
+          "help": "The zone id from hippius cdn zones list"
         }
       ],
       "flags": [],
@@ -12346,7 +12346,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The zone id from hipc cdn zones list"
+          "help": "The zone id from hippius cdn zones list"
         }
       ],
       "flags": [
@@ -12410,7 +12410,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
             "false"
           ],
           "default": null,
-          "help": "Keep a sample of the matching requests, which hipc cdn waf events reads"
+          "help": "Keep a sample of the matching requests, which hippius cdn waf events reads"
         },
         {
           "name": "--block-status",
@@ -12478,7 +12478,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The zone id from hipc cdn zones list"
+          "help": "The zone id from hippius cdn zones list"
         }
       ],
       "flags": [],
@@ -12513,7 +12513,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The zone id from hipc cdn zones list"
+          "help": "The zone id from hippius cdn zones list"
         }
       ],
       "flags": [
@@ -12593,7 +12593,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The zone id from hipc cdn zones list"
+          "help": "The zone id from hippius cdn zones list"
         }
       ],
       "flags": [
@@ -12678,7 +12678,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The zone id from hipc cdn zones list"
+          "help": "The zone id from hippius cdn zones list"
         }
       ],
       "flags": [
@@ -12733,7 +12733,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The zone id from hipc cdn zones list"
+          "help": "The zone id from hippius cdn zones list"
         }
       ],
       "flags": [],
@@ -12775,7 +12775,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The zone id from hipc cdn zones list"
+          "help": "The zone id from hippius cdn zones list"
         }
       ],
       "flags": [
@@ -12843,7 +12843,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The zone id from hipc cdn zones list"
+          "help": "The zone id from hippius cdn zones list"
         }
       ],
       "flags": [],
@@ -12885,7 +12885,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The zone id from hipc cdn zones list"
+          "help": "The zone id from hippius cdn zones list"
         }
       ],
       "flags": [
@@ -12953,7 +12953,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The zone id from hipc cdn zones list"
+          "help": "The zone id from hippius cdn zones list"
         }
       ],
       "flags": [],
@@ -12989,7 +12989,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The zone id from hipc cdn zones list"
+          "help": "The zone id from hippius cdn zones list"
         },
         {
           "name": "version_number",
@@ -12998,7 +12998,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The version number from hipc cdn waf versions list"
+          "help": "The version number from hippius cdn waf versions list"
         }
       ],
       "flags": [],
@@ -13034,7 +13034,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The zone id from hipc cdn zones list"
+          "help": "The zone id from hippius cdn zones list"
         },
         {
           "name": "version_number",
@@ -13043,7 +13043,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The version number from hipc cdn waf versions list"
+          "help": "The version number from hippius cdn waf versions list"
         }
       ],
       "flags": [],
@@ -13103,7 +13103,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The list name from hipc cdn lists list"
+          "help": "The list name from hippius cdn lists list"
         }
       ],
       "flags": [],
@@ -13205,7 +13205,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The list name from hipc cdn lists list"
+          "help": "The list name from hippius cdn lists list"
         }
       ],
       "flags": [
@@ -13250,7 +13250,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The list name from hipc cdn lists list"
+          "help": "The list name from hippius cdn lists list"
         }
       ],
       "flags": [],
@@ -13286,7 +13286,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The list name from hipc cdn lists list"
+          "help": "The list name from hippius cdn lists list"
         }
       ],
       "flags": [
@@ -13338,7 +13338,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The list name from hipc cdn lists list"
+          "help": "The list name from hippius cdn lists list"
         }
       ],
       "flags": [
@@ -13397,7 +13397,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The list name from hipc cdn lists list"
+          "help": "The list name from hippius cdn lists list"
         }
       ],
       "flags": [
@@ -13515,7 +13515,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The zone_id from hipc dns zones list"
+          "help": "The zone_id from hippius dns zones list"
         }
       ],
       "flags": [],
@@ -13607,7 +13607,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The zone_id from hipc dns zones list"
+          "help": "The zone_id from hippius dns zones list"
         }
       ],
       "flags": [
@@ -13655,7 +13655,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The zone_id from hipc dns zones list"
+          "help": "The zone_id from hippius dns zones list"
         }
       ],
       "flags": [],
@@ -13690,7 +13690,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The zone_id from hipc dns zones list"
+          "help": "The zone_id from hippius dns zones list"
         }
       ],
       "flags": [],
@@ -13725,7 +13725,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The zone_id from hipc dns zones list"
+          "help": "The zone_id from hippius dns zones list"
         }
       ],
       "flags": [
@@ -13770,7 +13770,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The zone_id from hipc dns zones list"
+          "help": "The zone_id from hippius dns zones list"
         }
       ],
       "flags": [
@@ -13833,7 +13833,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The zone_id from hipc dns zones list"
+          "help": "The zone_id from hippius dns zones list"
         }
       ],
       "flags": [
@@ -13879,7 +13879,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The zone_id from hipc dns zones list"
+          "help": "The zone_id from hippius dns zones list"
         }
       ],
       "flags": [],
@@ -13915,7 +13915,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The zone_id from hipc dns zones list"
+          "help": "The zone_id from hippius dns zones list"
         }
       ],
       "flags": [
@@ -13977,7 +13977,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The zone_id from hipc dns zones list"
+          "help": "The zone_id from hippius dns zones list"
         }
       ],
       "flags": [
@@ -14026,7 +14026,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The zone_id from hipc dns zones list"
+          "help": "The zone_id from hippius dns zones list"
         }
       ],
       "flags": [
@@ -14091,7 +14091,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The zone_id from hipc dns zones list"
+          "help": "The zone_id from hippius dns zones list"
         },
         {
           "name": "record_id",
@@ -14100,7 +14100,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The record_id from hipc dns records list"
+          "help": "The record_id from hippius dns records list"
         }
       ],
       "flags": [],
@@ -14135,7 +14135,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The zone_id from hipc dns zones list"
+          "help": "The zone_id from hippius dns zones list"
         }
       ],
       "flags": [
@@ -14229,7 +14229,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "Link the record to a Hippius Compute VM (vm_id from hipc dns targets)"
+          "help": "Link the record to a Hippius Compute VM (vm_id from hippius dns targets)"
         },
         {
           "name": "--target-app",
@@ -14238,7 +14238,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "Link the record to a Hippius App Engine app (vm_id from hipc dns targets)"
+          "help": "Link the record to a Hippius App Engine app (vm_id from hippius dns targets)"
         },
         {
           "name": "--target-mode",
@@ -14285,7 +14285,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The zone_id from hipc dns zones list"
+          "help": "The zone_id from hippius dns zones list"
         },
         {
           "name": "record_id",
@@ -14294,7 +14294,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The record_id from hipc dns records list"
+          "help": "The record_id from hippius dns records list"
         }
       ],
       "flags": [
@@ -14393,7 +14393,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The zone_id from hipc dns zones list"
+          "help": "The zone_id from hippius dns zones list"
         },
         {
           "name": "record_id",
@@ -14402,7 +14402,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The record_id from hipc dns records list"
+          "help": "The record_id from hippius dns records list"
         }
       ],
       "flags": [],
@@ -14561,7 +14561,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The ticket id, from hipc support tickets list"
+          "help": "The ticket id, from hippius support tickets list"
         }
       ],
       "flags": [],
@@ -14681,7 +14681,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The ticket id, from hipc support tickets list"
+          "help": "The ticket id, from hippius support tickets list"
         }
       ],
       "flags": [
@@ -14735,7 +14735,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The ticket id, from hipc support tickets list"
+          "help": "The ticket id, from hippius support tickets list"
         }
       ],
       "flags": [
@@ -14787,7 +14787,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The ticket id, from hipc support tickets list"
+          "help": "The ticket id, from hippius support tickets list"
         }
       ],
       "flags": [
@@ -14851,7 +14851,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The ticket id, from hipc support tickets list"
+          "help": "The ticket id, from hippius support tickets list"
         },
         {
           "name": "message_id",
@@ -14860,7 +14860,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The message id, from hipc support tickets messages list"
+          "help": "The message id, from hippius support tickets messages list"
         }
       ],
       "flags": [
@@ -14978,7 +14978,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The peer id, from hipc network peers list"
+          "help": "The peer id, from hippius network peers list"
         }
       ],
       "flags": [],
@@ -15013,7 +15013,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The peer id, from hipc network peers list"
+          "help": "The peer id, from hippius network peers list"
         }
       ],
       "flags": [
@@ -15058,7 +15058,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The peer id, from hipc network peers list"
+          "help": "The peer id, from hippius network peers list"
         }
       ],
       "flags": [],
@@ -15159,7 +15159,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The group id, from hipc network groups list"
+          "help": "The group id, from hippius network groups list"
         }
       ],
       "flags": [
@@ -15170,7 +15170,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": true,
           "possible_values": [],
           "default": null,
-          "help": "A peer the group holds, by its id from hipc network peers list; repeat for each"
+          "help": "A peer the group holds, by its id from hippius network peers list; repeat for each"
         },
         {
           "name": "--remove-others",
@@ -15221,7 +15221,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The group id, from hipc network groups list"
+          "help": "The group id, from hippius network groups list"
         }
       ],
       "flags": [],
@@ -15282,7 +15282,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The group the traffic comes from, by its id from hipc network groups list"
+          "help": "The group the traffic comes from, by its id from hippius network groups list"
         },
         {
           "name": "--dest-group",
@@ -15291,7 +15291,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The group the traffic goes to, by its id from hipc network groups list"
+          "help": "The group the traffic goes to, by its id from hippius network groups list"
         },
         {
           "name": "--name",
@@ -15399,7 +15399,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The policy id, from hipc network policies list"
+          "help": "The policy id, from hippius network policies list"
         }
       ],
       "flags": [
@@ -15410,7 +15410,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The group the traffic comes from, by its id from hipc network groups list"
+          "help": "The group the traffic comes from, by its id from hippius network groups list"
         },
         {
           "name": "--dest-group",
@@ -15419,7 +15419,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The group the traffic goes to, by its id from hipc network groups list"
+          "help": "The group the traffic goes to, by its id from hippius network groups list"
         },
         {
           "name": "--name",
@@ -15548,7 +15548,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The policy id, from hipc network policies list"
+          "help": "The policy id, from hippius network policies list"
         }
       ],
       "flags": [],
@@ -15643,7 +15643,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The VPC network id, from hipc network vpcs list"
+          "help": "The VPC network id, from hippius network vpcs list"
         }
       ],
       "flags": [],
@@ -15679,7 +15679,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The VPC network id, from hipc network vpcs list"
+          "help": "The VPC network id, from hippius network vpcs list"
         }
       ],
       "flags": [],
@@ -15715,7 +15715,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The VPC network id, from hipc network vpcs list"
+          "help": "The VPC network id, from hippius network vpcs list"
         }
       ],
       "flags": [
@@ -15757,7 +15757,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": true,
           "possible_values": [],
           "default": null,
-          "help": "A group whose peers reach the resource, by its id from hipc network groups list; repeat for each"
+          "help": "A group whose peers reach the resource, by its id from hippius network groups list; repeat for each"
         }
       ],
       "required_groups": [],
@@ -15798,7 +15798,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The VPC network id, from hipc network vpcs list"
+          "help": "The VPC network id, from hippius network vpcs list"
         },
         {
           "name": "resource_id",
@@ -15807,7 +15807,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The resource id, from hipc network vpcs resources list"
+          "help": "The resource id, from hippius network vpcs resources list"
         }
       ],
       "flags": [
@@ -15849,7 +15849,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": true,
           "possible_values": [],
           "default": null,
-          "help": "A group whose peers reach the resource, by its id from hipc network groups list; repeat for each"
+          "help": "A group whose peers reach the resource, by its id from hippius network groups list; repeat for each"
         },
         {
           "name": "--remove-others",
@@ -15907,7 +15907,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The VPC network id, from hipc network vpcs list"
+          "help": "The VPC network id, from hippius network vpcs list"
         },
         {
           "name": "resource_id",
@@ -15916,7 +15916,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The resource id, from hipc network vpcs resources list"
+          "help": "The resource id, from hippius network vpcs resources list"
         }
       ],
       "flags": [],
@@ -15952,7 +15952,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The VPC network id, from hipc network vpcs list"
+          "help": "The VPC network id, from hippius network vpcs list"
         }
       ],
       "flags": [],
@@ -15988,7 +15988,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The VPC network id, from hipc network vpcs list"
+          "help": "The VPC network id, from hippius network vpcs list"
         }
       ],
       "flags": [
@@ -15999,7 +15999,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The peer that routes the traffic, by its id from hipc network peers list"
+          "help": "The peer that routes the traffic, by its id from hippius network peers list"
         },
         {
           "name": "--masquerade",
@@ -16055,7 +16055,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The VPC network id, from hipc network vpcs list"
+          "help": "The VPC network id, from hippius network vpcs list"
         },
         {
           "name": "router_id",
@@ -16064,7 +16064,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The router id, from hipc network vpcs routers list"
+          "help": "The router id, from hippius network vpcs routers list"
         }
       ],
       "flags": [],
@@ -16309,7 +16309,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "Create a persistent sandbox that can be paused with hipc sandbox stop and resumed with hipc sandbox start, auto-pausing instead of deleting on TTL expiry"
+          "help": "Create a persistent sandbox that can be paused with hippius sandbox stop and resumed with hippius sandbox start, auto-pausing instead of deleting on TTL expiry"
         },
         {
           "name": "--wait",
@@ -16431,7 +16431,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The sandbox_id from hipc sandbox list"
+          "help": "The sandbox_id from hippius sandbox list"
         }
       ],
       "flags": [],
@@ -16465,7 +16465,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The sandbox_id from hipc sandbox list"
+          "help": "The sandbox_id from hippius sandbox list"
         },
         {
           "name": "cmd",
@@ -16595,7 +16595,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The sandbox_id from hipc sandbox list"
+          "help": "The sandbox_id from hippius sandbox list"
         }
       ],
       "flags": [
@@ -16653,7 +16653,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The sandbox_id from hipc sandbox list"
+          "help": "The sandbox_id from hippius sandbox list"
         },
         {
           "name": "job_id",
@@ -16662,7 +16662,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The job_id from hipc sandbox jobs list"
+          "help": "The job_id from hippius sandbox jobs list"
         }
       ],
       "flags": [
@@ -16720,7 +16720,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The sandbox_id from hipc sandbox list"
+          "help": "The sandbox_id from hippius sandbox list"
         },
         {
           "name": "job_id",
@@ -16729,7 +16729,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The job_id from hipc sandbox jobs list"
+          "help": "The job_id from hippius sandbox jobs list"
         }
       ],
       "flags": [
@@ -16805,7 +16805,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The sandbox_id from hipc sandbox list"
+          "help": "The sandbox_id from hippius sandbox list"
         },
         {
           "name": "job_id",
@@ -16814,7 +16814,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The job_id from hipc sandbox jobs list"
+          "help": "The job_id from hippius sandbox jobs list"
         }
       ],
       "flags": [
@@ -16871,7 +16871,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The sandbox_id from hipc sandbox list"
+          "help": "The sandbox_id from hippius sandbox list"
         },
         {
           "name": "port_map",
@@ -17001,7 +17001,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The Ed25519 public key of the sandbox owner whose receipt this must be, as 64 lowercase hex characters: get it from that owner (owner_ed25519_pk in hipc sandbox get), not from the receipt"
+          "help": "The Ed25519 public key of the sandbox owner whose receipt this must be, as 64 lowercase hex characters: get it from that owner (owner_ed25519_pk in hippius sandbox get), not from the receipt"
         }
       ],
       "required_groups": [],
@@ -17104,7 +17104,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The sandbox_id from hipc sandbox list"
+          "help": "The sandbox_id from hippius sandbox list"
         },
         {
           "name": "path",
@@ -17170,7 +17170,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The sandbox_id from hipc sandbox list"
+          "help": "The sandbox_id from hippius sandbox list"
         },
         {
           "name": "path",
@@ -17236,7 +17236,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The sandbox_id from hipc sandbox list"
+          "help": "The sandbox_id from hippius sandbox list"
         }
       ],
       "flags": [
@@ -17280,7 +17280,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The sandbox_id from hipc sandbox list"
+          "help": "The sandbox_id from hippius sandbox list"
         }
       ],
       "flags": [
@@ -17324,7 +17324,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The sandbox_id from hipc sandbox list"
+          "help": "The sandbox_id from hippius sandbox list"
         }
       ],
       "flags": [
@@ -17399,7 +17399,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The sandbox_id from hipc sandbox list"
+          "help": "The sandbox_id from hippius sandbox list"
         }
       ],
       "flags": [
@@ -17419,7 +17419,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "Optional VM flavor code from hipc compute flavors; without it a nano sandbox promotes to small and any other size matches the sandbox"
+          "help": "Optional VM flavor code from hippius compute flavors; without it a nano sandbox promotes to small and any other size matches the sandbox"
         },
         {
           "name": "--ssh-key-id",
@@ -17428,7 +17428,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": true,
           "possible_values": [],
           "default": null,
-          "help": "Stored SSH key id from hipc compute ssh-keys list; repeat to install several, up to 20"
+          "help": "Stored SSH key id from hippius compute ssh-keys list; repeat to install several, up to 20"
         },
         {
           "name": "--ssh-identity-file",
@@ -17579,7 +17579,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The sandbox_id from hipc sandbox list"
+          "help": "The sandbox_id from hippius sandbox list"
         }
       ],
       "flags": [
@@ -17610,7 +17610,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
       "confirmation": true,
       "reveal": true,
       "pagination": true,
-      "confirmation_when": "the method is not `GET` or `HEAD`, or the request is a `GET` or `HEAD` of `/api/network/me/` or a `GET` or `HEAD` of `/api/network/topology/`, whose read may create something, with or without the trailing slash or a format suffix, and under any API version; a write to a route no command lists in its `routes` also warns that `hipc` does not know it",
+      "confirmation_when": "the method is not `GET` or `HEAD`, or the request is a `GET` or `HEAD` of `/api/network/me/` or a `GET` or `HEAD` of `/api/network/topology/`, whose read may create something, with or without the trailing slash or a format suffix, and under any API version; a write to a route no command lists in its `routes` also warns that `hippius` does not know it",
       "reveal_when": "the route answers with a secret, or the request is a `GET` of a route no command lists in its `routes`, whose answer may hold one, or any request but a `HEAD` through the Agent Core agent proxy, `/api/agentcore/instances/{vm_id}/agent/` or any path under it",
       "refused_when": "the target is a full URL off the configured API origin or outside its `/api/`, or the request is a write other than `DELETE` of `/api/account/deletion/`, a write of `/api/cdn/zones/{zone_id}/hostnames/{hostname}/dns-setup/`, a write of `/api/registry/subscribe/`, `GET` or `HEAD` of `/api/kubernetes/clusters/{cluster_id}/secrets/`, any method of `/api/auth/token/`, a write of `/api/compute/app-engine/apps/`, of `/api/compute/app-engine/validate/`, or of `/api/compute/app-engine/apps/{vm_id}/compose/` whose body sets `secrets` (a body that is not a JSON object counts as setting it), or a write under `/api/support/` whose body holds `HIPPIUS_TOKEN` or a token a profile of the config file stores, as it is, quoted, percent-encoded, or behind a JSON escape, also when whitespace or an invisible joining character splits it, or an access key: 12 to 24 words of the BIP-39 list in a row whose checksum holds, with anything that is not a letter read as a space; a write is `POST`, `PUT`, `PATCH`, or `DELETE`, and each path counts in any letter case, with or without the trailing slash or a format suffix, and under any API version",
       "guards": [
@@ -17703,7 +17703,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "Let a write that replaces a whole list or document remove the entries it leaves out; required for a PATCH or DELETE of /accounts/members/<member_id>/ whose body sets grants, a PUT of /cdn/zones/<zone_id>/rules/, a PUT of /cdn/zones/<zone_id>/waf/rules/, a PUT of /cdn/zones/<zone_id>/waf/rate-limits/, a PATCH or DELETE of /cdn/lists/<list_name>/ whose body sets items, a PUT of /cdn/lists/<list_name>/items/, a PUT of /compute/vms/<vm_id>/firewall/, a PATCH or DELETE of /network/policies/<policy_id>/ whose body sets ports, a PATCH or DELETE of /network/networks/<vpc_id>/resources/<resource_id>/ whose body sets groups, a PUT of /objectstore/buckets/<bucket_name>/acl/set/, and an operator route hipc guards the same way"
+          "help": "Let a write that replaces a whole list or document remove the entries it leaves out; required for a PATCH or DELETE of /accounts/members/<member_id>/ whose body sets grants, a PUT of /cdn/zones/<zone_id>/rules/, a PUT of /cdn/zones/<zone_id>/waf/rules/, a PUT of /cdn/zones/<zone_id>/waf/rate-limits/, a PATCH or DELETE of /cdn/lists/<list_name>/ whose body sets items, a PUT of /cdn/lists/<list_name>/items/, a PUT of /compute/vms/<vm_id>/firewall/, a PATCH or DELETE of /network/policies/<policy_id>/ whose body sets ports, a PATCH or DELETE of /network/networks/<vpc_id>/resources/<resource_id>/ whose body sets groups, a PUT of /objectstore/buckets/<bucket_name>/acl/set/, and an operator route hippius guards the same way"
         }
       ],
       "required_groups": [],
@@ -17775,7 +17775,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
     {
       "code": "extension_incompatible",
       "exit": 2,
-      "meaning": "the installed extension and `hipc` do not speak the same contract version; the hint names the `brew upgrade` that fixes it",
+      "meaning": "the installed extension and `hippius` do not speak the same contract version; the hint names the `brew upgrade` that fixes it",
       "flag": null
     },
     {
@@ -17799,7 +17799,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
     {
       "code": "conflict",
       "exit": 1,
-      "meaning": "409, or 412: another client changed the resource first; or a state `hipc` read that rules the write out, sent nothing, with `http_status` null",
+      "meaning": "409, or 412: another client changed the resource first; or a state `hippius` read that rules the write out, sent nothing, with `http_status` null",
       "flag": null
     },
     {
@@ -17841,7 +17841,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
     {
       "code": "internal",
       "exit": 1,
-      "meaning": "500, 501, a 5xx not listed under `unavailable`, a redirect (never followed), an answer `hipc` cannot read, or output `hipc` could not write",
+      "meaning": "500, 501, a 5xx not listed under `unavailable`, a redirect (never followed), an answer `hippius` cannot read, or output `hippius` could not write",
       "flag": null
     },
     {

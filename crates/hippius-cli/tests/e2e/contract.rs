@@ -1,6 +1,6 @@
 //! End-to-end checks of the machine contract (`TENETS.md` tenets 2, 3, 4 and 7) for the
-//! commands that need no network. Each test spawns the built `hipc` binary. Two more checks
-//! are about documentation: a `hipc` command `README.md` shows parses, and no top-level doc
+//! commands that need no network. Each test spawns the built `hippius` binary. Two more checks
+//! are about documentation: a `hippius` command `README.md` shows parses, and no top-level doc
 //! holds a merge conflict marker.
 //!
 //! The sweeps over every command, its help, and every command the pages show run in-process,
@@ -18,17 +18,17 @@ use serde_json::Value;
 
 use crate::common::{self, Home, VM};
 
-/// The `hipc` binary in the clean environment of `common::command`, with its own home, which
+/// The `hippius` binary in the clean environment of `common::command`, with its own home, which
 /// the caller keeps alive until the run ends. These tests need the raw `Output` or their
-/// own stdout, so they do not go through `Hipc`.
+/// own stdout, so they do not go through `Hippius`.
 fn clean() -> (Home, Command) {
     let home = Home::new();
     let command = common::command(&home);
     (home, command)
 }
 
-/// Runs `hipc` with stdout and stderr piped, in the clean environment.
-fn hipc(args: &[&str]) -> Output {
+/// Runs `hippius` with stdout and stderr piped, in the clean environment.
+fn hippius(args: &[&str]) -> Output {
     let (_home, mut command) = clean();
     common::finished(
         command
@@ -68,7 +68,7 @@ fn assert_json_error(out: &Output, exit: i32, code: &str) -> Value {
 
 #[test]
 fn version_on_a_pipe_is_json() {
-    let out = hipc(&["version"]);
+    let out = hippius(&["version"]);
     assert_eq!(out.status.code(), Some(0));
     assert_eq!(text(&out.stderr), "");
     let doc = json(&out.stdout);
@@ -82,10 +82,10 @@ fn version_on_a_pipe_is_json() {
 
 #[test]
 fn json_flag_and_output_json_are_the_same_document() {
-    let flag = hipc(&["--json", "version"]);
-    let after = hipc(&["version", "--json"]);
-    let output = hipc(&["--output", "json", "version"]);
-    let equals = hipc(&["--output=json", "version"]);
+    let flag = hippius(&["--json", "version"]);
+    let after = hippius(&["version", "--json"]);
+    let output = hippius(&["--output", "json", "version"]);
+    let equals = hippius(&["--output=json", "version"]);
     for out in [&flag, &after, &output, &equals] {
         assert_eq!(out.status.code(), Some(0));
     }
@@ -96,7 +96,7 @@ fn json_flag_and_output_json_are_the_same_document() {
 
 #[test]
 fn output_text_wins_over_the_pipe() {
-    let out = hipc(&["version", "--output", "text"]);
+    let out = hippius(&["version", "--output", "text"]);
     assert_eq!(out.status.code(), Some(0));
     let stdout = text(&out.stdout);
     assert!(stdout.contains(env!("CARGO_PKG_VERSION")), "{stdout}");
@@ -105,7 +105,7 @@ fn output_text_wins_over_the_pipe() {
 
 #[test]
 fn schema_lists_every_command_with_its_bits() {
-    let out = hipc(&["schema"]);
+    let out = hippius(&["schema"]);
     assert_eq!(out.status.code(), Some(0));
     let doc = json(&out.stdout);
     assert_eq!(doc["schema_version"], 4);
@@ -178,7 +178,7 @@ fn schema_lists_every_command_with_its_bits() {
 /// isolation switch's `--change-isolation`.
 #[test]
 fn schema_guards_name_each_refusal_a_flag_of_the_command_gets_past() {
-    let doc = json(&hipc(&["schema"]).stdout);
+    let doc = json(&hippius(&["schema"]).stdout);
     let commands = doc["commands"].as_array().unwrap();
     let guarded = |code: &str| -> Vec<String> {
         commands
@@ -228,7 +228,7 @@ fn schema_guards_name_each_refusal_a_flag_of_the_command_gets_past() {
         ]
     );
     assert_eq!(guarded("replace_required"), ["hub subscription subscribe"]);
-    // The isolation switch and `hipc api` on its route share one flag, with its own code.
+    // The isolation switch and `hippius api` on its route share one flag, with its own code.
     assert_eq!(
         guarded("change_isolation_required"),
         ["network isolation update", "api"]
@@ -266,11 +266,11 @@ fn schema_guards_name_each_refusal_a_flag_of_the_command_gets_past() {
     );
 }
 
-/// `hipc schema` lists every error code with its exit code, so an agent learns the table of
+/// `hippius schema` lists every error code with its exit code, so an agent learns the table of
 /// tenet 4 from the binary.
 #[test]
 fn schema_lists_every_error_code_with_its_exit_code() {
-    let doc = json(&hipc(&["schema"]).stdout);
+    let doc = json(&hippius(&["schema"]).stdout);
     let errors = doc["errors"].as_array().unwrap();
     let codes: Vec<(&str, u64)> = errors
         .iter()
@@ -310,20 +310,20 @@ fn schema_lists_every_error_code_with_its_exit_code() {
 
 #[test]
 fn schema_is_json_even_in_text_mode() {
-    let text_mode = hipc(&["--output", "text", "schema"]);
-    let json_mode = hipc(&["schema"]);
+    let text_mode = hippius(&["--output", "text", "schema"]);
+    let json_mode = hippius(&["schema"]);
     assert_eq!(text_mode.status.code(), Some(0));
     assert_eq!(text_mode.stdout, json_mode.stdout);
     json(&text_mode.stdout);
 }
 
-/// `hipc schema <PATH>...` prints the whole document's fields, with `commands` cut to the
+/// `hippius schema <PATH>...` prints the whole document's fields, with `commands` cut to the
 /// ones under the path, in the same order, and an unknown name is `usage` with a nearest
 /// name to try.
 #[test]
 fn schema_with_a_path_lists_only_the_commands_under_it() {
-    let whole = json(&hipc(&["schema"]).stdout);
-    let out = hipc(&["schema", "compute", "app-engine"]);
+    let whole = json(&hippius(&["schema"]).stdout);
+    let out = hippius(&["schema", "compute", "app-engine"]);
     assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
     let part = json(&out.stdout);
     for field in ["schema_version", "global_flags", "errors"] {
@@ -346,10 +346,10 @@ fn schema_with_a_path_lists_only_the_commands_under_it() {
     );
 
     // A path does not change the mode rule: the schema is JSON in text mode too.
-    let text_mode = hipc(&["--output", "text", "schema", "compute", "app-engine"]);
+    let text_mode = hippius(&["--output", "text", "schema", "compute", "app-engine"]);
     assert_eq!(text_mode.stdout, out.stdout);
 
-    let leaf = json(&hipc(&["schema", "s3", "buckets", "create"]).stdout);
+    let leaf = json(&hippius(&["schema", "s3", "buckets", "create"]).stdout);
     assert_eq!(leaf["commands"].as_array().unwrap().len(), 1);
     assert_eq!(
         leaf["commands"][0]["path"],
@@ -357,7 +357,7 @@ fn schema_with_a_path_lists_only_the_commands_under_it() {
     );
     // `about` is the sentence the command's `-h` opens with; every command is checked
     // in-process by `spec::help_agrees::each_about_is_the_line_its_help_opens_with`.
-    let help = hipc(&["s3", "buckets", "create", "-h"]);
+    let help = hippius(&["s3", "buckets", "create", "-h"]);
     assert_eq!(
         text(&help.stdout).lines().next(),
         leaf["commands"][0]["about"].as_str()
@@ -366,22 +366,22 @@ fn schema_with_a_path_lists_only_the_commands_under_it() {
     for (args, hint) in [
         (
             &["schema", "compute", "vm"][..],
-            "run `hipc schema compute vms`",
+            "run `hippius schema compute vms`",
         ),
         (
             &["schema", "app-engine"][..],
-            "run `hipc schema compute app-engine`",
+            "run `hippius schema compute app-engine`",
         ),
         (
             &["schema", "s3", "buckets", "create", "x"][..],
-            "run `hipc schema s3 buckets create`",
+            "run `hippius schema s3 buckets create`",
         ),
         (
             &["schema", ""][..],
-            "run `hipc schema` with one of the commands it holds",
+            "run `hippius schema` with one of the commands it holds",
         ),
     ] {
-        let out = hipc(args);
+        let out = hippius(args);
         assert_eq!(out.status.code(), Some(2), "{args:?}");
         assert!(out.stdout.is_empty(), "{args:?}");
         let error = json(text(&out.stderr).trim().lines().last().unwrap().as_bytes());
@@ -397,7 +397,7 @@ fn schema_with_a_path_lists_only_the_commands_under_it() {
 /// The repository README, read at compile time so an edit to it rebuilds this test.
 const README: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../README.md"));
 
-/// The pages that show how to install `hipc`. The agent pages leave that to the person and
+/// The pages that show how to install `hippius`. The agent pages leave that to the person and
 /// show none.
 const INSTALL_PAGES: [(&str, &str); 2] = [
     ("README.md", README),
@@ -545,20 +545,20 @@ fn a_conflict_marker_is_found_and_a_heading_underline_is_not() {
 /// command of the README, `docs/getting-started.md`, and the agent pages.
 #[test]
 fn a_readme_command_parses() {
-    assert!(README.contains("hipc compute vms list --json"));
-    let out = hipc(&["compute", "vms", "list", "--json", "--help"]);
+    assert!(README.contains("hippius compute vms list --json"));
+    let out = hippius(&["compute", "vms", "list", "--json", "--help"]);
     assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
 }
 
 #[test]
 fn unknown_flag_on_a_pipe_is_one_json_usage_error() {
-    let error = assert_json_error(&hipc(&["version", "--bogus"]), 2, "usage");
+    let error = assert_json_error(&hippius(&["version", "--bogus"]), 2, "usage");
     assert_eq!(
         error["error"]["message"],
         "unexpected argument `--bogus` found"
     );
-    assert_eq!(error["error"]["hint"], "run `hipc version --help`");
-    assert_json_error(&hipc(&["--bogus", "version"]), 2, "usage");
+    assert_eq!(error["error"]["hint"], "run `hippius version --help`");
+    assert_json_error(&hippius(&["--bogus", "version"]), 2, "usage");
 }
 
 /// The renamed commands' old names are gone, with no alias: a clean break before 1.0, so each old
@@ -577,7 +577,7 @@ fn old_command_names_are_usage_errors() {
         &["cdn", "purge", "zab12cd34ef56", "--all"],
     ];
     for argv in old {
-        assert_json_error(&hipc(argv), 2, "usage");
+        assert_json_error(&hippius(argv), 2, "usage");
     }
 }
 
@@ -664,7 +664,7 @@ fn old_command_paths_are_plain_usage_errors() {
     for (old, new, url) in cases {
         let mut argv: Vec<&str> = old.split_whitespace().collect();
         argv.push("--dry-run");
-        let doc = assert_json_error(&hipc(&argv), 2, "usage");
+        let doc = assert_json_error(&hippius(&argv), 2, "usage");
         // The group the old line reached: the new path less its last word.
         let group = new
             .split_whitespace()
@@ -674,12 +674,12 @@ fn old_command_paths_are_plain_usage_errors() {
             .join(" ");
         assert_eq!(
             doc["error"]["hint"],
-            format!("run `hipc {group} --help`"),
+            format!("run `hippius {group} --help`"),
             "{old}"
         );
         let mut argv: Vec<&str> = new.split_whitespace().collect();
         argv.push("--dry-run");
-        let run = hipc(&argv);
+        let run = hippius(&argv);
         assert_eq!(run.status.code(), Some(0), "{new}: {}", text(&run.stderr));
         assert!(
             json(&run.stdout)["requests"][0]["url"]
@@ -698,22 +698,22 @@ fn a_new_list_without_its_id_is_sent_to_its_help() {
     for (argv, hint) in [
         (
             &["network", "vpcs", "routers", "list"][..],
-            "run `hipc network vpcs routers list --help`",
+            "run `hippius network vpcs routers list --help`",
         ),
         (
             &["network", "vpcs", "resources", "list"],
-            "run `hipc network vpcs resources list --help`",
+            "run `hippius network vpcs resources list --help`",
         ),
         (
             &["compute", "kubernetes", "backups", "list", "--reveal"],
-            "run `hipc compute kubernetes backups list --help`",
+            "run `hippius compute kubernetes backups list --help`",
         ),
     ] {
-        let doc = assert_json_error(&hipc(argv), 2, "usage");
+        let doc = assert_json_error(&hippius(argv), 2, "usage");
         assert_eq!(doc["error"]["hint"], hint, "{argv:?}");
     }
     // The new line with the id `list` is a request for that VPC network.
-    let run = hipc(&["network", "vpcs", "routers", "list", "list", "--dry-run"]);
+    let run = hippius(&["network", "vpcs", "routers", "list", "list", "--dry-run"]);
     assert_eq!(run.status.code(), Some(0), "{}", text(&run.stderr));
     assert!(
         text(&run.stdout).contains("/networks/list/routers/"),
@@ -731,78 +731,84 @@ fn an_unknown_word_or_flag_gets_the_help_hint() {
     for (argv, path) in [
         (
             &["hub", "namespace", "provisions", "acme"][..],
-            "hipc hub namespace",
+            "hippius hub namespace",
         ),
         (
             &["hub", "namespace", "status", "extra"],
-            "hipc hub namespace status",
+            "hippius hub namespace status",
         ),
         (
             &["network", "groups", "list", "extra"],
-            "hipc network groups list",
+            "hippius network groups list",
         ),
-        (&["hub", "namespace", "create"], "hipc hub namespace create"),
-        (&["network", "peers", "get"], "hipc network peers get"),
+        (
+            &["hub", "namespace", "create"],
+            "hippius hub namespace create",
+        ),
+        (&["network", "peers", "get"], "hippius network peers get"),
         (
             &["compute", "kubernetes", "backups", "delete", "7"],
-            "hipc compute kubernetes backups",
+            "hippius compute kubernetes backups",
         ),
-        (&["network", "groups", "get", "3"], "hipc network groups"),
+        (&["network", "groups", "get", "3"], "hippius network groups"),
         (
             &["hub", "namespace", "robot", "delete"],
-            "hipc hub namespace robot",
+            "hippius hub namespace robot",
         ),
-        (&["network", "vpcs", "9"], "hipc network vpcs"),
+        (&["network", "vpcs", "9"], "hippius network vpcs"),
         // A word under a moved leaf whose new leaf takes no id is not the old leaf's id.
-        (&["network", "groups", "7"], "hipc network groups"),
+        (&["network", "groups", "7"], "hippius network groups"),
         (
             &["account", "notifications", "frob"],
-            "hipc account notifications",
+            "hippius account notifications",
         ),
         (
             &["hub", "namespace", "robot", "foo"],
-            "hipc hub namespace robot",
+            "hippius hub namespace robot",
         ),
         // An unknown flag the new leaf does not take would fail again under it.
         (
             &["network", "groups", "--limit", "5"],
-            "hipc network groups",
+            "hippius network groups",
         ),
         (
             &["account", "notifications", "--frob"],
-            "hipc account notifications",
+            "hippius account notifications",
         ),
         (
             &["account", "notifications", "-x"],
-            "hipc account notifications",
+            "hippius account notifications",
         ),
         (
             &["hub", "namespace", "robot", "--reveal"],
-            "hipc hub namespace robot",
+            "hippius hub namespace robot",
         ),
         (
             &["compute", "kubernetes", "backups", "--frob", "7"],
-            "hipc compute kubernetes backups",
+            "hippius compute kubernetes backups",
         ),
     ] {
-        let doc = assert_json_error(&hipc(argv), 2, "usage");
+        let doc = assert_json_error(&hippius(argv), 2, "usage");
         assert_eq!(
             doc["error"]["hint"],
             format!("run `{path} --help`"),
             "{argv:?}"
         );
     }
-    let run = hipc(&["--output", "text", "network", "policies"]);
+    let run = hippius(&["--output", "text", "network", "policies"]);
     assert_eq!(run.status.code(), Some(2));
     let stderr = text(&run.stderr);
     assert!(
         stderr.starts_with(
-            "error: a subcommand is required; `hipc network policies` holds `list`, `create`, \
-             `update`, and `delete`\nhint: run `hipc network policies --help`\n\n"
+            "error: a subcommand is required; `hippius network policies` holds `list`, `create`, \
+             `update`, and `delete`\nhint: run `hippius network policies --help`\n\n"
         ),
         "{stderr}"
     );
-    assert!(stderr.contains("Usage: hipc network policies"), "{stderr}");
+    assert!(
+        stderr.contains("Usage: hippius network policies"),
+        "{stderr}"
+    );
 }
 
 /// The flags renamed before 1.0 kept no alias, so each old spelling is a `usage` error that
@@ -891,7 +897,7 @@ fn old_flag_names_are_usage_errors() {
     for (old, words, word, new) in cases {
         let mut argv: Vec<&str> = old.split_whitespace().collect();
         argv.push("--dry-run");
-        let doc = assert_json_error(&hipc(&argv), 2, "usage");
+        let doc = assert_json_error(&hippius(&argv), 2, "usage");
         let message = doc["error"]["message"].as_str().unwrap_or_default();
         assert!(message.contains(&format!("`{word}`")), "{old}: {message}");
         // The help of the command typed, its words before the first argument.
@@ -902,7 +908,7 @@ fn old_flag_names_are_usage_errors() {
             .join(" ");
         assert_eq!(
             doc["error"]["hint"],
-            format!("run `hipc {command} --help`"),
+            format!("run `hippius {command} --help`"),
             "{old}"
         );
         // `--help` after a complete parse prints the help; an argument clap refuses is an
@@ -910,7 +916,7 @@ fn old_flag_names_are_usage_errors() {
         let new = old.replacen(&word_and_value(old, word), new, 1);
         let mut argv: Vec<&str> = new.split_whitespace().collect();
         argv.push("--help");
-        let run = hipc(&argv);
+        let run = hippius(&argv);
         assert_eq!(run.status.code(), Some(0), "{new}: {}", text(&run.stderr));
     }
 }
@@ -934,13 +940,13 @@ fn argv_errors_of_every_kind_are_json_usage_errors() {
     let cases: [(&[&str], &str); 9] = [
         (
             &[],
-            "a subcommand is required; `hipc` holds `version`, `status`, `schema`, \
+            "a subcommand is required; `hippius` holds `version`, `status`, `schema`, \
              `completions`, `mcp`, `auth`, `account`, `billing`, `drive`, `s3`, `hub`, `compute`, \
              `cdn`, `dns`, `support`, `network`, `sandbox`, and `api`",
         ),
         (
             &["nope"],
-            "`hipc` has no command `nope`; it holds `version`, `status`, `schema`, \
+            "`hippius` has no command `nope`; it holds `version`, `status`, `schema`, \
              `completions`, `mcp`, `auth`, `account`, `billing`, `drive`, `s3`, `hub`, `compute`, \
              `cdn`, `dns`, `support`, `network`, `sandbox`, and `api`",
         ),
@@ -970,7 +976,7 @@ fn argv_errors_of_every_kind_are_json_usage_errors() {
         (&["-v", "version"], "unexpected argument `-v` found"),
     ];
     for (args, message) in cases {
-        let error = assert_json_error(&hipc(args), 2, "usage");
+        let error = assert_json_error(&hippius(args), 2, "usage");
         assert_eq!(error["error"]["message"], message, "{args:?}");
     }
 }
@@ -1008,7 +1014,7 @@ fn a_global_given_at_two_command_levels_is_a_usage_error() {
         ),
     ];
     for (args, message) in cases {
-        let run = hipc(args);
+        let run = hippius(args);
         assert!(run.stdout.is_empty(), "{args:?}");
         let error = assert_json_error(&run, 2, "usage");
         assert_eq!(error["error"]["message"], message, "{args:?}");
@@ -1018,7 +1024,7 @@ fn a_global_given_at_two_command_levels_is_a_usage_error() {
         &["version", "--", "--json"][..],
         &["--profile", "--json-like", "version"],
     ] {
-        let run = hipc(args);
+        let run = hippius(args);
         let stderr = String::from_utf8_lossy(&run.stderr);
         assert!(!stderr.contains("more than once"), "{args:?}: {stderr}");
     }
@@ -1045,19 +1051,19 @@ fn unknown_flag_with_output_text_is_an_error_line_and_a_hint_line() {
     for (args, stderr) in [
         (
             &["--output", "text", "version", "--bogus"][..],
-            "error: unexpected argument `--bogus` found\nhint: run `hipc version --help`\n",
+            "error: unexpected argument `--bogus` found\nhint: run `hippius version --help`\n",
         ),
         (
             &["--output=text", "--bogus"],
-            "error: unexpected argument `--bogus` found\nhint: run `hipc --help`\n",
+            "error: unexpected argument `--bogus` found\nhint: run `hippius --help`\n",
         ),
         (
             &["--output", "text", "compute", "vms", "get", "a/b"],
             "error: invalid value `a/b` for `<VM_ID>`: a VM id is 1 to 64 letters, digits, \
-             `-`, and `_`\nhint: run `hipc compute vms get --help`\n",
+             `-`, and `_`\nhint: run `hippius compute vms get --help`\n",
         ),
     ] {
-        let out = hipc(args);
+        let out = hippius(args);
         assert_eq!(out.status.code(), Some(2));
         assert_eq!(text(&out.stdout), "");
         assert_eq!(text(&out.stderr), stderr, "{args:?}");
@@ -1070,21 +1076,21 @@ fn unknown_flag_with_output_text_is_an_error_line_and_a_hint_line() {
 fn a_numeric_id_that_is_not_a_number_names_where_ids_come_from() {
     const ZONE: &str = "zab12cd34ef56";
     let db = "<DATABASE_ID>";
-    let databases = "a database id is a whole number, from `hipc compute databases list`";
+    let databases = "a database id is a whole number, from `hippius compute databases list`";
     let key = "<KEY_ID>";
-    let ssh_keys = "an SSH key id is a whole number, from `hipc compute ssh-keys list`";
+    let ssh_keys = "an SSH key id is a whole number, from `hippius compute ssh-keys list`";
     let member = "<MEMBER_ID>";
-    let members = "a member id is a whole number, from `hipc account members list`";
+    let members = "a member id is a whole number, from `hippius account members list`";
     let cases: [(&[&str], &str, &str); 20] = [
         (
             &["hub", "subscription", "cancel", "x"],
             "<SUBSCRIPTION_ID>",
-            "a subscription id is a whole number, from `hipc hub subscription get`",
+            "a subscription id is a whole number, from `hippius hub subscription get`",
         ),
         (
             &["compute", "vms", "resize-status", VM, "x"],
             "<RESIZE_ID>",
-            "a resize id is a whole number, from the answer of `hipc compute vms resize`",
+            "a resize id is a whole number, from the answer of `hippius compute vms resize`",
         ),
         (
             &[
@@ -1104,7 +1110,7 @@ fn a_numeric_id_that_is_not_a_number_names_where_ids_come_from() {
         (
             &["compute", "exposures", "delete", VM, "x"],
             "<EXPOSURE_ID>",
-            "an exposure id is a whole number, from `hipc compute exposures list`",
+            "an exposure id is a whole number, from `hippius compute exposures list`",
         ),
         (&["compute", "databases", "get", "x"], db, databases),
         (&["compute", "databases", "delete", "x"], db, databases),
@@ -1125,28 +1131,28 @@ fn a_numeric_id_that_is_not_a_number_names_where_ids_come_from() {
         (
             &["compute", "runners", "installations", "delete", "x"],
             "<INSTALLATION_ID>",
-            "an installation id is a whole number, from `hipc compute runners installations list`",
+            "an installation id is a whole number, from `hippius compute runners installations list`",
         ),
         (
             &["cdn", "purges", "get", ZONE, "x"],
             "<PURGE_ID>",
-            "a purge id is a whole number, from the answer of `hipc cdn purges create`",
+            "a purge id is a whole number, from the answer of `hippius cdn purges create`",
         ),
         (
             &["billing", "invoices", "get", "x"],
             "<INVOICE_ID>",
-            "an invoice id is a whole number, from `hipc billing invoices list`",
+            "an invoice id is a whole number, from `hippius billing invoices list`",
         ),
         (&["account", "members", "delete", "x"], member, members),
         (&["account", "members", "update", "x"], member, members),
         (
             &["account", "invites", "revoke", "x"],
             "<INVITE_ID>",
-            "an invite id is a whole number, from `hipc account invites list`",
+            "an invite id is a whole number, from `hippius account invites list`",
         ),
     ];
     for (args, name, rule) in cases {
-        let out = hipc(args);
+        let out = hippius(args);
         let error = assert_json_error(&out, 2, "usage");
         assert_eq!(
             error["error"]["message"],
@@ -1160,7 +1166,7 @@ fn a_numeric_id_that_is_not_a_number_names_where_ids_come_from() {
 /// modes; text mode prints that command's help after it, for the person who typed it.
 #[test]
 fn a_missing_subcommand_is_a_usage_error_with_help_after_it_in_text_mode() {
-    let out = hipc(&["--output", "text", "compute"]);
+    let out = hippius(&["--output", "text", "compute"]);
     assert_eq!(out.status.code(), Some(2));
     let stderr = text(&out.stderr);
     let (own, help) = stderr
@@ -1168,77 +1174,80 @@ fn a_missing_subcommand_is_a_usage_error_with_help_after_it_in_text_mode() {
         .expect("a blank line before the help");
     let (message, hint) = own.split_once('\n').expect("an error line and a hint line");
     assert!(
-        message.starts_with("error: a subcommand is required; `hipc compute` holds `prices`, "),
+        message.starts_with("error: a subcommand is required; `hippius compute` holds `prices`, "),
         "{message}"
     );
     assert!(message.contains(", `vms`, "), "{message}");
-    assert_eq!(hint, "hint: run `hipc compute --help`");
-    assert!(help.contains("Usage: hipc compute"), "{stderr}");
+    assert_eq!(hint, "hint: run `hippius compute --help`");
+    assert!(help.contains("Usage: hippius compute"), "{stderr}");
     // JSON mode gets no help after it, so the message is where the commands are listed.
-    let error = assert_json_error(&hipc(&["compute"]), 2, "usage");
+    let error = assert_json_error(&hippius(&["compute"]), 2, "usage");
     assert_eq!(
         error["error"]["message"].as_str(),
         message.strip_prefix("error: ")
     );
-    assert_eq!(error["error"]["hint"], "run `hipc compute --help`");
+    assert_eq!(error["error"]["hint"], "run `hippius compute --help`");
 }
 
 /// An unknown subcommand names the commands its group holds, and its hint is the help of
-/// the nearest one, at that place or deeper, as `hipc schema` finds it for a path; with
+/// the nearest one, at that place or deeper, as `hippius schema` finds it for a path; with
 /// none near, the group's help.
 #[test]
 fn an_unknown_subcommand_lists_the_group_and_points_at_the_nearest_command() {
     for (args, message, hint) in [
         (
             &["vm"][..],
-            "`hipc` has no command `vm`; it holds `version`, ",
-            "run `hipc compute vms --help`",
+            "`hippius` has no command `vm`; it holds `version`, ",
+            "run `hippius compute vms --help`",
         ),
         (
             &["compute", "vms", "lst"],
-            "`hipc compute vms` has no command `lst`; it holds `list`, ",
-            "run `hipc compute vms list --help`",
+            "`hippius compute vms` has no command `lst`; it holds `list`, ",
+            "run `hippius compute vms list --help`",
         ),
         (
             &["runners", "limit", "get"],
-            "`hipc` has no command `runners`; it holds ",
-            "run `hipc compute runners --help`",
+            "`hippius` has no command `runners`; it holds ",
+            "run `hippius compute runners --help`",
         ),
         (
             &["cdn", "waf", "rate-limits", "create"],
-            "`hipc cdn waf rate-limits` has no command `create`; it holds `get` and `update`",
-            "run `hipc cdn waf rate-limits --help`",
+            "`hippius cdn waf rate-limits` has no command `create`; it holds `get` and `update`",
+            "run `hippius cdn waf rate-limits --help`",
         ),
         (
             &["account", "team"],
-            "`hipc account` has no command `team`; it holds `list`, ",
-            "run `hipc account --help`",
+            "`hippius account` has no command `team`; it holds `list`, ",
+            "run `hippius account --help`",
         ),
         (
             &["", "x"],
-            "`hipc` has no command with an empty name; it holds ",
-            "run `hipc --help`",
+            "`hippius` has no command with an empty name; it holds ",
+            "run `hippius --help`",
         ),
     ] {
-        let error = assert_json_error(&hipc(args), 2, "usage");
+        let error = assert_json_error(&hippius(args), 2, "usage");
         let got = error["error"]["message"].as_str().unwrap_or_default();
         assert!(got.starts_with(message), "{args:?}: {got}");
         assert_eq!(error["error"]["hint"], hint, "{args:?}");
     }
     // A command renamed before 1.0 is a plain unknown subcommand now.
-    let error = assert_json_error(&hipc(&["hub", "namespace", "check", "x"]), 2, "usage");
-    assert_eq!(error["error"]["hint"], "run `hipc hub namespace --help`");
+    let error = assert_json_error(&hippius(&["hub", "namespace", "check", "x"]), 2, "usage");
+    assert_eq!(error["error"]["hint"], "run `hippius hub namespace --help`");
 }
 
-/// Flags before the stop make clap say it another way; hipc still says it one way, and
+/// Flags before the stop make clap say it another way; hippius still says it one way, and
 /// prints the long help of the command reached.
 #[test]
 fn a_missing_subcommand_after_flags_reads_the_same_and_prints_the_long_help() {
     for (args, command) in [
-        (&["--output", "text", "--profile", "work"][..], "hipc"),
-        (&["--output", "text", "compute", "--debug"], "hipc compute"),
+        (&["--output", "text", "--profile", "work"][..], "hippius"),
+        (
+            &["--output", "text", "compute", "--debug"],
+            "hippius compute",
+        ),
     ] {
-        let out = hipc(args);
+        let out = hippius(args);
         assert_eq!(out.status.code(), Some(2), "{args:?}");
         let stderr = text(&out.stderr);
         let (own, help) = stderr
@@ -1257,25 +1266,25 @@ fn a_missing_subcommand_after_flags_reads_the_same_and_prints_the_long_help() {
         assert!(help.contains(&format!("Usage: {command} ")), "{stderr}");
     }
     // The long help of `compute` carries its second paragraph, which `-h` leaves out.
-    let out = hipc(&["--output", "text", "compute", "--debug"]);
+    let out = hippius(&["--output", "text", "compute", "--debug"]);
     assert!(
-        text(&out.stderr).contains("hipc does not open SSH"),
+        text(&out.stderr).contains("hippius does not open SSH"),
         "{}",
         text(&out.stderr)
     );
-    let error = assert_json_error(&hipc(&["--json"]), 2, "usage");
+    let error = assert_json_error(&hippius(&["--json"]), 2, "usage");
     assert!(
-        error["error"]["message"]
-            .as_str()
-            .is_some_and(|message| message.starts_with("a subcommand is required; `hipc` holds ")),
+        error["error"]["message"].as_str().is_some_and(
+            |message| message.starts_with("a subcommand is required; `hippius` holds ")
+        ),
         "{error}"
     );
-    assert_eq!(error["error"]["hint"], "run `hipc --help`");
+    assert_eq!(error["error"]["hint"], "run `hippius --help`");
 }
 
 #[test]
 fn arguments_after_a_double_dash_do_not_choose_the_mode() {
-    let out = hipc(&["--output", "text", "nope", "--", "--json"]);
+    let out = hippius(&["--output", "text", "nope", "--", "--json"]);
     assert_eq!(out.status.code(), Some(2));
     assert!(text(&out.stderr).starts_with("error:"));
 }
@@ -1291,17 +1300,17 @@ fn help_and_version_flags_exit_zero_on_stdout_in_every_mode() {
         ] {
             let mut full = vec!["--output", mode];
             full.extend_from_slice(args);
-            let out = hipc(&full);
+            let out = hippius(&full);
             assert_eq!(out.status.code(), Some(0), "{full:?}");
             assert_eq!(text(&out.stderr), "");
-            assert!(text(&out.stdout).contains("Usage: hipc"), "{full:?}");
+            assert!(text(&out.stdout).contains("Usage: hippius"), "{full:?}");
         }
         for flag in ["-V", "--version"] {
-            let out = hipc(&["--output", mode, flag]);
+            let out = hippius(&["--output", mode, flag]);
             assert_eq!(out.status.code(), Some(0));
             assert_eq!(
                 text(&out.stdout),
-                format!("hipc {}\n", env!("CARGO_PKG_VERSION"))
+                format!("hippius {}\n", env!("CARGO_PKG_VERSION"))
             );
         }
     }
@@ -1343,7 +1352,7 @@ fn option_flags(help: &str) -> Vec<&str> {
 fn every_help_lists_its_own_options_before_the_global_ones() {
     for path in [&[][..], &["compute"], &["compute", "vms", "create"]] {
         let args = [path, &["-h"]].concat();
-        let out = hipc(&args);
+        let out = hippius(&args);
         assert_eq!(out.status.code(), Some(0), "{args:?}");
         let help = text(&out.stdout);
         let own = if path.is_empty() {
@@ -1355,7 +1364,7 @@ fn every_help_lists_its_own_options_before_the_global_ones() {
         } else {
             assert!(!help.contains("\nGlobal options:\n"), "{args:?}:\n{help}");
             assert!(
-                help.ends_with("\n\nGlobal options: see hipc --help\n"),
+                help.ends_with("\n\nGlobal options: see hippius --help\n"),
                 "{args:?}:\n{help}"
             );
             help
@@ -1369,7 +1378,7 @@ fn every_help_lists_its_own_options_before_the_global_ones() {
     }
 }
 
-/// The binary's help of a command lists the flags its `hipc schema` entry lists, in order,
+/// The binary's help of a command lists the flags its `hippius schema` entry lists, in order,
 /// and the binary refuses a second use of a flag the schema says does not repeat and takes
 /// one it says does. Every command's help, usage line, and repeat bits are checked against
 /// the schema in-process by
@@ -1377,7 +1386,7 @@ fn every_help_lists_its_own_options_before_the_global_ones() {
 /// that the binary prints that help and parses with that parser.
 #[test]
 fn schema_lists_every_argument_and_flag_the_help_shows() {
-    let schema = json(&hipc(&["schema", "account", "members", "update"]).stdout);
+    let schema = json(&hippius(&["schema", "account", "members", "update"]).stdout);
     let command = &schema["commands"][0];
     let path = ["account", "members", "update"];
     let flags: Vec<&str> = command["flags"]
@@ -1386,7 +1395,7 @@ fn schema_lists_every_argument_and_flag_the_help_shows() {
         .iter()
         .map(|flag| flag["name"].as_str().unwrap())
         .collect();
-    let out = hipc(&[&path[..], &["-h"]].concat());
+    let out = hippius(&[&path[..], &["-h"]].concat());
     let mut shown = option_flags(text(&out.stdout));
     shown.retain(|flag| *flag != "--help");
     assert_eq!(shown, flags);
@@ -1405,7 +1414,7 @@ fn schema_lists_every_argument_and_flag_the_help_shows() {
         &["7", "--grant", "vms=admin", "--grant", "s3=viewer", "-h"],
     ]
     .concat();
-    assert_eq!(hipc(&twice).status.code(), Some(0));
+    assert_eq!(hippius(&twice).status.code(), Some(0));
     assert!(!repeats("--billing-permission"));
     let twice = [
         &path[..],
@@ -1419,7 +1428,7 @@ fn schema_lists_every_argument_and_flag_the_help_shows() {
         ],
     ]
     .concat();
-    let out = hipc(&twice);
+    let out = hippius(&twice);
     assert_json_error(&out, 2, "usage");
     assert!(
         text(&out.stderr).contains("cannot be used multiple times"),
@@ -1431,15 +1440,15 @@ fn schema_lists_every_argument_and_flag_the_help_shows() {
 #[test]
 fn completions_print_a_script_for_every_shell() {
     for (shell, marker) in [
-        ("bash", "_hipc()"),
-        ("zsh", "#compdef hipc"),
-        ("fish", "complete -c hipc"),
-        ("elvish", "edit:completion:arg-completer[hipc]"),
+        ("bash", "_hippius()"),
+        ("zsh", "#compdef hippius"),
+        ("fish", "complete -c hippius"),
+        ("elvish", "edit:completion:arg-completer[hippius]"),
         ("powershell", "Register-ArgumentCompleter"),
     ] {
         // JSON mode too: a completion script is the document itself, never wrapped.
         for mode in ["text", "json"] {
-            let out = hipc(&["--output", mode, "completions", shell]);
+            let out = hippius(&["--output", mode, "completions", shell]);
             assert_eq!(out.status.code(), Some(0), "{shell}");
             assert_eq!(text(&out.stderr), "");
             assert!(text(&out.stdout).contains(marker), "{shell} in {mode}");
@@ -1459,7 +1468,7 @@ fn no_output_contains_an_escape_sequence() {
         &[],
         &["--output", "text"],
     ] {
-        let out = hipc(args);
+        let out = hippius(args);
         assert!(!out.stdout.contains(&0x1b), "{args:?} stdout");
         assert!(!out.stderr.contains(&0x1b), "{args:?} stderr");
     }
@@ -1467,8 +1476,8 @@ fn no_output_contains_an_escape_sequence() {
 
 #[test]
 fn a_closed_pipe_is_not_a_panic() {
-    // The read end is closed before hipc starts, so its first write fails with EPIPE every
-    // time, as `hipc ... | head -0` would.
+    // The read end is closed before hippius starts, so its first write fails with EPIPE every
+    // time, as `hippius ... | head -0` would.
     let (reader, writer) = std::io::pipe().unwrap();
     drop(reader);
     let (_home, mut command) = clean();
@@ -1482,21 +1491,21 @@ fn a_closed_pipe_is_not_a_panic() {
     assert_eq!(text(&out.stderr), "");
 }
 
-/// A stdout closed before `hipc` starts reads as `> /dev/null`: the Rust runtime reopens a
-/// closed fd 0, 1, or 2 on `/dev/null` before `main`, so by then `hipc` holds the same
+/// A stdout closed before `hippius` starts reads as `> /dev/null`: the Rust runtime reopens a
+/// closed fd 0, 1, or 2 on `/dev/null` before `main`, so by then `hippius` holds the same
 /// `/dev/null` a redirect gives it. This pins that documented behavior (TENETS 15):
 /// exit 0, and nothing on stderr.
 #[test]
 fn a_stdout_closed_before_the_start_reads_as_dev_null() {
-    let (_home, hipc) = clean();
+    let (_home, hippius) = clean();
     // A shell closes the descriptor, since `Command` can only point it somewhere; it runs
-    // `hipc` with the clean environment `hipc` would get.
+    // `hippius` with the clean environment `hippius` would get.
     let mut shell = Command::new("sh");
     shell
         .arg("-c")
         .arg(r#"exec "$0" schema >&-"#)
-        .arg(hipc.get_program());
-    for (name, value) in hipc.get_envs() {
+        .arg(hippius.get_program());
+    for (name, value) in hippius.get_envs() {
         match value {
             Some(value) => shell.env(name, value),
             None => shell.env_remove(name),
@@ -1540,7 +1549,7 @@ fn a_full_stdout_after_a_write_is_partial() {
         .write(true)
         .open("/dev/full")
         .unwrap();
-    let run = common::Hipc::against(&Home::new(), &server)
+    let run = common::Hippius::against(&Home::new(), &server)
         .stdout_to(full)
         .run(&["compute", "ssh-keys", "delete", "3", "--yes"]);
     assert_eq!(server.requests().len(), 1);
@@ -1579,7 +1588,7 @@ fn a_full_stdout_for_a_partial_failure_is_an_internal_error() {
         .write(true)
         .open("/dev/full")
         .unwrap();
-    let run = common::Hipc::against(&Home::new(), &server)
+    let run = common::Hippius::against(&Home::new(), &server)
         .stdout_to(full)
         .run(&["billing", "subscriptions"]);
     let error = run.fails(1, "internal");
@@ -1599,7 +1608,7 @@ fn a_full_stdout_for_a_partial_failure_is_an_internal_error() {
 
 #[test]
 fn a_quoted_argument_with_a_line_break_cannot_forge_a_line_in_text_mode() {
-    let out = hipc(&[
+    let out = hippius(&[
         "--output",
         "text",
         "billing",

@@ -1,12 +1,12 @@
-//! `hipc billing profile get | update` and `hipc billing auto-reload update | card-setup`. The
-//! profile update sends only the fields given; the auto-reload update reads the setting first,
+//! `hippius billing profile get | update` and `hippius billing auto-reload update | card-setup`.
+//! The profile update sends only the fields given; the auto-reload update reads the setting first,
 //! sends it back whole, and asks only when it may charge the card more.
 
 use hippius::routes::billing;
 use serde_json::{Value, json};
 
 use crate::common::{
-    BILLING, Hipc, Home, MEMBER, Reply, Run, Server, draft, parsed, route, route_each, route_of,
+    BILLING, Hippius, Home, MEMBER, Reply, Run, Server, draft, parsed, route, route_each, route_of,
 };
 
 const PROFILE: &str = "/api/billing/profile/";
@@ -21,8 +21,8 @@ const SAVED_PROFILE: &str = concat!(
 
 const CHECKOUT: &str = r#"{"checkout_url":"https://checkout.stripe.com/c/pay/cs_1?k=v"}"#;
 
-fn hipc(server: &Server, args: &[&str]) -> Run {
-    Hipc::against(&Home::new(), server).run(args)
+fn hippius(server: &Server, args: &[&str]) -> Run {
+    Hippius::against(&Home::new(), server).run(args)
 }
 
 fn methods(server: &Server) -> Vec<String> {
@@ -51,11 +51,11 @@ fn profile_get_prints_the_profile_as_sent() {
         Reply::json(200, SAVED_PROFILE),
     )]);
     assert_eq!(
-        hipc(&server, &["billing", "profile", "get"]).ok(),
+        hippius(&server, &["billing", "profile", "get"]).ok(),
         parsed(SAVED_PROFILE)
     );
     assert_eq!(server.only_request().target, PROFILE);
-    let run = hipc(&server, &["--output", "text", "billing", "profile", "get"]);
+    let run = hippius(&server, &["--output", "text", "billing", "profile", "get"]);
     assert_eq!(run.code(), Some(0), "{}", run.stderr());
     assert!(run.stdout().contains("GB123"), "{}", run.stdout());
 }
@@ -81,7 +81,7 @@ fn profile_update_sends_only_the_fields_given() {
         "--tax-id",
         "",
     ];
-    assert_eq!(hipc(&server, &args).ok(), parsed(SAVED_PROFILE));
+    assert_eq!(hippius(&server, &args).ok(), parsed(SAVED_PROFILE));
     let sent = server.only_request();
     assert_eq!(sent.method, "PUT");
     assert_eq!(sent.target, PROFILE);
@@ -115,7 +115,7 @@ fn profile_update_sends_only_the_fields_given() {
         "e@example.com",
         "--yes",
     ];
-    hipc(&server, &every).ok();
+    hippius(&server, &every).ok();
     assert_eq!(methods(&server), ["GET", "PUT"]);
     assert_eq!(
         server.requests()[1].json(),
@@ -136,7 +136,7 @@ fn profile_update_sends_only_the_fields_given() {
 #[test]
 fn profile_update_needs_a_field_and_a_country_code() {
     let server = Server::start(vec![]);
-    let error = hipc(&server, &["billing", "profile", "update"]).fails(2, "usage");
+    let error = hippius(&server, &["billing", "profile", "update"]).fails(2, "usage");
     assert!(
         error["message"]
             .as_str()
@@ -145,7 +145,7 @@ fn profile_update_needs_a_field_and_a_country_code() {
         "{error}"
     );
     for country in ["FRA", "F", "1A", "é"] {
-        let error = hipc(
+        let error = hippius(
             &server,
             &["billing", "profile", "update", "--country", country],
         )
@@ -161,7 +161,7 @@ fn profile_update_needs_a_field_and_a_country_code() {
     assert!(server.requests().is_empty());
 }
 
-/// `hipc billing profile update --billing-email <to>`.
+/// `hippius billing profile update --billing-email <to>`.
 fn update(to: &str) -> Vec<&str> {
     vec!["billing", "profile", "update", "--billing-email", to]
 }
@@ -179,21 +179,21 @@ fn a_billing_email_change_needs_yes() {
     };
     // The same email: read, then sent, with no question.
     let server = read_and_put(PROFILE, &email("a@example.com"));
-    hipc(&server, &update("a@example.com")).ok();
+    hippius(&server, &update("a@example.com")).ok();
     assert_eq!(methods(&server), ["GET", "PUT"]);
     // Another email: refused after the read, then sent with `--yes`.
     let server = read_and_put(PROFILE, &email("a@example.com"));
-    let error = hipc(&server, &update("b@example.com")).fails(2, "confirmation_required");
+    let error = hippius(&server, &update("b@example.com")).fails(2, "confirmation_required");
     assert_eq!(
         error["message"],
         "this would change the billing email from `a@example.com` to `b@example.com`, and \
          `--yes` was not passed"
     );
     assert_eq!(methods(&server), ["GET"]);
-    hipc(&server, &with_yes(&update("b@example.com"))).ok();
+    hippius(&server, &with_yes(&update("b@example.com"))).ok();
     assert_eq!(methods(&server), ["GET", "GET", "PUT"]);
     // Clearing the email asks too.
-    let error = hipc(&server, &update("")).fails(2, "confirmation_required");
+    let error = hippius(&server, &update("")).fails(2, "confirmation_required");
     assert!(
         error["message"]
             .as_str()
@@ -215,12 +215,12 @@ fn a_billing_email_change_needs_yes() {
                 Reply::json(200, SAVED_PROFILE),
             ),
         ]);
-        let error = hipc(&server, &update("b@example.com")).fails(2, "confirmation_required");
+        let error = hippius(&server, &update("b@example.com")).fails(2, "confirmation_required");
         assert_eq!(
             error["message"],
             "this would set the billing email to `b@example.com`, and `--yes` was not passed"
         );
-        hipc(&server, &update("")).ok();
+        hippius(&server, &update("")).ok();
         assert_eq!(methods(&server), ["GET", "GET", "PUT"]);
     }
     // A read that fails otherwise stops before the PUT, with nothing written.
@@ -229,12 +229,12 @@ fn a_billing_email_change_needs_yes() {
         [],
         Reply::json(503, r#"{"detail":"down"}"#),
     )]);
-    let error = hipc(&server, &with_yes(&update("b@example.com"))).fails(1, "unavailable");
+    let error = hippius(&server, &with_yes(&update("b@example.com"))).fails(1, "unavailable");
     assert_eq!(error["side_effects"], "none");
     assert_eq!(methods(&server), ["GET"]);
     // The dry run lists the read, then the PUT, and sends nothing.
     let server = Server::start(vec![]);
-    let doc = Hipc::tokenless(&Home::new(), &server)
+    let doc = Hippius::tokenless(&Home::new(), &server)
         .run(&[&["--dry-run"][..], &update("b@example.com")].concat())
         .ok();
     let shown: Vec<&str> = doc["requests"]
@@ -252,7 +252,7 @@ fn a_billing_email_change_needs_yes() {
 #[test]
 fn profile_update_dry_run_is_one_put() {
     let server = Server::start(vec![]);
-    let doc = Hipc::tokenless(&Home::new(), &server)
+    let doc = Hippius::tokenless(&Home::new(), &server)
         .run(&[
             "--dry-run",
             "billing",
@@ -280,7 +280,7 @@ fn profile_update_reports_a_failed_write() {
         [],
         Reply::json(400, r#"{"tax_id":["Enter a valid VAT number."]}"#),
     )]);
-    let error = hipc(&rejected, &args).fails(1, "validation");
+    let error = hippius(&rejected, &args).fails(1, "validation");
     assert_eq!(error["side_effects"], "none");
     assert!(
         error["message"]
@@ -300,11 +300,11 @@ fn profile_update_reports_a_failed_write() {
         [],
         Reply::json(502, "{}"),
     )]);
-    let error = hipc(&down, &args).fails(1, "unavailable");
+    let error = hippius(&down, &args).fails(1, "unavailable");
     assert_eq!(error["side_effects"], "partial");
     assert_eq!(
         error["hint"],
-        "run `hipc billing profile get` to check whether it was saved before running the \
+        "run `hippius billing profile get` to check whether it was saved before running the \
          command again"
     );
     let broken = Server::start(vec![route_of(
@@ -312,11 +312,11 @@ fn profile_update_reports_a_failed_write() {
         [],
         Reply::json(500, "{}"),
     )]);
-    let error = hipc(&broken, &args).fails(1, "internal");
+    let error = hippius(&broken, &args).fails(1, "internal");
     assert_eq!(error["side_effects"], "partial");
     assert_eq!(
         error["hint"],
-        "run `hipc billing profile get` to check whether it was saved before running the \
+        "run `hippius billing profile get` to check whether it was saved before running the \
          command again"
     );
 }
@@ -351,14 +351,14 @@ fn words(argv: &[String]) -> Vec<&str> {
 fn asks(answer: &str, args: &[&str], what: &str, body: &Value) {
     let server = read_and_put(AUTO_RELOAD, answer);
     let argv = reload(args);
-    let error = hipc(&server, &words(&argv)).fails(2, "confirmation_required");
+    let error = hippius(&server, &words(&argv)).fails(2, "confirmation_required");
     assert_eq!(
         error["message"],
         format!("this would {what}, and `--yes` was not passed"),
         "{answer} {args:?}"
     );
     assert_eq!(methods(&server), ["GET"], "{answer} {args:?}");
-    hipc(&server, &with_yes(&words(&argv))).ok();
+    hippius(&server, &with_yes(&words(&argv))).ok();
     assert_eq!(methods(&server), ["GET", "GET", "PUT"], "{answer} {args:?}");
     let sent = server.requests();
     assert_eq!(sent[2].target, AUTO_RELOAD);
@@ -368,7 +368,7 @@ fn asks(answer: &str, args: &[&str], what: &str, body: &Value) {
 /// Asserts that `args` over `answer` sends `body` without `--yes`, after the read.
 fn sends(answer: &str, args: &[&str], body: &Value) {
     let server = read_and_put(AUTO_RELOAD, answer);
-    let doc = hipc(&server, &words(&reload(args))).ok();
+    let doc = hippius(&server, &words(&reload(args))).ok();
     assert_eq!(doc, parsed(answer));
     assert_eq!(methods(&server), ["GET", "PUT"], "{answer} {args:?}");
     assert_eq!(&server.requests()[1].json(), body, "{answer} {args:?}");
@@ -571,8 +571,8 @@ fn auto_reload_update_sends_back_what_the_run_that_sends_read() {
         route("PUT", AUTO_RELOAD, Reply::json(200, &changed)),
     ]);
     let argv = reload(&["--target", "100"]);
-    hipc(&server, &words(&argv)).fails(2, "confirmation_required");
-    hipc(&server, &with_yes(&words(&argv))).ok();
+    hippius(&server, &words(&argv)).fails(2, "confirmation_required");
+    hippius(&server, &with_yes(&words(&argv))).ok();
     assert_eq!(methods(&server), ["GET", "GET", "PUT"]);
     assert_eq!(
         server.requests()[2].json(),
@@ -686,10 +686,10 @@ fn auto_reload_update_refuses_the_fields_the_read_does_not_hold() {
     ];
     for (answer, args, keys, flags) in cases {
         let server = read_and_put(AUTO_RELOAD, &answer);
-        let error = hipc(&server, &with_yes(&words(&reload(args)))).fails(2, "usage");
+        let error = hippius(&server, &with_yes(&words(&reload(args)))).fails(2, "usage");
         assert_eq!(
             error["message"],
-            format!("the auto-reload setting holds no {keys} hipc can send back unchanged"),
+            format!("the auto-reload setting holds no {keys} hippius can send back unchanged"),
             "{answer}"
         );
         let them = if flags.contains(" and ") {
@@ -721,7 +721,7 @@ fn auto_reload_update_refuses_when_the_feature_is_off() {
         ],
     ] {
         let server = read_and_put(AUTO_RELOAD, r#"{"available":false}"#);
-        let error = hipc(&server, &with_yes(&words(&reload(args)))).fails(1, "conflict");
+        let error = hippius(&server, &with_yes(&words(&reload(args)))).fails(1, "conflict");
         assert_eq!(
             error["message"],
             "auto-reload is not available on this server: the setting reads `available` `false`"
@@ -736,7 +736,7 @@ fn auto_reload_update_refuses_when_the_feature_is_off() {
 #[test]
 fn auto_reload_update_needs_a_field_and_amounts_to_the_cent() {
     let server = Server::start(vec![]);
-    let error = hipc(&server, &["billing", "auto-reload", "update"]).fails(2, "usage");
+    let error = hippius(&server, &["billing", "auto-reload", "update"]).fails(2, "usage");
     assert!(
         error["message"].as_str().unwrap().contains("--enabled"),
         "{error}"
@@ -748,7 +748,7 @@ fn auto_reload_update_needs_a_field_and_amounts_to_the_cent() {
         &["--monthly-cap", "1.234"],
         &["--enabled", "yes"],
     ] {
-        hipc(&server, &words(&reload(args))).fails(2, "usage");
+        hippius(&server, &words(&reload(args))).fails(2, "usage");
     }
     assert!(server.requests().is_empty());
 }
@@ -761,7 +761,7 @@ fn auto_reload_update_dry_run_lists_the_read_then_the_write() {
     let update = reload(&["--enabled", "true", "--monthly-cap", "none"]);
     let mut argv = vec!["--dry-run"];
     argv.extend(words(&update));
-    let doc = Hipc::tokenless(&Home::new(), &server).run(&argv).ok();
+    let doc = Hippius::tokenless(&Home::new(), &server).run(&argv).ok();
     let expected = json!({
         "enabled": true,
         "threshold": "<the setting's threshold>",
@@ -786,7 +786,7 @@ fn auto_reload_update_stops_on_a_failed_read_and_reports_a_rejected_write() {
         Reply::not_found(),
     )]);
     let args = reload(&["--enabled", "false"]);
-    hipc(&off, &with_yes(&words(&args))).fails(1, "not_found");
+    hippius(&off, &with_yes(&words(&args))).fails(1, "not_found");
     assert_eq!(methods(&off), ["GET"]);
     let refused = Server::start(vec![
         route_of(&billing::AUTO_RELOAD, [], Reply::json(200, &armed())),
@@ -796,7 +796,7 @@ fn auto_reload_update_stops_on_a_failed_read_and_reports_a_rejected_write() {
             Reply::json(409, r#"{"error":"no wallet","code":"no_wallet"}"#),
         ),
     ]);
-    let error = hipc(&refused, &words(&args)).fails(1, "conflict");
+    let error = hippius(&refused, &words(&args)).fails(1, "conflict");
     assert_eq!(error["side_effects"], "none");
     assert!(
         error["message"]
@@ -807,7 +807,7 @@ fn auto_reload_update_stops_on_a_failed_read_and_reports_a_rejected_write() {
     );
     // A confirmed write that the server refuses names the action asked about.
     let raise = reload(&["--target", "60"]);
-    let error = hipc(&refused, &with_yes(&words(&raise))).fails(1, "conflict");
+    let error = hippius(&refused, &with_yes(&words(&raise))).fails(1, "conflict");
     assert!(
         error["message"]
             .as_str()
@@ -826,11 +826,11 @@ fn auto_reload_update_stops_on_a_failed_read_and_reports_a_rejected_write() {
         route_of(&billing::AUTO_RELOAD, [], Reply::json(200, &armed())),
         route_of(&billing::AUTO_RELOAD_UPDATE, [], Reply::json(503, "{}")),
     ]);
-    let error = hipc(&down, &words(&args)).fails(1, "unavailable");
+    let error = hippius(&down, &words(&args)).fails(1, "unavailable");
     assert_eq!(error["side_effects"], "partial");
     assert_eq!(
         error["hint"],
-        "run `hipc billing auto-reload get` to check whether it was saved before running the \
+        "run `hippius billing auto-reload get` to check whether it was saved before running the \
          command again"
     );
 }
@@ -861,7 +861,7 @@ fn a_membership_needs_a_billing_account() {
         for dry in [false, true] {
             let mut argv = if dry { vec!["--dry-run"] } else { vec![] };
             argv.extend(args);
-            let error = Hipc::against(&Home::new(), &server)
+            let error = Hippius::against(&Home::new(), &server)
                 .env("HIPPIUS_ACCOUNT", MEMBER)
                 .run(&argv)
                 .fails(2, "account_scope_unsupported");
@@ -869,7 +869,7 @@ fn a_membership_needs_a_billing_account() {
             assert!(
                 message.starts_with(&format!(
                     "{what} in another account needs a billing account from `--billing`, \
-                     `HIPPIUS_BILLING`, or `hipc account billing-accounts use`"
+                     `HIPPIUS_BILLING`, or `hippius account billing-accounts use`"
                 )),
                 "{message}"
             );
@@ -888,14 +888,14 @@ fn card_setup_prints_the_checkout_and_names_the_next_step() {
         [],
         Reply::json(200, CHECKOUT),
     )]);
-    let doc = hipc(&server, &["billing", "auto-reload", "card-setup"]).ok();
-    let next = format!("hipc --api-url {} billing auto-reload get", server.url());
+    let doc = hippius(&server, &["billing", "auto-reload", "card-setup"]).ok();
+    let next = format!("hippius --api-url {} billing auto-reload get", server.url());
     assert_eq!(doc["checkout_url"], parsed(CHECKOUT)["checkout_url"]);
     assert_eq!(doc["next_step"], next.as_str());
     let sent = server.only_request();
     assert_eq!(sent.method, "POST");
     assert_eq!(sent.json(), json!({}));
-    let run = hipc(
+    let run = hippius(
         &server,
         &["--output", "text", "billing", "auto-reload", "card-setup"],
     );
@@ -908,7 +908,7 @@ fn card_setup_prints_the_checkout_and_names_the_next_step() {
         )
     );
     // The billing account goes on the request and into the next step.
-    let doc = hipc(
+    let doc = hippius(
         &server,
         &["--billing", BILLING, "billing", "auto-reload", "card-setup"],
     )
@@ -916,7 +916,7 @@ fn card_setup_prints_the_checkout_and_names_the_next_step() {
     assert_eq!(
         doc["next_step"],
         format!(
-            "hipc --api-url {} --billing {BILLING} billing auto-reload get",
+            "hippius --api-url {} --billing {BILLING} billing auto-reload get",
             server.url()
         )
     );
@@ -937,14 +937,14 @@ fn card_setup_joins_a_flag_shaped_profile_and_adds_no_field_to_a_non_object() {
     )]);
     let home = Home::new();
     home.write_config("[profiles.\"-work\"]\n");
-    let doc = Hipc::against(&home, &server)
+    let doc = Hippius::against(&home, &server)
         .env("HIPPIUS_PROFILE", "-work")
         .run(&["billing", "auto-reload", "card-setup"])
         .ok();
     assert_eq!(
         doc["next_step"],
         format!(
-            "hipc --profile=-work --api-url {} billing auto-reload get",
+            "hippius --profile=-work --api-url {} billing auto-reload get",
             server.url()
         )
     );
@@ -954,7 +954,7 @@ fn card_setup_joins_a_flag_shaped_profile_and_adds_no_field_to_a_non_object() {
         Reply::json(200, "[]"),
     )]);
     assert_eq!(
-        hipc(&list, &["billing", "auto-reload", "card-setup"]).ok(),
+        hippius(&list, &["billing", "auto-reload", "card-setup"]).ok(),
         json!([])
     );
     let failing = Server::start(vec![route_of(
@@ -962,7 +962,8 @@ fn card_setup_joins_a_flag_shaped_profile_and_adds_no_field_to_a_non_object() {
         [],
         Reply::json(502, r#"{"error":"stripe is down"}"#),
     )]);
-    let error = hipc(&failing, &["billing", "auto-reload", "card-setup"]).fails(1, "unavailable");
+    let error =
+        hippius(&failing, &["billing", "auto-reload", "card-setup"]).fails(1, "unavailable");
     assert_eq!(error["side_effects"], "partial");
 }
 
@@ -1002,7 +1003,7 @@ fn the_billing_account_goes_on_every_request() {
     for args in commands {
         let mut dry = vec!["--billing", BILLING, "--dry-run"];
         dry.extend(args);
-        let doc = Hipc::against(&Home::new(), &server)
+        let doc = Hippius::against(&Home::new(), &server)
             .env("HIPPIUS_ACCOUNT", MEMBER)
             .run(&dry)
             .ok();
@@ -1011,7 +1012,7 @@ fn the_billing_account_goes_on_every_request() {
         for request in doc["requests"].as_array().unwrap() {
             assert_eq!(request["billing_header"], BILLING, "{args:?}");
         }
-        Hipc::against(&Home::new(), &server)
+        Hippius::against(&Home::new(), &server)
             .env("HIPPIUS_ACCOUNT", MEMBER)
             .env("HIPPIUS_BILLING", BILLING)
             .run(args)
@@ -1038,7 +1039,7 @@ fn the_billing_account_goes_on_every_request() {
     for args in commands {
         let mut argv = vec!["--project", "proj_0a1b2c3d4e5f60718293"];
         argv.extend(args);
-        hipc(&none, &argv).fails(2, "project_scope_unsupported");
+        hippius(&none, &argv).fails(2, "project_scope_unsupported");
     }
     assert!(none.requests().is_empty());
 }

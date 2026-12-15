@@ -1,4 +1,4 @@
-//! The grammar of `hipc compute runners`.
+//! The grammar of `hippius compute runners`.
 
 use clap::{Args, Subcommand, ValueEnum};
 
@@ -13,15 +13,15 @@ pub(crate) enum Runners {
     /// behind each size
     #[command(subcommand)]
     #[command(after_help = examples(&[
-        "hipc compute runners settings get",
-        "hipc compute runners settings update --enabled true --yes",
+        "hippius compute runners settings get",
+        "hippius compute runners settings update --enabled true --yes",
     ]))]
     Settings(RunnerSettings),
     /// The GitHub App installations linked to the account
     #[command(subcommand)]
     #[command(after_help = examples(&[
-        "hipc compute runners installations list",
-        "hipc compute runners installations delete 4 --yes",
+        "hippius compute runners installations list",
+        "hippius compute runners installations delete 4 --yes",
     ]))]
     Installations(RunnerInstallations),
     /// The runner jobs, newest first, one page at a time
@@ -30,18 +30,18 @@ pub(crate) enum Runners {
     /// runners_disabled) on the row; that is not an error of this command. The server's page size
     /// is fixed, so there is no --limit.
     #[command(after_help = examples(&[
-        "hipc compute runners jobs",
-        "hipc compute runners jobs --all",
+        "hippius compute runners jobs",
+        "hippius compute runners jobs --all",
     ]))]
     Jobs(CursorArgs),
     /// Start linking a GitHub organization or user: prints the URL that installs the Hippius
     /// Runners GitHub App
     ///
     /// Open url in a browser before expires_in seconds pass. Nothing is linked until the App is
-    /// installed and GitHub returns to the console, which finishes the link; hipc cannot finish it.
-    /// installations list then shows the installation.
+    /// installed and GitHub returns to the console, which finishes the link; hippius cannot finish
+    /// it. installations list then shows the installation.
     #[command(after_help = examples(&[
-        "hipc compute runners connect",
+        "hippius compute runners connect",
     ]))]
     Connect,
     /// What the account's runners cost over a period, from the compute ledger
@@ -51,27 +51,27 @@ pub(crate) enum Runners {
     /// does not exist, a --from after --to, or a longer range is refused before anything is
     /// sent. The answer names the period, from, and to it covers.
     #[command(after_help = examples(&[
-        "hipc compute runners usage",
-        "hipc compute runners usage --period last_month",
-        "hipc compute runners usage --from 2026-01-01 --to 2026-03-31",
+        "hippius compute runners usage",
+        "hippius compute runners usage --period last_month",
+        "hippius compute runners usage --from 2026-01-01 --to 2026-03-31",
     ]))]
     Usage(RunnerUsage),
     /// The account's monthly spend limit on runners, not yet enabled on api.hippius.com, which
     /// answers 404
     ///
     /// The server answers 404 while the limit is not enabled on it. A dry run sends nothing, so
-    /// it exits 0 whether the limit is enabled or not. Until it is, hipc compute runners
+    /// it exits 0 whether the limit is enabled or not. Until it is, hippius compute runners
     /// settings update --max-concurrent and --allowed-size bound how many runners run at once
     /// and how large they are.
     #[command(subcommand)]
     #[command(after_help = examples(&[
-        "hipc compute runners limit get",
-        "hipc compute runners limit update --monthly-cap 50",
+        "hippius compute runners limit get",
+        "hippius compute runners limit update --monthly-cap 50",
     ]))]
     Limit(RunnerLimit),
 }
 
-/// `hipc compute runners usage`: a named period, or a custom range of days, never both.
+/// `hippius compute runners usage`: a named period, or a custom range of days, never both.
 #[derive(Debug, Args)]
 pub(crate) struct RunnerUsage {
     /// The period: current_month or last_month, as calendar months, or 7d or 30d, the last 7
@@ -119,7 +119,7 @@ impl UsagePeriod {
 pub(crate) enum RunnerLimit {
     /// The monthly runner spend limit
     #[command(after_help = examples(&[
-        "hipc compute runners limit get",
+        "hippius compute runners limit get",
     ]))]
     Get,
     /// Set or remove the monthly runner spend limit; needs --yes when it raises or removes the
@@ -135,8 +135,8 @@ pub(crate) enum RunnerLimit {
     /// write are separate requests, since the route takes no version, so a change someone else
     /// makes between them is not seen.
     #[command(after_help = examples(&[
-        "hipc compute runners limit update --monthly-cap 50",
-        "hipc compute runners limit update --monthly-cap none --yes",
+        "hippius compute runners limit update --monthly-cap 50",
+        "hippius compute runners limit update --monthly-cap none --yes",
     ]))]
     Update {
         /// The monthly spend cap in credits (1 credit = $1), or none to remove the cap
@@ -170,7 +170,7 @@ pub(crate) enum RunnerSettings {
     /// The runner settings, with effective_max_concurrent (the cap after the quota), active
     /// (runners launching or running now), and size_flavors
     #[command(after_help = examples(&[
-        "hipc compute runners settings get",
+        "hippius compute runners settings get",
     ]))]
     Get,
     /// Change the settings given; the others are kept; jobs spend money while runners are
@@ -185,15 +185,15 @@ pub(crate) enum RunnerSettings {
     /// are separate requests, since the route takes no version, so a change someone else makes
     /// between them is not seen.
     #[command(after_help = examples(&[
-        "hipc compute runners settings update --enabled true --yes",
-        "hipc compute runners settings update --max-concurrent 4 --allowed-size small --yes",
-        "hipc compute runners settings update --enabled false",
+        "hippius compute runners settings update --enabled true --yes",
+        "hippius compute runners settings update --max-concurrent 4 --allowed-size small --yes",
+        "hippius compute runners settings update --enabled false",
     ]))]
     Update(RunnerSettingsUpdate),
 }
 
-/// `hipc compute runners settings update`: the settings to change. One at least is required,
-/// so `hipc schema` lists the group, as it does for the other updates of a few fields.
+/// `hippius compute runners settings update`: the settings to change. One at least is required,
+/// so `hippius schema` lists the group, as it does for the other updates of a few fields.
 #[derive(Debug, Args)]
 #[command(group(
     clap::ArgGroup::new("change")
@@ -221,7 +221,7 @@ pub(crate) struct RunnerSettingsUpdate {
     /// A size jobs may use: small, medium, or large; repeat it for several; the list given replaces
     /// the current one
     ///
-    /// The server owns the list: these are its codes when this hipc was built, and any other
+    /// The server owns the list: these are its codes when this hippius was built, and any other
     /// code is sent as given for the server to judge.
     #[arg(
         long = "allowed-size",
@@ -252,7 +252,7 @@ fn runner_region(value: &str) -> Result<String, String> {
 pub(crate) enum RunnerInstallations {
     /// The linked installations, each with its GitHub account_login, status, and settings_url
     #[command(after_help = examples(&[
-        "hipc compute runners installations list",
+        "hippius compute runners installations list",
     ]))]
     List,
     /// Unlink an installation from the account; needs --yes
@@ -260,10 +260,10 @@ pub(crate) enum RunnerInstallations {
     /// Its repositories stop getting Hippius runners. To uninstall the App from GitHub as well, use
     /// the installation's settings_url.
     #[command(after_help = examples(&[
-        "hipc compute runners installations delete 4 --yes",
+        "hippius compute runners installations delete 4 --yes",
     ]))]
     Delete {
-        /// The installation id from hipc compute runners installations list
+        /// The installation id from hippius compute runners installations list
         #[arg(value_parser = number(INSTALLATION_ID))]
         installation_id: u64,
     },

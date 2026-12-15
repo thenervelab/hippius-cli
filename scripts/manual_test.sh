@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# A guided walkthrough of the hipc user journeys in docs/user-journeys.md, against the live API.
+# A guided walkthrough of the hippius user journeys in docs/user-journeys.md, against the live API.
 #
 # Usage: HIPPIUS_TOKEN=<token> scripts/manual_test.sh [options] [scenario...]
 #
@@ -7,19 +7,19 @@
 #                      write also creates free resources and deletes them again; spend also
 #                      buys what the run can undo, each after a y at the terminal
 #   --yes-spend        answer y to every spend question (spend without a terminal needs it)
-#   --hipc <path>      test this binary instead of downloading the latest release
+#   --hippius <path>      test this binary instead of downloading the latest release
 #   --log <path>       where the transcript goes (default ./manual_test.log, overwritten)
 #   --pause            wait for Enter after each step
 #   --docker           in the write tier, also `docker login` with the new Hub key
 #   --list             print the scenarios and their commands, run nothing
 #   --excluded         print the commands no tier runs, each with its reason, run nothing
 #   --offline          run every command against a dead origin with a fake token, so the
-#                      script itself can be tested with no network; needs --hipc
+#                      script itself can be tested with no network; needs --hippius
 #   scenario...        run only these scenarios (default: all; --list names them)
 #
 # The scenarios and their commands are documented in docs/user-journeys.md. Its command
 # blocks are this script's `--list --tier write` output, and a test checks that they match,
-# so change both together. Another test checks that every command `hipc schema` names is run
+# so change both together. Another test checks that every command `hippius schema` names is run
 # by some tier, as itself or as a --dry-run, or is in EXCLUDED below with its reason, so a
 # new command needs a step or a reason here.
 #
@@ -28,8 +28,8 @@
 # - Fresh start. Each scenario gets a new HOME, XDG_CONFIG_HOME, AWS config files and Docker
 #   config under a temporary directory, logs in, and logs out at its end.
 # - The token stays out of argv and out of the log. It is read from HIPPIUS_TOKEN once, then
-#   unset, so no hipc process sees it in the environment; `hipc auth login --token-file -` reads
-#   it from stdin. Every printed line goes through a sed mask (read with `sed -f`, so the
+#   unset, so no hippius process sees it in the environment; `hippius auth login --token-file -`
+#   reads it from stdin. Every printed line goes through a sed mask (read with `sed -f`, so the
 #   token is not in sed's argv either), and the run fails if the raw token, or a secret a
 #   create revealed, is found in the log afterwards.
 # - The read and write tiers leave the account as it was found. Reads are GETs. The read
@@ -46,7 +46,7 @@
 #   the write tier, and also buys, then undoes within the run: the cheapest Drive plan
 #   (subscribe, then cancel; a cancel does not refund the period, so its first period is
 #   paid), a support ticket (a person on the support team reads it; its subject marks it as
-#   a CLI release test and asks the team to close it, and the run closes it itself when hipc
+#   a CLI release test and asks the team to close it, and the run closes it itself when hippius
 #   has `support tickets update`), the smallest VM, launched with --wait, with a public IP, a
 #   power policy, an exposure and a backup policy (each undone, then the VM deleted), the
 #   smallest database, a CDN zone with a 1-credit cap on a new bucket, and a confidential
@@ -64,12 +64,12 @@
 #   the tickets it opened, and the sandbox it launched.
 #
 # After a SIGKILL no trap runs. The ledger is then the recovery list: the run prints its path
-# at the start (`$TMPDIR/hipc-manual.XXXXXX/ledger`, one `kind name id state` line per
+# at the start (`$TMPDIR/hippius-manual.XXXXXX/ledger`, one `kind name id state` line per
 # resource), and the directory, which also holds the stored token, is left behind; delete
 # the resources it names by hand. A `runner-max`, `runner-cap` or `billing-name` line is not a
 # resource but a change: put it back, from the value in `restore/<kind>.<id>` beside the
-# ledger (for `runner-cap`, the body to send with `hipc api PUT` to the route of `hipc compute
-# runners limit update`, which `hipc schema compute runners limit update` names). Then
+# ledger (for `runner-cap`, the body to send with `hippius api PUT` to the route of `hippius compute
+# runners limit update`, which `hippius schema compute runners limit update` names). Then
 # delete the directory.
 #
 # Written for bash 3.2, the macOS /bin/bash: no associative arrays, no mapfile, and empty
@@ -80,22 +80,22 @@ set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 refuse_xtrace manual_test
 
-# Byte semantics for sed and grep on hipc's raw output.
+# Byte semantics for sed and grep on hippius's raw output.
 export LC_ALL=C
 # Everything the script writes, the log included, is private to the user.
 umask 077
 
 REPO="thenervelab/hippius-cli"
 # Port 9 is the discard port: nothing listens there, so every request is refused at once.
-# hipc accepts plain http only for a loopback host, which this is. The test suite names
-# another closed loopback port in HIPC_MANUAL_TEST_DEAD_ORIGIN, one it checked refuses
+# hippius accepts plain http only for a loopback host, which this is. The test suite names
+# another closed loopback port in HIPPIUS_MANUAL_TEST_DEAD_ORIGIN, one it checked refuses
 # connections; only a plain-http 127.0.0.1 origin with a port is taken.
 DEAD_ORIGIN="http://127.0.0.1:9"
-if [[ "${HIPC_MANUAL_TEST_DEAD_ORIGIN:-}" =~ ^http://127\.0\.0\.1:[1-9][0-9]{0,4}$ ]]; then
-  DEAD_ORIGIN="$HIPC_MANUAL_TEST_DEAD_ORIGIN"
+if [[ "${HIPPIUS_MANUAL_TEST_DEAD_ORIGIN:-}" =~ ^http://127\.0\.0\.1:[1-9][0-9]{0,4}$ ]]; then
+  DEAD_ORIGIN="$HIPPIUS_MANUAL_TEST_DEAD_ORIGIN"
 fi
-OFFLINE_TOKEN="hipc-manual-test-offline-token-5f3a9c71"
-BAD_TOKEN="hipc-manual-test-bad-token"
+OFFLINE_TOKEN="hippius-manual-test-offline-token-5f3a9c71"
+BAD_TOKEN="hippius-manual-test-bad-token"
 # A well-formed id that names nothing, for a delete whose create gave no id in --offline.
 MISSING_UUID="0f8fad5b-d9cb-469f-a165-70867728950e"
 MISSING_NUMBER="999999999"
@@ -112,7 +112,7 @@ SCENARIOS="first-run account-billing drive s3 hub compute cdn dns network-kubern
 SCENARIOS="$SCENARIOS team support agent sandbox token-hygiene"
 
 TIER="read"
-HIPC=""
+HIPPIUS=""
 LOG="$PWD/manual_test.log"
 PAUSE=0
 LIST=0
@@ -138,9 +138,9 @@ while [[ $# -gt 0 ]]; do
     TIER="$2"
     shift 2
     ;;
-  --hipc)
-    [[ $# -ge 2 ]] || die "--hipc needs a path"
-    HIPC="$2"
+  --hippius)
+    [[ $# -ge 2 ]] || die "--hippius needs a path"
+    HIPPIUS="$2"
     shift 2
     ;;
   --log)
@@ -175,9 +175,9 @@ if [[ "$TIER" == spend && $LIST == 0 && $EXCLUDED_ONLY == 0 && $YES_SPEND == 0 &
   die "--tier spend asks before each purchase and stdin is not a terminal; pass --yes-spend" \
     "to answer y to every one"
 fi
-# Without --hipc the release is downloaded with gh, which needs the network.
-if [[ $OFFLINE == 1 && -z "$HIPC" && $LIST == 0 && $EXCLUDED_ONLY == 0 ]]; then
-  die "--offline needs --hipc <path>: downloading the release needs the network"
+# Without --hippius the release is downloaded with gh, which needs the network.
+if [[ $OFFLINE == 1 && -z "$HIPPIUS" && $LIST == 0 && $EXCLUDED_ONLY == 0 ]]; then
+  die "--offline needs --hippius <path>: downloading the release needs the network"
 fi
 # 1 in the write and spend tiers, which create and delete; 1 in the spend tier alone, which
 # also buys.
@@ -207,10 +207,10 @@ SKIP_REASON=""
 # declined, or the resource a group of steps reads does not exist.
 BLOCK_SKIP=""
 # Set by `step`'s caller for the step that follows: how often a 425 is retried, and how many
-# seconds apart (HIPC_MANUAL_RETRY_SECONDS, 10 by default; the tests set 0).
+# seconds apart (HIPPIUS_MANUAL_RETRY_SECONDS, 10 by default; the tests set 0).
 RETRY_425=0
-RETRY_SECONDS="${HIPC_MANUAL_RETRY_SECONDS:-10}"
-[[ "$RETRY_SECONDS" =~ ^[0-9]+$ ]] || die "HIPC_MANUAL_RETRY_SECONDS is a number of seconds"
+RETRY_SECONDS="${HIPPIUS_MANUAL_RETRY_SECONDS:-10}"
+[[ "$RETRY_SECONDS" =~ ^[0-9]+$ ]] || die "HIPPIUS_MANUAL_RETRY_SECONDS is a number of seconds"
 # The outcome of the last step.
 LAST_OUT=/dev/null
 LAST_ERR=/dev/null
@@ -221,7 +221,7 @@ SECRETS_SEEN=$'\n'
 
 # jq helpers shared by the checks, the snapshot and the cleanup.
 #
-# rows: the list a document holds. hipc prints most lists as {"items": [...]}, but a few
+# rows: the list a document holds. hippius prints most lists as {"items": [...]}, but a few
 # pass the API's shape through ({"results": [...]}, {"zones": [...]}, a bare array); null
 # when the document is not a list. An object with plan or balance fields is a document
 # even when it holds an array of objects, so a subscription keeps its plan in the snapshot.
@@ -273,7 +273,7 @@ say() {
   fi
 }
 
-# Prints a file hipc wrote, byte for byte apart from the mask, and a newline if it lacks one.
+# Prints a file hippius wrote, byte for byte apart from the mask, and a newline if it lacks one.
 show_file() {
   if [[ ! -s "$1" ]]; then
     say "(empty)"
@@ -366,7 +366,7 @@ json_escape() {
 # Every string a JSON answer holds under a secret field, one JSON string per line: a key
 # that names a secret, a password, a passphrase, a private or client key, a download link,
 # or a checkout URL; a connection string or DSN that holds a password (`password=` or a
-# password in its user part: `postgresql://app@host/app` holds none, and hipc prints it on
+# password in its user part: `postgresql://app@host/app` holds none, and hippius prints it on
 # purpose); and a URL or URI whose query carries a
 # signature, a token, a password or a passphrase (a presigned URL reads an object without
 # the console token), or whose user part holds a password (`postgres://user:pass@host`). A
@@ -376,11 +376,11 @@ json_escape() {
 # The fields of every command that takes `--reveal` are here: an S3 key's `secret`, the
 # Hub `robot_secret` and key `secret`, a database's `password`, `backup_cipher_passphrase`
 # and TLS `client_key`, a presigned `url`, and a Kubernetes backup's `download_url` and
-# `manifest.sealed_key`; and, for the routes `hipc api --reveal` guards, the master
+# `manifest.sealed_key`; and, for the routes `hippius api --reveal` guards, the master
 # `token`, `access_token`, `refresh_token`, a NetBird `setup_key` and `join_command`, and a
 # Stripe `client_secret`. A VM shell `ticket` is not: a support message names its ticket
 # under that key, and the script never asks for a shell ticket. Nor is a `*_preview` (an S3
-# key's `secret_preview`, the `token_preview`): hipc prints it on purpose, in text tables
+# key's `secret_preview`, the `token_preview`): hippius prints it on purpose, in text tables
 # too, where no rule can find it, so taking it for a secret only fails the log scan.
 #
 # SECRET_ENTRIES gives each as a `{key, value}` entry, for the log scan's report of where a
@@ -434,7 +434,7 @@ quote_word() {
   esac
 }
 
-# How a command line is shown: `hipc` for the binary under test, a path under the scenario's
+# How a command line is shown: `hippius` for the binary under test, a path under the scenario's
 # home as `~/...`, and every other word quoted for a POSIX shell.
 show_argv() {
   local line="" word
@@ -479,31 +479,31 @@ pause() {
 # when the connection was refused.
 #
 # An account whose private network was never set up answers every network read 403, "You
-# must call /api/network/provision/ first."; hipc keeps that in `details.detail`, and since
-# `hipc network create` its message ends "the private network is not set up for this
+# must call /api/network/provision/ first."; hippius keeps that in `details.detail`, and since
+# `hippius network create` its message ends "the private network is not set up for this
 # account". That 403 `permission` is the state `network_unprovisioned` here, which the
 # network steps and the snapshot accept. It is matched on the server's provision detail
-# (in `details`, or quoted in the message of an older hipc) or on that exact message, never
+# (in `details`, or quoted in the message of an older hippius) or on that exact message, never
 # on the hint: a 403 for a role that may not read the network can still name the create in
 # its hint, and is a real failure. Setting the network up cannot be undone, so no tier does
 # it.
 #
 # An account with no Hub namespace answers the namespace's reads, its keys and repositories
-# 403, "You must call /api/registry/provision/ first.", which hipc reports as `permission`
-# with a hint naming `hipc hub namespace create`. That is the state `hub_unprovisioned`,
+# 403, "You must call /api/registry/provision/ first.", which hippius reports as `permission`
+# with a hint naming `hippius hub namespace create`. That is the state `hub_unprovisioned`,
 # matched on that whole sentence in the message or `details`, never on the hint or on the
 # path alone: "Only an owner may call /api/registry/provision/." is a real refusal. The
 # network's sentence is matched whole the same way.
 # Creating a namespace claims a name for good, so no tier does it either.
 #
 # A token without the scope a route needs is answered 403 with the code
-# `insufficient_token_scope` in the body, which hipc reports as `permission` and keeps in
+# `insufficient_token_scope` in the body, which hippius reports as `permission` and keeps in
 # `details`. That is the state `token_scope_missing`, matched on that code in `details` (the
 # body's `error` or `code`), never on the message or the hint. Only the sandbox list and the
 # snapshot's sandbox and DNS reads accept it: the `sandbox` scope is opt-in, so a token from
 # the default sign-in lacks it, and signing in again is the owner's to do.
 #
-# A read of a sandbox that has ended may be answered 410, which hipc reports as
+# A read of a sandbox that has ended may be answered 410, which hippius reports as
 # `validation`; that is the state `gone`, matched on the status alone, and only the read
 # of a sandbox (the first one the account has, or the one the spend tier just deleted)
 # accepts it, so a 410 from any other command is still a failure. The 410 body has not
@@ -548,7 +548,7 @@ judge() {
   case "$expect" in
   ok) ;;
   net) [[ $OFFLINE == 0 ]] || { zero=0 && codes="unavailable"; } ;;
-  # Offline a listed code is accepted beside `unavailable`: a stand-in for hipc may answer it.
+  # Offline a listed code is accepted beside `unavailable`: a stand-in for hippius may answer it.
   net/*)
     codes="${expect#net/}"
     if [[ $OFFLINE == 1 ]]; then zero=0 && codes="unavailable,$codes"; fi
@@ -581,7 +581,7 @@ judge() {
 #
 # <tag> says what the command does to the account: setup, read, local (a file on this
 # machine), dry-run, write (creates on the server), undo (deletes what a write created),
-# error (a refusal on purpose), ext (another program). `hipc` as the program is the binary
+# error (a refusal on purpose), ext (another program). `hippius` as the program is the binary
 # under test.
 step() {
   local tag="$1" expect="$2" title="$3" why="$4" shown status
@@ -621,7 +621,7 @@ step() {
   fi
 
   local -a argv=("$@")
-  [[ "${argv[0]}" != hipc ]] || argv[0]="$HIPC"
+  [[ "${argv[0]}" != hippius ]] || argv[0]="$HIPPIUS"
   LAST_OUT="$WORK/steps/$N.out"
   LAST_ERR="$WORK/steps/$N.err"
   local tries=0
@@ -748,7 +748,7 @@ pick() {
 }
 
 # pick, but with no fallback when the last step answered: a value it does not hold is not
-# there, offline too (where only a stand-in for hipc answers).
+# there, offline too (where only a stand-in for hippius answers).
 pick_answered() {
   if [[ $LIST == 0 && "$LAST_EXIT" == 0 ]]; then
     answered "$3"
@@ -847,7 +847,7 @@ ledger_settle() {
 
 # The write tier also changes a few things the account already has (a runner setting, the
 # runner spend cap, a peer's name, a billing account's name) and puts each back, so a live
-# run shows whether the field hipc sends is the one the server keeps. Before the change is
+# run shows whether the field hippius sends is the one the server keeps. Before the change is
 # sent, the ledger gets a `<kind> <id> - pending` line and the value to put back goes to
 # $WORK/restore/<kind>.<id>, so the exit trap puts it back after a failure or Ctrl-C too.
 # change_begin <kind> <id> <value to put back>
@@ -936,22 +936,22 @@ spend_gate() {
   fi
 }
 
-# api_route <command path> <method> [value...]: the route `hipc schema` lists for the command,
-# for a step that sends it through `hipc api`, so the script keeps no copy of the path. With
+# api_route <command path> <method> [value...]: the route `hippius schema` lists for the command,
+# for a step that sends it through `hippius api`, so the script keeps no copy of the path. With
 # no binary to ask, as in --list mode, a placeholder that names the command's route.
 api_route() {
   local route
-  route="$(schema_route "$HIPC" "$@" | head -n 1)"
-  printf '%s' "${route:-<the $2 route of hipc $1>}"
+  route="$(schema_route "$HIPPIUS" "$@" | head -n 1)"
+  printf '%s' "${route:-<the $2 route of hippius $1>}"
 }
 
 # Whether the binary under test has a command, from its schema; the spend tier uses it for
-# a step a newer hipc adds, so the script runs against an older release too.
-# In --list mode it asks the binary --hipc names, and is false without one, so the listing
+# a step a newer hippius adds, so the script runs against an older release too.
+# In --list mode it asks the binary --hippius names, and is false without one, so the listing
 # never names a command the binary lacks.
 has_command() {
-  [[ $LIST == 0 ]] || command -v "$HIPC" >/dev/null || return 1
-  "$HIPC" schema </dev/null 2>/dev/null |
+  [[ $LIST == 0 ]] || command -v "$HIPPIUS" >/dev/null || return 1
+  "$HIPPIUS" schema </dev/null 2>/dev/null |
     jq -e --arg p "$1" 'any(.commands[]; (.path | join(" ")) == $p)' >/dev/null
 }
 
@@ -993,7 +993,7 @@ login() {
   IN_SHOW="< (the token, on stdin)"
   step local ok "Log in" \
     "store the console token in the profile; --token-file - reads it from stdin, so it is never in argv" \
-    -- hipc --output text auth login --token-file - ${extra[@]+"${extra[@]}"}
+    -- hippius --output text auth login --token-file - ${extra[@]+"${extra[@]}"}
 }
 
 # The login stores the token without checking it, so a wrong or expired one would fail every
@@ -1006,15 +1006,15 @@ check_token() {
     return 0
   fi
   say "token: from HIPPIUS_TOKEN"
-  if "$HIPC" --json auth status </dev/null >"$WORK/token-check.out" 2>"$WORK/token-check.err"; then
-    say "token: accepted (hipc auth status)"
+  if "$HIPPIUS" --json auth status </dev/null >"$WORK/token-check.out" 2>"$WORK/token-check.err"; then
+    say "token: accepted (hippius auth status)"
     return 0
   fi
   local code
   code="$(error_code "$WORK/token-check.err")"
   mask_secrets_in "$WORK/token-check.err"
   show_file "$WORK/token-check.err"
-  say "token: the token from HIPPIUS_TOKEN cannot be used: \`hipc auth status\` failed" \
+  say "token: the token from HIPPIUS_TOKEN cannot be used: \`hippius auth status\` failed" \
     "(${code:-unknown}); no scenario ran. Create a token in the console settings, or check the" \
     "network, and run again."
   record FAIL "the token from HIPPIUS_TOKEN cannot be used (${code:-unknown})"
@@ -1023,7 +1023,7 @@ check_token() {
 
 logout() {
   step local ok "Log out" "remove the stored token from this machine without revoking it" \
-    -- hipc --output text auth logout --local-only --yes
+    -- hippius --output text auth logout --local-only --yes
   check always "the config file no longer holds the token" -- no_token_in "$H/.hippius/config.toml"
 }
 
@@ -1034,26 +1034,26 @@ logout() {
 scenario_first_run() {
   begin_scenario first-run "install, read the version and help, log in, check, log out"
   step local ok "Print the version" "confirm the installed binary runs and which release it is" \
-    -- hipc --output text version
-  step local ok "Read the help" "see the services and the global flags" -- hipc --output text --help
+    -- hippius --output text version
+  step local ok "Read the help" "see the services and the global flags" -- hippius --output text --help
   step error err:auth "Check the login before logging in" \
-    "a fresh install has no token; hipc says so and names the login command" \
-    -- hipc --json auth status
+    "a fresh install has no token; hippius says so and names the login command" \
+    -- hippius --json auth status
   step dry-run ok "Preview headless wallet sign-in" \
     "see the two challenge-response requests; no wallet key or config is written" \
-    -- hipc --output text auth wallet --generate --phrase-file "$H/wallet.key" --dry-run
+    -- hippius --output text auth wallet --generate --phrase-file "$H/wallet.key" --dry-run
   login
   step read net "Check the login" "confirm the token works and see whose it is" \
-    -- hipc --output text auth status
+    -- hippius --output text auth status
   step local ok "List the stored tokens" "see where each token is stored, never its value" \
-    -- hipc --output text auth tokens list
+    -- hippius --output text auth tokens list
   step read net "List the accounts" "see the own account and every shared one" \
-    -- hipc --output text account list
+    -- hippius --output text account list
   step read net "Read the product status" "see the state of Hub, Drive, S3 and compute" \
-    -- hipc --output text status
+    -- hippius --output text status
   logout
   step error err:auth "Check the login after logging out" \
-    "logging out leaves no token, so hipc refuses again" -- hipc --json auth status
+    "logging out leaves no token, so hippius refuses again" -- hippius --json auth status
   end_scenario
 }
 
@@ -1061,95 +1061,95 @@ scenario_account_billing() {
   local invoice referral
   begin_scenario account-billing "read the account, its members, the balance and the bills"
   login
-  step read net "Read the account" "see the selected account" -- hipc --output text account get
+  step read net "Read the account" "see the selected account" -- hippius --output text account get
   step read net "Read the notifications" "see which emails the signed-in user gets" \
-    -- hipc --output text account notifications get
+    -- hippius --output text account notifications get
   step dry-run ok "Preview a notification change" \
     "see the request; it would change which emails the owner gets" \
-    -- hipc --output text account notifications update --low-credit-alerts true --dry-run
+    -- hippius --output text account notifications update --low-credit-alerts true --dry-run
   step read net "Read the marketing consent" "see whether the user gets marketing email" \
-    -- hipc --output text account marketing-consent get
+    -- hippius --output text account marketing-consent get
   step dry-run ok "Preview withdrawing the consent" \
     "see the request; a withdrawal stays in the consent history, and only the console gives it" \
-    -- hipc --output text account marketing-consent update --granted false --dry-run
+    -- hippius --output text account marketing-consent update --granted false --dry-run
   step read net "List the members" "see who can act in the account" \
-    -- hipc --output text account members list
+    -- hippius --output text account members list
   step read net "Read the audit trail" "see who changed what in the account, newest first" \
-    -- hipc --output text account audit-trail
+    -- hippius --output text account audit-trail
   # A GET mints nothing: the API documents that only the create mints the user's code, on
   # first use.
   step read net "List the referral links" "see the links that share the referral code" \
-    -- hipc --json account referrals list
+    -- hippius --json account referrals list
   referral="$(pick "<referral>" "$MISSING_NUMBER" 'first(rows // [] | .[] | .id)')"
   step read net "Read the referral analytics" "see the signups and top-ups the links brought" \
-    -- hipc --output text account referrals analytics
+    -- hippius --output text account referrals analytics
   # A link has no delete, and the first create mints the user's code for good, so both
   # writes are dry runs in every tier.
   step dry-run ok "Preview a referral link" "see the request; a link cannot be deleted" \
-    -- hipc --output text account referrals create --name hipc-manual --dry-run
+    -- hippius --output text account referrals create --name hippius-manual --dry-run
   step dry-run ok "Preview renaming a referral link" "see the request; nothing is renamed" \
-    -- hipc --output text account referrals update "${referral:-$MISSING_NUMBER}" \
-    --name hipc-manual --dry-run
+    -- hippius --output text account referrals update "${referral:-$MISSING_NUMBER}" \
+    --name hippius-manual --dry-run
   step read net "Read the balance" "see the credits left and the runway" \
-    -- hipc --output text billing balance
+    -- hippius --output text billing balance
   step read net "Read the free-tier allowances" \
     "see the active tier, monthly free allowances, and public exposure gate" \
-    -- hipc --output text billing free-tier
+    -- hippius --output text billing free-tier
   step read net "Read the Pro plan status" "see whether the Hippius Pro plan is active" \
-    -- hipc --output text billing pro status
+    -- hippius --output text billing pro status
   step dry-run ok "Preview subscribing to Pro" "see the request; it charges monthly" \
-    -- hipc --output text billing pro subscribe --dry-run
+    -- hippius --output text billing pro subscribe --dry-run
   step dry-run ok "Preview cancelling Pro" "see the request; nothing is cancelled" \
-    -- hipc --output text billing pro cancel --dry-run
+    -- hippius --output text billing pro cancel --dry-run
   step read net "Read the legacy Stripe plan" "see the old top-up plan, if there is one" \
-    -- hipc --output text billing stripe
+    -- hippius --output text billing stripe
   step read net "List the subscriptions" "see every paid plan in one place" \
-    -- hipc --output text billing subscriptions
+    -- hippius --output text billing subscriptions
   step read net "List recent transactions" "see what was charged and credited" \
-    -- hipc --json billing transactions list --limit 5
+    -- hippius --json billing transactions list --limit 5
   transaction="$(pick "<transaction>" "$MISSING_UUID" 'first(rows // [] | .[] | .id)')"
   [[ -n "$transaction" ]] || SKIP_REASON="the account has no transaction"
   step read net "Read a transaction" "see the first transaction whole" \
-    -- hipc --output text billing transactions get "$transaction"
+    -- hippius --output text billing transactions get "$transaction"
   # Only a card top-up has a checkout status; any other transaction, or one of another billing
   # account, is answered `not_found`, as an unknown id is.
   step read net/not_found "Read a card top-up's outcome" \
     "see whether a card checkout was paid; a transaction that is no card top-up is not found" \
-    -- hipc --json billing top-up-status "${transaction:-$MISSING_UUID}"
+    -- hippius --json billing top-up-status "${transaction:-$MISSING_UUID}"
   step read net "Read the billing summary" "see the month's spend by product" \
-    -- hipc --output text billing summary
+    -- hippius --output text billing summary
   step read net "Read the usage" "see the metered usage this month" \
-    -- hipc --output text billing usage
+    -- hippius --output text billing usage
   step read net "List recent invoices" "find an invoice to download" \
-    -- hipc --json billing invoices list --limit 5
+    -- hippius --json billing invoices list --limit 5
   invoice="$(pick "<invoice>" "$MISSING_NUMBER" 'first(rows // [] | .[] | .id)')"
   [[ -n "$invoice" ]] || SKIP_REASON="the account has no invoice"
   step read net "Download an invoice" "save the first invoice's PDF in the temporary home" \
-    -- hipc --output text billing invoices get "$invoice" --output-file "$H/invoice.pdf"
+    -- hippius --output text billing invoices get "$invoice" --output-file "$H/invoice.pdf"
   step read net "Read the billing profile" "see the name and address the invoices carry" \
-    -- hipc --output text billing profile get
+    -- hippius --output text billing profile get
   step dry-run ok "Preview a billing profile change" \
     "see the request; it would change what the next invoice says" \
-    -- hipc --output text billing profile update --city Paris --dry-run
+    -- hippius --output text billing profile update --city Paris --dry-run
   step read net "Read the auto-reload settings" "see whether the card tops up the balance" \
-    -- hipc --output text billing auto-reload get
+    -- hippius --output text billing auto-reload get
   step read net "Read the auto-reload history" "see past automatic top-ups" \
-    -- hipc --output text billing auto-reload history --limit 5
+    -- hippius --output text billing auto-reload history --limit 5
   step dry-run ok "Preview turning auto-reload off" \
     "see the request; it would change when the card is charged" \
-    -- hipc --output text billing auto-reload update --enabled false --dry-run
+    -- hippius --output text billing auto-reload update --enabled false --dry-run
   step dry-run ok "Preview saving a card" \
     "see the request; it starts a Stripe checkout that a person completes" \
-    -- hipc --output text billing auto-reload card-setup --dry-run
+    -- hippius --output text billing auto-reload card-setup --dry-run
   step dry-run ok "Preview a top-up" "see the checkout request a top-up sends; it spends money" \
-    -- hipc --output text billing top-up --amount 5 --method card --dry-run
+    -- hippius --output text billing top-up --amount 5 --method card --dry-run
   step dry-run ok "Preview an x402 USDC top-up" "see the x402 challenge request" \
-    -- hipc --output text billing top-up --amount 1 --method x402 --dry-run
+    -- hippius --output text billing top-up --amount 1 --method x402 --dry-run
   step read net "Read the hAlpha quote" "see the hAlpha price and what a hAlpha top-up would buy" \
-    -- hipc --output text billing native-quote
+    -- hippius --output text billing native-quote
   step dry-run ok "Preview a hAlpha top-up" \
     "see the requests a hAlpha top-up sends; it spends hAlpha for good" \
-    -- hipc --output text billing top-up --method halpha --alpha 1 --dry-run
+    -- hippius --output text billing top-up --method halpha --alpha 1 --dry-run
   logout
   end_scenario
 }
@@ -1158,22 +1158,22 @@ scenario_drive() {
   begin_scenario drive "read the Drive plans and subscription; plan changes are dry runs"
   login
   step read net "List the Drive plans" "compare the storage plans and prices" \
-    -- hipc --output text drive plans
+    -- hippius --output text drive plans
   step read net "Read the Drive subscription" "see the plan in use and its period" \
-    -- hipc --output text drive subscription get
+    -- hippius --output text drive subscription get
   step read net "Read the subscription history" "see past plan changes" \
-    -- hipc --output text drive subscription history --limit 5
+    -- hippius --output text drive subscription history --limit 5
   # A well-formed intent id that names nothing: the read is a GET, and its refusal is the
   # answer an expired or unknown checkout gets.
   step read net/not_found,permission,owner_only "Read a card checkout" \
     "see how an unknown checkout is answered; a real one is the intent a card subscribe prints" \
-    -- hipc --json drive subscription checkout "$MISSING_UUID"
+    -- hippius --json drive subscription checkout "$MISSING_UUID"
   step dry-run ok "Preview a subscribe" "see what subscribing to Starter sends; it is paid" \
-    -- hipc --output text drive subscription subscribe --plan solo --dry-run
+    -- hippius --output text drive subscription subscribe --plan solo --dry-run
   step dry-run ok "Preview a plan change" "see what moving to Plus sends; it is paid" \
-    -- hipc --output text drive subscription change --plan duo --dry-run
+    -- hippius --output text drive subscription change --plan duo --dry-run
   step dry-run ok "Preview a cancel" "see what cancelling sends; the period is not refunded" \
-    -- hipc --output text drive subscription cancel --dry-run
+    -- hippius --output text drive subscription cancel --dry-run
   [[ $SPENDS == 0 ]] || drive_spend
   logout
   end_scenario
@@ -1188,7 +1188,7 @@ drive_spend() {
   SPEND_OK=0
   # An account with no Drive subscription at all answers not_found: a free state too.
   step read net/not_found "Read the Drive subscription as JSON" \
-    "see whether a paid plan is in use" -- hipc --json drive subscription get
+    "see whether a paid plan is in use" -- hippius --json drive subscription get
   if [[ $LIST == 0 && $LAST_EXIT != 0 && "$(error_code "$LAST_ERR")" != not_found ]]; then
     # Without the answer there is no telling a paid plan from none, so nothing is asked.
     BLOCK_SKIP="the Drive subscription could not be read, so nothing is bought"
@@ -1204,27 +1204,27 @@ drive_spend() {
   fi
   [[ -n "$BLOCK_SKIP" ]] ||
     spend_gate "a Drive Starter plan, monthly, cancelled at once" \
-      "one month of Starter (hipc drive plans shows it), from the balance; a cancel refunds none"
+      "one month of Starter (hippius drive plans shows it), from the balance; a cancel refunds none"
   ledger_add drive-sub solo
   step spend net "Subscribe to Starter" "buy the cheapest plan from the balance" \
-    -- hipc --output text drive subscription subscribe --plan solo --period monthly --yes
+    -- hippius --output text drive subscription subscribe --plan solo --period monthly --yes
   subscribed=$LAST_EXIT
   ledger_created drive-sub solo "$subscribed" -
   bought "$subscribed"
   [[ $LIST == 1 || -n "$BLOCK_SKIP" || $subscribed != 0 ]] || printf 'drive-sub\n' >>"$WORK/spent"
   step read net "Read the Drive subscription" "confirm the plan is Starter" \
-    -- hipc --json drive subscription get
+    -- hippius --json drive subscription get
   [[ $LIST == 1 || $subscribed == 0 ]] ||
     SKIP_REASON="the subscribe did not exit 0, so this run bought nothing to cancel"
   # A plan bought a moment ago can still be confirming; its cancel answers 425 until then.
   RETRY_425=6
   step undo net "Cancel the plan" "undo the subscribe: it ends with the paid period" \
-    -- hipc --json drive subscription cancel --yes
+    -- hippius --json drive subscription cancel --yes
   local cancelled=$LAST_EXIT
   # A cancel that exited 0 is not sent again: the exit trap only reads a `cancelled` line.
   [[ $LIST == 1 || -n "$BLOCK_SKIP" || $cancelled != 0 ]] || ledger_mark drive-sub solo cancelled
   step read net "Read the Drive subscription" "confirm the plan is cancelled" \
-    -- hipc --json drive subscription get
+    -- hippius --json drive subscription get
   check online "the plan is cancelled" -- undone drive-sub "$LAST_OUT"
   if [[ $LIST == 0 && $OFFLINE == 0 && $cancelled == 0 ]] && undone drive-sub "$LAST_OUT"; then
     ledger_remove drive-sub solo
@@ -1238,94 +1238,94 @@ drive_spend() {
 # shellcheck disable=SC2016 # jq source.
 POLICY_IS_DENY='(.policy | if type == "string" then fromjson else . end) as $p
   | ($p.Statement | type) == "array" and ($p.Statement | length) == 1 and
-    ($p.Statement[0] | .Sid == "HipcManualDenyNothing" and .Effect == "Deny" and
+    ($p.Statement[0] | .Sid == "HippiusManualDenyNothing" and .Effect == "Deny" and
       ([.Action] | flatten) == ["s3:GetObject"] and
-      ((.Resource | type) == "string" and (.Resource | endswith("/hipc-manual-denied/*"))))
+      ((.Resource | type) == "string" and (.Resource | endswith("/hippius-manual-denied/*"))))
 '
 
 scenario_s3() {
   local bucket="$1" token_name="$2" token_id fake first_bucket
   begin_scenario s3 "buckets, tokens and an AWS profile; the write tier creates and deletes"
   login
-  step read net "List the S3 plans" "compare the S3 plans" -- hipc --output text s3 plans
+  step read net "List the S3 plans" "compare the S3 plans" -- hippius --output text s3 plans
   step read net "Read the S3 subscription" "see the plan in use, or pay as you go" \
-    -- hipc --output text s3 subscription get
-  step read net "List the buckets" "see the account's buckets" -- hipc --output text s3 buckets list
+    -- hippius --output text s3 subscription get
+  step read net "List the buckets" "see the account's buckets" -- hippius --output text s3 buckets list
   step read net "Read daily bucket usage" "see daily per-bucket storage and cost" \
-    -- hipc --output text s3 buckets usage --limit 10
+    -- hippius --output text s3 buckets usage --limit 10
   step read net "List the buckets as JSON" "take a bucket name to list its objects" \
-    -- hipc --json s3 buckets list
+    -- hippius --json s3 buckets list
   first_bucket="$(pick "<first-bucket>" "$bucket" '.items[0] | row_name')"
   [[ -n "$first_bucket" ]] || SKIP_REASON="the account has no bucket"
   step read net "List a bucket's objects" "see its first keys; the listing moves no bytes" \
-    -- hipc --output text s3 buckets objects list "$first_bucket" --limit 10
+    -- hippius --output text s3 buckets objects list "$first_bucket" --limit 10
   step read net "List a bucket's top folders" "see its folders first, then its top-level keys" \
-    -- hipc --output text s3 buckets objects list "$first_bucket" --delimiter / --limit 10
+    -- hippius --output text s3 buckets objects list "$first_bucket" --delimiter / --limit 10
   step read net "List the bucket ACLs" "see which buckets are public" \
-    -- hipc --output text s3 buckets acl list
+    -- hippius --output text s3 buckets acl list
   step read net "List the S3 tokens" "see the access keys that exist" \
-    -- hipc --output text s3 tokens list
+    -- hippius --output text s3 tokens list
   step read net "List the live S3 tokens" "see only the access keys that still work" \
-    -- hipc --output text s3 tokens list --status active
+    -- hippius --output text s3 tokens list --status active
   step read net "Read the S3 subscription history" "see past plan changes" \
-    -- hipc --output text s3 subscription history --limit 5
+    -- hippius --output text s3 subscription history --limit 5
   step read net/not_found,permission,owner_only "Read a card checkout" \
     "see how an unknown checkout is answered; a real one is the intent a card subscribe prints" \
-    -- hipc --json s3 subscription checkout "$MISSING_UUID"
+    -- hippius --json s3 subscription checkout "$MISSING_UUID"
   step dry-run ok "Preview a subscribe" "see what subscribing to Pro sends; it is paid" \
-    -- hipc --output text s3 subscription subscribe --plan pro --dry-run
+    -- hippius --output text s3 subscription subscribe --plan pro --dry-run
   step dry-run ok "Preview a plan change" "see what moving to Business sends; it is paid" \
-    -- hipc --output text s3 subscription change --plan business --yes --dry-run
+    -- hippius --output text s3 subscription change --plan business --yes --dry-run
   step dry-run ok "Preview a cancel" "see what cancelling sends; the period is not refunded" \
-    -- hipc --output text s3 subscription cancel --yes --dry-run
+    -- hippius --output text s3 subscription cancel --yes --dry-run
   # A policy with no statement is refused (MalformedPolicy), so the one the write tier sets
   # holds one statement that grants nothing: it denies everyone reading a prefix the run
   # never writes, so the bucket stays private and nothing the run does is blocked.
   # shellcheck disable=SC2016 # jq source: $b is a jq variable.
   [[ $LIST == 1 ]] || jq -n --arg b "$bucket" '{Version: "2012-10-17", Statement: [{
-      Sid: "HipcManualDenyNothing", Effect: "Deny", Principal: "*", Action: "s3:GetObject",
-      Resource: "arn:aws:s3:::\($b)/hipc-manual-denied/*"}]}' >"$H/policy.json"
+      Sid: "HippiusManualDenyNothing", Effect: "Deny", Principal: "*", Action: "s3:GetObject",
+      Resource: "arn:aws:s3:::\($b)/hippius-manual-denied/*"}]}' >"$H/policy.json"
   if [[ "$TIER" == read ]]; then
     step dry-run ok "Preview creating a bucket" "see the request; the read tier creates nothing" \
-      -- hipc --output text s3 buckets create "$bucket" --dry-run
+      -- hippius --output text s3 buckets create "$bucket" --dry-run
     step dry-run ok "Preview replacing a bucket policy" \
       "see the request; the read tier changes no bucket" \
-      -- hipc --output text s3 buckets acl update "$bucket" --policy-file "$H/policy.json" \
+      -- hippius --output text s3 buckets acl update "$bucket" --policy-file "$H/policy.json" \
       --public --remove-others --yes --dry-run
     step dry-run ok "Preview a presigned URL" "see the request; the URL would read the object" \
-      -- hipc --output text s3 buckets objects presign "$bucket" hipc-manual.txt --reveal --dry-run
+      -- hippius --output text s3 buckets objects presign "$bucket" hippius-manual.txt --reveal --dry-run
     step dry-run ok "Preview creating a sub token" "see the request for a key scoped to it" \
-      -- hipc --output text s3 tokens create --kind sub --name "$token_name" --bucket "$bucket" \
+      -- hippius --output text s3 tokens create --kind sub --name "$token_name" --bucket "$bucket" \
       --dry-run
     step dry-run ok "Preview rotating a sub token" "see the request; nothing is rotated" \
-      -- hipc --output text s3 tokens rotate --kind sub "$MISSING_UUID" --reveal --yes --dry-run
+      -- hippius --output text s3 tokens rotate --kind sub "$MISSING_UUID" --reveal --yes --dry-run
   else
     ledger_add bucket "$bucket"
     step write net "Create a bucket" "a new bucket for this test, with a unique name" \
-      -- hipc --output text s3 buckets create "$bucket" --yes
+      -- hippius --output text s3 buckets create "$bucket" --yes
     local bucket_created=$LAST_EXIT
     # A bucket's id is its name.
     ledger_created bucket "$bucket" "$bucket_created" "$bucket"
     step read net "List the buckets" "confirm the new bucket is there" \
-      -- hipc --json s3 buckets list
+      -- hippius --json s3 buckets list
     check online "the list shows the new bucket" -- listed "$bucket"
     step read net "Read the bucket's ACL" "see that a new bucket is private" \
-      -- hipc --output text s3 buckets acl get "$bucket"
+      -- hippius --output text s3 buckets acl get "$bucket"
     step write net "Replace the bucket's policy" \
       "set a policy that only denies a prefix the run never writes; the bucket stays private" \
-      -- hipc --output text s3 buckets acl update "$bucket" --policy-file "$H/policy.json" \
+      -- hippius --output text s3 buckets acl update "$bucket" --policy-file "$H/policy.json" \
       --public --remove-others --yes
     step read net "Read the bucket's ACL as JSON" "confirm the new policy is the one sent" \
-      -- hipc --json s3 buckets acl get "$bucket"
+      -- hippius --json s3 buckets acl get "$bucket"
     check online "the policy is the deny statement" -- last_is "$POLICY_IS_DENY"
     step read net "Presign a download URL" \
       "a URL for a key in the new, empty bucket; the URL is masked in the log" \
-      -- hipc --json s3 buckets objects presign "$bucket" hipc-manual.txt --expires-in 60 --reveal
+      -- hippius --json s3 buckets objects presign "$bucket" hippius-manual.txt --expires-in 60 --reveal
     ledger_add s3-token "$token_name"
     OUT_TO="$H/s3-token.json"
     step write net "Create a sub token for the bucket" \
       "an access key that reaches only this bucket; the secret is shown once, so it goes to a file" \
-      -- hipc --json s3 tokens create --kind sub --name "$token_name" --bucket "$bucket" \
+      -- hippius --json s3 tokens create --kind sub --name "$token_name" --bucket "$bucket" \
       --reveal --yes
     local token_created=$LAST_EXIT
     token_id="$(pick "<token-id>" "$MISSING_UUID" '.id')"
@@ -1334,30 +1334,30 @@ scenario_s3() {
       # The create failed against the dead origin; a stand-in document lets the configure
       # step run, and its secret proves the mask works. Never in --list mode, which has no
       # work directory and no home to write to.
-      fake="hipc-manual-test-offline-s3-secret"
+      fake="hippius-manual-test-offline-s3-secret"
       add_secret "$fake" "<redacted>"
       printf '{"kind":"sub","access_key_id":"hip_OFFLINEMANUALTEST","secret":"%s"}\n' "$fake" \
         >"$H/s3-token.json"
       say "offline: ~/s3-token.json holds a stand-in key pair"
     fi
     step read net "List the S3 tokens" "confirm the new token is there" \
-      -- hipc --json s3 tokens list
+      -- hippius --json s3 tokens list
     check online "the list shows the new token" -- listed "$token_name"
     step local ok "Write an AWS profile from the token" \
       "point the AWS CLI at Hippius S3 with the new key pair, read from the file" \
-      -- hipc --output text s3 configure --from-token-file "$H/s3-token.json" \
-      --aws-profile hipc-manual
+      -- hippius --output text s3 configure --from-token-file "$H/s3-token.json" \
+      --aws-profile hippius-manual
     if [[ $OFFLINE == 1 ]]; then
       SKIP_REASON="offline: the AWS CLI would reach s3.hippius.com"
     elif ! command -v aws >/dev/null; then
       SKIP_REASON="the aws CLI is not installed"
     fi
     step ext ok "List the bucket with the AWS CLI" "prove the profile and the key work" \
-      -- aws --profile hipc-manual s3 ls "s3://$bucket"
+      -- aws --profile hippius-manual s3 ls "s3://$bucket"
     undo_needs "$token_created" "$token_id"
     step write net "Rotate the sub token" \
       "a new secret for the same key; the old one stops working, and the new one is masked" \
-      -- hipc --json s3 tokens rotate --kind sub "$token_id" --reveal --yes
+      -- hippius --json s3 tokens rotate --kind sub "$token_id" --reveal --yes
     # A rotation may answer a new id for the key; the revoke and the ledger follow it.
     local rotated
     rotated="$(pick "$token_id" "$token_id" '.id')"
@@ -1367,17 +1367,17 @@ scenario_s3() {
     fi
     undo_needs "$token_created" "$token_id"
     step undo net "Revoke the sub token" "undo the create: the key stops working" \
-      -- hipc --output text s3 tokens revoke --kind sub "$token_id" --yes
+      -- hippius --output text s3 tokens revoke --kind sub "$token_id" --yes
     local revoked=$LAST_EXIT
     step read net "List the S3 tokens" "confirm the token is gone or revoked" \
-      -- hipc --json s3 tokens list
+      -- hippius --json s3 tokens list
     check online "the list no longer shows the token as live" -- not_listed "$token_name"
     ledger_settle s3-token "$token_name" "$revoked"
     undo_needs "$bucket_created" "$bucket"
     step undo net "Delete the bucket" "undo the create" \
-      -- hipc --output text s3 buckets delete "$bucket" --yes
+      -- hippius --output text s3 buckets delete "$bucket" --yes
     local deleted=$LAST_EXIT
-    step read net "List the buckets" "confirm the bucket is gone" -- hipc --json s3 buckets list
+    step read net "List the buckets" "confirm the bucket is gone" -- hippius --json s3 buckets list
     check online "the list no longer shows the bucket" -- not_listed "$bucket"
     ledger_settle bucket "$bucket" "$deleted"
   fi
@@ -1388,98 +1388,98 @@ scenario_s3() {
 scenario_hub() {
   local key_name="$1" repository key_id subscription reference namespace model
   # A name no account is likely to hold: the availability read answers for it.
-  namespace="hipc-manual-${key_name##*-}"
+  namespace="hippius-manual-${key_name##*-}"
   [[ $LIST == 0 ]] || namespace="<namespace>"
   begin_scenario hub "read the registry; the write tier creates and deletes a CI key"
   login
-  step read net "List the Hub plans" "compare the registry plans" -- hipc --output text hub plans
+  step read net "List the Hub plans" "compare the registry plans" -- hippius --output text hub plans
   step read net "Read the Hub subscription" "see the plan in use" \
-    -- hipc --json hub subscription get
+    -- hippius --json hub subscription get
   subscription="$(pick "<subscription>" "$MISSING_NUMBER" '.subscription_id // .id')"
   [[ -n "$subscription" ]] || subscription="$MISSING_NUMBER"
   step dry-run ok "Preview a cancel" "see what cancelling sends; the period is not refunded" \
-    -- hipc --output text hub subscription cancel "$subscription" --yes --dry-run
+    -- hippius --output text hub subscription cancel "$subscription" --yes --dry-run
   step read net "Read the namespace status" "see whether the namespace is provisioned" \
-    -- hipc --output text hub namespace status
+    -- hippius --output text hub namespace status
   step read net "Check a namespace name" "see whether a new name is free to claim" \
-    -- hipc --output text hub namespace availability "$namespace"
+    -- hippius --output text hub namespace availability "$namespace"
   step dry-run ok "Preview claiming a namespace" \
     "see the request; a namespace is the account's one name in the registry, so none is claimed" \
-    -- hipc --output text hub namespace create "$namespace" --reveal --yes --dry-run
+    -- hippius --output text hub namespace create "$namespace" --reveal --yes --dry-run
   step read net/not_found,hub_unprovisioned "Read the namespace" "see the namespace's name and limits" \
-    -- hipc --json hub namespace get
+    -- hippius --json hub namespace get
   # It changes what every puller of the namespace sees, so it is a dry run in every tier.
   step dry-run ok "Preview making the namespace private" \
     "see the request; who may pull would change for everyone" \
-    -- hipc --output text hub namespace update --visibility private --yes --dry-run
+    -- hippius --output text hub namespace update --visibility private --yes --dry-run
   step read net/not_found,hub_unprovisioned "List the registry events" "see the namespace's audit trail" \
-    -- hipc --json hub events list
+    -- hippius --json hub events list
   step read net/not_found,hub_unprovisioned "Read the usage" "see storage and pulls against the plan" \
-    -- hipc --json hub usage
+    -- hippius --json hub usage
   step read net/not_found,hub_unprovisioned "Read the usage by repository" \
     "see each repository's size and pulls, every page of them" \
-    -- hipc --json hub usage --repositories
+    -- hippius --json hub usage --repositories
   step read net/hub_unprovisioned "List the repositories" "see the images in the namespace" \
-    -- hipc --json hub repositories list
-  repository="$(pick "<repository>" "library/hipc-manual" 'first(rows // [] | .[] | .name)')"
+    -- hippius --json hub repositories list
+  repository="$(pick "<repository>" "library/hippius-manual" 'first(rows // [] | .[] | .name)')"
   block_needs "$repository" "the namespace has no repository"
   step read net "Read a repository" "see the first repository's size and pulls" \
-    -- hipc --output text hub repositories get "$repository"
+    -- hippius --output text hub repositories get "$repository"
   step read net "List a repository's artifacts" "see the tags and digests of the first one" \
-    -- hipc --json hub artifacts list "$repository"
+    -- hippius --json hub artifacts list "$repository"
   reference="$(pick "<reference>" "latest" \
     'first(rows // [] | .[] | (.digest // (.tags // [] | .[0] | .name? // .)))')"
   [[ -n "$reference" ]] || SKIP_REASON="the repository has no artifact"
   step read net "Read an artifact" "see the first artifact's digest, tags and size" \
-    -- hipc --output text hub artifacts get "$repository" "$reference"
+    -- hippius --output text hub artifacts get "$repository" "$reference"
   step dry-run ok "Preview deleting the artifact" "see the request; nothing is deleted" \
-    -- hipc --output text hub artifacts delete "$repository" "${reference:-latest}" --yes --dry-run
+    -- hippius --output text hub artifacts delete "$repository" "${reference:-latest}" --yes --dry-run
   step dry-run ok "Preview deleting the repository" "see the request; nothing is deleted" \
-    -- hipc --output text hub repositories delete "$repository" --yes --dry-run
+    -- hippius --output text hub repositories delete "$repository" --yes --dry-run
   block_end
   # JSON, so a 403 for an account with no namespace can be told apart.
   step read net/hub_unprovisioned "List the Hub keys" "see the CI keys that exist" \
-    -- hipc --json hub keys list
+    -- hippius --json hub keys list
   step read net "List the models" "see the model index, first page" \
-    -- hipc --json hub models list --limit 5
-  model="$(pick "<model>" "library/hipc-manual" 'first(rows // [] | .[] | .name // .model)')"
+    -- hippius --json hub models list --limit 5
+  model="$(pick "<model>" "library/hippius-manual" 'first(rows // [] | .[] | .name // .model)')"
   [[ -n "$model" ]] || SKIP_REASON="the index has no model"
   step read net "Read a model" "see the first model's versions" \
-    -- hipc --output text hub models get "${model:-library/hipc-manual}" --limit 5
+    -- hippius --output text hub models get "${model:-library/hippius-manual}" --limit 5
   step read net "List the model formats" "see the formats the index knows" \
-    -- hipc --output text hub models formats
+    -- hippius --output text hub models formats
   step dry-run ok "Preview a subscribe" "see what subscribing to Builder sends; it is paid" \
-    -- hipc --output text hub subscription subscribe --plan Builder --dry-run
+    -- hippius --output text hub subscription subscribe --plan Builder --dry-run
   if [[ "$TIER" == read ]]; then
     step dry-run ok "Preview creating a CI key" "see the request; the read tier creates nothing" \
-      -- hipc --output text hub keys create --name "$key_name" --role read --expires-in 1 \
+      -- hippius --output text hub keys create --name "$key_name" --role read --expires-in 1 \
       --dry-run
     step dry-run ok "Preview rotating a CI key" "see the request; the read tier rotates nothing" \
-      -- hipc --output text hub keys rotate "$MISSING_NUMBER" --reveal --yes --dry-run
+      -- hippius --output text hub keys rotate "$MISSING_NUMBER" --reveal --yes --dry-run
   else
     ledger_add hub-key "$key_name"
     OUT_TO="$H/hub-key.json"
     step write net "Create a read-only CI key" \
       "a pull-only key that expires in a day; the secret is shown once, so it goes to a file" \
-      -- hipc --json hub keys create --name "$key_name" --role read --expires-in 1 --reveal --yes
+      -- hippius --json hub keys create --name "$key_name" --role read --expires-in 1 --reveal --yes
     local created=$LAST_EXIT
     key_id="$(pick "<hub-key-id>" "$MISSING_NUMBER" '.id')"
     ledger_created hub-key "$key_name" "$created" "$key_id"
-    step read net "List the Hub keys" "confirm the new key is there" -- hipc --json hub keys list
+    step read net "List the Hub keys" "confirm the new key is there" -- hippius --json hub keys list
     check online "the list shows the new key" -- listed "$key_name"
     undo_needs "$created" "$key_id"
     step read net "Read the CI key" "see the new key; no secret is shown" \
-      -- hipc --output text hub keys get "$key_id"
+      -- hippius --output text hub keys get "$key_id"
     hub_docker_login
     undo_needs "$created" "$key_id"
     step write net "Rotate the CI key" \
       "a new secret for the same key; the old one stops working, and the new one is masked" \
-      -- hipc --json hub keys rotate "$key_id" --reveal --yes
+      -- hippius --json hub keys rotate "$key_id" --reveal --yes
     undo_needs "$created" "$key_id"
     step undo net "Delete the CI key" "undo the create" \
-      -- hipc --output text hub keys delete "$key_id" --yes
+      -- hippius --output text hub keys delete "$key_id" --yes
     local deleted=$LAST_EXIT
-    step read net "List the Hub keys" "confirm the key is gone" -- hipc --json hub keys list
+    step read net "List the Hub keys" "confirm the key is gone" -- hippius --json hub keys list
     check online "the list no longer shows the key" -- not_listed "$key_name"
     ledger_settle hub-key "$key_name" "$deleted"
   fi
@@ -1522,76 +1522,76 @@ scenario_compute() {
   begin_scenario compute \
     "prices and capacity, VMs, databases, runners and SSH keys; a launch is a dry run below spend"
   login
-  step read net "List the regions" "see where a VM can run" -- hipc --output text compute regions
-  step read net "List the flavors" "see the VM sizes" -- hipc --json compute flavors
+  step read net "List the regions" "see where a VM can run" -- hippius --output text compute regions
+  step read net "List the flavors" "see the VM sizes" -- hippius --json compute flavors
   # The smallest flavor that is available: the fewest vCPUs, then the least memory.
   flavor="$(pick "<flavor>" "small" '[.. | objects | select(has("vcpus") and has("code"))
     | select(.available != false)] | sort_by(.vcpus, (.memory_mb // .memory_gb // 0))
     | first | .code')"
   step read net "Read the account's prices" "see what a VM costs this account" \
-    -- hipc --output text compute prices
+    -- hippius --output text compute prices
   step read net "Read the public prices" "see the list prices" \
-    -- hipc --output text compute public-prices
+    -- hippius --output text compute public-prices
   step read net "Read the quota" "see how much compute the account may use" \
-    -- hipc --output text compute quota
+    -- hippius --output text compute quota
   step read net "Read the charge cap" "see the most compute may spend before launches stop" \
-    -- hipc --output text compute charge-cap
+    -- hippius --output text compute charge-cap
   step read net "List the images" "see the operating systems a VM can boot" \
-    -- hipc --output text compute images
+    -- hippius --output text compute images
   step read net "List the apps" "see the one-click apps a VM can start with" \
-    -- hipc --output text compute apps
+    -- hippius --output text compute apps
   step read net "Read the placement groups" "see whether anti-affinity groups are offered" \
-    -- hipc --output text compute placement-groups
+    -- hippius --output text compute placement-groups
   step read net "Read the backup options" "see the backup intervals and what they cost" \
-    -- hipc --output text compute backups options
+    -- hippius --output text compute backups options
   [[ -n "$flavor" ]] || SKIP_REASON="the flavor list is empty"
   step read net "Check a launch" "ask whether the smallest flavor can launch now" \
-    -- hipc --output text compute feasibility --flavor "$flavor"
-  step read net "List the VMs" "see the running VMs" -- hipc --output text compute vms list
+    -- hippius --output text compute feasibility --flavor "$flavor"
+  step read net "List the VMs" "see the running VMs" -- hippius --output text compute vms list
   step read net "List the SSH keys" "see every key a VM can get, all pages" \
-    -- hipc --output text compute ssh-keys list --all
+    -- hippius --output text compute ssh-keys list --all
   step read net "List the account SSH keys" "see the keys every VM gets" \
-    -- hipc --output text compute account-ssh-keys
+    -- hippius --output text compute account-ssh-keys
   step read net "Check public IP availability" "see whether a public IPv4 is free" \
-    -- hipc --output text compute public-ip availability
+    -- hippius --output text compute public-ip availability
   [[ $LIST == 1 ]] || command -v ssh-keygen >/dev/null || SKIP_REASON="ssh-keygen is missing"
   step ext ok "Make an SSH key pair" "a throwaway key for this test, in the temporary home" \
-    -- ssh-keygen -q -t ed25519 -N "" -C hipc-manual -f "$H/hipc-manual-key"
+    -- ssh-keygen -q -t ed25519 -N "" -C hippius-manual -f "$H/hippius-manual-key"
   [[ -n "$flavor" ]] || SKIP_REASON="the flavor list is empty"
   step dry-run ok "Preview a VM launch" "see the launch request; a VM spends credits" \
-    -- hipc --output text compute vms create --flavor "$flavor" --name hipc-manual \
-    --ssh-public-key-file "$H/hipc-manual-key.pub" --dry-run
+    -- hippius --output text compute vms create --flavor "$flavor" --name hippius-manual \
+    --ssh-public-key-file "$H/hippius-manual-key.pub" --dry-run
   step dry-run ok "Preview a public IP" "see the request; a public IP spends credits" \
-    -- hipc --output text compute public-ip create vm_example --dry-run
+    -- hippius --output text compute public-ip create vm_example --dry-run
   if [[ "$TIER" == read ]]; then
     step dry-run ok "Preview adding the SSH key" "see the request; the read tier creates nothing" \
-      -- hipc --output text compute ssh-keys create --name "$key_name" \
-      --public-key-file "$H/hipc-manual-key.pub" --dry-run
+      -- hippius --output text compute ssh-keys create --name "$key_name" \
+      --public-key-file "$H/hippius-manual-key.pub" --dry-run
   else
     ledger_add ssh-key "$key_name"
     step write net "Add the SSH key" "store the public key for later launches" \
-      -- hipc --json compute ssh-keys create --name "$key_name" \
-      --public-key-file "$H/hipc-manual-key.pub" --yes
+      -- hippius --json compute ssh-keys create --name "$key_name" \
+      --public-key-file "$H/hippius-manual-key.pub" --yes
     local created=$LAST_EXIT
     key_id="$(pick "<ssh-key-id>" "$MISSING_NUMBER" '.id')"
     ledger_created ssh-key "$key_name" "$created" "$key_id"
     step read net "List the SSH keys" "confirm the new key is there" \
-      -- hipc --json compute ssh-keys list --all
+      -- hippius --json compute ssh-keys list --all
     check online "the list shows the new key" -- listed "$key_name"
     undo_needs "$created" "$key_id"
     step read net "Read the SSH key" "see the new key's fingerprint" \
-      -- hipc --output text compute ssh-keys get "$key_id"
+      -- hippius --output text compute ssh-keys get "$key_id"
     undo_needs "$created" "$key_id"
     step undo net "Delete the SSH key" "undo the create" \
-      -- hipc --output text compute ssh-keys delete "$key_id" --yes
+      -- hippius --output text compute ssh-keys delete "$key_id" --yes
     local deleted=$LAST_EXIT
     step read net "List the SSH keys" "confirm the key is gone" \
-      -- hipc --json compute ssh-keys list --all
+      -- hippius --json compute ssh-keys list --all
     check online "the list no longer shows the key" -- not_listed "$key_name"
     ledger_settle ssh-key "$key_name" "$deleted"
   fi
   step read net "List the VMs as JSON" "take the first VM to read" \
-    -- hipc --json compute vms list
+    -- hippius --json compute vms list
   vm="$(pick "<vm>" "$MISSING_UUID" 'first(rows // [] | .[] | objects | select(revoked | not)
     | .vm_id // .id)')"
   # A VM or database being deleted (decommissioning) is skipped; see `revoked`.
@@ -1606,12 +1606,12 @@ scenario_compute() {
   fi
   vm_dry_runs "${vm:-$MISSING_UUID}" "${flavor:-small}"
   step read net "List the databases" "see the managed PostgreSQL databases" \
-    -- hipc --json compute databases list
+    -- hippius --json compute databases list
   db="$(pick "<database>" "$MISSING_NUMBER" 'first(rows // [] | .[] | objects
     | select(revoked | not) | .id)')"
   first_db="$db"
   step read net "List the refused database launches" "see why a launch left no database" \
-    -- hipc --output text compute databases refusals
+    -- hippius --output text compute databases refusals
   [[ $SPENDS == 0 ]] || database_spend "$db_name"
   if [[ $SPENDS == 0 || $SPEND_OK == 0 ]]; then
     db="$first_db"
@@ -1630,31 +1630,31 @@ scenario_compute() {
 vm_reads() {
   local vm="$1"
   step read net "Read the VM" "see its state, flavor and addresses" \
-    -- hipc --output text compute vms get "$vm"
+    -- hippius --output text compute vms get "$vm"
   # A VM that is not confidential has no attestation; a VM that never failed over has no
   # history, and one with no backup policy no policy: each may answer not_found.
   step read net/not_found "Read the VM's attestation" "see the evidence of what it runs" \
-    -- hipc --json compute vms attestation "$vm"
+    -- hippius --json compute vms attestation "$vm"
   step read net/not_found "List the VM's failovers" "see whether it moved to another server" \
-    -- hipc --json compute vms failovers "$vm"
+    -- hippius --json compute vms failovers "$vm"
   step read net "List the resize options" "see the flavors the VM can move to" \
-    -- hipc --output text compute vms resize-options "$vm"
+    -- hippius --output text compute vms resize-options "$vm"
   step read net/not_found "Read a resize" "see how an unknown resize id is answered" \
-    -- hipc --json compute vms resize-status "$vm" "$MISSING_NUMBER"
+    -- hippius --json compute vms resize-status "$vm" "$MISSING_NUMBER"
   step read net "Read the power policy" "see what a power-off from inside the VM does" \
-    -- hipc --output text compute vms power-policy get "$vm"
+    -- hippius --output text compute vms power-policy get "$vm"
   step read net/not_found "Read the public IP usage" "see the traffic of the VM's address" \
-    -- hipc --json compute public-ip usage "$vm" --range 24h
+    -- hippius --json compute public-ip usage "$vm" --range 24h
   step read net "Read the firewall" "see the VM's inbound rules" \
-    -- hipc --output text compute firewall get "$vm"
+    -- hippius --output text compute firewall get "$vm"
   step read net "List the exposures" "see the guest ports the internet can reach" \
-    -- hipc --output text compute exposures list "$vm"
+    -- hippius --output text compute exposures list "$vm"
   step read net/not_found "Read the backup policy" "see how often the VM is backed up" \
-    -- hipc --json compute backups policy get "$vm"
+    -- hippius --json compute backups policy get "$vm"
   step read net/not_found "List the backups" "see the restore points" \
-    -- hipc --json compute backups list "$vm"
+    -- hippius --json compute backups list "$vm"
   step read net/not_found "Read the last restore" "see the progress of a restore, if any" \
-    -- hipc --json compute backups restore-status "$vm"
+    -- hippius --json compute backups restore-status "$vm"
 }
 
 # The VM writes that are not undone within the run, or that a running VM would feel, as
@@ -1663,37 +1663,37 @@ vm_dry_runs() {
   local vm="$1" flavor="$2"
   [[ $LIST == 1 ]] || printf '{"rules":[]}\n' >"$H/firewall.json"
   step dry-run ok "Preview stopping the VM" "see the request; nothing is stopped" \
-    -- hipc --output text compute vms stop "$vm" --yes --dry-run
+    -- hippius --output text compute vms stop "$vm" --yes --dry-run
   step dry-run ok "Preview starting the VM" "see the request" \
-    -- hipc --output text compute vms start "$vm" --dry-run
+    -- hippius --output text compute vms start "$vm" --dry-run
   step dry-run ok "Preview rebooting the VM" "see the request; nothing reboots" \
-    -- hipc --output text compute vms reboot "$vm" --yes --dry-run
+    -- hippius --output text compute vms reboot "$vm" --yes --dry-run
   step dry-run ok "Preview a resize" "see the request; a bigger flavor costs more" \
-    -- hipc --output text compute vms resize "$vm" --flavor "$flavor" --yes --dry-run
+    -- hippius --output text compute vms resize "$vm" --flavor "$flavor" --yes --dry-run
   step dry-run ok "Preview a power policy" "see the request" \
-    -- hipc --output text compute vms power-policy update "$vm" --on-guest-poweroff stop --dry-run
+    -- hippius --output text compute vms power-policy update "$vm" --on-guest-poweroff stop --dry-run
   step dry-run ok "Preview an encrypted SSH session" "see the ticket request; ssh is not started" \
-    -- hipc --output text compute vms ssh "$vm" --dry-run
+    -- hippius --output text compute vms ssh "$vm" --dry-run
   step dry-run ok "Preview the SSH WebSocket byte proxy" "see the ticket request; no tunnel is opened" \
-    -- hipc --output text compute vms ssh-proxy "$vm" --dry-run
+    -- hippius --output text compute vms ssh-proxy "$vm" --dry-run
   step dry-run ok "Preview a firewall change" "see the request; it would close every port" \
-    -- hipc --output text compute firewall update "$vm" --rules-file "$H/firewall.json" \
+    -- hippius --output text compute firewall update "$vm" --rules-file "$H/firewall.json" \
     --remove-others --yes --dry-run
   step dry-run ok "Preview an exposure" "see the request; it would open a guest port" \
-    -- hipc --output text compute exposures create "$vm" --port 8080 --mode http --yes --dry-run
+    -- hippius --output text compute exposures create "$vm" --port 8080 --mode http --yes --dry-run
   step dry-run ok "Preview removing an exposure" "see the request" \
-    -- hipc --output text compute exposures delete "$vm" "$MISSING_NUMBER" --yes --dry-run
+    -- hippius --output text compute exposures delete "$vm" "$MISSING_NUMBER" --yes --dry-run
   step dry-run ok "Preview a backup policy" "see the request; backups are billed" \
-    -- hipc --output text compute backups policy update "$vm" --interval 86400 --yes --dry-run
+    -- hippius --output text compute backups policy update "$vm" --interval 86400 --yes --dry-run
   step dry-run ok "Preview removing the backup policy" "see the request" \
-    -- hipc --output text compute backups policy delete "$vm" --yes --dry-run
+    -- hippius --output text compute backups policy delete "$vm" --yes --dry-run
   step dry-run ok "Preview a restore" "see the request; a restore rolls the disk back" \
-    -- hipc --output text compute backups restore "$vm" --run-id "$MISSING_UUID" \
+    -- hippius --output text compute backups restore "$vm" --run-id "$MISSING_UUID" \
     --accept-rollback --yes --dry-run
   step dry-run ok "Preview releasing the public IP" "see the request" \
-    -- hipc --output text compute public-ip delete "$vm" --yes --dry-run
+    -- hippius --output text compute public-ip delete "$vm" --yes --dry-run
   step dry-run ok "Preview deleting the VM" "see the request; nothing is deleted" \
-    -- hipc --output text compute vms delete "$vm" --yes --dry-run
+    -- hippius --output text compute vms delete "$vm" --yes --dry-run
 }
 
 # The spend tier's VM: the smallest flavor, launched with --wait, then a power policy, an
@@ -1707,14 +1707,14 @@ vm_spend() {
   local flavor="$1" vm_name="$2" created ip_created closed=1 walled=1 outer
   SPEND_OK=0
   [[ -n "$flavor" ]] || BLOCK_SKIP="the flavor list is empty"
-  [[ $LIST == 1 || -s "$H/hipc-manual-key.pub" ]] || BLOCK_SKIP="the SSH key pair was not made"
+  [[ $LIST == 1 || -s "$H/hippius-manual-key.pub" ]] || BLOCK_SKIP="the SSH key pair was not made"
   [[ -n "$BLOCK_SKIP" ]] ||
     spend_gate "a VM of the smallest flavor ($flavor) with a public IP, deleted at the end" \
-      "the flavor's and the IP's hourly price (hipc compute prices) for the minutes they run"
+      "the flavor's and the IP's hourly price (hippius compute prices) for the minutes they run"
   ledger_add vm "$vm_name"
   step spend net "Launch a VM" "the smallest flavor, waiting until it runs" \
-    -- hipc --json compute vms create --flavor "$flavor" --name "$vm_name" \
-    --ssh-public-key-file "$H/hipc-manual-key.pub" --wait --yes
+    -- hippius --json compute vms create --flavor "$flavor" --name "$vm_name" \
+    --ssh-public-key-file "$H/hippius-manual-key.pub" --wait --yes
   created=$LAST_EXIT
   vm="$(pick "<new-vm>" "$MISSING_UUID" '.vm_id // .id')"
   ledger_created vm "$vm_name" "$created" "$vm"
@@ -1731,34 +1731,34 @@ vm_spend() {
   fi
   vm_reads "$vm"
   step write net "Set the power policy" "a power-off from inside the VM now stops it" \
-    -- hipc --output text compute vms power-policy update "$vm" --on-guest-poweroff stop
+    -- hippius --output text compute vms power-policy update "$vm" --on-guest-poweroff stop
   step read net "Read the power policy" "confirm it is stop" \
-    -- hipc --json compute vms power-policy get "$vm"
+    -- hippius --json compute vms power-policy get "$vm"
   check online "the policy is stop" -- last_is '.on_guest_poweroff == "stop"'
   step write net "Expose a port" "make guest port 8080, where nothing listens, reachable" \
-    -- hipc --json compute exposures create "$vm" --port 8080 --mode http --yes
+    -- hippius --json compute exposures create "$vm" --port 8080 --mode http --yes
   local exposure
   exposure="$(pick "<exposure>" "$MISSING_NUMBER" '.id // .exposure_id')"
   [[ -n "$exposure" ]] || SKIP_REASON="the exposure create answered no id"
   step undo net "Remove the exposure" "undo it: the port is private again" \
-    -- hipc --output text compute exposures delete "$vm" "${exposure:-$MISSING_NUMBER}" --yes
+    -- hippius --output text compute exposures delete "$vm" "${exposure:-$MISSING_NUMBER}" --yes
   [[ "$LAST_EXIT" != 0 ]] || closed=0
   step write net "Set a daily backup policy" "the VM is backed up once a day" \
-    -- hipc --output text compute backups policy update "$vm" --interval 86400 --yes
+    -- hippius --output text compute backups policy update "$vm" --interval 86400 --yes
   step undo net "Remove the backup policy" "undo it before the first backup is due" \
-    -- hipc --output text compute backups policy delete "$vm" --yes
+    -- hippius --output text compute backups policy delete "$vm" --yes
   step write net "Reboot the VM" "a reboot keeps the VM and its disk" \
-    -- hipc --output text compute vms reboot "$vm" --yes
+    -- hippius --output text compute vms reboot "$vm" --yes
   # An empty rule list blocks every inbound port of the public IP, before there is one; the
   # VM delete removes the firewall with the VM.
   [[ $LIST == 1 ]] || printf '{"rules":[]}\n' >"$H/firewall.json"
   step write net "Close every inbound port" \
     "an empty firewall blocks all inbound traffic before the public IP is attached" \
-    -- hipc --output text compute firewall update "$vm" --rules-file "$H/firewall.json" \
+    -- hippius --output text compute firewall update "$vm" --rules-file "$H/firewall.json" \
     --remove-others --yes
   [[ "$LAST_EXIT" != 0 ]] || walled=0
   step read net "Read the firewall" "confirm it has no rule" \
-    -- hipc --json compute firewall get "$vm"
+    -- hippius --json compute firewall get "$vm"
   check online "the firewall has no rule" -- last_is '.rules | type == "array" and length == 0'
   # The read-back gates the attach too: an update the server accepted but did not apply, or
   # rules under another key, must not leave a public IP on a VM with an open port.
@@ -1772,25 +1772,25 @@ vm_spend() {
   fi
   ledger_add public-ip "$vm_name"
   step spend net "Attach a public IP" "an IPv4 address, billed per second" \
-    -- hipc --json compute public-ip create "$vm" --yes
+    -- hippius --json compute public-ip create "$vm" --yes
   ip_created=$LAST_EXIT
   ledger_created public-ip "$vm_name" "$ip_created" "$vm"
   [[ -n "$BLOCK_SKIP" ]] || bought "$ip_created"
   step read net "Read the public IP" "see the new address" \
-    -- hipc --json compute public-ip get "$vm"
+    -- hippius --json compute public-ip get "$vm"
   step undo net "Release the public IP" "undo the attach: billing stops" \
-    -- hipc --output text compute public-ip delete "$vm" --yes
+    -- hippius --output text compute public-ip delete "$vm" --yes
   local released=$LAST_EXIT
   step read net/not_found "Read the public IP" "confirm the address is gone" \
-    -- hipc --json compute public-ip get "$vm"
+    -- hippius --json compute public-ip get "$vm"
   if [[ $LIST == 0 && $OFFLINE == 0 && $released == 0 ]] && undone public-ip "$LAST_OUT"; then
     ledger_remove public-ip "$vm_name"
   fi
   BLOCK_SKIP="$outer"
   step undo net "Delete the VM" "undo the launch: billing stops" \
-    -- hipc --output text compute vms delete "$vm" --yes
+    -- hippius --output text compute vms delete "$vm" --yes
   local deleted=$LAST_EXIT
-  step read net "List the VMs" "confirm the VM is gone" -- hipc --json compute vms list
+  step read net "List the VMs" "confirm the VM is gone" -- hippius --json compute vms list
   check online "the list no longer shows the VM" -- not_listed "$vm_name"
   [[ -n "$BLOCK_SKIP" ]] || ledger_settle vm "$vm_name" "$deleted"
   block_end
@@ -1799,28 +1799,28 @@ vm_spend() {
 database_reads() {
   local db="$1"
   step read net "Read the database" "see its state and how to connect" \
-    -- hipc --output text compute databases get "$db"
+    -- hippius --output text compute databases get "$db"
   step read net "List the database's events" "see what happened to it" \
-    -- hipc --output text compute databases events "$db"
+    -- hippius --output text compute databases events "$db"
   step read net "Read the database's metrics" "see its CPU, memory and storage" \
-    -- hipc --output text compute databases metrics "$db"
+    -- hippius --output text compute databases metrics "$db"
 }
 
 database_dry_runs() {
   local db="$1"
   step dry-run ok "Preview a database" "see the request; a database is billed by usage" \
-    -- hipc --output text compute databases create --tier starter --size s --engine-version 17 \
+    -- hippius --output text compute databases create --tier starter --size s --engine-version 17 \
     --reveal --yes --dry-run
   step dry-run ok "Preview a restart" "see the request; nothing restarts" \
-    -- hipc --output text compute databases restart "$db" --yes --dry-run
+    -- hippius --output text compute databases restart "$db" --yes --dry-run
   step dry-run ok "Preview a restore" "see the request; a restore makes a new database" \
-    -- hipc --output text compute databases restore "$db" --reveal --yes --dry-run
+    -- hippius --output text compute databases restore "$db" --reveal --yes --dry-run
   step dry-run ok "Preview exposing the database" "see the request; it would be reachable" \
-    -- hipc --output text compute databases exposure create "$db" --yes --dry-run
+    -- hippius --output text compute databases exposure create "$db" --yes --dry-run
   step dry-run ok "Preview closing the database" "see the request" \
-    -- hipc --output text compute databases exposure delete "$db" --yes --dry-run
+    -- hippius --output text compute databases exposure delete "$db" --yes --dry-run
   step dry-run ok "Preview deleting the database" "see the request; nothing is deleted" \
-    -- hipc --output text compute databases delete "$db" --yes --dry-run
+    -- hippius --output text compute databases delete "$db" --yes --dry-run
 }
 
 # The spend tier's database: the smallest (starter, s), deleted once it has been read. The
@@ -1830,11 +1830,11 @@ database_spend() {
   local db_name="$1" created
   SPEND_OK=0
   spend_gate "a starter database of size s, deleted at the end" \
-    "its usage price (hipc compute prices) for the minutes it runs"
+    "its usage price (hippius compute prices) for the minutes it runs"
   [[ $LIST == 1 ]] || mkdir -p "$H/database"
   ledger_add database "$db_name"
   step spend net "Create a database" "the smallest PostgreSQL database" \
-    -- hipc --json compute databases create --tier starter --size s --engine-version 17 \
+    -- hippius --json compute databases create --tier starter --size s --engine-version 17 \
     --name "$db_name" --credentials-dir "$H/database" --reveal --yes
   created=$LAST_EXIT
   db="$(pick "<new-database>" "$MISSING_NUMBER" '.id')"
@@ -1854,10 +1854,10 @@ database_spend() {
   wait_for_database "$db"
   database_reads "$db"
   step undo net "Delete the database" "undo the create: billing stops" \
-    -- hipc --output text compute databases delete "$db" --yes
+    -- hippius --output text compute databases delete "$db" --yes
   local deleted=$LAST_EXIT
   step read net "List the databases" "confirm the database is gone" \
-    -- hipc --json compute databases list
+    -- hippius --json compute databases list
   check online "the list no longer shows the database" -- not_listed "$db_name"
   [[ -n "$BLOCK_SKIP" ]] || ledger_settle database "$db_name" "$deleted"
   block_end
@@ -1870,7 +1870,7 @@ wait_for_database() {
   [[ $LIST == 0 && $OFFLINE == 0 && -z "$BLOCK_SKIP" ]] || return 0
   say "waiting for database $db to run (up to 10 minutes)"
   for ((i = 0; i < 40; i++)); do
-    if "$HIPC" --json compute databases get "$db" >"$WORK/wait.out" 2>/dev/null </dev/null &&
+    if "$HIPPIUS" --json compute databases get "$db" >"$WORK/wait.out" 2>/dev/null </dev/null &&
       jq -e '(.status // "") | test("running|failed|error"; "i")' "$WORK/wait.out" >/dev/null; then
       say "database $db: $(jq -r '.status' "$WORK/wait.out")"
       return 0
@@ -1889,32 +1889,32 @@ app_engine() {
     printf 'services:\n  web:\n    image: nginx:1.27\n    ports:\n      - "8080:80"\n' \
       >"$H/compose.yml"
   step read net "Read App Engine" "see whether the account may use it, and its limits" \
-    -- hipc --output text compute app-engine get
+    -- hippius --output text compute app-engine get
   step read net/permission "List the apps" "see the compose apps the account runs" \
-    -- hipc --json compute app-engine apps list
+    -- hippius --json compute app-engine apps list
   app="$(pick "<app>" "$MISSING_UUID" 'first(rows // [] | .[] | .vm_id // .id)')"
   block_needs "$app" "the account has no App Engine app"
   step read net "Read an app" "see the first app's compose and its last revisions" \
-    -- hipc --output text compute app-engine apps get "$app"
+    -- hippius --output text compute app-engine apps get "$app"
   step read net "Read the app's runtime" "see what the app's runner reports" \
-    -- hipc --output text compute app-engine apps runtime "$app"
+    -- hippius --output text compute app-engine apps runtime "$app"
   step read net "Read the guest components" "see the versions inside the app's VM" \
-    -- hipc --output text compute app-engine guest-components get "$app"
+    -- hippius --output text compute app-engine guest-components get "$app"
   step read net "Read the guest component update" "see whether an update is pending or done" \
-    -- hipc --output text compute app-engine guest-components update-status "$app"
+    -- hippius --output text compute app-engine guest-components update-status "$app"
   # Without --yes this never posts: exit 0 when no newer release is offered, or
   # confirmation_required when one is. An error code needs JSON, not text.
   step read net/confirmation_required "See whether a guest update is offered" \
     "without --yes nothing is posted: exit 0 when none is offered, or confirmation_required when one is" \
-    -- hipc --json compute app-engine guest-components update "$app"
+    -- hippius --json compute app-engine guest-components update "$app"
   block_end
   # A compose the platform refuses exits 1 `validation`, with every issue listed.
   step read net/permission,validation "Validate a compose" \
     "check a one-service compose; nothing is launched" \
-    -- hipc --json compute app-engine validate --compose-file "$H/compose.yml"
+    -- hippius --json compute app-engine validate --compose-file "$H/compose.yml"
   step read net/permission,validation "Fix a compose" \
     "see the compose the platform would run, written to a new file" \
-    -- hipc --json compute app-engine fix --compose-file "$H/compose.yml" \
+    -- hippius --json compute app-engine fix --compose-file "$H/compose.yml" \
     --output-file "$H/compose-fixed.yml"
   # A launch is a billed VM with a public IP, so it is a dry run in every tier. Its secrets
   # file holds this run's stand-in value, which the mask knows from the start: the dry run
@@ -1925,8 +1925,8 @@ app_engine() {
   fi
   step dry-run ok "Preview launching an app" \
     "see the validate and the launch requests; the secret is shown as a placeholder" \
-    -- hipc --json compute app-engine apps create --flavor small --compose-file "$H/compose.yml" \
-    --secrets-file "$H/app-secrets.json" --name hipc-manual --dry-run
+    -- hippius --json compute app-engine apps create --flavor small --compose-file "$H/compose.yml" \
+    --secrets-file "$H/app-secrets.json" --name hippius-manual --dry-run
   check always "the dry run shows a placeholder for the secret" -- last_is \
     '.requests[-1].body.secrets.DB_PASSWORD == "<the DB_PASSWORD from --secrets-file>"'
   check always "the dry run does not show the secret" -- app_secret_not_in_last
@@ -1941,34 +1941,34 @@ app_secret_not_in_last() {
 # every job a linked repository starts.
 runners() {
   step read net "Read the runner settings" "see whether runners are on, and their sizes" \
-    -- hipc --json compute runners settings get
+    -- hippius --json compute runners settings get
   if [[ $WRITES == 0 ]]; then
     step dry-run ok "Preview a runner setting" "see the request; runners bill each job" \
-      -- hipc --output text compute runners settings update --max-concurrent 1 --yes --dry-run
+      -- hippius --output text compute runners settings update --max-concurrent 1 --yes --dry-run
   else
     runner_max_change
   fi
   step read net "List the linked GitHub installations" "see the organizations runners serve" \
-    -- hipc --json compute runners installations list
+    -- hippius --json compute runners installations list
   local installation
   installation="$(pick "<installation>" "$MISSING_NUMBER" 'first(rows // [] | .[] | .id)')"
   step dry-run ok "Preview unlinking an installation" "see the request; nothing is unlinked" \
-    -- hipc --output text compute runners installations delete "${installation:-$MISSING_NUMBER}" \
+    -- hippius --output text compute runners installations delete "${installation:-$MISSING_NUMBER}" \
     --yes --dry-run
   step dry-run ok "Preview linking GitHub" "see the request; a person installs the App" \
-    -- hipc --output text compute runners connect --dry-run
+    -- hippius --output text compute runners connect --dry-run
   step read net "List the runner jobs" "see the jobs runners ran" \
-    -- hipc --output text compute runners jobs
+    -- hippius --output text compute runners jobs
   step read net "Read the runner usage" "see what the runners cost this month" \
-    -- hipc --output text compute runners usage
+    -- hippius --output text compute runners usage
   step read net "Read last month's runner usage" "see what the runners cost last month" \
-    -- hipc --output text compute runners usage --period last_month
+    -- hippius --output text compute runners usage --period last_month
   # A server without runner spend limits answers not_found ("not enabled on this server").
   step read net/not_found "Read the runner limit" "see the monthly runner spend cap" \
-    -- hipc --json compute runners limit get
+    -- hippius --json compute runners limit get
   if [[ $WRITES == 0 ]]; then
     step dry-run ok "Preview a runner limit" "see the request; it would change the cap" \
-      -- hipc --output text compute runners limit update --monthly-cap 1 --yes --dry-run
+      -- hippius --output text compute runners limit update --monthly-cap 1 --yes --dry-run
   else
     runner_cap_change
   fi
@@ -2000,15 +2000,15 @@ runner_max_change() {
   block_needs "$lower" "$why"
   change_begin runner-max settings "$max"
   step write net "Lower the runner concurrency" "one runner fewer at once; it is put back next" \
-    -- hipc --json compute runners settings update --max-concurrent "$lower" --yes
+    -- hippius --json compute runners settings update --max-concurrent "$lower" --yes
   step read net "Read the runner settings" "confirm the server kept the lower value" \
-    -- hipc --json compute runners settings get
+    -- hippius --json compute runners settings get
   check online "max_concurrent is the lower value" -- shows "$RUNNER_MAX_IS" settings "$lower"
   step undo net "Put the runner concurrency back" "the value read before the change" \
-    -- hipc --json compute runners settings update --max-concurrent "$max" --yes
+    -- hippius --json compute runners settings update --max-concurrent "$max" --yes
   local restored=$LAST_EXIT
   step read net "Read the runner settings" "confirm it is back" \
-    -- hipc --json compute runners settings get
+    -- hippius --json compute runners settings get
   check online "max_concurrent is back" -- shows "$RUNNER_MAX_IS" settings "$max"
   change_settle runner-max settings "$restored" "$RUNNER_MAX_IS" "$max"
   block_end
@@ -2017,10 +2017,10 @@ runner_max_change() {
 # The write tier raises an existing runner spend cap by one credit, and puts it back. A raise,
 # not a cut: a lower cap could stop a job that runs meanwhile. Only a cap of a whole number of
 # credits is raised; no cap at all is left alone, since what a `null` cap means is not
-# confirmed. hipc checks that the answer to the raise shows the cap it sent, and a read
-# confirms it. The put-back does not go through hipc's own reading of the fields, which is
+# confirmed. hippius checks that the answer to the raise shows the cap it sent, and a read
+# confirms it. The put-back does not go through hippius's own reading of the fields, which is
 # what this step tests: it sends the server's own `monthly_cap`, as read before the change,
-# back with `hipc api PUT`, so it restores the cap in whatever unit the server keeps it.
+# back with `hippius api PUT`, so it restores the cap in whatever unit the server keeps it.
 runner_cap_change() {
   local cap body higher=""
   cap="$(pick_answered "<cap>" "20" '.monthly_cap_credits')"
@@ -2035,16 +2035,16 @@ runner_cap_change() {
   change_begin runner-cap limit "$body"
   [[ $LIST == 1 || -n "$BLOCK_SKIP" ]] || printf '%s\n' "$body" >"$H/runner-limit.json"
   step write net "Raise the runner spend cap" "one credit more; it is put back next" \
-    -- hipc --json compute runners limit update --monthly-cap "$higher" --yes
+    -- hippius --json compute runners limit update --monthly-cap "$higher" --yes
   step read net "Read the runner limit" "confirm the server kept the new cap" \
-    -- hipc --json compute runners limit get
+    -- hippius --json compute runners limit get
   check online "the cap is the new one" -- shows "$RUNNER_CAP_IS" limit "$higher"
   step undo net "Put the runner spend cap back" "the server's own monthly_cap, read before" \
-    -- hipc --json api PUT "$(api_route "compute runners limit update" PUT)" \
+    -- hippius --json api PUT "$(api_route "compute runners limit update" PUT)" \
     --body-file "$H/runner-limit.json" --yes
   local restored=$LAST_EXIT
   step read net "Read the runner limit" "confirm it is back" \
-    -- hipc --json compute runners limit get
+    -- hippius --json compute runners limit get
   check online "the cap is back" -- shows "$RUNNER_CAP_BACK" limit "$body"
   change_settle runner-cap limit "$restored" "$RUNNER_CAP_BACK" "$body"
   block_end
@@ -2058,33 +2058,33 @@ scenario_cdn() {
   if [[ $LIST == 0 ]]; then
     printf '{"rules":[]}\n' >"$H/rules.json"
     # The API takes a request with exactly these ten keys, each one given.
-    printf '%s\n' '{"ip":"203.0.113.7","country":"FR","asn":64496,"host":"hipc-manual.example",' \
-      '"method":"GET","path":"/admin","query":"","headers":{"user-agent":"hipc-manual"},' \
+    printf '%s\n' '{"ip":"203.0.113.7","country":"FR","asn":64496,"host":"hippius-manual.example",' \
+      '"method":"GET","path":"/admin","query":"","headers":{"user-agent":"hippius-manual"},' \
       '"version":"HTTP/1.1","ssl":true}' | tr -d '\n' >"$H/waf-request.json"
     printf '203.0.113.7\n' >"$H/waf-items.txt"
     printf '198.51.100.0/24\n' >"$H/waf-items-2.txt"
     # A stand-in credential, never a real one; the dry run reads it and sends nothing.
-    printf '{"api_token":"hipc-manual-test-not-a-cloudflare-token","zone_id":"z"}\n' \
+    printf '{"api_token":"hippius-manual-test-not-a-cloudflare-token","zone_id":"z"}\n' \
       >"$H/dns-credentials.json"
-    add_secret "hipc-manual-test-not-a-cloudflare-token" "<redacted>"
+    add_secret "hippius-manual-test-not-a-cloudflare-token" "<redacted>"
   fi
-  step read net "Read the CDN prices" "see what traffic costs" -- hipc --output text cdn prices
+  step read net "Read the CDN prices" "see what traffic costs" -- hippius --output text cdn prices
   step read net "List the CDN regions" "see where the CDN serves from" \
-    -- hipc --output text cdn regions
+    -- hippius --output text cdn regions
   # The one read that is not a GET: the estimate is a POST that prices a month and stores
   # nothing.
   step read net "Estimate a month" \
     "price 100 GB served in France and a million requests; a POST that changes nothing" \
-    -- hipc --output text cdn estimate --traffic FR=100 --requests 1000000
-  step read net "List the zones" "see the sites the account serves" -- hipc --json cdn zones list
+    -- hippius --output text cdn estimate --traffic FR=100 --requests 1000000
+  step read net "List the zones" "see the sites the account serves" -- hippius --json cdn zones list
   zone="$(pick "<zone>" "z000000000000" 'first(rows // [] | .[] | .id)')"
-  step read net "List the WAF lists" "see the IP and country lists" -- hipc --json cdn lists list
+  step read net "List the WAF lists" "see the IP and country lists" -- hippius --json cdn lists list
   first_list="$(pick "<waf-list>" "blocked_ips" 'first(rows // [] | .[] | .name)')"
   [[ -n "$first_list" ]] || SKIP_REASON="the account has no WAF list"
   step read net "Read a WAF list" "see the first list's items" \
-    -- hipc --output text cdn lists get "$first_list"
+    -- hippius --output text cdn lists get "$first_list"
   step dry-run ok "Preview creating a zone" "see the request; a zone is billed for traffic" \
-    -- hipc --output text cdn zones create --name "$zone_name" --bucket "$bucket" --dry-run
+    -- hippius --output text cdn zones create --name "$zone_name" --bucket "$bucket" --dry-run
   if [[ $SPENDS == 1 ]]; then
     cdn_spend "$zone_name" "$cdn_bucket"
   else
@@ -2106,105 +2106,105 @@ scenario_cdn() {
 zone_reads() {
   local zone="$1" version purge
   step read net "Read the zone" "see its bucket, hostnames and settings" \
-    -- hipc --output text cdn zones get "$zone"
+    -- hippius --output text cdn zones get "$zone"
   step read net "Read the zone's spend cap" "see the most its traffic may cost a month" \
-    -- hipc --output text cdn cap get "$zone"
+    -- hippius --output text cdn cap get "$zone"
   step read net "List the zone's hostnames" "see the custom hostnames and their DNS state" \
-    -- hipc --output text cdn hostnames list "$zone"
+    -- hippius --output text cdn hostnames list "$zone"
   step read net "Read the zone's rules" "see its redirects and headers" \
-    -- hipc --output text cdn rules get "$zone"
+    -- hippius --output text cdn rules get "$zone"
   step read net "Read the zone's traffic" "see requests and bytes over time" \
-    -- hipc --output text cdn stats "$zone"
+    -- hippius --output text cdn stats "$zone"
   step read net "Read a zone's WAF settings" "see the firewall mode of the zone" \
-    -- hipc --output text cdn waf get "$zone"
+    -- hippius --output text cdn waf get "$zone"
   step read net "Read the WAF status" "see whether the published rules are live" \
-    -- hipc --output text cdn waf status "$zone"
+    -- hippius --output text cdn waf status "$zone"
   step read net "Read the WAF analytics" "see what the firewall did, by rule" \
-    -- hipc --output text cdn waf analytics "$zone"
+    -- hippius --output text cdn waf analytics "$zone"
   step read net "List the WAF events" "see the requests the firewall acted on" \
-    -- hipc --output text cdn waf events "$zone"
+    -- hippius --output text cdn waf events "$zone"
   step read net "Read the WAF rules" "see the custom rules" \
-    -- hipc --output text cdn waf rules get "$zone"
+    -- hippius --output text cdn waf rules get "$zone"
   step read net "Read the rate limits" "see the request limits" \
-    -- hipc --output text cdn waf rate-limits get "$zone"
+    -- hippius --output text cdn waf rate-limits get "$zone"
   # Testing a request needs CDN operator access, which an ordinary account lacks.
   step read net/permission,insufficient_grant "Test a request against the WAF" \
     "ask which published rules a request would match; changes nothing" \
-    -- hipc --json cdn waf test "$zone" --request-file "$H/waf-request.json"
+    -- hippius --json cdn waf test "$zone" --request-file "$H/waf-request.json"
   step read net "List the WAF versions" "see the published rule versions" \
-    -- hipc --json cdn waf versions list "$zone"
+    -- hippius --json cdn waf versions list "$zone"
   version="$(pick "<version>" "1" \
     'first(rows // [] | .[] | .version_number // .version // .number)')"
   [[ -n "$version" ]] || SKIP_REASON="the zone has no WAF version"
   step read net "Read a WAF version" "see what the first version published" \
-    -- hipc --output text cdn waf versions get "$zone" "${version:-1}"
+    -- hippius --output text cdn waf versions get "$zone" "${version:-1}"
   step read net "List the purges" "see the cache purges and their state" \
-    -- hipc --json cdn purges list "$zone"
+    -- hippius --json cdn purges list "$zone"
   purge="$(pick "<purge>" "$MISSING_NUMBER" 'first(rows // [] | .[] | .id)')"
   [[ -n "$purge" ]] || SKIP_REASON="the zone has no purge"
   step read net "Read a purge" "see the first purge's state" \
-    -- hipc --output text cdn purges get "$zone" "${purge:-$MISSING_NUMBER}"
+    -- hippius --output text cdn purges get "$zone" "${purge:-$MISSING_NUMBER}"
   # Domain Connect answers 404 when the hostname's DNS provider does not offer it, as for
   # an example hostname.
   step read net/not_found "Read a Domain Connect link" \
     "see the link a provider that offers Domain Connect would answer" \
-    -- hipc --json cdn hostnames domain-connect "$zone" hipc-manual.example.com
+    -- hippius --json cdn hostnames domain-connect "$zone" hippius-manual.example.com
 }
 
 # The zone writes that would change a live site, as dry runs in every tier.
 zone_dry_runs() {
   local zone="$1"
   step dry-run ok "Preview a zone change" "see the request; nothing changes" \
-    -- hipc --output text cdn zones update "$zone" --redirect-https true --yes --dry-run
+    -- hippius --output text cdn zones update "$zone" --redirect-https true --yes --dry-run
   step dry-run ok "Preview a spend cap" "see the request" \
-    -- hipc --output text cdn cap update "$zone" --monthly-cap 1 --yes --dry-run
+    -- hippius --output text cdn cap update "$zone" --monthly-cap 1 --yes --dry-run
   step dry-run ok "Preview adding a hostname" "see the request; it needs a domain the owner has" \
-    -- hipc --output text cdn hostnames create "$zone" hipc-manual.example.com --yes --dry-run
+    -- hippius --output text cdn hostnames create "$zone" hippius-manual.example.com --yes --dry-run
   step dry-run ok "Preview verifying a hostname" "see the request" \
-    -- hipc --output text cdn hostnames verify "$zone" hipc-manual.example.com --dry-run
+    -- hippius --output text cdn hostnames verify "$zone" hippius-manual.example.com --dry-run
   step dry-run ok "Preview writing the DNS records" \
     "see the request; the credential file is a stand-in and is never printed" \
-    -- hipc --output text cdn hostnames dns-setup "$zone" hipc-manual.example.com \
+    -- hippius --output text cdn hostnames dns-setup "$zone" hippius-manual.example.com \
     --provider cloudflare --credentials-file "$H/dns-credentials.json" --yes --dry-run
   step dry-run ok "Preview removing a hostname" "see the request" \
-    -- hipc --output text cdn hostnames delete "$zone" hipc-manual.example.com --yes --dry-run
+    -- hippius --output text cdn hostnames delete "$zone" hippius-manual.example.com --yes --dry-run
   step dry-run ok "Preview a purge" "see the request; a purge empties the cache" \
-    -- hipc --output text cdn purges create "$zone" --everything --dry-run
+    -- hippius --output text cdn purges create "$zone" --everything --dry-run
   step dry-run ok "Preview replacing the rules" "see the request; nothing is published" \
-    -- hipc --output text cdn rules update "$zone" --rules-file "$H/rules.json" \
+    -- hippius --output text cdn rules update "$zone" --rules-file "$H/rules.json" \
     --remove-others --yes --dry-run
   step dry-run ok "Preview a WAF mode" "see the request" \
-    -- hipc --output text cdn waf update "$zone" --mode log --yes --dry-run
+    -- hippius --output text cdn waf update "$zone" --mode log --yes --dry-run
   step dry-run ok "Preview replacing the WAF rules" "see the request; nothing is published" \
-    -- hipc --output text cdn waf rules update "$zone" --rules-file "$H/rules.json" \
+    -- hippius --output text cdn waf rules update "$zone" --rules-file "$H/rules.json" \
     --remove-others --yes --dry-run
   step dry-run ok "Preview replacing the rate limits" "see the request; nothing is published" \
-    -- hipc --output text cdn waf rate-limits update "$zone" --rules-file "$H/rules.json" \
+    -- hippius --output text cdn waf rate-limits update "$zone" --rules-file "$H/rules.json" \
     --remove-others --yes --dry-run
   step dry-run ok "Preview a WAF rollback" "see the request; nothing is published" \
-    -- hipc --output text cdn waf versions rollback "$zone" 1 --yes --dry-run
+    -- hippius --output text cdn waf versions rollback "$zone" 1 --yes --dry-run
   step dry-run ok "Preview deleting the zone" "see the request; nothing is deleted" \
-    -- hipc --output text cdn zones delete "$zone" --yes --dry-run
+    -- hippius --output text cdn zones delete "$zone" --yes --dry-run
 }
 
 waf_list_dry_runs() {
   local name="$1"
   step dry-run ok "Preview a WAF list" "see the request; the read tier creates nothing" \
-    -- hipc --output text cdn lists create "$name" --kind ip --items-file "$H/waf-items.txt" \
+    -- hippius --output text cdn lists create "$name" --kind ip --items-file "$H/waf-items.txt" \
     --dry-run
   step dry-run ok "Preview a list description" "see the request" \
-    -- hipc --output text cdn lists update "$name" --description "hipc manual test" --dry-run
+    -- hippius --output text cdn lists update "$name" --description "hippius manual test" --dry-run
   step dry-run ok "Preview adding items" "see the request" \
-    -- hipc --output text cdn lists items create "$name" --items-file "$H/waf-items-2.txt" \
+    -- hippius --output text cdn lists items create "$name" --items-file "$H/waf-items-2.txt" \
     --yes --dry-run
   step dry-run ok "Preview replacing the items" "see the request" \
-    -- hipc --output text cdn lists items update "$name" --items-file "$H/waf-items.txt" \
+    -- hippius --output text cdn lists items update "$name" --items-file "$H/waf-items.txt" \
     --remove-others --yes --dry-run
   step dry-run ok "Preview removing items" "see the request" \
-    -- hipc --output text cdn lists items delete "$name" --items-file "$H/waf-items.txt" \
+    -- hippius --output text cdn lists items delete "$name" --items-file "$H/waf-items.txt" \
     --yes --dry-run
   step dry-run ok "Preview deleting the list" "see the request" \
-    -- hipc --output text cdn lists delete "$name" --yes --dry-run
+    -- hippius --output text cdn lists delete "$name" --yes --dry-run
 }
 
 # A WAF list is free and used by no zone until a rule names it: the write tier makes one,
@@ -2213,24 +2213,24 @@ waf_list_writes() {
   local name="$1" created
   ledger_add cdn-list "$name"
   step write net "Create a WAF list" "an IP list for this test, with one documentation address" \
-    -- hipc --output text cdn lists create "$name" --kind ip --items-file "$H/waf-items.txt"
+    -- hippius --output text cdn lists create "$name" --kind ip --items-file "$H/waf-items.txt"
   created=$LAST_EXIT
   ledger_created cdn-list "$name" "$created" "$name"
   step write net "Describe the list" "set its note" \
-    -- hipc --output text cdn lists update "$name" --description "hipc manual test"
+    -- hippius --output text cdn lists update "$name" --description "hippius manual test"
   step write net "Add items" "add a documentation network" \
-    -- hipc --output text cdn lists items create "$name" --items-file "$H/waf-items-2.txt" --yes
+    -- hippius --output text cdn lists items create "$name" --items-file "$H/waf-items-2.txt" --yes
   step write net "Replace the items" "keep only the first address" \
-    -- hipc --output text cdn lists items update "$name" --items-file "$H/waf-items.txt" \
+    -- hippius --output text cdn lists items update "$name" --items-file "$H/waf-items.txt" \
     --remove-others --yes
   step write net "Remove items" "empty the list" \
-    -- hipc --output text cdn lists items delete "$name" --items-file "$H/waf-items.txt" --yes
-  step read net "Read the list" "confirm it is empty" -- hipc --json cdn lists get "$name"
+    -- hippius --output text cdn lists items delete "$name" --items-file "$H/waf-items.txt" --yes
+  step read net "Read the list" "confirm it is empty" -- hippius --json cdn lists get "$name"
   undo_needs "$created" "$name"
   step undo net "Delete the list" "undo the create" \
-    -- hipc --output text cdn lists delete "$name" --yes
+    -- hippius --output text cdn lists delete "$name" --yes
   local deleted=$LAST_EXIT
-  step read net "List the WAF lists" "confirm the list is gone" -- hipc --json cdn lists list
+  step read net "List the WAF lists" "confirm the list is gone" -- hippius --json cdn lists list
   check online "the list no longer shows the WAF list" -- not_listed "$name"
   ledger_settle cdn-list "$name" "$deleted"
 }
@@ -2245,12 +2245,12 @@ cdn_spend() {
     "at most 1 credit: the zone is billed for traffic, and nothing is uploaded or served"
   ledger_add bucket "$cdn_bucket"
   step write net "Create a bucket for the zone" "a new, empty bucket for this test" \
-    -- hipc --output text s3 buckets create "$cdn_bucket" --yes
+    -- hippius --output text s3 buckets create "$cdn_bucket" --yes
   bucket_created=$LAST_EXIT
   ledger_created bucket "$cdn_bucket" "$bucket_created" "$cdn_bucket"
   ledger_add cdn-zone "$zone_name"
   step spend net "Create a zone" "serve the empty bucket; --public says the objects become public" \
-    -- hipc --json cdn zones create --name "$zone_name" --bucket "$cdn_bucket" --public --yes
+    -- hippius --json cdn zones create --name "$zone_name" --bucket "$cdn_bucket" --public --yes
   created=$LAST_EXIT
   zone="$(pick "<new-zone>" "z000000000000" '.id')"
   ledger_created cdn-zone "$zone_name" "$created" "$zone"
@@ -2259,28 +2259,28 @@ cdn_spend() {
     BLOCK_SKIP="the create did not answer a zone id; the cleanup ledger looks for it by name"
   fi
   step write net "Cap the zone's spend" "at most 1 credit a month" \
-    -- hipc --output text cdn cap update "$zone" --monthly-cap 1 --yes
+    -- hippius --output text cdn cap update "$zone" --monthly-cap 1 --yes
   step write net "Redirect to HTTPS" "change one setting of the new zone" \
-    -- hipc --output text cdn zones update "$zone" --redirect-https true --yes
+    -- hippius --output text cdn zones update "$zone" --redirect-https true --yes
   step write net "Put the WAF in log mode" "the firewall logs and blocks nothing" \
-    -- hipc --output text cdn waf update "$zone" --mode log --yes
+    -- hippius --output text cdn waf update "$zone" --mode log --yes
   step write net "Purge the cache" "empty the new zone's cache; there is nothing in it" \
-    -- hipc --output text cdn purges create "$zone" --everything
+    -- hippius --output text cdn purges create "$zone" --everything
   zone_reads "$zone"
   step undo net "Delete the zone" "undo the create: billing stops" \
-    -- hipc --output text cdn zones delete "$zone" --yes
+    -- hippius --output text cdn zones delete "$zone" --yes
   local deleted=$LAST_EXIT
-  step read net "List the zones" "confirm the zone is gone" -- hipc --json cdn zones list
+  step read net "List the zones" "confirm the zone is gone" -- hippius --json cdn zones list
   check online "the list no longer shows the zone" -- not_listed "$zone_name"
   [[ -n "$BLOCK_SKIP" ]] || ledger_settle cdn-zone "$zone_name" "$deleted"
   block_end
   undo_needs "$bucket_created" "$cdn_bucket"
   [[ $LIST == 1 || $SPEND_OK == 1 ]] || SKIP_REASON="the purchase was declined"
   step undo net "Delete the zone's bucket" "undo the create" \
-    -- hipc --output text s3 buckets delete "$cdn_bucket" --yes
+    -- hippius --output text s3 buckets delete "$cdn_bucket" --yes
   local bucket_deleted=$LAST_EXIT
   [[ $LIST == 1 || $SPEND_OK == 1 ]] || SKIP_REASON="the purchase was declined"
-  step read net "List the buckets" "confirm the bucket is gone" -- hipc --json s3 buckets list
+  step read net "List the buckets" "confirm the bucket is gone" -- hippius --json s3 buckets list
   [[ $SPEND_OK == 0 ]] || ledger_settle bucket "$cdn_bucket" "$bucket_deleted"
 }
 
@@ -2295,30 +2295,30 @@ scenario_dns() {
   begin_scenario dns "DNS prices, targets, zones and records; every write is a dry run"
   step read net "Read the DNS prices" \
     "see the tiers and their limits before signing in; the prices are public, so no token is sent" \
-    -- hipc --output text dns prices
+    -- hippius --output text dns prices
   login
   step read net "List the record targets" \
-    "see the buckets, VMs and apps a record can point at" -- hipc --output text dns targets
+    "see the buckets, VMs and apps a record can point at" -- hippius --output text dns targets
   step read net "List the zones" "see the domains the account serves, and its zone quota" \
-    -- hipc --json dns zones list
+    -- hippius --json dns zones list
   zone="$(pick "<dns-zone>" "$MISSING_ZONE" 'first(rows // [] | .[] | .zone_id // .id)')"
   step dry-run ok "Preview claiming a domain" \
     "see the request; a zone claims a real domain and a zone slot, so no tier sends it" \
-    -- hipc --output text dns zones create hipc-manual.example.com --dry-run
+    -- hippius --output text dns zones create hippius-manual.example.com --dry-run
   block_needs "$zone" "the account has no DNS zone"
   step read net "Read the zone" "see its state, its nameservers and the delegation check" \
-    -- hipc --output text dns zones get "$zone"
+    -- hippius --output text dns zones get "$zone"
   step read net "Read the zone's DNSSEC state" \
     "see whether the zone is signed, and the DS record the registrar needs" \
-    -- hipc --output text dns zones dnssec get "$zone"
+    -- hippius --output text dns zones dnssec get "$zone"
   step read net "Read the zone's analytics" "see the queries of the last 24 hours" \
-    -- hipc --output text dns zones analytics "$zone"
+    -- hippius --output text dns zones analytics "$zone"
   step read net "List the zone's records" "see what the domain answers" \
-    -- hipc --json dns records list "$zone"
+    -- hippius --json dns records list "$zone"
   record="$(pick "<record>" "$MISSING_RECORD" 'first(rows // [] | .[] | .record_id // .id)')"
   [[ -n "$record" || -n "$BLOCK_SKIP" ]] || SKIP_REASON="the zone has no record"
   step read net "Read a record" "see the first record whole" \
-    -- hipc --output text dns records get "$zone" "${record:-$MISSING_RECORD}"
+    -- hippius --output text dns records get "$zone" "${record:-$MISSING_RECORD}"
   block_end
   # A dry run sends nothing, so ids that name nothing serve when the account has no zone.
   dns_dry_runs "${zone:-$MISSING_ZONE}" "${record:-$MISSING_RECORD}"
@@ -2331,41 +2331,41 @@ scenario_dns() {
 # there, and its dry run must not.
 dns_dry_runs() {
   local zone="$1" record="$2"
-  [[ $LIST == 1 ]] || printf '_hipc-manual 300 IN TXT "hipc manual test"\n' >"$H/zone.txt"
+  [[ $LIST == 1 ]] || printf '_hippius-manual 300 IN TXT "hippius manual test"\n' >"$H/zone.txt"
   step dry-run ok "Preview checking the delegation" \
     "see the request; a check that finds the nameservers makes a pending zone active" \
-    -- hipc --output text dns zones verify "$zone" --dry-run
+    -- hippius --output text dns zones verify "$zone" --dry-run
   step dry-run ok "Preview a scan" \
     "see the request; a scan looks up the domain's public records, and --apply would write them" \
-    -- hipc --output text dns zones scan "$zone" --dry-run
+    -- hippius --output text dns zones scan "$zone" --dry-run
   step dry-run ok "Preview an import" \
     "see the request, with the zonefile in its body; --apply would write its records" \
-    -- hipc --output text dns zones import "$zone" --file "$H/zone.txt" --dry-run
+    -- hippius --output text dns zones import "$zone" --file "$H/zone.txt" --dry-run
   step dry-run ok "Preview an export" \
     "see the one read an export sends; the zonefile would go to --output-file" \
-    -- hipc --output text dns zones export "$zone" --output-file "$H/export.zone" --dry-run
+    -- hippius --output text dns zones export "$zone" --output-file "$H/export.zone" --dry-run
   check always "the dry run wrote no zonefile" -- test ! -e "$H/export.zone"
   step dry-run ok "Preview a tier change" "see the request; the Pro tier is billed by the hour" \
-    -- hipc --output text dns zones update "$zone" --tier pro --yes --dry-run
+    -- hippius --output text dns zones update "$zone" --tier pro --yes --dry-run
   step dry-run ok "Preview signing the zone" \
     "see the request; a signed zone resolves only once the registrar has its DS record" \
-    -- hipc --output text dns zones dnssec update "$zone" --enable --yes --dry-run
+    -- hippius --output text dns zones dnssec update "$zone" --enable --yes --dry-run
   step dry-run ok "Preview a record" \
     "see the request; a real one is sent without a question, and the domain answers it at once" \
-    -- hipc --output text dns records create "$zone" --record-type TXT --name _hipc-manual \
-    --content hipc-manual-test --dry-run
+    -- hippius --output text dns records create "$zone" --record-type TXT --name _hippius-manual \
+    --content hippius-manual-test --dry-run
   step dry-run ok "Preview a record change" \
     "see the request; a real one is sent without a question too" \
-    -- hipc --output text dns records update "$zone" "$record" --ttl 300 --dry-run
+    -- hippius --output text dns records update "$zone" "$record" --ttl 300 --dry-run
   step dry-run ok "Preview removing a record" "see the request; nothing is removed" \
-    -- hipc --output text dns records delete "$zone" "$record" --yes --dry-run
+    -- hippius --output text dns records delete "$zone" "$record" --yes --dry-run
   step dry-run ok "Preview deleting the zone" "see the request; nothing is deleted" \
-    -- hipc --output text dns zones delete "$zone" --yes --dry-run
+    -- hippius --output text dns zones delete "$zone" --yes --dry-run
 }
 
 # The private network and managed Kubernetes, reads only. `network get` is a dry run in
 # every tier: the first one for an account creates its network. The kubeconfig dry run
-# needs a key file, which hipc reads before it decides to send nothing, so the scenario
+# needs a key file, which hippius reads before it decides to send nothing, so the scenario
 # writes one with the console's public test vector (seeds 11..42 and 1..32, never a real
 # key) in the temporary home, under the script's umask 077.
 scenario_network_kubernetes() {
@@ -2377,60 +2377,60 @@ scenario_network_kubernetes() {
   login
   step dry-run ok "Preview the network summary" \
     "see the request; the first get for an account creates its network, so it is never sent here" \
-    -- hipc --output text network get --dry-run
+    -- hippius --output text network get --dry-run
   step dry-run ok "Preview creating the network" \
     "see the request; a network cannot be removed once it is set up, so no tier sends it" \
-    -- hipc --output text network create --yes --dry-run
+    -- hippius --output text network create --yes --dry-run
   # An account with no network yet, or no Kubernetes access, may answer not_found; one whose
   # network was never set up answers network_unprovisioned (see error_code).
   step read net/not_found,network_unprovisioned "List the peers" \
     "see the devices and VMs enrolled in the network" \
-    -- hipc --json network peers list
+    -- hippius --json network peers list
   peer="$(pick "<peer>" "$MISSING_NUMBER" 'first(rows // [] | .[] | .id)')"
   [[ -n "$peer" ]] || SKIP_REASON="the network has no peer"
   step read net "Read a peer" "see the first peer's addresses and groups" \
-    -- hipc --json network peers get "${peer:-$MISSING_NUMBER}"
+    -- hippius --json network peers get "${peer:-$MISSING_NUMBER}"
   # A peer's name is its DNS name in the network, which a person or a service may be using,
   # so the rename is a dry run in every tier.
   step dry-run ok "Preview renaming a peer" "see the request; nothing is renamed" \
-    -- hipc --output text network peers update "${peer:-$MISSING_NUMBER}" --name hipc-manual \
+    -- hippius --output text network peers update "${peer:-$MISSING_NUMBER}" --name hippius-manual \
     --yes --dry-run
   step dry-run ok "Preview removing a peer" "see the request; the device would leave the network" \
-    -- hipc --output text network peers delete "${peer:-$MISSING_NUMBER}" --yes --dry-run
+    -- hippius --output text network peers delete "${peer:-$MISSING_NUMBER}" --yes --dry-run
   step read net/not_found,network_unprovisioned "List the peer groups" \
     "see the groups the policies name" \
-    -- hipc --json network groups list
+    -- hippius --json network groups list
   step read net/not_found,network_unprovisioned "List the network policies" \
     "see which groups may reach which" \
-    -- hipc --json network policies list
+    -- hippius --json network policies list
   step read net/not_found,network_unprovisioned "Read the isolation mode" \
     "see whether peers reach each other without a policy" \
-    -- hipc --json network isolation get
-  # The topology's first read for an account creates its network, but hipc reads the group
+    -- hippius --json network isolation get
+  # The topology's first read for an account creates its network, but hippius reads the group
   # list first and stops at its 403 when the network was never set up, so this is a read.
   step read net/not_found,network_unprovisioned "Read the topology" \
     "see the groups, peers, resources, and policies as one graph" \
-    -- hipc --json network topology
+    -- hippius --json network topology
   # The network writes (groups, policies, VPC networks, resources, routers, the isolation
   # mode) change who reaches what on a network people and services may be using, so no tier
   # sends one; the isolation switch is shown as a dry run.
   step dry-run ok "Preview switching the isolation mode" \
     "see the request; peers would reach each other only where a policy allows it" \
-    -- hipc --output text network isolation update --mode deny_intra --change-isolation --yes \
+    -- hippius --output text network isolation update --mode deny_intra --change-isolation --yes \
     --dry-run
   step read net/not_found,network_unprovisioned "List the VPC networks" \
     "see the private networks and their CIDRs" \
-    -- hipc --json network vpcs list
+    -- hippius --json network vpcs list
   vpc="$(pick "<vpc>" "$MISSING_NUMBER" 'first(rows // [] | .[] | .id)')"
   block_needs "$vpc" "the account has no VPC network"
   step read net "List a VPC's resources" "see the VMs and services attached to the first one" \
-    -- hipc --output text network vpcs resources list "$vpc"
+    -- hippius --output text network vpcs resources list "$vpc"
   step read net "List a VPC's routers" "see its routers and their addresses" \
-    -- hipc --output text network vpcs routers list "$vpc"
+    -- hippius --output text network vpcs routers list "$vpc"
   block_end
   step read net/not_found "List the Kubernetes clusters" \
     "see the managed clusters and their state" \
-    -- hipc --json compute kubernetes clusters list
+    -- hippius --json compute kubernetes clusters list
   cluster="$(pick "<cluster>" "$MISSING_NUMBER" 'first(rows // [] | .[] | .id)')"
   block_needs "$cluster" "the account has no Kubernetes cluster"
   cluster_reads "$cluster"
@@ -2439,13 +2439,13 @@ scenario_network_kubernetes() {
   [[ -n "$cluster" ]] || cluster="$MISSING_NUMBER"
   step read net/not_found "List the refused launches" \
     "see the cluster launches refused in the last 7 days" \
-    -- hipc --json compute kubernetes clusters refusals
+    -- hippius --json compute kubernetes clusters refusals
   [[ $LIST == 1 ]] || write_test_cluster_key "$key"
   check always "the key file is in this scenario's home" -- key_in_home "$key"
   cluster_dry_runs "$cluster" "$key"
   step dry-run ok "Preview fetching a kubeconfig" \
     "see the two reads a kubeconfig needs; the file itself would go only to --output-file" \
-    -- hipc --output text compute kubernetes clusters kubeconfig "$cluster" \
+    -- hippius --output text compute kubernetes clusters kubeconfig "$cluster" \
     --cluster-key-file "$key" --output-file "$H/kubeconfig" --dry-run
   check always "the dry run wrote no kubeconfig" -- test ! -e "$H/kubeconfig"
   logout
@@ -2455,17 +2455,17 @@ scenario_network_kubernetes() {
 cluster_reads() {
   local cluster="$1"
   step read net "Read the cluster" "see the first cluster's version and state" \
-    -- hipc --output text compute kubernetes clusters get "$cluster"
+    -- hippius --output text compute kubernetes clusters get "$cluster"
   step read net "List the cluster's events" "see what happened to it lately" \
-    -- hipc --output text compute kubernetes clusters events "$cluster"
+    -- hippius --output text compute kubernetes clusters events "$cluster"
   # The answer's download links fetch a snapshot without a token, so it needs --reveal; the
   # mask hides every download link.
   step read net "List the cluster's backups" "see its etcd snapshots; the links are masked" \
-    -- hipc --json compute kubernetes backups list "$cluster" --reveal
+    -- hippius --json compute kubernetes backups list "$cluster" --reveal
   step read net "List the node pools" "see the pools and their sizes" \
-    -- hipc --json compute kubernetes node-pools list "$cluster"
+    -- hippius --json compute kubernetes node-pools list "$cluster"
   step read net "List the operations" "see the changes running or blocked on the cluster" \
-    -- hipc --output text compute kubernetes operations list "$cluster"
+    -- hippius --output text compute kubernetes operations list "$cluster"
 }
 
 # Every cluster write as a dry run: none is undone within the run, and there is no
@@ -2474,25 +2474,25 @@ cluster_reads() {
 cluster_dry_runs() {
   local cluster="$1" key="$2"
   step dry-run ok "Preview a node pool" "see the request; a pool starts empty" \
-    -- hipc --output text compute kubernetes node-pools create "$cluster" --name hipc-manual \
+    -- hippius --output text compute kubernetes node-pools create "$cluster" --name hippius-manual \
     --flavor small --dry-run
   step dry-run ok "Preview scaling a pool" "see the request; nodes are billed" \
-    -- hipc --output text compute kubernetes node-pools scale "$cluster" "$MISSING_NUMBER" \
+    -- hippius --output text compute kubernetes node-pools scale "$cluster" "$MISSING_NUMBER" \
     --count 1 --cluster-key-file "$key" --yes --dry-run
   step dry-run ok "Preview cancelling an operation" "see the request" \
-    -- hipc --output text compute kubernetes operations cancel "$cluster" "$MISSING_NUMBER" \
+    -- hippius --output text compute kubernetes operations cancel "$cluster" "$MISSING_NUMBER" \
     --yes --dry-run
   step dry-run ok "Preview resuming an operation" "see the request" \
-    -- hipc --output text compute kubernetes operations resume "$cluster" "$MISSING_NUMBER" \
+    -- hippius --output text compute kubernetes operations resume "$cluster" "$MISSING_NUMBER" \
     --yes --dry-run
   step dry-run ok "Preview replacing a node" "see the request; the node is drained first" \
-    -- hipc --output text compute kubernetes nodes replace "$cluster" hipc-manual-node \
+    -- hippius --output text compute kubernetes nodes replace "$cluster" hippius-manual-node \
     --cluster-key-file "$key" --yes --dry-run
   step dry-run ok "Preview removing a node" "see the request" \
-    -- hipc --output text compute kubernetes nodes delete "$cluster" hipc-manual-node --yes \
+    -- hippius --output text compute kubernetes nodes delete "$cluster" hippius-manual-node --yes \
     --dry-run
   step dry-run ok "Preview deleting the cluster" "see the request; nothing is deleted" \
-    -- hipc --output text compute kubernetes clusters delete "$cluster" --yes --dry-run
+    -- hippius --output text compute kubernetes clusters delete "$cluster" --yes --dry-run
 }
 
 # The cluster key is the test vector from scripts/lib.sh, written under the script's umask
@@ -2506,46 +2506,46 @@ scenario_team() {
   local project_name="$1" project named billing billing_id rename_id rename_name member invite
   begin_scenario team "members, invites, projects and billing accounts; pick one, then reset"
   login
-  step read net "List the members" "see who is in the team" -- hipc --json account members list
+  step read net "List the members" "see who is in the team" -- hippius --json account members list
   member="$(pick "<member>" "$MISSING_NUMBER" 'first(rows // [] | .[] | .id)')"
   [[ -n "$member" ]] || member="$MISSING_NUMBER"
   # Member changes reach a real person, so they are dry runs in every tier.
   step dry-run ok "Preview a member change" "see the request; nothing changes" \
-    -- hipc --output text account members update "$member" --manage-team false --yes --dry-run
+    -- hippius --output text account members update "$member" --manage-team false --yes --dry-run
   step dry-run ok "Preview removing a member" "see the request; nobody is removed" \
-    -- hipc --output text account members delete "$member" --yes --dry-run
+    -- hippius --output text account members delete "$member" --yes --dry-run
   step read net "List the invites" "see invites not yet accepted" \
-    -- hipc --json account invites list
+    -- hippius --json account invites list
   invite="$(pick "<invite>" "$MISSING_NUMBER" 'first(rows // [] | .[] | .id)')"
   [[ -n "$invite" ]] || invite="$MISSING_NUMBER"
   step dry-run ok "Preview an invite" "see the request; an invite emails a real address" \
-    -- hipc --output text account invites create --email hipc-manual@example.com --dry-run
+    -- hippius --output text account invites create --email hippius-manual@example.com --dry-run
   step dry-run ok "Preview revoking an invite" "see the request; nothing is revoked" \
-    -- hipc --output text account invites revoke "$invite" --yes --dry-run
+    -- hippius --output text account invites revoke "$invite" --yes --dry-run
   # An invite token is a secret emailed to the invited person; this one is a stand-in.
   if [[ $LIST == 0 ]]; then
-    printf 'hipc-manual-test-not-an-invite-token\n' >"$H/invite.token"
-    add_secret "hipc-manual-test-not-an-invite-token" "<redacted>"
+    printf 'hippius-manual-test-not-an-invite-token\n' >"$H/invite.token"
+    add_secret "hippius-manual-test-not-an-invite-token" "<redacted>"
   fi
   step dry-run ok "Preview reading an invite" "see the request an emailed invite token makes" \
-    -- hipc --output text account invites preview --token-file "$H/invite.token" --yes --dry-run
+    -- hippius --output text account invites preview --token-file "$H/invite.token" --yes --dry-run
   step dry-run ok "Preview accepting an invite" "see the request; nothing is joined" \
-    -- hipc --output text account invites accept --token-file "$H/invite.token" --yes --dry-run
+    -- hippius --output text account invites accept --token-file "$H/invite.token" --yes --dry-run
   step read net "List the projects" "see the projects in the account" \
-    -- hipc --json account projects list
+    -- hippius --json account projects list
   project="$(pick "<project>" "default" 'first(rows // [] | .[] | .id)')"
   [[ -n "$project" ]] || project="default"
   # The Default project has no id the budget and quota routes take, so they read the first
   # project that has one, and are skipped when there is none.
   named="$(pick "<project>" "$MISSING_PROJECT" 'first(rows // [] | .[] | .id | select(. != null))')"
   step dry-run ok "Preview a project" "see the request; a project is free, so it is not confirmed" \
-    -- hipc --output text account projects create --name hipc-manual --dry-run
+    -- hippius --output text account projects create --name hippius-manual --dry-run
   [[ -n "$named" ]] || SKIP_REASON="the account has no project but the Default"
   step read net "Read a project's budget" "see its monthly limit and this month's spend" \
-    -- hipc --output text account projects budget get "${named:-$MISSING_PROJECT}"
+    -- hippius --output text account projects budget get "${named:-$MISSING_PROJECT}"
   [[ -n "$named" ]] || SKIP_REASON="the account has no project but the Default"
   step read net "Read a project's quota" "see its own limits beside the account's" \
-    -- hipc --output text account projects quota get "${named:-$MISSING_PROJECT}"
+    -- hippius --output text account projects quota get "${named:-$MISSING_PROJECT}"
   if [[ $WRITES == 0 ]]; then
     project_dry_runs "${named:-$MISSING_PROJECT}"
   else
@@ -2553,26 +2553,26 @@ scenario_team() {
   fi
   step dry-run ok "Preview a project transfer" \
     "see the request; a transfer gives the project to another account" \
-    -- hipc --output text account projects transfer "${named:-$MISSING_PROJECT}" \
+    -- hippius --output text account projects transfer "${named:-$MISSING_PROJECT}" \
     --to-account "$MISSING_ACCOUNT" --yes --dry-run
   step read net "List the project transfers" "see projects offered to or by the own account" \
-    -- hipc --output text account project-transfers list
+    -- hippius --output text account project-transfers list
   # A transfer offered to this account is the other account's to make, so the answers to one
   # are dry runs, by an id that names none.
   step dry-run ok "Preview accepting a transfer" "see the request" \
-    -- hipc --output text account project-transfers accept "$MISSING_NUMBER" --yes --dry-run
+    -- hippius --output text account project-transfers accept "$MISSING_NUMBER" --yes --dry-run
   step dry-run ok "Preview declining a transfer" "see the request" \
-    -- hipc --output text account project-transfers decline "$MISSING_NUMBER" --yes --dry-run
+    -- hippius --output text account project-transfers decline "$MISSING_NUMBER" --yes --dry-run
   step dry-run ok "Preview cancelling a transfer" "see the request" \
-    -- hipc --output text account project-transfers cancel "$MISSING_NUMBER" --yes --dry-run
+    -- hippius --output text account project-transfers cancel "$MISSING_NUMBER" --yes --dry-run
   step read net "List the billing accounts" "see which billing accounts pay" \
-    -- hipc --json account billing-accounts list
+    -- hippius --json account billing-accounts list
   billing="$(pick "<billing-account>" "default" 'first(rows // [] | .[] | .id)')"
   [[ -n "$billing" ]] || billing="default"
   # The billing account a write tier rename takes: the first with an id, and its name.
   rename_id="$(pick "<billing-account>" "$MISSING_BILLING" \
     'first(rows // [] | .[] | objects | select((.id | tostring) | startswith("bill_"))) | .id')"
-  rename_name="$(pick "<billing-name>" "hipc-manual-offline" \
+  rename_name="$(pick "<billing-name>" "hippius-manual-offline" \
     'first(rows // [] | .[] | objects | select((.id | tostring) | startswith("bill_")))
       | .name | strings')"
   # The Default billing account has no id the costs and update routes take.
@@ -2580,57 +2580,57 @@ scenario_team() {
   [[ "$billing" != bill_* && $LIST == 0 ]] || billing_id="$billing"
   [[ "$billing" != default ]] || SKIP_REASON="the account has only the Default billing account"
   step read net "Read a billing account's costs" "see what its projects cost, by project" \
-    -- hipc --output text account billing-accounts costs "$billing" --group-by project
+    -- hippius --output text account billing-accounts costs "$billing" --group-by project
   # There is no delete for a billing account, so its create is a dry run in every tier. The
   # write tier renames the first one and renames it back.
   step dry-run ok "Preview a billing account" "see the request; a billing account stays" \
-    -- hipc --output text account billing-accounts create --name hipc-manual --dry-run
+    -- hippius --output text account billing-accounts create --name hippius-manual --dry-run
   if [[ $WRITES == 0 ]]; then
     step dry-run ok "Preview renaming a billing account" "see the request; nothing is renamed" \
-      -- hipc --output text account billing-accounts update "$billing_id" --name hipc-manual \
+      -- hippius --output text account billing-accounts update "$billing_id" --name hippius-manual \
       --dry-run
   else
     billing_rename "$rename_id" "$rename_name"
   fi
   step local ok "Pick a project" "act in the first project from now on" \
-    -- hipc --output text account projects use "$project"
+    -- hippius --output text account projects use "$project"
   step local ok "Pick the Default project again" "reset the choice" \
-    -- hipc --output text account projects use default
+    -- hippius --output text account projects use default
   step local ok "Pick a billing account" "pay from the first billing account from now on" \
-    -- hipc --output text account billing-accounts use "$billing"
+    -- hippius --output text account billing-accounts use "$billing"
   step local ok "Pick the Default billing account again" "reset the choice" \
-    -- hipc --output text account billing-accounts use default
+    -- hippius --output text account billing-accounts use default
   step local ok "Act in the own account" "clear any account choice" \
-    -- hipc --output text account use self
+    -- hippius --output text account use self
   logout
   end_scenario
 }
 
 # The write tier renames the first billing account that has an id (not the Default one) and
 # renames it back, reading the list each time; there is no read of one billing account. A
-# name hipc would not send back as it is (one it trims, or one its --name refuses, such as an
+# name hippius would not send back as it is (one it trims, or one its --name refuses, such as an
 # invisible character or over 64 characters) is left alone: the put-back would fail.
 billing_rename() {
   local billing="$1" name="$2"
   block_needs "$billing" "the account has only the Default billing account"
   [[ -n "$BLOCK_SKIP" ]] || block_needs "$name" "the billing account has no name to put back"
   if [[ $LIST == 0 && -z "$BLOCK_SKIP" ]] && { [[ "$name" =~ ^[[:space:]]|[[:space:]]$ ]] ||
-    ! "$HIPC" --json --dry-run account billing-accounts update "$billing" --name "$name" \
+    ! "$HIPPIUS" --json --dry-run account billing-accounts update "$billing" --name "$name" \
       </dev/null >/dev/null 2>&1; }; then
-    BLOCK_SKIP="hipc would not send the billing account's name back as it is"
+    BLOCK_SKIP="hippius would not send the billing account's name back as it is"
   fi
   change_begin billing-name "$billing" "$name"
   step write net "Rename a billing account" "a name unique to this run; the old one is put back next" \
-    -- hipc --json account billing-accounts update "$billing" --name "$RENAME"
+    -- hippius --json account billing-accounts update "$billing" --name "$RENAME"
   step read net "List the billing accounts" "confirm the server kept the new name" \
-    -- hipc --json account billing-accounts list
+    -- hippius --json account billing-accounts list
   check online "the billing account has the new name" \
     -- shows "$BILLING_NAME_IS" "$billing" "$RENAME"
   step undo net "Rename the billing account back" "the name read before the change" \
-    -- hipc --json account billing-accounts update "$billing" --name "$name"
+    -- hippius --json account billing-accounts update "$billing" --name "$name"
   local restored=$LAST_EXIT
   step read net "List the billing accounts" "confirm the old name is back" \
-    -- hipc --json account billing-accounts list
+    -- hippius --json account billing-accounts list
   check online "the billing account has its old name" \
     -- shows "$BILLING_NAME_IS" "$billing" "$name"
   change_settle billing-name "$billing" "$restored" "$BILLING_NAME_IS" "$name"
@@ -2640,16 +2640,16 @@ billing_rename() {
 project_dry_runs() {
   local project="$1"
   step dry-run ok "Preview renaming a project" "see the request; nothing is renamed" \
-    -- hipc --output text account projects update "$project" --name hipc-manual --dry-run
+    -- hippius --output text account projects update "$project" --name hippius-manual --dry-run
   step dry-run ok "Preview a project budget" "see the request" \
-    -- hipc --output text account projects budget update "$project" --monthly-limit 1 \
+    -- hippius --output text account projects budget update "$project" --monthly-limit 1 \
     --alert-at 80 --block-launches false --yes --dry-run
   step dry-run ok "Preview removing the budget" "see the request" \
-    -- hipc --output text account projects budget delete "$project" --yes --dry-run
+    -- hippius --output text account projects budget delete "$project" --yes --dry-run
   step dry-run ok "Preview a project quota" "see the request" \
-    -- hipc --output text account projects quota update "$project" --vms 1 --yes --dry-run
+    -- hippius --output text account projects quota update "$project" --vms 1 --yes --dry-run
   step dry-run ok "Preview archiving a project" "see the request; nothing is archived" \
-    -- hipc --output text account projects delete "$project" --yes --dry-run
+    -- hippius --output text account projects delete "$project" --yes --dry-run
 }
 
 # A project is free: the write tier makes one, renames it, gives it a budget and a quota,
@@ -2658,36 +2658,36 @@ project_writes() {
   local name="$1" created id
   ledger_add project "$name"
   step write net "Create a project" "a project for this test, with a unique name" \
-    -- hipc --json account projects create --name "$name"
+    -- hippius --json account projects create --name "$name"
   created=$LAST_EXIT
   id="$(pick "<new-project>" "$MISSING_PROJECT" '.id')"
   ledger_created project "$name" "$created" "$id"
   undo_needs "$created" "$id"
   step write net "Rename the project" "a new name, which the ledger then follows" \
-    -- hipc --output text account projects update "${id:-$MISSING_PROJECT}" --name "$name-renamed"
+    -- hippius --output text account projects update "${id:-$MISSING_PROJECT}" --name "$name-renamed"
   if [[ $LIST == 0 && $LAST_EXIT == 0 ]]; then
     ledger_rename project "$name" "$name-renamed" "$id"
     name="$name-renamed"
   fi
   undo_needs "$created" "$id"
   step write net "Give the project a budget" "1 USD a month, an alert at 80%, no block" \
-    -- hipc --output text account projects budget update "${id:-$MISSING_PROJECT}" \
+    -- hippius --output text account projects budget update "${id:-$MISSING_PROJECT}" \
     --monthly-limit 1 --alert-at 80 --block-launches false --yes
   undo_needs "$created" "$id"
   step read net "Read the budget" "confirm the limit" \
-    -- hipc --output text account projects budget get "${id:-$MISSING_PROJECT}"
+    -- hippius --output text account projects budget get "${id:-$MISSING_PROJECT}"
   undo_needs "$created" "$id"
   step undo net "Remove the budget" "undo it" \
-    -- hipc --output text account projects budget delete "${id:-$MISSING_PROJECT}" --yes
+    -- hippius --output text account projects budget delete "${id:-$MISSING_PROJECT}" --yes
   undo_needs "$created" "$id"
   step write net "Set a project quota" "at most one VM in the project" \
-    -- hipc --output text account projects quota update "${id:-$MISSING_PROJECT}" --vms 1 --yes
+    -- hippius --output text account projects quota update "${id:-$MISSING_PROJECT}" --vms 1 --yes
   undo_needs "$created" "$id"
   step undo net "Archive the project" "undo the create; it owns nothing" \
-    -- hipc --output text account projects delete "${id:-$MISSING_PROJECT}" --yes
+    -- hippius --output text account projects delete "${id:-$MISSING_PROJECT}" --yes
   local deleted=$LAST_EXIT
   step read net "List the projects" "confirm the project is gone or archived" \
-    -- hipc --json account projects list
+    -- hippius --json account projects list
   check online "the list no longer shows the project as live" -- not_listed "$name"
   ledger_settle project "$name" "$deleted"
 }
@@ -2698,26 +2698,26 @@ scenario_support() {
     "read the tickets and their messages; opening or closing one is a dry run below spend"
   login
   step read net "List the tickets" "see open and closed support tickets" \
-    -- hipc --json support tickets list --limit 5
+    -- hippius --json support tickets list --limit 5
   ticket="$(pick "<ticket>" "$MISSING_NUMBER" 'first(rows // [] | .[] | .id)')"
   [[ -n "$ticket" ]] || SKIP_REASON="the account has no ticket"
   step read net "Read a ticket" "see the first ticket and its replies" \
-    -- hipc --output text support tickets get "$ticket"
+    -- hippius --output text support tickets get "$ticket"
   [[ -n "$ticket" ]] || SKIP_REASON="the account has no ticket"
   step read net "Read a ticket's messages" "see the thread of the first ticket, page by page" \
-    -- hipc --output text support tickets messages list "$ticket" --limit 5
+    -- hippius --output text support tickets messages list "$ticket" --limit 5
   [[ $LIST == 1 ]] || printf 'A test message from scripts/manual_test.sh. Do not send.\n' \
     >"$H/ticket.txt"
   step dry-run ok "Preview opening a ticket" \
     "see the request; a person on the support team would read a real one" \
-    -- hipc --output text support tickets create --subject "hipc manual test" \
+    -- hippius --output text support tickets create --subject "hippius manual test" \
     --body-file "$H/ticket.txt" --dry-run
   step dry-run ok "Preview closing a ticket" \
     "see the read of the ticket, then the close; a close ends the support team's work on it" \
-    -- hipc --output text support tickets update "${ticket:-$MISSING_NUMBER}" --status closed \
+    -- hippius --output text support tickets update "${ticket:-$MISSING_NUMBER}" --status closed \
     --dry-run
   step dry-run ok "Preview a reply" "see the request; a reply reaches the support team" \
-    -- hipc --output text support tickets reply "${ticket:-$MISSING_NUMBER}" \
+    -- hippius --output text support tickets reply "${ticket:-$MISSING_NUMBER}" \
     --body-file "$H/ticket.txt" --dry-run
   [[ $SPENDS == 0 ]] || ticket_spend "$tag"
   logout
@@ -2726,7 +2726,7 @@ scenario_support() {
 
 # The spend tier's ticket: a real one, which a person on the support team reads, so its
 # subject says what it is and asks them to close it. The run replies once, then closes it
-# itself when this hipc has `support tickets update`. The ticket stays in the list, closed:
+# itself when this hippius has `support tickets update`. The ticket stays in the list, closed:
 # the snapshot allows exactly the tickets this run opened.
 ticket_spend() {
   local tag="$1" opened id subject
@@ -2736,7 +2736,7 @@ ticket_spend() {
     "no credits; a person on the support team reads it"
   if [[ $LIST == 0 ]]; then
     printf '%s\n\n%s\n' \
-      "The hipc command-line tool's pre-release test (scripts/manual_test.sh) opened this ticket." \
+      "The hippius command-line tool's pre-release test (scripts/manual_test.sh) opened this ticket." \
       "Nobody needs help. Please close it; the test also closes it itself where it can." \
       >"$H/ticket-real.txt"
     printf 'The pre-release test checks that a reply is delivered. No answer is needed.\n' \
@@ -2744,7 +2744,7 @@ ticket_spend() {
   fi
   ledger_add ticket "$tag"
   step spend net "Open a ticket" "a real ticket whose subject asks the team to close it" \
-    -- hipc --json support tickets create --subject "$subject" --body-file "$H/ticket-real.txt" \
+    -- hippius --json support tickets create --subject "$subject" --body-file "$H/ticket-real.txt" \
     --yes
   opened=$LAST_EXIT
   id="$(pick "<new-ticket>" "$MISSING_NUMBER" '.id')"
@@ -2756,18 +2756,18 @@ ticket_spend() {
     BLOCK_SKIP="the create did not answer a ticket id; its subject asks the team to close it"
   fi
   step write net "Reply to the ticket" "a reply reaches the support team too" \
-    -- hipc --output text support tickets reply "$id" --body-file "$H/ticket-reply.txt"
+    -- hippius --output text support tickets reply "$id" --body-file "$H/ticket-reply.txt"
   # The close needs `support tickets update`; a binary without it lists no close, and at run
   # time the step is skipped, with the subject asking the team to close the ticket.
   if [[ $LIST == 0 ]] || has_command "support tickets update"; then
     has_command "support tickets update" ||
-      SKIP_REASON="this hipc has no \`support tickets update\`; the subject asks for a close"
+      SKIP_REASON="this hippius has no \`support tickets update\`; the subject asks for a close"
     step undo net "Close the ticket" "undo the create, as a customer closes a ticket" \
-      -- hipc --output text support tickets update "$id" --status closed --yes
+      -- hippius --output text support tickets update "$id" --status closed --yes
     local closed=$LAST_EXIT
     has_command "support tickets update" ||
-      SKIP_REASON="this hipc has no \`support tickets update\`; the ticket stays open"
-    step read net "Read the ticket" "confirm it is closed" -- hipc --json support tickets get "$id"
+      SKIP_REASON="this hippius has no \`support tickets update\`; the ticket stays open"
+    step read net "Read the ticket" "confirm it is closed" -- hippius --json support tickets get "$id"
     if [[ $LIST == 0 && $OFFLINE == 0 && $closed == 0 ]] && undone ticket "$LAST_OUT"; then
       ledger_remove ticket "$tag"
     fi
@@ -2780,32 +2780,32 @@ scenario_agent() {
   begin_scenario agent "JSON output, the schema, --all paging and the error codes"
   login
   step local ok "Read the schema" "an agent learns every command, flag and error code" \
-    -- hipc schema
+    -- hippius schema
   check always "the schema lists the commands and the error codes" -- schema_lists_commands
   step read net "List VMs as an agent" "AI_AGENT makes the output JSON with no flag" \
-    -- AI_AGENT=1 hipc compute vms list
+    -- AI_AGENT=1 hippius compute vms list
   check always "the answer is JSON" -- answer_is_json
   step read net "Read every page of a list" "--all follows every page into one array" \
-    -- hipc --json compute ssh-keys list --all
+    -- hippius --json compute ssh-keys list --all
   check online "the answer is one array" -- stdout_is_array
-  step read net "Call a route directly" "hipc api sends a GET with the token and prints it" \
-    -- hipc --json api GET "$(api_route status GET)"
+  step read net "Call a route directly" "hippius api sends a GET with the token and prints it" \
+    -- hippius --json api GET "$(api_route status GET)"
   check always "the answer is JSON" -- answer_is_json
-  step error err:confirmation_required "Send a write through hipc api without --yes" \
+  step error err:confirmation_required "Send a write through hippius api without --yes" \
     "a method other than GET or HEAD is confirmed, so nothing is sent" \
-    -- hipc --json api DELETE "$(api_route "s3 buckets delete" DELETE "$bucket")"
+    -- hippius --json api DELETE "$(api_route "s3 buckets delete" DELETE "$bucket")"
   step error net-err:auth "Use a bad token" "a wrong token is exit 1 with the code auth" \
-    -- "HIPPIUS_TOKEN=$BAD_TOKEN" hipc --json auth status
+    -- "HIPPIUS_TOKEN=$BAD_TOKEN" hippius --json auth status
   step error err:confirmation_required "Delete without --yes" \
     "a delete without --yes is refused locally, exit 2, and nothing is sent" \
-    -- hipc --json s3 buckets delete "$bucket"
+    -- hippius --json s3 buckets delete "$bucket"
   step error err:reveal_required "Create a token without --reveal" \
     "a command that returns a secret needs --reveal, exit 2" \
-    -- hipc --json s3 tokens create --kind sub --bucket "$bucket" --yes
+    -- hippius --json s3 tokens create --kind sub --bucket "$bucket" --yes
   step error err:usage "Pass a flag that does not exist" "a bad flag is exit 2 with the code usage" \
-    -- hipc --json compute vms list --bogus
+    -- hippius --json compute vms list --bogus
   step dry-run ok "Preview a write" "a dry run shows the request as JSON and exits 0" \
-    -- hipc --json s3 buckets create "$bucket" --dry-run
+    -- hippius --json s3 buckets create "$bucket" --dry-run
   logout
   end_scenario
 }
@@ -2833,7 +2833,7 @@ scenario_sandbox() {
   login
   step read net/token_scope_missing "List the sandboxes" \
     "see the account's sandboxes and their state; a token without the sandbox scope is refused" \
-    -- hipc --json sandbox list
+    -- hippius --json sandbox list
   if [[ $LIST == 0 && $LAST_EXIT != 0 && "$(error_code "$LAST_ERR")" == token_scope_missing ]]; then
     unscoped=1
   fi
@@ -2841,14 +2841,14 @@ scenario_sandbox() {
   first="$sandbox"
   if [[ $LIST == 0 ]]; then
     write_sandbox_owner_key "$key" || say "sandbox: the owner key file could not be written"
-    printf 'hipc manual test\n' >"$H/sandbox-file.txt"
+    printf 'hippius manual test\n' >"$H/sandbox-file.txt"
     # A stand-in, never a receipt: the dry run reads the file and verifies nothing.
     printf '{}\n' >"$H/receipt.json"
   fi
   check always "the owner key file is in this scenario's home" -- key_in_home "$key"
   step dry-run ok "Preview a launch" \
     "see the request, which carries the owner key's public half; a sandbox is billed by the second" \
-    -- hipc --output text sandbox create --flavor small --ttl "$SANDBOX_TTL" \
+    -- hippius --output text sandbox create --flavor small --ttl "$SANDBOX_TTL" \
     --owner-key-file "$key" --dry-run
   [[ $SPENDS == 0 ]] || sandbox_spend "$tag" "$key" "$unscoped"
   # Without a launch, the read runs on the first sandbox the account has, as in the read
@@ -2857,7 +2857,7 @@ scenario_sandbox() {
     sandbox="$first"
     block_needs "$sandbox" "the account has no sandbox to read"
     step read net/gone "Read a sandbox" "see the first sandbox's state, attestation and billed seconds" \
-      -- hipc --json sandbox get "$sandbox"
+      -- hippius --json sandbox get "$sandbox"
     block_end
   fi
   sandbox_dry_runs "${sandbox:-$MISSING_SANDBOX}"
@@ -2867,7 +2867,7 @@ scenario_sandbox() {
 }
 
 # A throwaway owner key in the file $1: 32 random bytes as 64 lowercase hex digits, a form
-# hipc reads. Never a key that owns a sandbox outside this run.
+# hippius reads. Never a key that owns a sandbox outside this run.
 write_sandbox_owner_key() {
   local seed
   seed="$(od -An -tx1 -N32 /dev/urandom | tr -dc '0-9a-f')"
@@ -2877,7 +2877,7 @@ write_sandbox_owner_key() {
   chmod 600 "$1"
 }
 
-# hipc must print the owner key nowhere, so the raw stdout and stderr of every step so far
+# hippius must print the owner key nowhere, so the raw stdout and stderr of every step so far
 # are searched for it, before the mask. grep reads the key from its file, so it is in no
 # argv.
 owner_key_not_printed() {
@@ -2885,54 +2885,54 @@ owner_key_not_printed() {
 }
 
 # Every sandbox write as a dry run, in every tier: a launch is billed, and the rest act on
-# a running sandbox. The in-guest ones show the two requests hipc sends the API, the read
+# a running sandbox. The in-guest ones show the two requests hippius sends the API, the read
 # of the sandbox and the tunnel ticket; what goes to the guest itself is not in a dry run.
 # None of them reads the owner key file, so none names one.
 sandbox_dry_runs() {
-  local sandbox="$1" job="job_hipcmanual"
+  local sandbox="$1" job="job_hippiusmanual"
   # Everything after `--` is the guest's command, so --dry-run comes before it.
   step dry-run ok "Preview running a command" \
     "see the read and the tunnel ticket a command needs; the command itself goes only to the guest" \
-    -- hipc --output text sandbox exec "$sandbox" --dry-run -- uname -a
+    -- hippius --output text sandbox exec "$sandbox" --dry-run -- uname -a
   step dry-run ok "Preview a background job" "see the requests; a detached command answers a job id" \
-    -- hipc --output text sandbox exec "$sandbox" --detach --dry-run \
+    -- hippius --output text sandbox exec "$sandbox" --detach --dry-run \
     -- sleep 60
   step dry-run ok "Preview listing the jobs" "see the requests" \
-    -- hipc --output text sandbox jobs list "$sandbox" --dry-run
+    -- hippius --output text sandbox jobs list "$sandbox" --dry-run
   step dry-run ok "Preview reading a job" "see the requests" \
-    -- hipc --output text sandbox jobs get "$sandbox" "$job" --dry-run
+    -- hippius --output text sandbox jobs get "$sandbox" "$job" --dry-run
   step dry-run ok "Preview reading a job's logs" "see the requests" \
-    -- hipc --output text sandbox jobs logs "$sandbox" "$job" --dry-run
+    -- hippius --output text sandbox jobs logs "$sandbox" "$job" --dry-run
   step dry-run ok "Preview killing a job" "see the requests; nothing is killed" \
-    -- hipc --output text sandbox jobs kill "$sandbox" "$job" --yes --dry-run
+    -- hippius --output text sandbox jobs kill "$sandbox" "$job" --yes --dry-run
   step dry-run ok "Preview copying a file in" "see the requests; the file's bytes go only to the guest" \
-    -- hipc --output text sandbox cp "$H/sandbox-file.txt" "$sandbox:/workspace/hipc-manual.txt" \
+    -- hippius --output text sandbox cp "$H/sandbox-file.txt" "$sandbox:/workspace/hippius-manual.txt" \
     --dry-run
   step dry-run ok "Preview copying a file out" "see the requests; a real one writes a new local file" \
-    -- hipc --output text sandbox cp "$sandbox:/workspace/hipc-manual.txt" \
+    -- hippius --output text sandbox cp "$sandbox:/workspace/hippius-manual.txt" \
     "$H/sandbox-download.txt" --dry-run
   check always "the dry run wrote no file" -- test ! -e "$H/sandbox-download.txt"
   step dry-run ok "Preview listing a directory" "see the requests" \
-    -- hipc --output text sandbox ls "$sandbox" /workspace --dry-run
+    -- hippius --output text sandbox ls "$sandbox" /workspace --dry-run
   step dry-run ok "Preview removing a file" \
     "see the requests; a real one asks, and removes the file for good" \
-    -- hipc --output text sandbox rm "$sandbox" /workspace/hipc-manual.txt --yes --dry-run
+    -- hippius --output text sandbox rm "$sandbox" /workspace/hippius-manual.txt --yes --dry-run
   step dry-run ok "Preview forwarding a port" \
     "see the requests; a real one listens on this machine's loopback until it is stopped" \
-    -- hipc --output text sandbox forward "$sandbox" 8080:8000 --dry-run
+    -- hippius --output text sandbox forward "$sandbox" 8080:8000 --dry-run
   step dry-run ok "Preview a longer lifetime" "see the request; the added time is billed" \
-    -- hipc --output text sandbox extend "$sandbox" --ttl "$SANDBOX_TTL" --yes --dry-run
+    -- hippius --output text sandbox extend "$sandbox" --ttl "$SANDBOX_TTL" --yes --dry-run
   step dry-run ok "Preview pausing a persistent sandbox" "see the request; nothing is paused" \
-    -- hipc --output text sandbox stop "$sandbox" --yes --dry-run
+    -- hippius --output text sandbox stop "$sandbox" --yes --dry-run
   step dry-run ok "Preview resuming a persistent sandbox" "see the request; nothing is resumed" \
-    -- hipc --output text sandbox start "$sandbox" --yes --dry-run
+    -- hippius --output text sandbox start "$sandbox" --yes --dry-run
   step dry-run ok "Preview promoting the sandbox to a VM" "see the requests; nothing is launched" \
-    -- hipc --output text sandbox convert-to-vm "$sandbox" --yes --dry-run
+    -- hippius --output text sandbox convert-to-vm "$sandbox" --yes --dry-run
   step dry-run ok "Preview destroying the sandbox" "see the request; nothing is destroyed" \
-    -- hipc --output text sandbox delete "$sandbox" --yes --dry-run
+    -- hippius --output text sandbox delete "$sandbox" --yes --dry-run
   step dry-run ok "Preview verifying a receipt" \
     "see what a verification reads; it runs on this machine and sends nothing in any case" \
-    -- hipc --output text sandbox verify-receipt --receipt-file "$H/receipt.json" \
+    -- hippius --output text sandbox verify-receipt --receipt-file "$H/receipt.json" \
     --expected-owner-pk 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef --dry-run
 }
 
@@ -2971,7 +2971,7 @@ sandbox_spend() {
   ledger_add sandbox "$tag"
   step spend net "Launch a sandbox" \
     "the smallest flavor, bound to the throwaway owner key, waiting until it is attested and ready" \
-    -- hipc --json sandbox create --flavor small --ttl "$SANDBOX_TTL" --owner-key-file "$key" \
+    -- hippius --json sandbox create --flavor small --ttl "$SANDBOX_TTL" --owner-key-file "$key" \
     --wait --yes
   created=$LAST_EXIT
   sandbox="$(pick "<new-sandbox>" "$MISSING_SANDBOX" '.sandbox_id // .id')"
@@ -2989,27 +2989,27 @@ sandbox_spend() {
     BLOCK_SKIP="the launch did not exit 0; the exit trap destroys the sandbox by its id, if it answered one"
   fi
   step read net "Read the sandbox" "see its state, its attestation and the seconds billed" \
-    -- hipc --output text sandbox get "$sandbox"
+    -- hippius --output text sandbox get "$sandbox"
   step write net "Copy a file in" \
     "upload a file over the attested tunnel; its bytes never pass through the API" \
-    -- hipc --output text sandbox cp "$H/sandbox-file.txt" "$sandbox:/workspace/hipc-manual.txt" \
+    -- hippius --output text sandbox cp "$H/sandbox-file.txt" "$sandbox:/workspace/hippius-manual.txt" \
     --owner-key-file "$key"
   step read net "List the workspace" "see the file in the guest" \
-    -- hipc --json sandbox ls "$sandbox" /workspace --owner-key-file "$key"
-  check online "the workspace holds the file" -- last_is 'tostring | contains("hipc-manual.txt")'
+    -- hippius --json sandbox ls "$sandbox" /workspace --owner-key-file "$key"
+  check online "the workspace holds the file" -- last_is 'tostring | contains("hippius-manual.txt")'
   step write net "Run a command" "read the file back inside the guest, as one JSON document" \
-    -- hipc --json sandbox exec "$sandbox" --owner-key-file "$key" \
-    -- cat /workspace/hipc-manual.txt
+    -- hippius --json sandbox exec "$sandbox" --owner-key-file "$key" \
+    -- cat /workspace/hippius-manual.txt
   check online "the command printed the file" \
-    -- last_is '.exit_code == 0 and ((.stdout // "") | contains("hipc manual test"))'
+    -- last_is '.exit_code == 0 and ((.stdout // "") | contains("hippius manual test"))'
   step undo net "Remove the file" "undo the copy" \
-    -- hipc --output text sandbox rm "$sandbox" /workspace/hipc-manual.txt --owner-key-file "$key" \
+    -- hippius --output text sandbox rm "$sandbox" /workspace/hippius-manual.txt --owner-key-file "$key" \
     --yes
   step undo net "Destroy the sandbox" "undo the launch: billing stops, and its disk key is erased" \
-    -- hipc --output text sandbox delete "$sandbox" --yes
+    -- hippius --output text sandbox delete "$sandbox" --yes
   local deleted=$LAST_EXIT
   step read net/not_found,gone "Read the sandbox" "confirm it is destroyed" \
-    -- hipc --json sandbox get "$sandbox"
+    -- hippius --json sandbox get "$sandbox"
   check online "the sandbox is destroyed" -- sandbox_destroyed
   if [[ $LIST == 0 && $OFFLINE == 0 && -z "$BLOCK_SKIP" && $deleted == 0 ]] && sandbox_destroyed; then
     ledger_remove sandbox "$tag"
@@ -3021,7 +3021,7 @@ sandbox_spend() {
 # line; fails when the list cannot be read, so an empty answer is never mistaken for a read.
 sandbox_ids() {
   local out
-  out="$("$HIPC" --json sandbox list --limit 50 2>/dev/null </dev/null)" || return 1
+  out="$("$HIPPIUS" --json sandbox list --limit 50 2>/dev/null </dev/null)" || return 1
   jq -r '(if type == "array" then . else (.sandboxes // .items // []) end)
     | map((.sandbox_id // .id // empty) | tostring) | .[]' <<<"$out" 2>/dev/null
 }
@@ -3044,15 +3044,15 @@ scenario_token_hygiene() {
   login
   check always "only the owner can read the config file" -- config_private
   step read net "Check the login as JSON" "the status shows a preview, never the token" \
-    -- hipc --json auth status
+    -- hippius --json auth status
   check always "stdout and stderr do not hold the token" -- no_token_in_last
   step read net "Read with --debug" "the request lines name no header and no token" \
-    -- hipc --debug --output text account list
+    -- hippius --debug --output text account list
   check always "stdout and stderr do not hold the token" -- no_token_in_last
   logout
   step error net-err:auth "Use a bad token from the environment" \
     "a bad HIPPIUS_TOKEN is exit 1 with the code auth, and it is not stored" \
-    -- "HIPPIUS_TOKEN=$BAD_TOKEN" hipc --json account list
+    -- "HIPPIUS_TOKEN=$BAD_TOKEN" hippius --json account list
   check always "the config file does not hold the bad token" -- no_bad_token_stored
   end_scenario
 }
@@ -3071,14 +3071,14 @@ release_target() {
   Darwin/x86_64) echo x86_64-apple-darwin ;;
   Linux/x86_64) echo x86_64-unknown-linux-musl ;;
   Linux/aarch64 | Linux/arm64) echo aarch64-unknown-linux-musl ;;
-  *) die "no release for $(uname -s)/$(uname -m); pass --hipc <path>" ;;
+  *) die "no release for $(uname -s)/$(uname -m); pass --hippius <path>" ;;
   esac
 }
 
 # Keeps the one SHA256SUMS line for this target, so the check needs no --ignore-missing,
 # which an older shasum lacks; fails when there is no such line.
 sums_list_tarball() {
-  grep " hipc-$1.tar.gz\$" "$WORK/release/SHA256SUMS" >"$WORK/release/SHA256SUMS.target"
+  grep " hippius-$1.tar.gz\$" "$WORK/release/SHA256SUMS" >"$WORK/release/SHA256SUMS.target"
 }
 
 # Downloads the latest release into the work directory, verifies it and unpacks it, as the
@@ -3103,14 +3103,14 @@ install_release() {
     }
   fi
   step setup ok "Download the latest release" "a fresh install, as the README describes" \
-    -- gh release download --repo "$REPO" "$tag" --pattern "hipc-$target.tar.gz" \
+    -- gh release download --repo "$REPO" "$tag" --pattern "hippius-$target.tar.gz" \
     --pattern SHA256SUMS --pattern SHA256SUMS.sigstore.json
   # A release made before the workflow signed SHA256SUMS has no bundle. The README treats
   # the signature as required, so the run stops here, with the reason, rather than check
   # the hash and go on, or fail inside cosign.
   if [[ $LIST == 0 && ! -s SHA256SUMS.sigstore.json ]]; then
     say "release $tag has no SHA256SUMS.sigstore.json: it predates signed checksums;" \
-      "pass --hipc <path> to test a binary you verified yourself"
+      "pass --hippius <path> to test a binary you verified yourself"
     exit 1
   fi
   check always "SHA256SUMS lists the tarball" -- sums_list_tarball "$target"
@@ -3122,12 +3122,12 @@ install_release() {
   sum=(shasum -a 256 -c SHA256SUMS.target)
   [[ $LIST == 1 ]] || command -v shasum >/dev/null || sum=(sha256sum -c SHA256SUMS.target)
   step setup ok "Verify the checksum" "the tarball is the one the release published" -- "${sum[@]}"
-  step setup ok "Unpack it" "the binary is hipc, at the top of the tarball" \
-    -- tar -xzf "hipc-$target.tar.gz"
+  step setup ok "Unpack it" "the binary is hippius, at the top of the tarball" \
+    -- tar -xzf "hippius-$target.tar.gz"
   if [[ $LIST == 0 ]]; then
     cd - >/dev/null
-    HIPC="$WORK/release/hipc"
-    [[ $FAILS == 0 && -x "$HIPC" ]] || {
+    HIPPIUS="$WORK/release/hippius"
+    [[ $FAILS == 0 && -x "$HIPPIUS" ]] || {
       say "the release could not be installed; stopping"
       exit 1
     }
@@ -3209,9 +3209,9 @@ else pick_doc end'
 list_snapshot() {
   local name argv
   while read -r name argv; do
-    printf '  [read] hipc --json %s\n' "$argv"
+    printf '  [read] hippius --json %s\n' "$argv"
   done <<<"$SNAPSHOT_READS"
-  printf '  [read] hipc --json compute public-ip get <vm> (for each VM)\n'
+  printf '  [read] hippius --json compute public-ip get <vm> (for each VM)\n'
 }
 
 # Runs one snapshot read in the snapshot home and writes what the snapshot keeps to
@@ -3224,7 +3224,7 @@ snapshot_read() {
   local name="$1" code
   shift
   if HOME="$WORK/snapshot/home" XDG_CONFIG_HOME="$WORK/snapshot/home/.config" \
-    "$HIPC" --json "$@" >"$WORK/snap.out" 2>"$WORK/snap.err" </dev/null; then
+    "$HIPPIUS" --json "$@" >"$WORK/snap.out" 2>"$WORK/snap.err" </dev/null; then
     jq --arg name "$name" "$JQ_DEFS $SNAPSHOT_FILTER" "$WORK/snap.out" >"$WORK/snap.value" \
       2>/dev/null || printf '"not JSON"' >"$WORK/snap.value"
     if jq -e '. == "not JSON" or (type == "object" and .incomplete == true)' \
@@ -3359,9 +3359,9 @@ take_snapshot() {
 setup() {
   SC="setup"
   if [[ $LIST == 1 ]]; then
-    printf 'scenario setup: install hipc, log in for the snapshot, snapshot the account\n'
+    printf 'scenario setup: install hippius, log in for the snapshot, snapshot the account\n'
     install_release
-    step setup ok "Print the version" "the binary under test" -- hipc --output text version
+    step setup ok "Print the version" "the binary under test" -- hippius --output text version
     login
     list_snapshot
     return 0
@@ -3369,16 +3369,16 @@ setup() {
   say "manual_test: tier $TIER, scenarios:$SELECTED"
   say "ledger: $WORK/ledger (after a SIGKILL, the list of what to delete by hand)"
   [[ $OFFLINE == 0 ]] || say "offline: every command runs with HIPPIUS_API_URL=$DEAD_ORIGIN and a fake token"
-  if [[ -z "$HIPC" ]]; then
+  if [[ -z "$HIPPIUS" ]]; then
     install_release
   else
-    say "hipc: $HIPC (from --hipc)"
+    say "hippius: $HIPPIUS (from --hippius)"
   fi
-  step setup ok "Print the version" "the binary under test" -- hipc --output text version
-  if ! "$HIPC" schema </dev/null 2>/dev/null |
+  step setup ok "Print the version" "the binary under test" -- hippius --output text version
+  if ! "$HIPPIUS" schema </dev/null 2>/dev/null |
     jq -r '.errors[] | "\(.code) \(.exit)"' >"$WORK/exits" 2>/dev/null; then
-    say "hipc schema gives no error table; every expected error code will FAIL"
-    record FAIL "hipc schema gives no error table"
+    say "hippius schema gives no error table; every expected error code will FAIL"
+    record FAIL "hippius schema gives no error table"
   fi
   # The script's own names for a network that was never set up and for an account with no Hub
   # namespace: each a 403, exit 1.
@@ -3418,7 +3418,7 @@ cleanup_list() {
     return 1
     ;;
   esac
-  "$HIPC" --json "${args[@]}" >"$WORK/clean.out" 2>"$WORK/clean.err" </dev/null
+  "$HIPPIUS" --json "${args[@]}" >"$WORK/clean.out" 2>"$WORK/clean.err" </dev/null
 }
 
 # The undo of a purchase that is not a delete by a name: the Drive plan is cancelled, the
@@ -3448,7 +3448,7 @@ cleanup_lost_sandbox() {
     found=1
     say "cleanup: sandbox $name ($state): $i is new since the launch; destroying it"
     cleanup_undo sandbox sandbox delete "$i"
-    if "$HIPC" --json sandbox get "$i" >"$WORK/clean.out" 2>"$WORK/clean.err" </dev/null; then
+    if "$HIPPIUS" --json sandbox get "$i" >"$WORK/clean.out" 2>"$WORK/clean.err" </dev/null; then
       undone sandbox "$WORK/clean.out" || failed=1
     else
       code="$(error_code "$WORK/clean.err")"
@@ -3493,7 +3493,7 @@ cleanup_state() {
       return 0
     fi
     if ! has_command "support tickets update"; then
-      say "cleanup: ticket $id: this hipc cannot close a ticket; its subject asks the support" \
+      say "cleanup: ticket $id: this hippius cannot close a ticket; its subject asks the support" \
         "team to close it"
       return 0
     fi
@@ -3525,7 +3525,7 @@ cleanup_state() {
   else
     say "cleanup: $kind $name: the cancel exited 0 in the scenario; reading it again"
   fi
-  if "$HIPC" --json "${read[@]}" >"$WORK/clean.out" 2>"$WORK/clean.err" </dev/null &&
+  if "$HIPPIUS" --json "${read[@]}" >"$WORK/clean.out" 2>"$WORK/clean.err" </dev/null &&
     undone "$kind" "$WORK/clean.out"; then
     say "cleanup: $kind $name: undone"
     ledger_remove "$kind" "$name"
@@ -3556,8 +3556,8 @@ cleanup_undo() {
   local kind="$1" tries=0 retries=0
   shift
   [[ "$kind" != drive-sub ]] || retries=6
-  say "cleanup: \$ hipc --json $(show_argv "$@") --yes"
-  while ! "$HIPC" --json "$@" --yes >"$WORK/clean.out" 2>"$WORK/clean.err" </dev/null; do
+  say "cleanup: \$ hippius --json $(show_argv "$@") --yes"
+  while ! "$HIPPIUS" --json "$@" --yes >"$WORK/clean.out" 2>"$WORK/clean.err" </dev/null; do
     if [[ $tries -lt $retries ]] &&
       jq -e '.error | .http_status == 425 or
         ((.details // {}) | tostring | test("still_confirming"))' \
@@ -3590,7 +3590,7 @@ cleanup_restore() {
     printf '%s\n' "$value" >"$WORK/restore/runner-cap.body"
     route="$(api_route "compute runners limit update" PUT)"
     undo=(api PUT "$route" --body-file "$WORK/restore/runner-cap.body")
-    hand="printf '%s\\n' $(quote_word "$value") | hipc api PUT $route --body-file - --yes"
+    hand="printf '%s\\n' $(quote_word "$value") | hippius api PUT $route --body-file - --yes"
     read=(compute runners limit get)
     filter="$RUNNER_CAP_BACK"
     ;;
@@ -3601,7 +3601,7 @@ cleanup_restore() {
     ;;
   esac
   cleanup_undo "$kind" "${undo[@]}"
-  if "$HIPC" --json "${read[@]}" >"$WORK/clean.out" 2>"$WORK/clean.err" </dev/null &&
+  if "$HIPPIUS" --json "${read[@]}" >"$WORK/clean.out" 2>"$WORK/clean.err" </dev/null &&
     jq -e --arg id "$id" --arg v "$value" "$JQ_DEFS $filter" "$WORK/clean.out" >/dev/null; then
     say "cleanup: $kind $id: put back"
     ledger_remove "$kind" "$id"
@@ -3611,7 +3611,7 @@ cleanup_restore() {
   if [[ $OFFLINE == 1 && "$code" == unavailable ]]; then
     say "cleanup: $kind $id: cannot read it (unavailable); offline, nothing was changed"
   else
-    [[ -n "$hand" ]] || hand="hipc $(show_argv "${undo[@]}") --yes"
+    [[ -n "$hand" ]] || hand="hippius $(show_argv "${undo[@]}") --yes"
     say "cleanup: $kind $id: FAIL, not provably put back; put it back by hand: $hand"
     record FAIL "cleanup: $kind $id may be left changed"
   fi
@@ -3706,8 +3706,8 @@ cleanup_one() {
     return 0
     ;;
   esac
-  say "cleanup: \$ hipc --json $(show_argv "${delete_args[@]}") --yes"
-  if ! "$HIPC" --json "${delete_args[@]}" --yes >"$WORK/clean.out" 2>"$WORK/clean.err" \
+  say "cleanup: \$ hippius --json $(show_argv "${delete_args[@]}") --yes"
+  if ! "$HIPPIUS" --json "${delete_args[@]}" --yes >"$WORK/clean.out" 2>"$WORK/clean.err" \
     </dev/null; then
     mask_secrets_in "$WORK/clean.err"
     show_file "$WORK/clean.err"
@@ -3921,7 +3921,7 @@ compare_snapshots() {
     record PASS "the balance moved by the purchases"
   elif metered_only "$WORK/before.json" "$WORK/after.json"; then
     say "check: the balance moved from $before to $after, by exactly the metered usage the" \
-      "account was charged meanwhile (the hipc billing usage total rose by the same): PASS"
+      "account was charged meanwhile (the hippius billing usage total rose by the same): PASS"
     record PASS "the balance moved only by the account's metered usage"
   else
     say "check: the balance moved from $before to $after: FAIL (nothing this run does is billed; a running VM or a metered service can move it, so check by hand)"
@@ -4026,7 +4026,7 @@ scan_report() {
   show_file "$WORK/scan.report"
 }
 
-# hipc must print a cluster key file's private keys nowhere, so the raw stdout and stderr of
+# hippius must print a cluster key file's private keys nowhere, so the raw stdout and stderr of
 # every step are scanned for the test key's seeds, before the mask, as release-check.sh
 # scans its outputs. The log is scanned too, in case a line reached it some other way.
 scan_key_outputs() {
@@ -4122,23 +4122,23 @@ finish() {
 
 SNAPSHOT_TAKEN=0
 SUFFIX="$(date +%Y%m%d%H%M%S)-$$"
-BUCKET="hipc-manual-$SUFFIX"
-TOKEN_NAME="hipc-manual-$SUFFIX"
-HUB_KEY="hipc-manual-$SUFFIX"
-SSH_KEY="hipc-manual-$SUFFIX"
-ZONE_NAME="hipc-manual-$SUFFIX"
-PROJECT_NAME="hipc-manual-$SUFFIX"
+BUCKET="hippius-manual-$SUFFIX"
+TOKEN_NAME="hippius-manual-$SUFFIX"
+HUB_KEY="hippius-manual-$SUFFIX"
+SSH_KEY="hippius-manual-$SUFFIX"
+ZONE_NAME="hippius-manual-$SUFFIX"
+PROJECT_NAME="hippius-manual-$SUFFIX"
 # The name a write tier rename gives a peer or a billing account before it puts the old back.
-RENAME="hipc-manual-$SUFFIX"
+RENAME="hippius-manual-$SUFFIX"
 # A WAF list name is 1 to 32 of a-z, 0-9 and _.
-WAF_LIST="hipc_manual_${SUFFIX//-/_}"
+WAF_LIST="hippius_manual_${SUFFIX//-/_}"
 WAF_LIST="${WAF_LIST:0:32}"
-VM_NAME="hipc-manual-$SUFFIX"
-DB_NAME="hipc-manual-$SUFFIX"
-CDN_BUCKET="hipc-manual-cdn-$SUFFIX"
-TICKET_TAG="hipc-manual-$SUFFIX"
+VM_NAME="hippius-manual-$SUFFIX"
+DB_NAME="hippius-manual-$SUFFIX"
+CDN_BUCKET="hippius-manual-cdn-$SUFFIX"
+TICKET_TAG="hippius-manual-$SUFFIX"
 # A sandbox has no name: this names its ledger line alone.
-SANDBOX_TAG="hipc-manual-$SUFFIX"
+SANDBOX_TAG="hippius-manual-$SUFFIX"
 
 run_scenarios() {
   local name
@@ -4179,7 +4179,7 @@ list_teardown() {
 }
 
 # The commands no tier runs, as itself or as a --dry-run: `path: reason`, one per line.
-# `--excluded` prints them, and a test fails when a command of `hipc schema` is neither run
+# `--excluded` prints them, and a test fails when a command of `hippius schema` is neither run
 # nor named here, or is named here and run too.
 EXCLUDED='completions: prints a shell script; the binary is covered by its tests, not the account
 mcp: serves the Model Context Protocol over stdin and stdout for an MCP client; the protocol server is covered by the test suite, not the account
@@ -4227,7 +4227,7 @@ if [[ $EXCLUDED_ONLY == 1 ]]; then
 fi
 
 if [[ $LIST == 1 ]]; then
-  [[ -n "$HIPC" ]] || HIPC="hipc"
+  [[ -n "$HIPPIUS" ]] || HIPPIUS="hippius"
   BUCKET="<bucket>" TOKEN_NAME="<token-name>" HUB_KEY="<hub-key>" SSH_KEY="<ssh-key>"
   ZONE_NAME="<zone-name>" PROJECT_NAME="<project-name>" WAF_LIST="<waf-list>"
   VM_NAME="<vm-name>" DB_NAME="<database-name>" CDN_BUCKET="<cdn-bucket>"
@@ -4246,14 +4246,14 @@ if [[ $OFFLINE == 1 ]]; then
   TOKEN="$OFFLINE_TOKEN"
 else
   TOKEN="${HIPPIUS_TOKEN:-}"
-  # Trimmed as hipc trims it, so the log scan looks for the bytes hipc would print.
+  # Trimmed as hippius trims it, so the log scan looks for the bytes hippius would print.
   TOKEN="${TOKEN#"${TOKEN%%[![:space:]]*}"}"
   TOKEN="${TOKEN%"${TOKEN##*[![:space:]]}"}"
   [[ -n "$TOKEN" ]] || die "set HIPPIUS_TOKEN to a console API token, or pass --offline"
   [[ "$TOKEN" != *[[:space:]]* ]] || die "HIPPIUS_TOKEN holds whitespace inside it"
 fi
-# The token stays in this shell only: hipc reads it from the profile that `auth login` stores
-# in each temporary home, so no hipc process gets it from the environment or argv. Every
+# The token stays in this shell only: hippius reads it from the profile that `auth login` stores
+# in each temporary home, so no hippius process gets it from the environment or argv. Every
 # HIPPIUS_, AWS_ and DOCKER_ variable goes too, so the caller's credentials, profiles and
 # role settings cannot leak into a scenario.
 unset CI AI_AGENT
@@ -4263,7 +4263,7 @@ while IFS= read -r name; do
   esac
 done < <(compgen -e)
 # Offline, the bad-token checks set HIPPIUS_TOKEN for the dead origin, which it is bound to
-# here: without HIPPIUS_TOKEN_ORIGIN, hipc sends HIPPIUS_TOKEN to the default origin only.
+# here: without HIPPIUS_TOKEN_ORIGIN, hippius sends HIPPIUS_TOKEN to the default origin only.
 if [[ $OFFLINE == 1 ]]; then
   # Something listening on the dead origin would receive the fake token and every request;
   # bash's /dev/tcp connects and sends nothing, so the run checks first. Once: a listener
@@ -4275,29 +4275,29 @@ if [[ $OFFLINE == 1 ]]; then
   fi
   export HIPPIUS_API_URL="$DEAD_ORIGIN" HIPPIUS_TOKEN_ORIGIN="$DEAD_ORIGIN"
 fi
-if [[ -n "$HIPC" ]]; then
-  [[ -x "$HIPC" && ! -d "$HIPC" ]] || die "--hipc $HIPC is not an executable file"
-  [[ "$HIPC" == /* ]] || HIPC="$PWD/$HIPC"
+if [[ -n "$HIPPIUS" ]]; then
+  [[ -x "$HIPPIUS" && ! -d "$HIPPIUS" ]] || die "--hippius $HIPPIUS is not an executable file"
+  [[ "$HIPPIUS" == /* ]] || HIPPIUS="$PWD/$HIPPIUS"
 else
-  command -v gh >/dev/null || die "gh is required to download the release; or pass --hipc <path>"
+  command -v gh >/dev/null || die "gh is required to download the release; or pass --hippius <path>"
   # The README treats the signature as required, and names cosign 3.0 or later, so the
   # install is not attempted without one. `cosign version` prints a `GitVersion: vX.Y.Z`
   # line in every release; an output without one is refused too, rather than guessed at.
   command -v cosign >/dev/null ||
     die "cosign is required to verify the release's signature;" \
-      "install cosign 3.0 or later, or pass --hipc <path>"
+      "install cosign 3.0 or later, or pass --hippius <path>"
   COSIGN_MAJOR="$(cosign version 2>&1 |
     sed -n 's/^GitVersion:[[:space:]]*v\{0,1\}\([0-9][0-9]*\)\..*/\1/p' | head -n 1)"
   [[ "$COSIGN_MAJOR" =~ ^[0-9]+$ && "$COSIGN_MAJOR" -ge 3 ]] ||
     die "cosign 3.0 or later is required to verify the release's signature" \
-      "(cosign version reports ${COSIGN_MAJOR:-no GitVersion}); upgrade it, or pass --hipc <path>"
+      "(cosign version reports ${COSIGN_MAJOR:-no GitVersion}); upgrade it, or pass --hippius <path>"
 fi
 [[ "$LOG" == /* ]] || LOG="$PWD/$LOG"
 : >"$LOG" || die "cannot write the log $LOG"
 # umask covers a new log; an existing one keeps its mode unless it is set here.
 chmod 600 "$LOG"
 
-WORK="$(mktemp -d "${TMPDIR:-/tmp}/hipc-manual.XXXXXX")"
+WORK="$(mktemp -d "${TMPDIR:-/tmp}/hippius-manual.XXXXXX")"
 mkdir -p "$WORK/steps" "$WORK/scenarios" "$WORK/restore"
 : >"$WORK/ledger"
 : >"$WORK/secrets"
@@ -4312,7 +4312,7 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 
 printf '%s\n' "$TOKEN" >"$WORK/token"
-# The mask, applied with `sed -E -f` to every printed line: the token preview hipc prints
+# The mask, applied with `sed -E -f` to every printed line: the token preview hippius prints
 # (its last four characters), the token, each secret a step reveals (see add_pattern), and
 # the value of a `password`, `passphrase`, `pass`, `pwd`, `secret` or `token` in any query
 # string, in any case.
@@ -4330,7 +4330,7 @@ add_secret "$TOKEN" "<token>"
 add_secret "$TEST_KEY_SIGN_SEED" "<cluster-key>"
 add_secret "$TEST_KEY_BOX_SEED" "<cluster-key>"
 # The stand-in value of the App Engine launch's secrets file; the launch is only a dry run.
-APP_SECRET="hipc-manual-app-secret-$SUFFIX-$RANDOM"
+APP_SECRET="hippius-manual-app-secret-$SUFFIX-$RANDOM"
 printf '%s\n' "$APP_SECRET" >"$WORK/app-secret"
 add_secret "$APP_SECRET" "<app-secret>"
 

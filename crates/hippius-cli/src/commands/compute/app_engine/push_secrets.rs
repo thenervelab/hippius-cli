@@ -1,4 +1,4 @@
-//! `hipc compute app-engine apps push-secrets`: validates compose (`secrets_source == "owner"`)
+//! `hippius compute app-engine apps push-secrets`: validates compose (`secrets_source == "owner"`)
 //! and `--secrets-file` locally, confirms, warms manifest/OVMF/VCEK, waits for
 //! `awaiting-secrets` with [`hippius::app_verify::IpGate`], verifies a fresh [`hippius::app_verify::KeptSession`]
 //! on `tls://<public_ip>:9443` before signing `HIPPIUS_APP_OWNER_BODY_REQ_V1` and sending
@@ -70,7 +70,7 @@ fn prepare_push_inputs(ctx: &Context<'_>, args: &AppPushSecrets) -> Result<Prepa
                 "{} sets `x-hippius.secrets_source` to `bundle`, not `owner`",
                 compose.name
             ),
-            "use `hipc compute app-engine apps create --secrets-file` or `apps update --secrets-file` for `bundle` apps",
+            "use `hippius compute app-engine apps create --secrets-file` or `apps update --secrets-file` for `bundle` apps",
         ));
     }
     if !parsed_compose
@@ -224,7 +224,7 @@ fn wait_for_public_ip(
                 format!("the app `{vm_id}` failed before reaching `awaiting-secrets`"),
             )
             .with_hint(format!(
-                "run `{APPS_LIST_COMMAND}` or `hipc compute app-engine apps get {vm_id}`"
+                "run `{APPS_LIST_COMMAND}` or `hippius compute app-engine apps get {vm_id}`"
             )));
         }
         if let Some(ip) = public_ip(&view_of(&doc))? {
@@ -556,8 +556,8 @@ mod tests {
     #[test]
     fn push_secrets_validates_inputs_dry_run_and_public_ip_polling() {
         let fx = Arc::new(AttestedEnv::new("push-1"));
-        let yes_cli = parse_cli(&["hipc", "--yes", "version"]);
-        let dry_cli = parse_cli(&["hipc", "--dry-run", "version"]);
+        let yes_cli = parse_cli(&["hippius", "--yes", "version"]);
+        let dry_cli = parse_cli(&["hippius", "--dry-run", "version"]);
 
         let bad_yaml = fx.dir.write("bad.yaml", b"not: [valid\n");
         let other_key = fx
@@ -640,7 +640,7 @@ mod tests {
             );
         });
         let bill_cli = parse_cli(&[
-            "hipc",
+            "hippius",
             "--billing",
             "bill_0123456789abcdef0123",
             "--yes",
@@ -659,7 +659,7 @@ mod tests {
     #[test]
     fn push_secrets_covers_awaiting_secrets_and_post_refusal_branches() {
         let fx = Arc::new(AttestedEnv::new("push-2"));
-        let yes_cli = parse_cli(&["hipc", "--yes", "version"]);
+        let yes_cli = parse_cli(&["hippius", "--yes", "version"]);
         let api = super::super::test_support::start_relay_api(
             &fx,
             Arc::new(|| {
@@ -761,7 +761,7 @@ mod tests {
     #[test]
     fn push_secrets_covers_wait_for_running_success_and_timeout_branches() {
         let fx = Arc::new(AttestedEnv::new("push-3"));
-        let yes_cli = parse_cli(&["hipc", "--yes", "version"]);
+        let yes_cli = parse_cli(&["hippius", "--yes", "version"]);
         let api = super::super::test_support::start_relay_api(
             &fx,
             Arc::new(|| {
@@ -853,7 +853,7 @@ mod tests {
     #[test]
     fn a_failed_fetch_after_the_deadline_is_a_timeout() {
         let fx = Arc::new(AttestedEnv::new("push-deadline"));
-        let yes_cli = parse_cli(&["hipc", "--yes", "version"]);
+        let yes_cli = parse_cli(&["hippius", "--yes", "version"]);
         let api = super::super::test_support::start_relay_api(
             &fx,
             Arc::new(|| {
@@ -893,7 +893,7 @@ mod tests {
     #[test]
     fn push_secrets_reports_a_stalled_vm_as_a_timeout() {
         let fx = Arc::new(AttestedEnv::new("push-stall"));
-        let yes_cli = parse_cli(&["hipc", "--yes", "version"]);
+        let yes_cli = parse_cli(&["hippius", "--yes", "version"]);
         let api = super::super::test_support::start_relay_api(
             &fx,
             Arc::new(|| {
@@ -1004,11 +1004,11 @@ mod tests {
         let cfg = fx.relay_cfg(&api.url(), tls.port());
         let args = make_args(&fx, "vm-1a2b", &fx.compose_path, false);
 
-        let yes_cli = parse_cli(&["hipc", "--yes", "version"]);
+        let yes_cli = parse_cli(&["hippius", "--yes", "version"]);
         with_ctx(&yes_cli.global, Mode::Json, Asks::Always, |ctx| {
             push_secrets_with(ctx, &args, &cfg, Duration::from_secs(20)).unwrap();
         });
-        let dry_cli = parse_cli(&["hipc", "--dry-run", "version"]);
+        let dry_cli = parse_cli(&["hippius", "--dry-run", "version"]);
         let printed = with_ctx(&dry_cli.global, Mode::Json, Asks::Always, |ctx| {
             push_secrets_with(ctx, &args, &cfg, Duration::from_secs(20)).unwrap()
         });
@@ -1062,7 +1062,7 @@ mod tests {
         use super::super::test_support::{ApiMock, sign_index_docs};
 
         let fx = Arc::new(AttestedEnv::new("push-4"));
-        let yes_cli = parse_cli(&["hipc", "--yes", "version"]);
+        let yes_cli = parse_cli(&["hippius", "--yes", "version"]);
         let mut extra_val: Value = serde_json::from_slice(&fx.manifest_bytes).unwrap();
         extra_val["guest_release"] = 1.into();
         extra_val["initrd"]["sha256"] = "ee".repeat(32).into();
@@ -1161,7 +1161,7 @@ mod tests {
         use super::super::test_support::{ApiMock, sign_index_docs_at_seq};
 
         let fx = Arc::new(AttestedEnv::new("push-floor"));
-        let yes_cli = parse_cli(&["hipc", "--yes", "version"]);
+        let yes_cli = parse_cli(&["hippius", "--yes", "version"]);
 
         // Index holds fx.manifest (guest_release = 1) and a newer manifest (guest_release = 4).
         let mut newer_val: Value = serde_json::from_slice(&fx.manifest_bytes).unwrap();

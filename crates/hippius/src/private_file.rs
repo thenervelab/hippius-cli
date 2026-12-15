@@ -27,8 +27,8 @@ type LockWait = Box<dyn Fn(&str)>;
 
 /// Sets what a lock on this thread does before it waits for another process that holds the
 /// lock of the config file or an AWS file: `note` is given a sentence that names the file,
-/// such as ``waiting for another run of hipc to finish with the config file `/h/c.toml` ``.
-/// `hipc s3 configure` holds its lock across its question, so without a word a second run
+/// such as ``waiting for another run of hippius to finish with the config file `/h/c.toml` ``.
+/// `hippius s3 configure` holds its lock across its question, so without a word a second run
 /// would seem to hang. The library never prints; the binary decides where the sentence goes.
 /// Thread-local, so a test sees only its own.
 pub fn on_lock_wait(note: impl Fn(&str) + 'static) {
@@ -118,7 +118,7 @@ pub(crate) fn directory(path: &Path) -> &Path {
         .unwrap_or_else(|| Path::new("."))
 }
 
-/// A private file `hipc` reads and writes, as its messages name it: what it is, what it
+/// A private file `hippius` reads and writes, as its messages name it: what it is, what it
 /// holds, and the variable or flag that names it.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Guarded {
@@ -197,10 +197,10 @@ const DIRECTORY_FLAGS: OFlags = OFlags::RDONLY
     .union(OFlags::NOFOLLOW)
     .union(OFlags::CLOEXEC);
 
-/// The mode of every file `hipc` creates: read and write for the owner only.
+/// The mode of every file `hippius` creates: read and write for the owner only.
 const PRIVATE: Mode = Mode::RUSR.union(Mode::WUSR);
 
-/// The largest private file `hipc` reads, in bytes: 1 MiB. Arbitrary: far above any config
+/// The largest private file `hippius` reads, in bytes: 1 MiB. Arbitrary: far above any config
 /// or AWS file a person keeps, and small enough that a wrong path fails at once.
 pub(crate) const MAX_FILE_BYTES: usize = 1 << 20;
 
@@ -352,7 +352,7 @@ impl PrivateFile {
             Err(Errno::WOULDBLOCK) => {
                 let Guarded { what, .. } = self.guarded;
                 let waiting = format!(
-                    "waiting for another run of hipc to finish with {what} {}",
+                    "waiting for another run of hippius to finish with {what} {}",
                     quote_path(&self.path)
                 );
                 LOCK_WAIT.with(|hook| hook.borrow().as_ref().map(|hook| hook(&waiting)));
@@ -406,7 +406,7 @@ impl PrivateFile {
 
     /// Writes `bytes` to the file and replaces the old file in one rename. A new file gets
     /// mode `0600`; a file that exists keeps its owner bits, and never gets a bit for the
-    /// group or others, because `hipc` does not change a mode behind the user's back (tenet 8).
+    /// group or others, because `hippius` does not change a mode behind the user's back (tenet 8).
     /// A file its owner cannot write (`chmod 400`) is refused, not replaced: the rename needs
     /// only the directory's write bit, so it would undo a freeze the user meant.
     ///
@@ -490,11 +490,11 @@ impl PrivateFile {
         let Guarded { what, .. } = self.guarded;
         Err(Error::usage(
             format!(
-                "{what} {} is read-only for its owner, so hipc does not change it",
+                "{what} {} is read-only for its owner, so hippius does not change it",
                 quote_path(&self.path)
             ),
             format!(
-                "run `chmod 600 {}` to let hipc change it",
+                "run `chmod 600 {}` to let hippius change it",
                 crate::phrase::shell_word(&self.path.to_string_lossy())
             ),
         ))
@@ -813,7 +813,7 @@ fn open_error(
     file_error("read", path, error, Denied::Chmod("600", path))
 }
 
-/// What a person changes when the system denies `hipc` a file operation (see
+/// What a person changes when the system denies `hippius` a file operation (see
 /// [`file_error`]).
 #[derive(Debug, Clone, Copy)]
 enum Denied<'a> {
@@ -821,7 +821,7 @@ enum Denied<'a> {
     Chmod(&'static str, &'a Path),
     /// A directory the current user may not enter, or one above it.
     Enter(&'a Path),
-    /// A directory `hipc` cannot create: the variable or flag that moves the file elsewhere.
+    /// A directory `hippius` cannot create: the variable or flag that moves the file elsewhere.
     Moved(NamedBy),
 }
 
@@ -924,7 +924,7 @@ mod tests {
     fn a_failed_write_of_a_hard_linked_file_is_not_noted() {
         skip_if_root!();
         let dir =
-            std::env::temp_dir().join(format!("hipc-private-link-fail-{}", std::process::id()));
+            std::env::temp_dir().join(format!("hippius-private-link-fail-{}", std::process::id()));
         drop(std::fs::remove_dir_all(&dir));
         std::fs::create_dir(&dir).unwrap();
         std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();

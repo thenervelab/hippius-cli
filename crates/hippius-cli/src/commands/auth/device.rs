@@ -1,4 +1,4 @@
-//! Device-code browser sign-in (`hipc auth login --web`): local `--scopes` and `--label`
+//! Device-code browser sign-in (`hippius auth login --web`): local `--scopes` and `--label`
 //! validation, hostname sanitization, headless/SSH detection, response validation,
 //! best-effort orphan-PAT revocation, and RFC 8628 polling.
 
@@ -46,7 +46,7 @@ const OPENER_GRACE: Duration = Duration::from_secs(2);
 const VALID_LABEL_HINT: &str = "pass `--label` 1 to 64 characters of `A-Z`, `a-z`, `0-9`, `.`, \
     `_`, or `-`, such as `macbook-pro`";
 
-/// Runs `hipc auth login --web`.
+/// Runs `hippius auth login --web`.
 pub(super) fn login_web(ctx: &Context<'_>, args: &LoginArgs) -> Result<Printed> {
     let scopes = resolve_scopes(args.scopes.as_deref())?;
     let label = resolve_label(args.label.as_deref())?;
@@ -372,7 +372,7 @@ fn is_valid_server_label(value: &str) -> bool {
 }
 
 /// Sanitizes raw hostname bytes to `[A-Za-z0-9._-]{1,64}` with leading and trailing
-/// punctuation trimmed, falling back to `"hipc"` when nothing usable remains.
+/// punctuation trimmed, falling back to `"hippius"` when nothing usable remains.
 fn sanitize_hostname(raw: &[u8]) -> String {
     let mut out = String::with_capacity(raw.len().min(64));
     for &b in raw {
@@ -387,13 +387,13 @@ fn sanitize_hostname(raw: &[u8]) -> String {
     let end = trimmed.len().min(64);
     let capped = trimmed[..end].trim_end_matches(punctuation);
     if capped.is_empty() {
-        "hipc".to_owned()
+        "hippius".to_owned()
     } else {
         capped.to_owned()
     }
 }
 
-/// Process facts that decide whether `hipc auth login --web` attempts to open a local browser.
+/// Process facts that decide whether `hippius auth login --web` attempts to open a local browser.
 #[derive(Debug, Clone, Copy)]
 #[expect(
     clippy::struct_excessive_bools,
@@ -453,12 +453,12 @@ const fn browser_opener_program(is_macos: bool) -> &'static str {
     }
 }
 
-/// The opener to start. A debug build starts the program `HIPC_TEST_BROWSER_OPENER` names, so
+/// The opener to start. A debug build starts the program `HIPPIUS_TEST_BROWSER_OPENER` names, so
 /// the test suite opens no browser on macOS, where the opener is not looked up on `PATH`. A
 /// release build has no such variable, as with the poll interval (`commands::poll`).
 fn browser_opener() -> OsString {
     #[cfg(debug_assertions)]
-    if let Some(program) = crate::context::env_os("HIPC_TEST_BROWSER_OPENER") {
+    if let Some(program) = crate::context::env_os("HIPPIUS_TEST_BROWSER_OPENER") {
         return program;
     }
     browser_opener_program(cfg!(target_os = "macos")).into()
@@ -468,7 +468,7 @@ fn browser_opener() -> OsString {
 /// cannot be started, or exits with a failure within `grace`. One still running after `grace`
 /// is taken to have opened it: an opener may stay in the foreground as long as the browser
 /// does, and the sign-in must poll on schedule meanwhile (hippius-cli#151). A thread waits for
-/// it, so it is reaped whenever it exits, and is left running when `hipc` exits first. The
+/// it, so it is reaped whenever it exits, and is left running when `hippius` exits first. The
 /// opener and the browser it starts get no `HIPPIUS_*` or `HIPC_*` variable.
 fn run_browser_opener(program: &OsStr, verification_uri: &str, grace: Duration) -> bool {
     let spawned = extensions::scrubbed(Path::new(program))
@@ -574,7 +574,7 @@ fn validate_start(
              unexpected host",
         )
         .with_hint(
-            "create a token in the console of that API and store it with `hipc auth login \
+            "create a token in the console of that API and store it with `hippius auth login \
              --token-file <path>`",
         ));
     }
@@ -999,7 +999,7 @@ fn validate_approved(
     requested_scopes: &[String],
 ) -> std::result::Result<ApprovedToken, (Option<Token>, Error)> {
     let token = parse_pat_token(answer.access_token.as_deref().map(String::as_str))?;
-    // `hipc` sends every token as `Authorization: Token`, so one issued for another scheme
+    // `hippius` sends every token as `Authorization: Token`, so one issued for another scheme
     // would be stored and then refused on every request.
     if answer.token_type.as_deref() != Some("Token") {
         return Err((
@@ -1233,9 +1233,9 @@ mod tests {
         assert!(is_valid_server_label("hipc_dev_box"));
         assert!(is_valid_server_label("my hipc_pat_laptop"));
 
-        assert_eq!(sanitize_hostname(b""), "hipc");
-        assert_eq!(sanitize_hostname(b"...---___"), "hipc");
-        assert_eq!(sanitize_hostname(b"\xff\xfe"), "hipc");
+        assert_eq!(sanitize_hostname(b""), "hippius");
+        assert_eq!(sanitize_hostname(b"...---___"), "hippius");
+        assert_eq!(sanitize_hostname(b"\xff\xfe"), "hippius");
         assert_eq!(
             sanitize_hostname(b"  ..Julien's MacBook Pro.local.. \n"),
             "Julien-s-MacBook-Pro.local"
@@ -1301,13 +1301,13 @@ mod tests {
         maybe_open_browser(
             uri,
             true,
-            OsStr::new("/nonexistent/hipc-no-such-browser-opener"),
+            OsStr::new("/nonexistent/hippius-no-such-browser-opener"),
             OPENER_GRACE,
         );
         assert!(run_browser_opener(OsStr::new("true"), uri, OPENER_GRACE));
         assert!(!run_browser_opener(OsStr::new("false"), uri, OPENER_GRACE));
         assert!(!run_browser_opener(
-            OsStr::new("/nonexistent/hipc-no-such-browser-opener"),
+            OsStr::new("/nonexistent/hippius-no-such-browser-opener"),
             uri,
             OPENER_GRACE
         ));
@@ -1317,7 +1317,7 @@ mod tests {
     /// while it still runs, and says it opened the browser (hippius-cli#151).
     #[test]
     fn issue_151_an_opener_that_blocks_is_not_waited_for() {
-        let dir = std::env::temp_dir().join(format!("hipc-opener-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("hippius-opener-{}", std::process::id()));
         drop(std::fs::remove_dir_all(&dir));
         std::fs::create_dir(&dir).unwrap();
         let release = dir.join("release");

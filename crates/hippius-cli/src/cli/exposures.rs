@@ -1,4 +1,4 @@
-//! The grammar of `hipc compute exposures`.
+//! The grammar of `hippius compute exposures`.
 
 use clap::{Args, Subcommand, ValueEnum};
 
@@ -11,7 +11,7 @@ pub(crate) enum Exposures {
     /// In http mode the endpoint is an HTTPS hostname such as https://NAME.hpcr.io, where the
     /// edge terminates TLS and the guest speaks plain HTTP.
     #[command(after_help = examples(&[
-        "hipc compute exposures list vm-1a2b",
+        "hippius compute exposures list vm-1a2b",
     ]))]
     List(VmTarget),
     /// Make one guest port of a VM reachable from the internet; needs --yes
@@ -25,20 +25,20 @@ pub(crate) enum Exposures {
     /// and protocol again returns the existing exposure. The server refuses some ports, such
     /// as 22: SSH goes through the web terminal.
     #[command(after_help = examples(&[
-        "hipc compute exposures create vm-1a2b --port 8080 --yes",
-        "hipc compute exposures create vm-1a2b --port 443 --mode sni --yes",
+        "hippius compute exposures create vm-1a2b --port 8080 --yes",
+        "hippius compute exposures create vm-1a2b --port 443 --mode sni --yes",
     ]))]
     Create(ExposureCreate),
     /// Take an exposure down; needs --yes
     ///
     /// Its hostname cannot be used again.
     #[command(after_help = examples(&[
-        "hipc compute exposures delete vm-1a2b 2 --yes",
+        "hippius compute exposures delete vm-1a2b 2 --yes",
     ]))]
     Delete {
         #[command(flatten)]
         vm: VmTarget,
-        /// The exposure id from hipc compute exposures list
+        /// The exposure id from hippius compute exposures list
         #[arg(value_parser = number(EXPOSURE_ID))]
         exposure_id: u64,
     },

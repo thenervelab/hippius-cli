@@ -1,4 +1,4 @@
-//! `hipc account invites preview` and `accept`: an emailed invite, read from a token file. The
+//! `hippius account invites preview` and `accept`: an emailed invite, read from a token file. The
 //! invite token is a bearer secret, so every run here also checks that it is printed nowhere.
 
 use std::io::{Read as _, Write as _};
@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use hippius::routes::account;
 use serde_json::{Value, json};
 
-use crate::common::{Hipc, Home, MEMBER, Recorded, Reply, Route, Run, Server, TOKEN, route_of};
+use crate::common::{Hippius, Home, MEMBER, Recorded, Reply, Route, Run, Server, TOKEN, route_of};
 
 /// The invite token every test sends.
 const INVITE: &str = "inv_Qx9Wb2-secret_token";
@@ -36,7 +36,7 @@ fn token_file(home: &Home) -> PathBuf {
     home.file("invite.txt", format!("{INVITE}\n").as_bytes())
 }
 
-/// Runs `hipc account invites <verb> --token-file <file> <extra>` with the test API token.
+/// Runs `hippius account invites <verb> --token-file <file> <extra>` with the test API token.
 fn invites(server: &Server, verb: &str, extra: &[&str]) -> Run {
     let home = Home::new();
     let path = token_file(&home);
@@ -48,7 +48,7 @@ fn invites(server: &Server, verb: &str, extra: &[&str]) -> Run {
         path.to_str().expect("a temporary path is UTF-8"),
     ];
     argv.extend(extra);
-    no_invite_token(Hipc::against(&home, server).run(&argv))
+    no_invite_token(Hippius::against(&home, server).run(&argv))
 }
 
 /// `run`, after checking that the invite token is in neither of its streams.
@@ -79,7 +79,7 @@ fn preview_posts_the_token_in_the_body_and_prints_the_offer() {
 fn preview_needs_no_token_and_never_sends_the_account_header() {
     let server = Server::start(vec![preview_route(Reply::json(201, PREVIEW))]);
     let home = Home::new();
-    let doc = Hipc::tokenless(&home, &server)
+    let doc = Hippius::tokenless(&home, &server)
         .stdin(format!("  {INVITE}\n").as_bytes())
         .run(&[
             "account",
@@ -97,7 +97,7 @@ fn preview_needs_no_token_and_never_sends_the_account_header() {
 
     let member = Server::start(vec![preview_route(Reply::json(201, PREVIEW))]);
     let path = token_file(&home);
-    let run = Hipc::against(&home, &member)
+    let run = Hippius::against(&home, &member)
         .env("HIPPIUS_ACCOUNT", MEMBER)
         .run(&[
             "account",
@@ -134,11 +134,11 @@ fn preview_at_another_origin_needs_yes_and_names_its_source() {
         assert_eq!(error["hint"], "pass `--yes` to confirm");
     };
     refusal(
-        Hipc::tokenless(&home, &server).run(&preview),
+        Hippius::tokenless(&home, &server).run(&preview),
         "`HIPPIUS_API_URL`",
     );
     let text = [&["--output", "text"][..], &preview].concat();
-    let run = Hipc::tokenless(&home, &server).run(&text);
+    let run = Hippius::tokenless(&home, &server).run(&text);
     assert_eq!(run.code(), Some(2), "{}", run.stderr());
     assert!(
         run.stderr().contains("send the invite token to"),
@@ -146,14 +146,14 @@ fn preview_at_another_origin_needs_yes_and_names_its_source() {
         run.stderr()
     );
     let flag = [&["--api-url", server.url()][..], &preview].concat();
-    refusal(Hipc::without_api_url(&home).run(&flag), "`--api-url`");
+    refusal(Hippius::without_api_url(&home).run(&flag), "`--api-url`");
     home.write_config(&format!(
         "[profiles.default]\napi_url = \"{}\"\n",
         server.url()
     ));
     let config = home.config();
     refusal(
-        Hipc::without_api_url(&home).run(&preview),
+        Hippius::without_api_url(&home).run(&preview),
         &format!(
             "the `api_url` of the profile `default` in `{}`",
             config.display()
@@ -162,7 +162,7 @@ fn preview_at_another_origin_needs_yes_and_names_its_source() {
     assert!(server.requests().is_empty());
 
     let yes = [&preview[..], &["--yes"]].concat();
-    let doc = no_invite_token(Hipc::without_api_url(&home).run(&yes)).ok();
+    let doc = no_invite_token(Hippius::without_api_url(&home).run(&yes)).ok();
     assert_eq!(doc["account_name"], "Boss Co");
     assert_eq!(server.only_request().json(), json!({ "token": INVITE }));
 }
@@ -180,7 +180,7 @@ fn preview_at_the_default_origin_asks_nothing() {
         proxy.local_addr().expect("a bound address").port()
     );
     let connect = std::thread::spawn(move || {
-        let (mut stream, _) = proxy.accept().expect("hipc connects to the proxy");
+        let (mut stream, _) = proxy.accept().expect("hippius connects to the proxy");
         let mut head = Vec::new();
         let mut byte = [0_u8; 1];
         while !head.ends_with(b"\r\n\r\n") && stream.read_exact(&mut byte).is_ok() {
@@ -191,7 +191,7 @@ fn preview_at_the_default_origin_asks_nothing() {
     });
     let home = Home::new();
     let path = token_file(&home);
-    let run = Hipc::without_api_url(&home)
+    let run = Hippius::without_api_url(&home)
         // ureq reads `ALL_PROXY` before `HTTPS_PROXY` (ureq 3 `Proxy::try_from_env`), so this
         // one variable routes the request; the `CONNECT` assert below fails if it did not.
         .env("ALL_PROXY", &proxy_url)
@@ -252,7 +252,7 @@ fn a_token_the_server_repeats_is_redacted() {
     assert_eq!(error["details"], json!({"error": "no invite <redacted>"}));
 }
 
-/// The preview is a POST that changes nothing (`hipc schema`: `read_only`), so a 503 or a
+/// The preview is a POST that changes nothing (`hippius schema`: `read_only`), so a 503 or a
 /// lost answer is a read's failure: nothing changed, and a retry is safe. That holds for the
 /// preview `accept` sends first, before anything is accepted.
 #[test]
@@ -287,7 +287,7 @@ fn a_bad_token_file_is_usage_and_sends_nothing() {
         for (name, contents, problem) in cases {
             let path = home.file(name, contents);
             let path = path.to_str().unwrap();
-            let error = Hipc::against(&home, &server)
+            let error = Hippius::against(&home, &server)
                 .run(&["account", "invites", verb, "--token-file", path, "--yes"])
                 .fails(2, "usage");
             let message = error["message"].as_str().unwrap();
@@ -299,7 +299,7 @@ fn a_bad_token_file_is_usage_and_sends_nothing() {
                 "{error}"
             );
         }
-        let error = Hipc::against(&home, &server)
+        let error = Hippius::against(&home, &server)
             .stdin(b"\n")
             .run(&["account", "invites", verb, "--token-file", "-"])
             .fails(2, "usage");
@@ -313,7 +313,7 @@ fn a_bad_token_file_is_usage_and_sends_nothing() {
         );
         // The path may be the invite token pasted in its place, so it is not repeated.
         let missing = home.path().join("missing.txt");
-        let error = Hipc::against(&home, &server)
+        let error = Hippius::against(&home, &server)
             .run(&[
                 "account",
                 "invites",
@@ -353,7 +353,7 @@ fn a_token_file_others_can_read_is_refused() {
             extra,
         ]
         .concat();
-        let error = no_invite_token(Hipc::against(&home, &server).run(&argv)).fails(2, "usage");
+        let error = no_invite_token(Hippius::against(&home, &server).run(&argv)).fails(2, "usage");
         assert_eq!(
             error["message"],
             format!(
@@ -379,7 +379,7 @@ fn a_token_file_path_that_names_no_file_is_not_repeated() {
     let too_long = home.path().join("inv_".repeat(80));
     for path in [under_a_file, too_long] {
         let path = path.to_str().unwrap();
-        let error = Hipc::against(&home, &server)
+        let error = Hippius::against(&home, &server)
             .run(&[
                 "account",
                 "invites",
@@ -466,7 +466,7 @@ fn accept_with_yes_previews_then_joins_as_the_caller() {
     ]);
     let home = Home::new();
     let path = token_file(&home);
-    let run = Hipc::against(&home, &server)
+    let run = Hippius::against(&home, &server)
         .env("HIPPIUS_ACCOUNT", MEMBER)
         .run(&[
             "--debug",
@@ -506,7 +506,7 @@ fn accept_needs_a_token_before_anything_is_sent() {
     let server = Server::start(vec![]);
     let home = Home::new();
     let path = token_file(&home);
-    let run = Hipc::tokenless(&home, &server).run(&[
+    let run = Hippius::tokenless(&home, &server).run(&[
         "account",
         "invites",
         "accept",
@@ -529,7 +529,7 @@ fn accept_with_a_withheld_token_sends_nothing() {
          token_origin = \"https://api.hippius.com\"\n"
     ));
     let path = token_file(&home);
-    let run = Hipc::tokenless(&home, &server).run(&[
+    let run = Hippius::tokenless(&home, &server).run(&[
         "account",
         "invites",
         "accept",
@@ -629,7 +629,7 @@ fn accept_refusals_get_the_fix_the_console_offers() {
         ]);
         let home = Home::new();
         let path = token_file(&home);
-        let run = Hipc::against(&home, &server)
+        let run = Hippius::against(&home, &server)
             .env("HIPPIUS_ACCOUNT", MEMBER)
             .run(&[
                 "account",

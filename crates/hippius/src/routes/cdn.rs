@@ -20,7 +20,7 @@ routes! {
     /// The CDN zones.
     ZONES: 0 = Route::get("/api/cdn/zones/").scoped().project();
 
-    /// Creates a zone. `hipc api` needs `--public` on it: whether the bucket it serves is
+    /// Creates a zone. `hippius api` needs `--public` on it: whether the bucket it serves is
     /// private is known only from the answer.
     ZONE_CREATE: 0 = Route::post("/api/cdn/zones/")
         .scoped()
@@ -30,7 +30,7 @@ routes! {
     /// One zone.
     ZONE: 1 = Route::get("/api/cdn/zones/{zone_id}/").scoped().project();
 
-    /// Changes a zone. One that sets `origin` may serve another bucket, so `hipc api` needs
+    /// Changes a zone. One that sets `origin` may serve another bucket, so `hippius api` needs
     /// `--public` as on the create; the delete carries the guard too, as every write method
     /// of the route takes it.
     ZONE_UPDATE: 1 = Route::patch("/api/cdn/zones/{zone_id}/")
@@ -62,7 +62,7 @@ routes! {
     /// A zone's caching rules.
     RULES: 1 = Route::get("/api/cdn/zones/{zone_id}/rules/").scoped().project();
 
-    /// Replaces a zone's caching rules. `hipc api` needs `--remove-others` on a whole-list
+    /// Replaces a zone's caching rules. `hippius api` needs `--remove-others` on a whole-list
     /// replace whatever the body holds: it reads no list to compare, since a second copy of
     /// each list's parser that misread a body would turn the guard off.
     RULES_UPDATE: 1 = Route::put("/api/cdn/zones/{zone_id}/rules/")
@@ -100,7 +100,7 @@ routes! {
         .project()
         .guard(Guard::Refused {
             why: "its body and its answer hold a DNS provider credential",
-            hint: "run `hipc cdn hostnames dns-setup`, which reads the credential from a private \
+            hint: "run `hippius cdn hostnames dns-setup`, which reads the credential from a private \
                    file and keeps it out of every output",
         });
 

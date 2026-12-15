@@ -1,11 +1,12 @@
-//! `hipc hub plans`, `hipc hub subscription`, `hipc hub namespace`, and `hipc hub usage`.
+//! `hippius hub plans`, `hippius hub subscription`, `hippius hub namespace`, and
+//! `hippius hub usage`.
 
 use hippius::routes::hub;
 use serde_json::{Value, json};
 
 use crate::common::{
-    self, Hipc, Home, MEMBER, Reply, Route, Run, Server, docker_logins, draft, hub_provision_hint,
-    imf_fixdate, route, route_each_of, route_of, unix_now,
+    self, Hippius, Home, MEMBER, Reply, Route, Run, Server, docker_logins, draft,
+    hub_provision_hint, imf_fixdate, route, route_each_of, route_of, unix_now,
 };
 
 const PLANS: &str = concat!(
@@ -27,13 +28,13 @@ fn subscriptions(body: &str) -> Route {
 fn subscribe(server: &Server, extra: &[&str]) -> Run {
     let mut args = vec!["hub", "subscription", "subscribe"];
     args.extend(extra);
-    Hipc::against(&Home::new(), server).run(&args)
+    Hippius::against(&Home::new(), server).run(&args)
 }
 
 #[test]
 fn plans_need_no_token_and_are_an_envelope() {
     let server = Server::start(vec![plans()]);
-    let doc = Hipc::tokenless(&Home::new(), &server)
+    let doc = Hippius::tokenless(&Home::new(), &server)
         .run(&["hub", "plans"])
         .ok();
     assert_eq!(doc["items"][1]["name"], "Builder");
@@ -48,7 +49,7 @@ fn a_failing_catalog_is_its_error() {
         [],
         Reply::json(503, r#"{"error":"down"}"#),
     )]);
-    let error = Hipc::against(&Home::new(), &server)
+    let error = Hippius::against(&Home::new(), &server)
         .run(&["hub", "plans"])
         .fails(1, "unavailable");
     assert_eq!(
@@ -60,7 +61,7 @@ fn a_failing_catalog_is_its_error() {
 #[test]
 fn plans_with_a_membership_are_sent_without_the_header() {
     let server = Server::start(vec![plans()]);
-    Hipc::against(&Home::new(), &server)
+    Hippius::against(&Home::new(), &server)
         .env("HIPPIUS_ACCOUNT", MEMBER)
         .run(&["hub", "plans"])
         .ok();
@@ -118,7 +119,7 @@ fn every_registry_route_refuses_a_membership_before_sending() {
         &["hub", "usage", "--repositories"],
         &["hub", "usage", "--dry-run"],
     ] {
-        Hipc::against(&Home::new(), &server)
+        Hippius::against(&Home::new(), &server)
             .env("HIPPIUS_ACCOUNT", MEMBER)
             .run(args)
             .fails(2, "account_scope_unsupported");
@@ -133,7 +134,7 @@ fn get_keeps_inactive_rows_and_large_amounts_unchanged() {
         r#""cancelled_at":"2026-10-01T00:00:00Z","paid_per_month":99000000000000000000}]"#
     );
     let server = Server::start(vec![subscriptions(body)]);
-    let run = Hipc::against(&Home::new(), &server).run(&["hub", "subscription", "get"]);
+    let run = Hippius::against(&Home::new(), &server).run(&["hub", "subscription", "get"]);
     let doc = run.ok();
     assert_eq!(doc["items"][0]["active"], false);
     assert!(
@@ -170,7 +171,7 @@ fn subscribe_by_numeric_id_and_says_submitted_in_text_mode() {
         subscriptions("[]"),
         route_of(&hub::SUBSCRIBE, [], Reply::json(201, SUBMITTED)),
     ]);
-    let run = Hipc::against(&Home::new(), &server).run(&[
+    let run = Hippius::against(&Home::new(), &server).run(&[
         "--output",
         "text",
         "hub",
@@ -186,7 +187,7 @@ fn subscribe_by_numeric_id_and_says_submitted_in_text_mode() {
         run.stderr().lines().next(),
         Some(
             "note: the subscribe was submitted: the plan shows as active in \
-             `hipc hub subscription get` after a few minutes"
+             `hippius hub subscription get` after a few minutes"
         ),
         "{}",
         run.stderr()
@@ -310,7 +311,7 @@ fn a_partial_failure_in_text_names_each_part_once() {
             Reply::json(402, r#"{"error":"Not enough credits"}"#),
         ),
     ]);
-    let run = Hipc::against(&Home::new(), &server).run(&[
+    let run = Hippius::against(&Home::new(), &server).run(&[
         "--output",
         "text",
         "hub",
@@ -507,7 +508,7 @@ fn subscribe_dry_run_lists_every_request_and_shows_the_post() {
 #[test]
 fn subscribe_dry_run_by_name_needs_no_token_and_prints_text() {
     let server = Server::start(vec![]);
-    let run = Hipc::against(&Home::new(), &server)
+    let run = Hippius::against(&Home::new(), &server)
         .env_remove("HIPPIUS_TOKEN")
         .run(&[
             "hub",
@@ -534,11 +535,11 @@ fn cancel_deletes_once_and_names_the_subscription_on_204() {
         Reply::json(204, ""),
     )]);
     let home = Home::new();
-    Hipc::against(&home, &server)
+    Hippius::against(&home, &server)
         .run(&["hub", "subscription", "cancel", "7"])
         .fails(2, "confirmation_required");
     assert!(server.requests().is_empty());
-    let doc = Hipc::against(&home, &server)
+    let doc = Hippius::against(&home, &server)
         .run(&["hub", "subscription", "cancel", "7", "--yes"])
         .ok();
     assert_eq!(
@@ -555,7 +556,7 @@ fn cancel_prints_the_server_body_when_there_is_one() {
         [&7],
         Reply::json(200, r#"{"cancelled":true,"grace_until":"2026-11-01"}"#),
     )]);
-    let doc = Hipc::against(&Home::new(), &server)
+    let doc = Hippius::against(&Home::new(), &server)
         .run(&["hub", "subscription", "cancel", "7", "--yes"])
         .ok();
     assert_eq!(doc["grace_until"], "2026-11-01");
@@ -565,7 +566,7 @@ fn cancel_prints_the_server_body_when_there_is_one() {
 fn cancel_needs_a_numeric_id() {
     let server = Server::start(vec![]);
     for id in ["x", "-1", "../7"] {
-        Hipc::against(&Home::new(), &server)
+        Hippius::against(&Home::new(), &server)
             .run(&["hub", "subscription", "cancel", id, "--yes"])
             .fails(2, "usage");
     }
@@ -579,7 +580,7 @@ fn availability_sends_the_name_as_the_query() {
         "/api/registry/namespaces/check/?name=acme-1",
         Reply::json(200, r#"{"available":false,"reason":"taken"}"#),
     )]);
-    let doc = Hipc::against(&Home::new(), &server)
+    let doc = Hippius::against(&Home::new(), &server)
         .run(&["hub", "namespace", "availability", "acme-1"])
         .ok();
     assert_eq!(doc, json!({"available": false, "reason": "taken"}));
@@ -594,7 +595,7 @@ fn bad_namespace_names_are_usage_without_a_request() {
             &["hub", "namespace", "availability", name][..],
             &["hub", "namespace", "create", name, "--reveal", "--yes"],
         ] {
-            Hipc::against(&Home::new(), &server)
+            Hippius::against(&Home::new(), &server)
                 .run(args)
                 .fails(2, "usage");
         }
@@ -613,7 +614,7 @@ fn bad_namespace_names_are_usage_without_a_request() {
             "-acme",
         ],
     ] {
-        let error = Hipc::against(&Home::new(), &server)
+        let error = Hippius::against(&Home::new(), &server)
             .run(args)
             .fails(2, "usage");
         assert_eq!(
@@ -629,7 +630,7 @@ fn bad_namespace_names_are_usage_without_a_request() {
         [],
         Reply::json(200, r#"{"available":true}"#),
     )]);
-    Hipc::against(&Home::new(), &server)
+    Hippius::against(&Home::new(), &server)
         .run(&["hub", "namespace", "availability", &longest])
         .ok();
 }
@@ -644,7 +645,7 @@ fn status_is_the_status_object() {
             r#"{"status":"provisioning","namespace":"acme","robot":{"robot_secret":"s3cr3t"}}"#,
         ),
     )]);
-    let run = Hipc::against(&Home::new(), &server).run(&["hub", "namespace", "status"]);
+    let run = Hippius::against(&Home::new(), &server).run(&["hub", "namespace", "status"]);
     // Only the call that issues the docker secret prints it (tenet 9).
     assert!(!run.stdout().contains("s3cr3t"), "{}", run.stdout());
     let doc = run.ok();
@@ -662,7 +663,7 @@ fn namespace_get_strips_the_robot_secret() {
             r#"{"namespace":"acme","robot_name":"robot$acme","robot_secret":"s3cr3t-robot"}"#,
         ),
     )]);
-    let run = Hipc::against(&Home::new(), &server).run(&["hub", "namespace", "get"]);
+    let run = Hippius::against(&Home::new(), &server).run(&["hub", "namespace", "get"]);
     assert!(!run.stdout().contains("s3cr3t-robot"));
     assert_eq!(
         run.ok(),
@@ -683,7 +684,7 @@ fn namespace_get_strips_a_nested_robot_secret_too() {
             ),
         ),
     )]);
-    let run = Hipc::against(&Home::new(), &server).run(&["hub", "namespace", "get"]);
+    let run = Hippius::against(&Home::new(), &server).run(&["hub", "namespace", "get"]);
     assert!(!run.stdout().contains("s3cr3t"), "{}", run.stdout());
     assert_eq!(
         run.ok(),
@@ -704,12 +705,12 @@ fn namespace_reads_strip_every_secret_spelling() {
         ("/api/registry/provision/status/", "status"),
     ] {
         let server = Server::start(vec![route("GET", path, Reply::json(200, answer))]);
-        let run = Hipc::against(&Home::new(), &server).run(&["hub", "namespace", words]);
+        let run = Hippius::against(&Home::new(), &server).run(&["hub", "namespace", words]);
         assert!(!run.stdout().contains("s3cr3t"), "{}", run.stdout());
         assert_eq!(run.ok(), json!({"namespace": "acme", "robot": {}}));
         let login = r#"{"namespace":"acme","note":"docker login -u robot -p s3cr3t-e"}"#;
         let server = Server::start(vec![route("GET", path, Reply::json(200, login))]);
-        let run = Hipc::against(&Home::new(), &server).run(&["hub", "namespace", words]);
+        let run = Hippius::against(&Home::new(), &server).run(&["hub", "namespace", words]);
         assert_eq!(run.stdout(), "");
         assert!(!run.stderr().contains("s3cr3t"), "{}", run.stderr());
         run.fails(1, "internal");
@@ -729,18 +730,18 @@ fn namespace_get_without_a_project_hints_at_namespace_create() {
             r#"{"detail":"You must call /api/registry/provision/ first."}"#,
         ),
     )]);
-    let error = Hipc::against(&Home::new(), &server)
+    let error = Hippius::against(&Home::new(), &server)
         .run(&["hub", "namespace", "get"])
         .fails(1, "permission");
     assert_eq!(error["hint"], hub_provision_hint(&server));
     // A one-shot profile is carried into the hint, so the create runs where the read did.
-    let error = Hipc::against(&Home::new(), &server)
+    let error = Hippius::against(&Home::new(), &server)
         .run(&["--profile", "work", "hub", "namespace", "get"])
         .fails(1, "permission");
     assert_eq!(
         error["hint"],
         format!(
-            "run `hipc --profile work --api-url {} hub namespace create <namespace> --reveal \
+            "run `hippius --profile work --api-url {} hub namespace create <namespace> --reveal \
              --yes` to create the account's Hub namespace",
             server.url()
         )
@@ -762,7 +763,7 @@ fn namespace_get_without_a_project_hints_at_namespace_create() {
         ),
     ] {
         let server = Server::start(vec![route_of(&hub::NAMESPACE, [], Reply::json(403, body))]);
-        let error = Hipc::against(&Home::new(), &server)
+        let error = Hippius::against(&Home::new(), &server)
             .run(&["hub", "namespace", "get"])
             .fails(1, code);
         let hint = error["hint"].as_str().unwrap_or_default();
@@ -773,7 +774,7 @@ fn namespace_get_without_a_project_hints_at_namespace_create() {
 #[test]
 fn namespace_get_passes_a_non_object_through() {
     let server = Server::start(vec![route_of(&hub::NAMESPACE, [], Reply::json(200, "[1]"))]);
-    let doc = Hipc::against(&Home::new(), &server)
+    let doc = Hippius::against(&Home::new(), &server)
         .run(&["hub", "namespace", "get"])
         .ok();
     assert_eq!(doc, serde_json::json!([1]));
@@ -782,10 +783,10 @@ fn namespace_get_passes_a_non_object_through() {
 #[test]
 fn namespace_create_works_without_reveal_redacting_legacy_secret_and_needs_yes() {
     let server = Server::start(vec![]);
-    Hipc::against(&Home::new(), &server)
+    Hippius::against(&Home::new(), &server)
         .run(&["hub", "namespace", "create", "acme"])
         .fails(2, "confirmation_required");
-    Hipc::against(&Home::new(), &server)
+    Hippius::against(&Home::new(), &server)
         .run(&["hub", "namespace", "create", "acme", "--reveal"])
         .fails(2, "confirmation_required");
     assert!(server.requests().is_empty());
@@ -798,7 +799,7 @@ fn namespace_create_works_without_reveal_redacting_legacy_secret_and_needs_yes()
             r#"{"namespace":"acme","robot_name":"robot$acme+push","robot_secret":"s3cr3t-robot"}"#,
         ),
     )]);
-    let run = Hipc::against(&Home::new(), &ok_srv).run(&[
+    let run = Hippius::against(&Home::new(), &ok_srv).run(&[
         "--output",
         "text",
         "hub",
@@ -820,7 +821,7 @@ fn namespace_create_works_without_reveal_redacting_legacy_secret_and_needs_yes()
             r#"{"namespace":"acme","hint":"docker login registry.hippius.com -u r -p s3cr3t-robot"}"#,
         ),
     )]);
-    let err = Hipc::against(&Home::new(), &unsafe_srv)
+    let err = Hippius::against(&Home::new(), &unsafe_srv)
         .run(&["hub", "namespace", "create", "acme", "--yes"])
         .fails(1, "internal");
     assert_eq!(err["side_effects"], "partial");
@@ -829,7 +830,7 @@ fn namespace_create_works_without_reveal_redacting_legacy_secret_and_needs_yes()
 #[test]
 fn a_bad_namespace_is_usage_before_the_reveal_and_confirmation_checks() {
     let server = Server::start(vec![]);
-    Hipc::against(&Home::new(), &server)
+    Hippius::against(&Home::new(), &server)
         .run(&["hub", "namespace", "create", "Acme"])
         .fails(2, "usage");
     assert!(server.requests().is_empty());
@@ -843,7 +844,7 @@ fn namespace_create_prints_the_one_time_secret_on_stdout() {
             [],
             Reply::json(201, answer),
         )]);
-        let run = Hipc::against(&Home::new(), &server).run(&[
+        let run = Hippius::against(&Home::new(), &server).run(&[
             "--output",
             "text",
             "hub",
@@ -876,7 +877,7 @@ fn namespace_create_prints_the_one_time_secret_on_stdout() {
         "note: log in to the registry with `docker login registry.hippius.com --username \
          <robot_name> --password-stdin`, giving it `secret` on stdin\n"
     );
-    // The server's login command, which passes the secret, is replaced by the one `hipc`
+    // The server's login command, which passes the secret, is replaced by the one `hippius`
     // builds, which reads it from stdin.
     let run = provision(concat!(
         r#"{"namespace":"acme","robot_name":"robot$acme+push","robot_secret":"s3cr3t-robot","#,
@@ -911,7 +912,7 @@ fn namespace_create_refuses_an_answer_with_another_login_command() {
             r#"{"robot_name":"robot$acme+push","robot_secret":"s3cr3t-robot","help":"docker login -p s3cr3t-robot"}"#,
         ),
     )]);
-    let run = Hipc::against(&Home::new(), &server).run(&[
+    let run = Hippius::against(&Home::new(), &server).run(&[
         "hub",
         "namespace",
         "create",
@@ -925,7 +926,7 @@ fn namespace_create_refuses_an_answer_with_another_login_command() {
     assert_eq!(
         error["message"],
         "the Hub namespace create answer holds a `docker login` command, which may pass the \
-         secret where it could be copied into a shell history, so `hipc` printed none of it; \
+         secret where it could be copied into a shell history, so `hippius` printed none of it; \
          the create was sent"
     );
     assert_eq!(error["side_effects"], "partial");
@@ -946,7 +947,7 @@ fn namespace_create_with_a_secret_under_another_name_notes_no_missing_secret() {
         [],
         Reply::json(201, r#"{"status":"active","Password":"s3cr3t"}"#),
     )]);
-    let run = Hipc::against(&Home::new(), &server).run(&[
+    let run = Hippius::against(&Home::new(), &server).run(&[
         "--output",
         "text",
         "hub",
@@ -972,18 +973,18 @@ fn namespace_create_without_a_secret_succeeds_and_text_mode_names_the_rotate() {
         Reply::json(202, r#"{"status":"provisioning","idempotent":true}"#),
     )]);
     let args = ["hub", "namespace", "create", "acme", "--reveal", "--yes"];
-    let doc = Hipc::against(&Home::new(), &server).run(&args).ok();
+    let doc = Hippius::against(&Home::new(), &server).run(&args).ok();
     assert_eq!(doc["status"], "provisioning");
     let mut text = vec!["--output", "text"];
     text.extend(args);
-    let run = Hipc::against(&Home::new(), &server).run(&text);
+    let run = Hippius::against(&Home::new(), &server).run(&text);
     assert_eq!(run.code(), Some(0));
     // The rotate repeats the origin the run went to, here `HIPPIUS_API_URL`.
     assert_eq!(
         run.stderr(),
         format!(
             "note: no `robot_secret` was issued, because the namespace already exists \
-             or is pending; `hipc --api-url {} hub keys create --name <name> --role push \
+             or is pending; `hippius --api-url {} hub keys create --name <name> --role push \
              --secret-file <path> --yes` issues a Hub access key\n",
             server.url()
         )
@@ -991,7 +992,7 @@ fn namespace_create_without_a_secret_succeeds_and_text_mode_names_the_rotate() {
     // A profile that is not one plain word gives no command to name.
     let home = Home::new();
     home.write_config("[profiles.\"café\"]\n");
-    let run = Hipc::against(&home, &server)
+    let run = Hippius::against(&home, &server)
         .env("HIPPIUS_PROFILE", "café")
         .run(&text);
     assert_eq!(run.code(), Some(0), "{}", run.stderr());
@@ -1010,15 +1011,15 @@ fn namespace_create_402_hints_at_the_balance_gate_and_409_is_conflict() {
         Reply::json(402, r#"{"error":"Insufficient balance"}"#),
     )]);
     let args = ["hub", "namespace", "create", "acme", "--reveal", "--yes"];
-    let error = Hipc::against(&Home::new(), &server)
+    let error = Hippius::against(&Home::new(), &server)
         .run(&args)
         .fails(1, "payment_required");
     // The server sets the minimum, so the hint names the balance read, not an amount.
     assert_eq!(
         error["hint"],
         "activate the account with a `$1` deposit via x402 USDC, Gamma, TAO, or hAlpha (`$5` \
-         minimum by card): run `hipc billing top-up --method x402 --amount 1 --yes` or `hipc \
-         billing free-tier`, then run the command again"
+         minimum by card): run `hippius billing top-up --method x402 --amount 1 --yes` or \
+         `hippius billing free-tier`, then run the command again"
     );
     // Structured `active_account_required` and `public_exposure_locked` hints from `client.rs`
     // are preserved unchanged.
@@ -1030,7 +1031,7 @@ fn namespace_create_402_hints_at_the_balance_gate_and_409_is_conflict() {
             r#"{"code":"active_account_required","how_to_activate":{"min_usd":1,"card_min_usd":5}}"#,
         ),
     )]);
-    let active_err = Hipc::against(&Home::new(), &active_srv)
+    let active_err = Hippius::against(&Home::new(), &active_srv)
         .run(&args)
         .fails(1, "payment_required");
     assert!(
@@ -1044,7 +1045,7 @@ fn namespace_create_402_hints_at_the_balance_gate_and_409_is_conflict() {
         [],
         Reply::json(409, r#"{"error":"Project limit reached"}"#),
     )]);
-    let error = Hipc::against(&Home::new(), &limit)
+    let error = Hippius::against(&Home::new(), &limit)
         .run(&args)
         .fails(1, "conflict");
     assert_eq!(
@@ -1056,7 +1057,7 @@ fn namespace_create_402_hints_at_the_balance_gate_and_409_is_conflict() {
 #[test]
 fn namespace_create_dry_run_needs_neither_reveal_nor_yes() {
     let server = Server::start(vec![]);
-    let doc = Hipc::against(&Home::new(), &server)
+    let doc = Hippius::against(&Home::new(), &server)
         .run(&["hub", "namespace", "create", "acme", "--dry-run"])
         .ok();
     assert_eq!(draft(&doc)["method"], "POST");
@@ -1069,7 +1070,7 @@ fn namespace_create_dry_run_needs_neither_reveal_nor_yes() {
         &["hub", "subscription", "cancel", "7", "--dry-run"],
         &["hub", "plans", "--dry-run"],
     ] {
-        let doc = Hipc::against(&Home::new(), &server).run(args).ok();
+        let doc = Hippius::against(&Home::new(), &server).run(args).ok();
         assert_eq!(doc["dry_run"], true, "{args:?}");
     }
     assert!(server.requests().is_empty());
@@ -1085,7 +1086,7 @@ fn registry_calls_need_a_token() {
         &["hub", "usage"],
         &["hub", "usage", "--repositories"],
     ] {
-        Hipc::tokenless(&Home::new(), &server)
+        Hippius::tokenless(&Home::new(), &server)
             .run(args)
             .fails(1, "auth");
     }
@@ -1173,7 +1174,7 @@ fn an_unreadable_subscription_row_is_refused_before_any_write() {
 fn subscribe_in(home: &Home, server: &Server, extra: &[&str]) -> crate::common::Run {
     let mut args = vec!["hub", "subscription", "subscribe"];
     args.extend(extra);
-    Hipc::against(home, server).run(&args)
+    Hippius::against(home, server).run(&args)
 }
 
 /// Inside the window a second subscribe is refused, and so is
@@ -1200,7 +1201,7 @@ fn a_second_subscribe_inside_the_sync_window_is_refused_even_with_replace() {
     );
     assert_eq!(
         error["hint"],
-        "wait a few minutes, then run `hipc hub subscription get`"
+        "wait a few minutes, then run `hippius hub subscription get`"
     );
     let posts = |s: &Server| s.requests().iter().filter(|r| r.method == "POST").count();
     assert_eq!(posts(&server), 1);
@@ -1230,7 +1231,7 @@ fn a_second_subscribe_inside_the_sync_window_is_refused_even_with_replace() {
         "other",
         "--yes",
     ];
-    let error = Hipc::against(&home, &server)
+    let error = Hippius::against(&home, &server)
         .run(&other)
         .fails(2, "replace_required");
     assert_eq!(
@@ -1241,7 +1242,7 @@ fn a_second_subscribe_inside_the_sync_window_is_refused_even_with_replace() {
     );
     assert_eq!(posts(&server), 2);
     // Another token is another identity: its marker is its own.
-    Hipc::against(&home, &server)
+    Hippius::against(&home, &server)
         .env("HIPPIUS_TOKEN", "hip_another_token_value")
         .run(&other)
         .ok();
@@ -1343,7 +1344,7 @@ fn replace_inside_the_sync_window_is_refused_when_it_sees_only_what_it_cancelled
         .fails(2, "replace_required");
     assert_eq!(
         error["hint"],
-        "wait a few minutes, then run `hipc hub subscription get`"
+        "wait a few minutes, then run `hippius hub subscription get`"
     );
     assert_eq!(
         stale.calls(),
@@ -1553,7 +1554,7 @@ fn a_marker_from_a_clock_that_stepped_back_still_blocks() {
         subscribe_in(&home, &server, &["--plan", "builder", "--yes"]).fails(2, "replace_required");
     assert_eq!(
         error["hint"],
-        "wait a few minutes, then run `hipc hub subscription get`"
+        "wait a few minutes, then run `hippius hub subscription get`"
     );
     // Further ahead, waiting could take hours or years: the hint names the field to remove.
     move_marker(&home, unix_now() + 3600);
@@ -1567,7 +1568,7 @@ fn a_marker_from_a_clock_that_stepped_back_still_blocks() {
     assert_eq!(
         error["hint"],
         format!(
-            "remove the `hub_subscribe` of the profile `default` in `{}`, once `hipc hub \
+            "remove the `hub_subscribe` of the profile `default` in `{}`, once `hippius hub \
              subscription get` lists the last subscribe",
             home.config().display()
         )
@@ -1610,7 +1611,7 @@ fn undated() -> Server {
 /// The hint of a refusal that names the marker of the profile `default` in `home` to remove.
 fn remove_hint(home: &Home) -> String {
     format!(
-        "remove the `hub_subscribe` of the profile `default` in `{}`, once `hipc hub \
+        "remove the `hub_subscribe` of the profile `default` in `{}`, once `hippius hub \
          subscription get` lists the last subscribe",
         home.config().display()
     )
@@ -1666,7 +1667,7 @@ fn a_marker_is_dated_by_the_later_of_the_local_clock_and_the_date() {
         subscribe_in(&home, &ahead, &["--plan", "builder", "--yes"]).fails(2, "replace_required");
     assert_eq!(
         error["hint"],
-        "wait a few minutes, then run `hipc hub subscription get`"
+        "wait a few minutes, then run `hippius hub subscription get`"
     );
     let plain = undated();
     rekey_marker(&home, &ahead, &plain);
@@ -1716,7 +1717,7 @@ fn another_token_on_the_same_profile_is_not_blocked() {
     ]);
     let home = Home::new();
     subscribe_in(&home, &server, &["--plan", "builder", "--yes"]).ok();
-    Hipc::against(&home, &server)
+    Hippius::against(&home, &server)
         .env("HIPPIUS_TOKEN", "tok_another_user_0123456789abcd")
         .run(&[
             "hub",
@@ -1751,7 +1752,7 @@ fn a_marker_that_cannot_be_written_sends_no_subscribe() {
 /// Swagger `registry_me_robot_list` says the answer has no secret. The console reads the
 /// robot secret from any of `secret`, `password`, `robot_secret`, and `token`, so all four
 /// are removed at any depth in case one appears. The server's `docker login` command is
-/// withheld, and `hipc` prints its own in its place.
+/// withheld, and `hippius` prints its own in its place.
 #[test]
 fn namespace_robot_prints_the_login_without_any_secret() {
     let server = Server::start(vec![route_of(
@@ -1767,7 +1768,7 @@ fn namespace_robot_prints_the_login_without_any_secret() {
             ),
         ),
     )]);
-    let run = Hipc::against(&Home::new(), &server).run(&["hub", "namespace", "robot", "get"]);
+    let run = Hippius::against(&Home::new(), &server).run(&["hub", "namespace", "robot", "get"]);
     assert!(!run.stdout().contains("s3cr3t"), "{}", run.stdout());
     assert_eq!(
         run.ok(),
@@ -1785,7 +1786,7 @@ fn namespace_robot_prints_the_login_without_any_secret() {
 }
 
 /// Every spelling a server command could pass the secret in, and a command that passes
-/// none: under a command key the field is dropped whatever it holds, and `hipc` prints its
+/// none: under a command key the field is dropped whatever it holds, and `hippius` prints its
 /// own command, in JSON and in text alike.
 #[test]
 fn namespace_robot_drops_every_command_field_the_server_sends() {
@@ -1810,7 +1811,8 @@ fn namespace_robot_drops_every_command_field_the_server_sends() {
             Reply::json(200, &body.to_string()),
         )]);
         let built = "docker login registry.hippius.com -u 'robot$acme+ci' --password-stdin";
-        let run = Hipc::against(&Home::new(), &server).run(&["hub", "namespace", "robot", "get"]);
+        let run =
+            Hippius::against(&Home::new(), &server).run(&["hub", "namespace", "robot", "get"]);
         assert!(!run.stdout().contains("S3CRET"), "{}", run.stdout());
         assert_eq!(
             run.ok(),
@@ -1821,7 +1823,7 @@ fn namespace_robot_drops_every_command_field_the_server_sends() {
             }),
             "{command}"
         );
-        let run = Hipc::against(&Home::new(), &server).run(&[
+        let run = Hippius::against(&Home::new(), &server).run(&[
             "--output",
             "text",
             "hub",
@@ -1857,7 +1859,7 @@ fn namespace_robot_drops_secret_keys_in_any_case() {
         [],
         Reply::json(200, &body.to_string()),
     )]);
-    let run = Hipc::against(&Home::new(), &server).run(&["hub", "namespace", "robot", "get"]);
+    let run = Hippius::against(&Home::new(), &server).run(&["hub", "namespace", "robot", "get"]);
     assert!(!run.stdout().contains("S3CRET"), "{}", run.stdout());
     // A word that only looks like a flag, outside a `docker login` command, prints.
     assert_eq!(
@@ -1887,7 +1889,8 @@ fn namespace_robot_refuses_any_other_docker_login_command() {
             [],
             Reply::json(200, &body.to_string()),
         )]);
-        let run = Hipc::against(&Home::new(), &server).run(&["hub", "namespace", "robot", "get"]);
+        let run =
+            Hippius::against(&Home::new(), &server).run(&["hub", "namespace", "robot", "get"]);
         assert_eq!(run.stdout(), "", "{body}");
         assert!(!run.stderr().contains("S3CRET"), "{}", run.stderr());
         let error = run.fails(1, "internal");
@@ -1909,13 +1912,14 @@ fn namespace_robot_refuses_any_other_docker_login_command() {
             [],
             Reply::json(200, &body.to_string()),
         )]);
-        let run = Hipc::against(&Home::new(), &server).run(&["hub", "namespace", "robot", "get"]);
+        let run =
+            Hippius::against(&Home::new(), &server).run(&["hub", "namespace", "robot", "get"]);
         assert_eq!(run.code(), Some(0), "{}", run.stderr());
         assert!(!run.stdout().contains("S3CRET"), "{}", run.stdout());
         assert!(!run.stdout().contains("ZG9ja2Vy"), "{}", run.stdout());
     }
 }
-/// Without a robot name in the answer, `hipc` has no login to build a command for.
+/// Without a robot name in the answer, `hippius` has no login to build a command for.
 #[test]
 fn namespace_robot_without_a_name_has_a_null_login_command() {
     let server = Server::start(vec![route_of(
@@ -1923,7 +1927,7 @@ fn namespace_robot_without_a_name_has_a_null_login_command() {
         [],
         Reply::json(200, r#"{"expires_at":null,"username":7}"#),
     )]);
-    let doc = Hipc::against(&Home::new(), &server)
+    let doc = Hippius::against(&Home::new(), &server)
         .run(&["hub", "namespace", "robot", "get"])
         .ok();
     assert_eq!(
@@ -1944,7 +1948,7 @@ fn namespace_robot_refuses_a_login_command_that_passes_a_password() {
         r#"{"argv":["docker","login","-u","r","--password=s3cr3t"]}"#,
     ] {
         let server = Server::start(vec![route_of(&hub::ROBOT, [], Reply::json(200, body))]);
-        let run = Hipc::against(&Home::new(), &server)
+        let run = Hippius::against(&Home::new(), &server)
             .env("HIPPIUS_PROFILE", "work")
             .run(&["hub", "namespace", "robot", "get"]);
         assert_eq!(run.stdout(), "", "{body}");
@@ -1955,7 +1959,7 @@ fn namespace_robot_refuses_a_login_command_that_passes_a_password() {
             error["hint"],
             format!(
                 "log in with `docker login --password-stdin`, which reads the secret from \
-                 stdin; `hipc --profile work --api-url {} hub namespace robot rotate --reveal \
+                 stdin; `hippius --profile work --api-url {} hub namespace robot rotate --reveal \
                  --yes` issues a new one",
                 server.url()
             )
@@ -1969,7 +1973,7 @@ fn namespace_robot_refuses_a_login_command_that_passes_a_password() {
 fn namespace_robot_refusal_joins_a_flag_shaped_profile_to_its_flag() {
     let body = r#"{"argv":["docker","login","-u","r","-p","s3cr3t"]}"#;
     let server = Server::start(vec![route_of(&hub::ROBOT, [], Reply::json(200, body))]);
-    let error = Hipc::against(&Home::new(), &server)
+    let error = Hippius::against(&Home::new(), &server)
         .env("HIPPIUS_PROFILE", "-work")
         .run(&["hub", "namespace", "robot", "get"])
         .fails(1, "internal");
@@ -1977,7 +1981,7 @@ fn namespace_robot_refusal_joins_a_flag_shaped_profile_to_its_flag() {
         error["hint"],
         format!(
             "log in with `docker login --password-stdin`, which reads the secret from stdin; \
-             `hipc --profile=-work --api-url {} hub namespace robot rotate --reveal --yes` \
+             `hippius --profile=-work --api-url {} hub namespace robot rotate --reveal --yes` \
              issues a new one",
             server.url()
         )
@@ -1993,7 +1997,7 @@ fn namespace_robot_without_a_project_hints_at_namespace_create() {
             r#"{"detail":"You must call /api/registry/provision/ first."}"#,
         ),
     )]);
-    let error = Hipc::against(&Home::new(), &server)
+    let error = Hippius::against(&Home::new(), &server)
         .run(&["hub", "namespace", "robot", "get"])
         .fails(1, "permission");
     assert_eq!(error["hint"], hub_provision_hint(&server));
@@ -2015,7 +2019,7 @@ fn hub_reads_dry_run_name_one_get_and_send_nothing() {
         let server = Server::start(vec![]);
         let mut args = args.to_vec();
         args.push("--dry-run");
-        let doc = Hipc::against(&Home::new(), &server).run(&args).dry_ok();
+        let doc = Hippius::against(&Home::new(), &server).run(&args).dry_ok();
         assert_eq!(draft(&doc)["method"], "GET", "{args:?}");
         assert_eq!(
             draft(&doc)["url"],
@@ -2047,7 +2051,7 @@ fn usage_is_the_usage_object_as_sent() {
         r#""history":[{"date":"2026-10-28","storage_used_bytes":5}]}"#
     );
     let server = Server::start(vec![route_of(&hub::USAGE, [], Reply::json(200, body))]);
-    let run = Hipc::against(&Home::new(), &server).run(&["hub", "usage"]);
+    let run = Hippius::against(&Home::new(), &server).run(&["hub", "usage"]);
     // A number past `u64` keeps its digits.
     assert!(
         run.stdout().contains("123456789012345678901"),
@@ -2077,7 +2081,7 @@ fn usage_without_a_project_hints_at_namespace_create() {
                 r#"{"detail":"You must call /api/registry/provision/ first."}"#,
             ),
         )]);
-        let error = Hipc::against(&Home::new(), &server)
+        let error = Hippius::against(&Home::new(), &server)
             .run(args)
             .fails(1, "permission");
         assert_eq!(error["hint"], hub_provision_hint(&server), "{args:?}");
@@ -2096,7 +2100,7 @@ fn usage_by_repository_prints_a_short_page_as_the_whole_list() {
         [],
         Reply::json(200, &body),
     )]);
-    let doc = Hipc::against(&Home::new(), &server)
+    let doc = Hippius::against(&Home::new(), &server)
         .run(&["hub", "usage", "--repositories"])
         .ok();
     assert_eq!(doc, json!({"items": [item], "next_page_token": null}));
@@ -2128,7 +2132,7 @@ fn usage_by_repository_follows_each_full_page() {
             ),
         ),
     ]);
-    let doc = Hipc::against(&Home::new(), &server)
+    let doc = Hippius::against(&Home::new(), &server)
         .run(&["hub", "usage", "--repositories"])
         .ok();
     assert_eq!(
@@ -2159,7 +2163,7 @@ fn usage_by_repository_refuses_a_page_without_its_size() {
             [],
             Reply::json(200, body),
         )]);
-        let run = Hipc::against(&Home::new(), &server).run(&["hub", "usage", "--repositories"]);
+        let run = Hippius::against(&Home::new(), &server).run(&["hub", "usage", "--repositories"]);
         assert_eq!(run.stdout(), "", "{body}");
         run.fails(1, "internal");
         assert_eq!(server.requests().len(), 1, "{body}");
@@ -2179,7 +2183,7 @@ fn usage_by_repository_refuses_a_page_other_than_the_one_asked() {
         ),
         route_of(&hub::USAGE_BY_REPOSITORY, [], Reply::json(200, first)),
     ]);
-    Hipc::against(&Home::new(), &server)
+    Hippius::against(&Home::new(), &server)
         .run(&["hub", "usage", "--repositories"])
         .fails(1, "internal");
     assert_eq!(server.requests().len(), 2);

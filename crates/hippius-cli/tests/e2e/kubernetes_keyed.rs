@@ -1,4 +1,4 @@
-//! `hipc compute kubernetes` with the cluster key file: `clusters kubeconfig`, `node-pools
+//! `hippius compute kubernetes` with the cluster key file: `clusters kubeconfig`, `node-pools
 //! scale`, and `nodes replace`, against known-answer key files and drops
 //! (`common::CLUSTER_KEY`). The cluster is `42`, the id the drops are signed for.
 
@@ -11,8 +11,8 @@ use hippius::routes::kubernetes;
 use serde_json::{Value, json};
 
 use crate::common::{
-    self, CLUSTER_KEY, CLUSTER_SECRETS, Hipc, Home, MEMBER, OTHER_KEY, Recorded, Reply, Route, Run,
-    Server, imf_fixdate, route, route_each_of, route_of, unix_now,
+    self, CLUSTER_KEY, CLUSTER_SECRETS, Hippius, Home, MEMBER, OTHER_KEY, Recorded, Reply, Route,
+    Run, Server, imf_fixdate, route, route_each_of, route_of, unix_now,
 };
 
 /// The list of test secrets holds every secret key of both key files, so the leak checks
@@ -158,11 +158,11 @@ fn key_path(home: &Home) -> String {
         .into_owned()
 }
 
-/// `hipc compute kubernetes <args>` in `home`, against `server`.
-fn hipc(home: &Home, server: &Server, args: &[&str]) -> Run {
+/// `hippius compute kubernetes <args>` in `home`, against `server`.
+fn hippius(home: &Home, server: &Server, args: &[&str]) -> Run {
     let mut argv = vec!["compute", "kubernetes"];
     argv.extend(args);
-    Hipc::against(home, server).run(&argv)
+    Hippius::against(home, server).run(&argv)
 }
 
 fn kubeconfig_args<'a>(key: &'a str, output: &'a str) -> Vec<&'a str> {
@@ -181,7 +181,7 @@ fn message(error: &Value) -> &str {
     error["message"].as_str().expect("the message is a string")
 }
 
-/// Asserts that `op` is one signed `add_node` as hipc sends it: its four public fields, and a
+/// Asserts that `op` is one signed `add_node` as hippius sends it: its four public fields, and a
 /// signature by the key file's signing key over the canonical envelope of `params`.
 fn verify(op: &Value, params: &str) {
     let uuid = op["request_uuid"].as_str().expect("a request id");
@@ -219,7 +219,7 @@ fn kubeconfig_is_verified_opened_and_written_to_a_new_private_file() {
     let output = home.path().join("prod.kubeconfig");
     let key = key_path(&home);
     let out = output.to_string_lossy();
-    let run = hipc(&home, &server, &kubeconfig_args(&key, &out));
+    let run = hippius(&home, &server, &kubeconfig_args(&key, &out));
     assert_eq!(
         run.ok(),
         json!({ "id": 42, "name": "prod", "output_file": out, "bytes": KUBECONFIG.len() })
@@ -236,9 +236,9 @@ fn kubeconfig_is_verified_opened_and_written_to_a_new_private_file() {
         ]
     );
     // A second run finds the file and stops before anything is sent.
-    let error = hipc(&home, &server, &kubeconfig_args(&key, &out)).fails(2, "usage");
+    let error = hippius(&home, &server, &kubeconfig_args(&key, &out)).fails(2, "usage");
     assert!(
-        message(&error).contains("hipc never overwrites it"),
+        message(&error).contains("hippius never overwrites it"),
         "{error}"
     );
     assert_eq!(server.requests().len(), 2);
@@ -247,7 +247,7 @@ fn kubeconfig_is_verified_opened_and_written_to_a_new_private_file() {
     let mut argv = vec!["--output", "text", "compute", "kubernetes"];
     let text_out = text.to_string_lossy();
     argv.extend(kubeconfig_args(&key, &text_out));
-    let run = Hipc::against(&home, &server).run(&argv);
+    let run = Hippius::against(&home, &server).run(&argv);
     assert_eq!(run.code(), Some(0), "{}", run.stderr());
     assert!(!run.stdout().contains("certificate-authority-data"));
 }
@@ -272,14 +272,14 @@ fn kubeconfig_refuses_an_output_file_it_would_overwrite_before_anything_is_sent(
             "the directory of that path does not exist",
         ),
     ] {
-        let error = hipc(&home, &server, &kubeconfig_args(&key, &output)).fails(2, "usage");
+        let error = hippius(&home, &server, &kubeconfig_args(&key, &output)).fails(2, "usage");
         assert!(message(&error).contains(says), "{output}: {error}");
     }
     assert_eq!(std::fs::read(&taken).unwrap(), b"old");
     assert!(server.requests().is_empty());
 }
 
-/// Key files `hipc` refuses, written in `home`, each with what its refusal says.
+/// Key files `hippius` refuses, written in `home`, each with what its refusal says.
 fn bad_key_files(home: &Home) -> Vec<(PathBuf, &'static str)> {
     let bad = |name: &str, text: &str, mode: u32| -> PathBuf {
         let path = home.file(name, text.as_bytes());
@@ -373,7 +373,7 @@ fn a_bad_key_file_is_usage_with_zero_requests() {
                 "--dry-run",
             ],
         ] {
-            let error = hipc(&home, &server, &args).fails(2, "usage");
+            let error = hippius(&home, &server, &args).fails(2, "usage");
             assert!(message(&error).contains(says), "{args:?}: {error}");
             assert!(
                 message(&error).starts_with("the cluster key file `"),
@@ -381,7 +381,7 @@ fn a_bad_key_file_is_usage_with_zero_requests() {
             );
         }
     }
-    let error = hipc(
+    let error = hippius(
         &home,
         &server,
         &kubeconfig_args(&home.path().join("open.key").to_string_lossy(), &out),
@@ -427,7 +427,7 @@ fn another_clusters_key_file_is_usage_after_the_cluster_read() {
             &key,
         ],
     ] {
-        let error = hipc(&home, &server, &args).fails(2, "usage");
+        let error = hippius(&home, &server, &args).fails(2, "usage");
         assert!(
             message(&error).ends_with(
                 "is not the key of the Kubernetes cluster `prod` (`42`): its public keys are not \
@@ -462,7 +462,8 @@ fn a_drop_that_does_not_verify_writes_nothing() {
         ),
     ]);
     let out = home.path().join("k").to_string_lossy().into_owned();
-    let error = hipc(&home, &server, &kubeconfig_args(&key_path(&home), &out)).fails(1, "internal");
+    let error =
+        hippius(&home, &server, &kubeconfig_args(&key_path(&home), &out)).fails(1, "internal");
     assert_eq!(
         message(&error),
         "the kubeconfig of the Kubernetes cluster `prod` (`42`) is not signed by the cluster's \
@@ -479,7 +480,7 @@ fn a_drop_that_does_not_verify_writes_nothing() {
         ),
     ]);
     let error =
-        hipc(&home, &server, &kubeconfig_args(&key_path(&home), &out)).fails(1, "not_found");
+        hippius(&home, &server, &kubeconfig_args(&key_path(&home), &out)).fails(1, "not_found");
     assert!(
         message(&error).contains("has not published the key"),
         "{error}"
@@ -515,7 +516,7 @@ fn owner_only_passes_through() {
     ]);
     let key = key_path(&home);
     let out = home.path().join("k").to_string_lossy().into_owned();
-    let error = Hipc::against(&home, &server)
+    let error = Hippius::against(&home, &server)
         .env("HIPPIUS_ACCOUNT", MEMBER)
         .run(&[
             "compute",
@@ -553,7 +554,7 @@ fn owner_only_passes_through() {
             "--yes",
         ],
     ] {
-        let error = hipc(&home, &server, &args).fails(1, "owner_only");
+        let error = hippius(&home, &server, &args).fails(1, "owner_only");
         assert_eq!(error["side_effects"], "none", "{args:?}");
     }
     for request in server.requests().iter().take(2) {
@@ -587,7 +588,7 @@ fn scale_body(server: &Server) -> Value {
 fn a_scale_up_signs_one_add_node_per_node_added() {
     let (home, server) = (home(), Server::start(routes(&json!([]))));
     let key = key_path(&home);
-    let run = hipc(&home, &server, &scale_args("4", Some(&key), &["--yes"]));
+    let run = hippius(&home, &server, &scale_args("4", Some(&key), &["--yes"]));
     assert_eq!(run.ok(), json!({ "pool": { "id": 3 }, "operations": [] }));
     // The pools and the operations are read again after the question, then signed.
     assert_eq!(
@@ -615,7 +616,7 @@ fn a_scale_up_signs_one_add_node_per_node_added() {
     let queued = json!([{ "id": 5, "kind": "add_node", "state": "queued", "node": null,
                           "params": { "pool": "workers" } }]);
     let server = Server::start(routes(&queued));
-    hipc(&home, &server, &scale_args("4", Some(&key), &["--yes"])).ok();
+    hippius(&home, &server, &scale_args("4", Some(&key), &["--yes"])).ok();
     assert_eq!(
         scale_body(&server)["operations"].as_array().unwrap().len(),
         1
@@ -627,7 +628,7 @@ fn a_scale_up_signs_one_add_node_per_node_added() {
 #[test]
 fn a_scale_down_signs_nothing_and_needs_no_key_file() {
     let (home, server) = (home(), Server::start(routes(&json!([]))));
-    hipc(&home, &server, &scale_args("1", None, &["--yes"])).ok();
+    hippius(&home, &server, &scale_args("1", None, &["--yes"])).ok();
     assert_eq!(
         server.calls(),
         [
@@ -642,7 +643,7 @@ fn a_scale_down_signs_nothing_and_needs_no_key_file() {
     assert_eq!(scale_body(&server), json!({ "count": 1 }));
     // With a key file given, it is still checked, and still signs nothing.
     let server = Server::start(routes(&json!([])));
-    hipc(
+    hippius(
         &home,
         &server,
         &scale_args("0", Some(&key_path(&home)), &["--yes"]),
@@ -661,7 +662,7 @@ fn a_scale_down_signs_nothing_and_needs_no_key_file() {
         answer(200, &json!({ "pool": { "id": 3 }, "operations": [] })),
     ));
     let server = Server::start(with_post);
-    hipc(&home, &server, &scale_args("1", None, &["--yes"])).ok();
+    hippius(&home, &server, &scale_args("1", None, &["--yes"])).ok();
     assert_eq!(scale_body(&server), json!({ "count": 1 }));
 }
 
@@ -709,7 +710,7 @@ fn a_scale_or_replace_without_yes_sends_only_its_reads_and_names_the_cost() {
         ),
     ];
     for (args, action) in cases {
-        let error = hipc(&home, &server, &args).fails(2, "confirmation_required");
+        let error = hippius(&home, &server, &args).fails(2, "confirmation_required");
         assert_eq!(
             message(&error),
             format!("this would {action}, and `--yes` was not passed"),
@@ -723,7 +724,7 @@ fn a_scale_or_replace_without_yes_sends_only_its_reads_and_names_the_cost() {
 fn a_scale_that_cannot_be_signed_or_changes_nothing_is_refused_after_the_reads() {
     let (home, server) = (home(), Server::start(routes(&json!([]))));
     let key = key_path(&home);
-    let error = hipc(&home, &server, &scale_args("4", None, &["--yes"])).fails(2, "usage");
+    let error = hippius(&home, &server, &scale_args("4", None, &["--yes"])).fails(2, "usage");
     assert_eq!(
         message(&error),
         "adding 2 nodes to the pool `workers` (`3`) of the Kubernetes cluster `prod` (`42`) signs \
@@ -735,7 +736,7 @@ fn a_scale_that_cannot_be_signed_or_changes_nothing_is_refused_after_the_reads()
             .unwrap()
             .contains("--cluster-key-file")
     );
-    let error = hipc(&home, &server, &scale_args("2", Some(&key), &["--yes"])).fails(2, "usage");
+    let error = hippius(&home, &server, &scale_args("2", Some(&key), &["--yes"])).fails(2, "usage");
     assert_eq!(
         message(&error),
         "the pool `workers` (`3`) of the Kubernetes cluster `prod` (`42`) already has 2 nodes, \
@@ -753,16 +754,17 @@ fn a_scale_that_cannot_be_signed_or_changes_nothing_is_refused_after_the_reads()
     ] {
         let mut args = scale_args(count, key, &["--yes"]);
         args[3] = "1";
-        let error = hipc(&home, &server, &args).fails(2, "usage");
+        let error = hippius(&home, &server, &args).fails(2, "usage");
         assert_eq!(
             message(&error),
             "the pool `control-plane` (`1`) of the Kubernetes cluster `prod` (`42`) is a \
-             `control_plane` pool, not a worker pool: hipc scales and replaces only the nodes \
+             `control_plane` pool, not a worker pool: hippius scales and replaces only the nodes \
              of a worker pool",
             "{args:?}"
         );
         assert_eq!(
-            error["hint"], "pick a worker pool from `hipc compute kubernetes node-pools list 42`",
+            error["hint"],
+            "pick a worker pool from `hippius compute kubernetes node-pools list 42`",
             "{args:?}"
         );
     }
@@ -770,14 +772,14 @@ fn a_scale_that_cannot_be_signed_or_changes_nothing_is_refused_after_the_reads()
     assert_eq!(server.calls().len(), gets_before + 5 * 3);
     let mut args = scale_args("5", Some(&key), &["--yes"]);
     args[3] = "9";
-    let error = hipc(&home, &server, &args).fails(1, "not_found");
+    let error = hippius(&home, &server, &args).fails(1, "not_found");
     assert_eq!(
         message(&error),
         "the Kubernetes cluster `prod` (`42`) has no node pool `9`"
     );
     assert_eq!(
         error["hint"],
-        "run `hipc compute kubernetes node-pools list 42` to see what exists"
+        "run `hippius compute kubernetes node-pools list 42` to see what exists"
     );
     assert!(server.calls().iter().all(|r| r.starts_with("GET ")));
 }
@@ -786,7 +788,7 @@ fn a_scale_that_cannot_be_signed_or_changes_nothing_is_refused_after_the_reads()
 fn a_replacement_signs_an_add_node_that_names_the_node_it_replaces() {
     let (home, server) = (home(), Server::start(routes(&json!([]))));
     let key = key_path(&home);
-    let run = hipc(
+    let run = hippius(
         &home,
         &server,
         &[
@@ -819,7 +821,7 @@ fn a_replacement_signs_an_add_node_that_names_the_node_it_replaces() {
     let with_replaces = PARAMS.replace(r#""taints""#, r#""replaces":"work-1","taints""#);
     verify(&body["operation"], &with_replaces);
     // A node no pool lists, and a master, are refused after the reads.
-    let error = hipc(
+    let error = hippius(
         &home,
         &server,
         &[
@@ -849,12 +851,12 @@ fn a_replacement_signs_an_add_node_that_names_the_node_it_replaces() {
         route_of(&kubernetes::NODE_POOLS, [&42], answer(200, &removed)),
         route_of(&kubernetes::OPERATIONS, [&42], answer(200, &json!([]))),
     ]);
-    let error = hipc(&home, &gone, &replace_args(&key)).fails(1, "not_found");
+    let error = hippius(&home, &gone, &replace_args(&key)).fails(1, "not_found");
     assert_eq!(
         message(&error),
         "the Kubernetes cluster `prod` (`42`) has no node `work-1` in its node pools"
     );
-    let error = hipc(
+    let error = hippius(
         &home,
         &server,
         &[
@@ -889,7 +891,7 @@ fn a_dry_run_lists_the_reads_and_a_placeholder_for_the_signatures() {
     let out = home.path().join("k").to_string_lossy().into_owned();
     let mut args = kubeconfig_args(&key, &out);
     args.push("--dry-run");
-    let doc = hipc(&home, &server, &args).ok();
+    let doc = hippius(&home, &server, &args).ok();
     assert_eq!(doc["requests"], json!([get(""), get("secrets/")]));
     // The reads before the question, the two after it, then the write, as a real run sends
     // them (tenet 5).
@@ -900,7 +902,7 @@ fn a_dry_run_lists_the_reads_and_a_placeholder_for_the_signatures() {
         get("node-pools/"),
         get("operations/"),
     ];
-    let doc = hipc(&home, &server, &scale_args("4", Some(&key), &["--dry-run"])).ok();
+    let doc = hippius(&home, &server, &scale_args("4", Some(&key), &["--dry-run"])).ok();
     let requests = doc["requests"].as_array().unwrap();
     assert_eq!(requests.len(), 6, "{doc}");
     assert_eq!(&requests[..5], reads);
@@ -914,13 +916,13 @@ fn a_dry_run_lists_the_reads_and_a_placeholder_for_the_signatures() {
         "{doc}"
     );
     // A scale down needs no key file, in a dry run as in a real one, and reads again too.
-    let doc = hipc(&home, &server, &scale_args("0", None, &["--dry-run"])).ok();
+    let doc = hippius(&home, &server, &scale_args("0", None, &["--dry-run"])).ok();
     let requests = doc["requests"].as_array().unwrap();
     assert_eq!(requests.len(), 6, "{doc}");
     assert_eq!(&requests[..5], reads);
     assert_eq!(requests[5]["url"], url("node-pools/3/scale/"));
     assert_eq!(requests[5]["body"]["count"], 0);
-    let doc = hipc(
+    let doc = hippius(
         &home,
         &server,
         &[
@@ -953,18 +955,18 @@ fn a_bad_count_or_node_name_is_usage_with_zero_requests() {
     let (home, server) = (home(), Server::start(vec![]));
     let key = key_path(&home);
     // clap reads `-1` as a flag, and refuses it as one.
-    hipc(&home, &server, &scale_args("-1", Some(&key), &["--yes"])).fails(2, "usage");
+    hippius(&home, &server, &scale_args("-1", Some(&key), &["--yes"])).fails(2, "usage");
     for count in ["1001", "x", "1.5", ""] {
         let error =
-            hipc(&home, &server, &scale_args(count, Some(&key), &["--yes"])).fails(2, "usage");
+            hippius(&home, &server, &scale_args(count, Some(&key), &["--yes"])).fails(2, "usage");
         assert!(
             message(&error).contains("a pool size is a whole number from 0 to 1000"),
             "{count}: {error}"
         );
     }
-    hipc(&home, &server, &scale_args("1000", None, &["--dry-run"])).ok();
+    hippius(&home, &server, &scale_args("1000", None, &["--dry-run"])).ok();
     for name in ["..", "a/b", "a.b", ""] {
-        hipc(
+        hippius(
             &home,
             &server,
             &[
@@ -985,7 +987,7 @@ fn a_bad_count_or_node_name_is_usage_with_zero_requests() {
         vec!["clusters", "kubeconfig", "42", "--output-file", "k"],
         vec!["clusters", "kubeconfig", "42", "--cluster-key-file", &key],
     ] {
-        hipc(&home, &server, &args).fails(2, "usage");
+        hippius(&home, &server, &args).fails(2, "usage");
     }
     assert!(server.requests().is_empty());
 }
@@ -1003,7 +1005,7 @@ fn a_kubeconfig_directory_that_cannot_be_written_is_usage() {
     std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o500)).expect("chmod");
     let output = locked.join("prod.kubeconfig");
     let out = output.to_string_lossy();
-    let error = hipc(&home, &server, &kubeconfig_args(&key_path(&home), &out)).fails(2, "usage");
+    let error = hippius(&home, &server, &kubeconfig_args(&key_path(&home), &out)).fails(2, "usage");
     std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o700)).expect("chmod");
     assert!(
         message(&error).ends_with("prod.kubeconfig`: permission is denied"),
@@ -1036,7 +1038,7 @@ fn a_cluster_and_a_pool_are_named_by_what_the_answer_gives() {
             route_of(&kubernetes::NODE_POOLS, [&42], answer(200, &json!([pool]))),
             route_of(&kubernetes::OPERATIONS, [&42], answer(200, &json!([]))),
         ]);
-        hipc(
+        hippius(
             &home,
             &server,
             &[
@@ -1125,16 +1127,16 @@ fn replace_args(key: &str) -> Vec<&str> {
 /// The refusal of a pool that changed between the two reads: `conflict`, after the second
 /// read, with nothing signed or sent.
 fn assert_changed(home: &Home, server: &Server, args: &[&str]) {
-    let error = hipc(home, server, args).fails(1, "conflict");
+    let error = hippius(home, server, args).fails(1, "conflict");
     assert_eq!(
         message(&error),
-        "the pool `workers` (`3`) of the Kubernetes cluster `prod` (`42`) changed after hipc \
+        "the pool `workers` (`3`) of the Kubernetes cluster `prod` (`42`) changed after hippius \
          read it for the question: its nodes, its operations in flight, or what a node of it \
          signs are not what the question was about, so nothing was signed or sent"
     );
     let hint = error["hint"].as_str().expect("a conflict has a hint");
     assert!(
-        hint.starts_with("run `hipc compute kubernetes ")
+        hint.starts_with("run `hippius compute kubernetes ")
             && hint.ends_with(" --yes` again: it reads the pool as it is now"),
         "{error}"
     );
@@ -1211,7 +1213,7 @@ fn a_replacement_of_a_busy_node_is_refused() {
                              "params": { "pool": "workers", "replaces": "work-1" } }]);
     for (operations, doing) in [(&removing, "removed"), (&replacing, "replaced")] {
         let server = Server::start(routes(operations));
-        let error = hipc(&home, &server, &replace_args(&key)).fails(1, "conflict");
+        let error = hippius(&home, &server, &replace_args(&key)).fails(1, "conflict");
         assert_eq!(
             message(&error),
             format!(
@@ -1221,7 +1223,7 @@ fn a_replacement_of_a_busy_node_is_refused() {
         );
         assert_eq!(
             error["hint"],
-            "run `hipc compute kubernetes operations list 42` to follow that operation"
+            "run `hippius compute kubernetes operations list 42` to follow that operation"
         );
         assert_eq!(server.requests().len(), 3);
     }
@@ -1234,10 +1236,10 @@ fn a_replacement_of_a_busy_node_is_refused() {
         { "kind": "cancel", "state": "queued", "node": "work-1" }
     ]);
     let server = Server::start(routes(&settled));
-    hipc(&home, &server, &replace_args(&key)).ok();
+    hippius(&home, &server, &replace_args(&key)).ok();
     // A replacement queued while the question waited.
     let server = Server::start(changing_routes([pools(), pools()], [json!([]), replacing]));
-    let error = hipc(&home, &server, &replace_args(&key)).fails(1, "conflict");
+    let error = hippius(&home, &server, &replace_args(&key)).fails(1, "conflict");
     assert!(
         message(&error).ends_with("is already being replaced, so no node was signed"),
         "{error}"
@@ -1299,7 +1301,7 @@ fn a_pool_whose_flavor_is_not_the_signed_one_is_refused() {
             reads_only(&objected),
             format!(
                 "{workers} has a flavor that is not text, `{{\"cpu\":2}}`, so no node was \
-                 signed: the question would not name the flavor as `hipc compute kubernetes \
+                 signed: the question would not name the flavor as `hippius compute kubernetes \
                  node-pools list 42` shows it"
             ),
         ),
@@ -1307,8 +1309,8 @@ fn a_pool_whose_flavor_is_not_the_signed_one_is_refused() {
     assert_refused_before_the_question(&home, &servers);
     // A pool with no `flavor` of its own is asked about by the signed one.
     let server = reads_only(&bare);
-    let error =
-        hipc(&home, &server, &scale_args("3", Some(&key), &[])).fails(2, "confirmation_required");
+    let error = hippius(&home, &server, &scale_args("3", Some(&key), &[]))
+        .fails(2, "confirmation_required");
     assert!(message(&error).contains("1 new `medium` VM"), "{error}");
 }
 
@@ -1327,7 +1329,7 @@ fn reads_only(pools: &Value) -> Server {
 }
 
 /// `signing_params` that would sign what the question does not name are refused before the
-/// question, for a scale and for a replacement, with nothing signed or sent: a key hipc does
+/// question, for a scale and for a replacement, with nothing signed or sent: a key hippius does
 /// not know, `replaces`, another pool, and labels or taints the pool does not have.
 #[test]
 fn signing_params_that_would_sign_what_the_question_does_not_name_are_refused() {
@@ -1424,7 +1426,7 @@ fn signing_params_that_would_sign_what_the_question_does_not_name_are_refused() 
     servers.push((
         reads_only(&numbered),
         "the pool `3` of the Kubernetes cluster `prod` (`42`) has a name that is not text, \
-         `3`, so no node was signed: the question would not name the pool as `hipc compute \
+         `3`, so no node was signed: the question would not name the pool as `hippius compute \
          kubernetes node-pools list 42` shows it"
             .to_owned(),
     ));
@@ -1437,7 +1439,7 @@ fn assert_refused_before_the_question(home: &Home, servers: &[(Server, String)])
     let key = key_path(home);
     for (server, says) in servers {
         for args in [scale_args("4", Some(&key), &["--yes"]), replace_args(&key)] {
-            let error = hipc(home, server, &args).fails(1, "internal");
+            let error = hippius(home, server, &args).fails(1, "internal");
             assert_eq!(message(&error), says.as_str(), "{args:?}");
             assert_eq!(error["side_effects"], "none");
         }
@@ -1565,7 +1567,7 @@ fn the_question_names_what_is_signed_and_refuses_what_it_cannot() {
         (versioned, "2 new `medium` VMs with Kubernetes `7`, each"),
     ] {
         let server = reads_only(&pools);
-        let error = hipc(&home, &server, &scale_args("4", Some(&key), &[]))
+        let error = hippius(&home, &server, &scale_args("4", Some(&key), &[]))
             .fails(2, "confirmation_required");
         assert!(message(&error).contains(vms), "{error}");
         assert_eq!(server.requests().len(), 3);
@@ -1605,7 +1607,7 @@ fn a_signature_is_dated_by_the_server_clock_when_it_agrees_with_the_local_one() 
     // The read for the question and the read before signing answer at different times; the
     // signature takes the second, and neither the cluster read's nor the local clock.
     let server = Server::start(routes(&imf_fixdate(now - 100)));
-    hipc(&home, &server, &scale_args("3", Some(&key), &["--yes"])).ok();
+    hippius(&home, &server, &scale_args("3", Some(&key), &["--yes"])).ok();
     let op = &scale_body(&server)["operations"][0];
     assert_eq!(op["issued_at"], now - 100);
     verify(op, PARAMS);
@@ -1613,7 +1615,7 @@ fn a_signature_is_dated_by_the_server_clock_when_it_agrees_with_the_local_one() 
         let date = imf_fixdate(far);
         let server = Server::start(routes(&date));
         let error =
-            hipc(&home, &server, &scale_args("3", Some(&key), &["--yes"])).fails(1, "internal");
+            hippius(&home, &server, &scale_args("3", Some(&key), &["--yes"])).fails(1, "internal");
         assert_eq!(
             message(&error),
             format!(
@@ -1647,7 +1649,7 @@ fn a_kubeconfig_directory_others_can_write_is_usage() {
     std::fs::set_permissions(&open, std::fs::Permissions::from_mode(0o777)).expect("chmod");
     let out = open.join("prod.kubeconfig");
     let server = Server::start(routes(&json!([])));
-    let error = hipc(
+    let error = hippius(
         &home,
         &server,
         &kubeconfig_args(&key, &out.to_string_lossy()),
@@ -1676,7 +1678,7 @@ fn a_kubeconfig_directory_others_can_write_is_usage() {
     );
     let server = Server::start(routes);
     let out = later.join("prod.kubeconfig");
-    let error = hipc(
+    let error = hippius(
         &home,
         &server,
         &kubeconfig_args(&key, &out.to_string_lossy()),
@@ -1690,7 +1692,7 @@ fn a_kubeconfig_directory_others_can_write_is_usage() {
     assert!(!out.exists());
 }
 
-/// A scale or a replacement whose signed `POST` is answered with a 5xx, or with a 2xx hipc
+/// A scale or a replacement whose signed `POST` is answered with a 5xx, or with a 2xx hippius
 /// cannot read, may have queued the nodes it signed, which are billed: each is `partial`, not
 /// retryable, with the hint to check before running it again, so a retry does not add them
 /// twice.
@@ -1724,7 +1726,7 @@ fn a_signed_post_answered_5xx_or_unreadable_is_partial_with_the_check_first_hint
             let mut routes = routes(&json!([]));
             routes[post] = cluster_route("POST", suffix, reply);
             let server = Server::start(routes);
-            let error = hipc(&home, &server, args).fails(1, code);
+            let error = hippius(&home, &server, args).fails(1, code);
             assert_eq!(error["side_effects"], "partial", "{suffix}: {error}");
             assert_eq!(error["retryable"], false, "{suffix}: {error}");
             assert_eq!(

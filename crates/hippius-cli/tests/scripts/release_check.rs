@@ -1,5 +1,5 @@
 //! The live release check, `scripts/release-check.sh`. Its checks need a real token and the
-//! live API, so here it runs only to its refusals, against a stand-in `hipc` that reaches no
+//! live API, so here it runs only to its refusals, against a stand-in `hippius` that reaches no
 //! server, or a function at a time.
 
 use std::process::Command;
@@ -12,7 +12,7 @@ const CHECK: &str = concat!(
 );
 
 /// A stand-in token; the refusal must not print it.
-const TOKEN: &str = "hipc-release-check-test-token-9c1e";
+const TOKEN: &str = "hippius-release-check-test-token-9c1e";
 
 /// Tracing would print the token the moment it is read, so the script refuses to run under
 /// `bash -x` or `SHELLOPTS=xtrace`, before it reads the token. The binary it is given does
@@ -23,7 +23,7 @@ fn xtrace_is_refused_before_the_token_is_read() {
         let mut command = Command::new("/bin/bash");
         command.args(flag).arg(CHECK);
         command
-            .args(["/nonexistent/hipc", "0.0.0", "x86_64-unknown-linux-musl"])
+            .args(["/nonexistent/hippius", "0.0.0", "x86_64-unknown-linux-musl"])
             .env("HIPPIUS_TOKEN", TOKEN);
         if let Some(value) = shellopts {
             command.env("SHELLOPTS", value);
@@ -42,17 +42,17 @@ fn xtrace_is_refused_before_the_token_is_read() {
     }
 }
 
-/// A run reports every group of checks, whatever fails: here a `hipc` that answers only
-/// `schema` and fails every other command, so the checks fail and files `hipc` should have
+/// A run reports every group of checks, whatever fails: here a `hippius` that answers only
+/// `schema` and fails every other command, so the checks fail and files `hippius` should have
 /// written are missing. The run still reaches the last group and the summary, exits 1, and
 /// prints the token nowhere. The stand-in reaches no server: it never connects.
 #[test]
 fn a_run_where_everything_fails_still_reports_every_group() {
     let dir = TempDir::new();
-    let hipc = dir.path().join("hipc");
+    let hippius = dir.path().join("hippius");
     script(
         dir.path(),
-        "hipc",
+        "hippius",
         r#"case "$*" in
 schema) echo '{"schema_version":4,"commands":[{"path":["version"],"effect":"read_only","args":[],"flags":[]}],"global_flags":[]}' ;;
 *) exit 1 ;;
@@ -63,7 +63,7 @@ esac"#,
 
     let out = Command::new("/bin/bash")
         .arg(CHECK)
-        .arg(&hipc)
+        .arg(&hippius)
         .args(["0.0.0", "x86_64-unknown-linux-musl"])
         .env("HIPPIUS_TOKEN", TOKEN)
         .env("TMPDIR", &tmp)
@@ -125,7 +125,7 @@ fn run_strict(functions: &str, script: &str, env: &[(&str, &str)]) -> std::proce
 fn the_mode_of_a_missing_file_does_not_end_the_run() {
     let out = run_strict(
         &function("mode_of"),
-        "file=\"$(mode_of /nonexistent/hipc-file)\"\necho \"mode $file\"",
+        "file=\"$(mode_of /nonexistent/hippius-file)\"\necho \"mode $file\"",
         &[],
     );
     assert_eq!(out.status.code(), Some(0), "{out:?}");
@@ -135,26 +135,26 @@ fn the_mode_of_a_missing_file_does_not_end_the_run() {
 /// The invoice download runs with the real token only when its dry run lists reads alone, so
 /// the dry run's methods are read from the document, with the output file moved to a path
 /// that does not exist. That dry run itself runs with the fake token against the dead origin,
-/// as every offline call does: a `hipc` that ignored `--dry-run` would send nothing real.
+/// as every offline call does: a `hippius` that ignored `--dry-run` would send nothing real.
 #[test]
 fn a_local_write_with_the_token_is_held_to_its_dry_run() {
     let temp = TempDir::new();
     let dir = temp.path();
-    // A stand-in hipc that prints, as its dry run, the requests the test sets, and its argv.
+    // A stand-in hippius that prints, as its dry run, the requests the test sets, and its argv.
     script(
         dir,
-        "hipc",
+        "hippius",
         "printf '%s %s %s\\n' \"$HIPPIUS_TOKEN\" \"$HIPPIUS_TOKEN_ORIGIN\" \"$*\" >\"$WORK/argv\"\n\
          printf '%s' \"$DRY\"",
     );
-    let fake = dir.join("hipc");
+    let fake = dir.join("hippius");
     let work = dir.to_str().expect("a UTF-8 temp path");
     let methods = |dry: &str| {
         let out = run_strict(
             &function("dry_run_methods"),
             "dry_run_methods billing invoices get 7 --output-file /x/invoice.pdf",
             &[
-                ("HIPC", fake.to_str().expect("a UTF-8 path")),
+                ("HIPPIUS", fake.to_str().expect("a UTF-8 path")),
                 ("WORK", work),
                 ("DRY", dry),
                 ("FAKE_TOKEN", "fake-token"),

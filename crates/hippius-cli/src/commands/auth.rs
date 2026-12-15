@@ -1,4 +1,4 @@
-//! `hipc auth`: store, check, and remove the console API token.
+//! `hippius auth`: store, check, and remove the console API token.
 
 mod device;
 mod logout;
@@ -24,7 +24,7 @@ use crate::output;
 const ENV_TOKEN_WINS_WARNING: &str = "`HIPPIUS_TOKEN` is set, so later commands send it, not the \
     token just stored; unset it to act as the stored token's owner";
 
-/// `hipc auth`: `login` (`--web`, `--token-file <path>`, or terminal prompt, into the profile
+/// `hippius auth`: `login` (`--web`, `--token-file <path>`, or terminal prompt, into the profile
 /// or an extension's slot), `status`, `logout` (`--local-only` or server-side
 /// self-revocation), and `tokens list`.
 pub(crate) fn run(ctx: &Context<'_>, command: &Auth) -> Result<Printed> {
@@ -46,7 +46,7 @@ pub(crate) fn run(ctx: &Context<'_>, command: &Auth) -> Result<Printed> {
     }
 }
 
-/// `hipc auth login --extension <name>`: a token the user holds, from `--token-file` or
+/// `hippius auth login --extension <name>`: a token the user holds, from `--token-file` or
 /// `--paste`, into the extension's slot of the profile. The browser sign-in has no scope an
 /// extension's service takes yet, so it is not offered.
 fn login_extension(
@@ -60,7 +60,7 @@ fn login_extension(
         return Err(Error::usage(
             "`--extension` stores a token the user holds, so it needs `--token-file` or `--paste`",
             format!(
-                "run `hipc auth login --extension {extension} --paste` at a terminal, or pass \
+                "run `hippius auth login --extension {extension} --paste` at a terminal, or pass \
                  `--token-file <path>`"
             ),
         ));
@@ -144,12 +144,12 @@ fn login(
     let doc =
         login.store_with_metadata(ctx, &token, &TokenMetadata::default(), Waited::Question)?;
     // The slot's token goes only to the extension, which `HIPPIUS_TOKEN` does not reach, and
-    // no `hipc` command checks it.
+    // no `hippius` command checks it.
     if let Some(extension) = login.extension {
-        // `hipc` hands a slot's token only to an extension run against the default origin.
+        // `hippius` hands a slot's token only to an extension run against the default origin.
         if !hippius::is_default_origin(&login.target)? {
             ctx.run_warning(&format!(
-                "the token is bound to `{}`, and `hipc` hands the `{extension}` extension only a \
+                "the token is bound to `{}`, and `hippius` hands the `{extension}` extension only a \
                  token bound to `https://api.hippius.com`, so it is not used until it is stored \
                  again from a run that targets that origin",
                 login.target.value
@@ -158,7 +158,7 @@ fn login(
         return Ok(Printed::Document(doc));
     }
     // `HIPPIUS_TOKEN` wins over the stored token, so later commands do not act as the token
-    // just stored while it is set. `hipc auth status` checks the variable then, not the token
+    // just stored while it is set. `hippius auth status` checks the variable then, not the token
     // just stored, so no command checks it, and there is no note.
     if login.overrides.token.is_some() {
         ctx.warning(ENV_TOKEN_WINS_WARNING);
@@ -312,7 +312,7 @@ impl Login {
     ) -> Result<Value> {
         let origin = ConfigFile::edit(self.path.clone(), |now| {
             // The question was about the token stored when it was asked. One stored meanwhile
-            // by another `hipc` was not confirmed, so it stays, and the run refuses.
+            // by another `hippius` was not confirmed, so it stays, and the run refuses.
             if !self.unchanged(now) && self.stores_other(now, token) {
                 return Err(waited.changed_meanwhile(&self.place(), ctx));
             }
@@ -343,7 +343,7 @@ enum Waited {
 }
 
 impl Waited {
-    /// The refusal of a token another `hipc` stored in `place` while this login waited: `usage`
+    /// The refusal of a token another `hippius` stored in `place` while this login waited: `usage`
     /// when nothing was sent, as a changed answer to the question is; `conflict` once the
     /// sign-in minted a token, which the caller then revokes.
     fn changed_meanwhile(self, place: &str, ctx: &Context<'_>) -> Error {
@@ -415,7 +415,7 @@ fn token_from(typed: std::io::Result<Typed>, retry: &str) -> Result<Token> {
     }
 }
 
-/// `hipc auth status`: proves the token with `GET /api/accounts/`, then names the signed-in
+/// `hippius auth status`: proves the token with `GET /api/accounts/`, then names the signed-in
 /// user from `GET /api/users/me/`, a personal route that gets no account header.
 ///
 /// The token check decides the exit code. A failed user read does not undo it: the
@@ -468,9 +468,9 @@ fn status(ctx: &Context<'_>) -> Result<Printed> {
     Ok(Printed::Document(doc))
 }
 
-/// `error`, the refusal of `hipc auth status`, saying which extension commands still run when
+/// `error`, the refusal of `hippius auth status`, saying which extension commands still run when
 /// the run has no token of its own but an extension's slot holds one it would be handed: the
-/// exit stays `auth`, since `hipc`'s own commands have no token, while `details` lists the
+/// exit stays `auth`, since `hippius`'s own commands have no token, while `details` lists the
 /// slots and the hint says those commands need no login, so an agent does not send the user
 /// to sign in for them (tenet 4).
 fn noting_handed_tokens(error: Error, config: &ConfigFile, settings: &Settings) -> Error {
@@ -485,7 +485,7 @@ fn noting_handed_tokens(error: Error, config: &ConfigFile, settings: &Settings) 
             extension
                 .groups
                 .iter()
-                .map(move |(group, _)| format!("hipc {parent} {group}"))
+                .map(move |(group, _)| format!("hippius {parent} {group}"))
         })
         .collect();
     let slots: Vec<&str> = handed.iter().map(|extension| extension.name).collect();
@@ -501,7 +501,7 @@ fn noting_handed_tokens(error: Error, config: &ConfigFile, settings: &Settings) 
         .with_hint(hint)
 }
 
-/// Whether the profile stores a token for each extension on the list, as `hipc auth status`
+/// Whether the profile stores a token for each extension on the list, as `hippius auth status`
 /// prints it: `[{"extension": "drive", "token_stored": true}]`. Never the token.
 fn extension_slots(config: &ConfigFile, profile: &str) -> Value {
     let stored = config.extension_slots(profile);
@@ -516,7 +516,7 @@ fn extension_slots(config: &ConfigFile, profile: &str) -> Value {
         .collect()
 }
 
-/// `hipc auth tokens list`: every token the config file stores, each profile's own and each
+/// `hippius auth tokens list`: every token the config file stores, each profile's own and each
 /// extension slot's, read from the file alone, never with its value.
 /// A dry run reads nothing and sends nothing, as for every local command.
 fn tokens_list(ctx: &Context<'_>) -> Result<Printed> {
@@ -561,7 +561,7 @@ impl TokenSource {
         }
     }
 
-    /// The source as `hipc auth status` prints it, in `token_source`.
+    /// The source as `hippius auth status` prints it, in `token_source`.
     const fn as_str(self) -> &'static str {
         match self {
             Self::Environment => "environment",
@@ -634,7 +634,7 @@ fn is_legacy_not_self_revocable(error: &Error) -> bool {
 }
 
 fn logout_command(profile_override: Option<&Given>, words: &str) -> String {
-    phrase::hipc_command(profile_override.map(|given| given.value.as_str()), words)
+    phrase::hippius_command(profile_override.map(|given| given.value.as_str()), words)
 }
 
 /// The hint of a failed revoke: the logout to run again, with `--revoke` when it was given, or
@@ -736,8 +736,8 @@ mod tests {
 
         let signed_in = logout::Revoking::SignedIn;
         let hint_default = revoke_failure_hint(None, None, signed_in);
-        assert!(hint_default.contains("`hipc auth logout --yes`"));
-        assert!(hint_default.contains("`hipc auth logout --local-only --yes`"));
+        assert!(hint_default.contains("`hippius auth logout --yes`"));
+        assert!(hint_default.contains("`hippius auth logout --local-only --yes`"));
 
         let work = Given {
             value: "work".to_owned(),
@@ -745,12 +745,12 @@ mod tests {
         };
         assert!(
             revoke_failure_hint(Some(&work), None, signed_in)
-                .contains("`hipc --profile work auth logout --yes`")
+                .contains("`hippius --profile work auth logout --yes`")
         );
         assert!(
             revoke_failure_hint(Some(&work), Some("drive"), logout::Revoking::Every).contains(
-                "`hipc --profile work auth logout --extension drive --revoke --yes` to try \
-                 revoking again, or `hipc --profile work auth logout --extension drive \
+                "`hippius --profile work auth logout --extension drive --revoke --yes` to try \
+                 revoking again, or `hippius --profile work auth logout --extension drive \
                  --local-only --yes`"
             )
         );
@@ -760,7 +760,7 @@ mod tests {
         };
         assert!(
             revoke_failure_hint(Some(&dash), None, signed_in)
-                .contains("`hipc --profile=-work auth logout --yes`")
+                .contains("`hippius --profile=-work auth logout --yes`")
         );
     }
 

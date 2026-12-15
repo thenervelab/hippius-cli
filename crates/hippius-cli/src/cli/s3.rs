@@ -1,4 +1,4 @@
-//! The grammar of `hipc s3`.
+//! The grammar of `hippius s3`.
 
 use std::path::PathBuf;
 
@@ -17,7 +17,7 @@ use crate::units::whole_number;
 pub(crate) enum S3 {
     /// The S3 plan catalog and the pay-as-you-go rate; needs no token
     #[command(after_help = examples(&[
-        "hipc s3 plans",
+        "hippius s3 plans",
     ]))]
     Plans,
     /// Read, buy, change, or cancel the S3 plan, and read its history
@@ -25,24 +25,24 @@ pub(crate) enum S3 {
     /// Without a plan the account is on pay as you go.
     #[command(subcommand)]
     #[command(after_help = examples(&[
-        "hipc s3 subscription get",
-        "hipc s3 subscription subscribe --plan pro --yes",
+        "hippius s3 subscription get",
+        "hippius s3 subscription subscribe --plan pro --yes",
     ]))]
     Subscription(S3Subscription),
     /// The account's buckets: list, create, and delete them, read their daily usage, list and
     /// presign their objects, and read and replace their policies
     #[command(subcommand)]
     #[command(after_help = examples(&[
-        "hipc s3 buckets list",
-        "hipc s3 buckets usage",
-        "hipc s3 buckets create photos --yes",
+        "hippius s3 buckets list",
+        "hippius s3 buckets usage",
+        "hippius s3 buckets create photos --yes",
     ]))]
     Buckets(Buckets),
     /// List, create, revoke, and rotate S3 tokens, the key pairs s3.hippius.com accepts
     #[command(subcommand)]
     #[command(after_help = examples(&[
-        "hipc s3 tokens list",
-        "hipc s3 tokens create --kind master --reveal --yes",
+        "hippius s3 tokens list",
+        "hippius s3 tokens create --kind master --reveal --yes",
     ]))]
     Tokens(Tokens),
     /// Write an AWS CLI profile for s3.hippius.com; does not touch the network; needs --yes to
@@ -53,17 +53,18 @@ pub(crate) enum S3 {
     /// Every other profile in both files is kept as it was. Needs --yes when the profile exists.
     ///
     /// For a new token, write its secret to a private file and pass that file with the token's
-    /// access_key_id: hipc s3 tokens create --kind sub --scope-type single-bucket --bucket photos
+    /// access_key_id: hippius s3 tokens create --kind sub --scope-type single-bucket --bucket
+    /// photos
     /// --action read --action write --secret-file s3.secret --yes. Or save its whole
-    /// JSON to a file only the user can read, and pass that file: (umask 077; hipc --json s3
+    /// JSON to a file only the user can read, and pass that file: (umask 077; hippius --json s3
     /// tokens create --kind sub --bucket photos --action read --action write --reveal --yes >
     /// token.json). Delete the file once the profile is written. A sub token reaches only the
     /// buckets it names; a master token reaches every bucket and bypasses their policies, so
     /// give an app a sub token.
     #[command(after_help = examples(&[
-        "hipc s3 configure --from-token-file token.json",
-        "hipc s3 configure --access-key-id hip_A1B2 --secret-key-file secret.txt",
-        "hipc s3 configure --aws-profile work --access-key-id hip_A1B2 --secret-key-file secret.txt",
+        "hippius s3 configure --from-token-file token.json",
+        "hippius s3 configure --access-key-id hip_A1B2 --secret-key-file secret.txt",
+        "hippius s3 configure --aws-profile work --access-key-id hip_A1B2 --secret-key-file secret.txt",
     ]))]
     Configure(Configure),
 }
@@ -72,18 +73,18 @@ pub(crate) enum S3 {
 pub(crate) enum S3Subscription {
     /// The S3 plan, or the pay-as-you-go usage without a plan
     #[command(after_help = examples(&[
-        "hipc s3 subscription get",
+        "hippius s3 subscription get",
     ]))]
     Get,
     /// Buy an S3 plan: a flat monthly price for a block of storage; spends money: needs --yes
     ///
     /// A plan is not a ceiling on the bill: storage above the plan's block is billed hourly at
-    /// the plan's own rate, up to the cap hipc s3 subscription change --storage-cap sets. Below
-    /// the block, pay as you go can cost less; hipc s3 plans lists the plans and their prices.
-    /// An account that has a plan switches to another with hipc s3 subscription change --plan.
+    /// the plan's own rate, up to the cap hippius s3 subscription change --storage-cap sets. Below
+    /// the block, pay as you go can cost less; hippius s3 plans lists the plans and their prices.
+    /// An account that has a plan switches to another with hippius s3 subscription change --plan.
     #[command(after_help = examples(&[
-        "hipc s3 subscription subscribe --plan pro --yes",
-        "hipc s3 subscription subscribe --plan business --pay-from card --yes",
+        "hippius s3 subscription subscribe --plan pro --yes",
+        "hippius s3 subscription subscribe --plan business --pay-from card --yes",
     ]))]
     Subscribe(S3Subscribe),
     /// Switch the S3 plan, how its renewals are paid, or its overage cap; spends money: needs
@@ -92,9 +93,9 @@ pub(crate) enum S3Subscription {
     /// Takes one of --plan, --pay-from, and --storage-cap. A downgrade below current usage
     /// pauses uploads.
     #[command(after_help = examples(&[
-        "hipc s3 subscription change --plan business --yes",
-        "hipc s3 subscription change --pay-from card --yes",
-        "hipc s3 subscription change --storage-cap 2000000000000 --yes",
+        "hippius s3 subscription change --plan business --yes",
+        "hippius s3 subscription change --pay-from card --yes",
+        "hippius s3 subscription change --storage-cap 2000000000000 --yes",
     ]))]
     Change(S3Change),
     /// Cancel the S3 plan; needs --yes
@@ -102,14 +103,14 @@ pub(crate) enum S3Subscription {
     /// The plan stays active until the end of the month paid for, and nothing is refunded. Then
     /// the account is on pay as you go.
     #[command(after_help = examples(&[
-        "hipc s3 subscription cancel --yes",
+        "hippius s3 subscription cancel --yes",
     ]))]
     Cancel,
     /// The progress of a card checkout: pending, paid, fulfilling, then fulfilled, or failed
     ///
     /// The plan is active only at fulfilled.
     #[command(after_help = examples(&[
-        "hipc s3 subscription checkout pi_3Nabc",
+        "hippius s3 subscription checkout pi_3Nabc",
     ]))]
     Checkout {
         /// The intent_id the card subscribe printed
@@ -120,8 +121,8 @@ pub(crate) enum S3Subscription {
     /// refunds, one page at a time
     #[command(mut_arg("limit", history_limit))]
     #[command(after_help = examples(&[
-        "hipc s3 subscription history",
-        "hipc s3 subscription history --all",
+        "hippius s3 subscription history",
+        "hippius s3 subscription history --all",
     ]))]
     History(ListArgs),
 }
@@ -130,9 +131,9 @@ pub(crate) enum S3Subscription {
 pub(crate) struct S3Subscribe {
     /// The plan code: pro, business, or enterprise
     ///
-    /// The server owns the plans: these are its codes when this hipc was built, and hipc s3 plans
-    /// lists them. After the question, the plans are read, and a code they do not list is refused
-    /// before anything is bought.
+    /// The server owns the plans: these are its codes when this hippius was built, and hippius s3
+    /// plans lists them. After the question, the plans are read, and a code they do not list is
+    /// refused before anything is bought.
     #[arg(long, value_parser = s3_plan())]
     pub(crate) plan: String,
     /// Pay from the balance (credits), or start a card checkout (card)
@@ -151,9 +152,9 @@ pub(crate) struct S3Subscribe {
 pub(crate) struct S3Change {
     /// The plan code to switch to: pro, business, or enterprise
     ///
-    /// The server owns the plans: these are its codes when this hipc was built, and hipc s3 plans
-    /// lists them. After the question, the plans are read, and a code they do not list is refused
-    /// before anything is bought.
+    /// The server owns the plans: these are its codes when this hippius was built, and hippius s3
+    /// plans lists them. After the question, the plans are read, and a code they do not list is
+    /// refused before anything is bought.
     #[arg(long, value_parser = s3_plan())]
     pub(crate) plan: Option<String>,
     #[command(flatten)]
@@ -227,7 +228,7 @@ fn s3_plan() -> impl Fn(&str) -> Result<String, String> + Clone {
 pub(crate) enum Buckets {
     /// Every bucket in the account
     #[command(after_help = examples(&[
-        "hipc s3 buckets list",
+        "hippius s3 buckets list",
     ]))]
     List,
     /// Daily storage usage and cost per bucket
@@ -240,28 +241,28 @@ pub(crate) enum Buckets {
     /// shared account. Refuses a day that does not exist, --from after --to, a range over 366 UTC
     /// days, --bucket with --bucket-id, and --billing.
     #[command(after_help = examples(&[
-        "hipc s3 buckets usage",
-        "hipc s3 buckets usage --from 2026-12-01 --to 2026-12-15 --all",
-        "hipc s3 buckets usage --bucket customer-a-backups",
+        "hippius s3 buckets usage",
+        "hippius s3 buckets usage --from 2026-12-01 --to 2026-12-15 --all",
+        "hippius s3 buckets usage --bucket customer-a-backups",
     ]))]
     Usage(BucketUsage),
     /// Read and replace the buckets' S3 bucket policies, and list the sub-token grants
     #[command(subcommand)]
     #[command(after_help = examples(&[
-        "hipc s3 buckets acl list",
-        "hipc s3 buckets acl get photos",
+        "hippius s3 buckets acl list",
+        "hippius s3 buckets acl get photos",
     ]))]
     Acl(BucketAcl),
     /// A bucket's objects: list them, and presign a download or upload URL; moves no bytes
     #[command(subcommand)]
     #[command(after_help = examples(&[
-        "hipc s3 buckets objects list photos",
+        "hippius s3 buckets objects list photos",
     ]))]
     Objects(BucketObjects),
     /// Create a bucket; needs --yes
     #[command(after_help = examples(&[
-        "hipc s3 buckets create photos --yes",
-        "hipc s3 buckets create photos --region EU --yes",
+        "hippius s3 buckets create photos --yes",
+        "hippius s3 buckets create photos --region EU --yes",
     ]))]
     Create {
         /// The bucket name: 3 to 63 lowercase letters, digits, ., and -
@@ -276,7 +277,7 @@ pub(crate) enum Buckets {
     },
     /// Delete an empty bucket; needs --yes
     #[command(after_help = examples(&[
-        "hipc s3 buckets delete photos --yes",
+        "hippius s3 buckets delete photos --yes",
     ]))]
     Delete {
         /// The bucket name
@@ -285,7 +286,7 @@ pub(crate) enum Buckets {
     },
 }
 
-/// `hipc s3 buckets usage`.
+/// `hippius s3 buckets usage`.
 #[derive(Debug, Args)]
 pub(crate) struct BucketUsage {
     /// The first UTC day, as YYYY-MM-DD
@@ -326,7 +327,7 @@ fn bucket_id(value: &str) -> Result<String, String> {
         Ok(value.to_owned())
     } else {
         Err(
-            "a bucket id is a UUID, from `hipc s3 buckets list` or `hipc s3 buckets usage`"
+            "a bucket id is a UUID, from `hippius s3 buckets list` or `hippius s3 buckets usage`"
                 .to_owned(),
         )
     }
@@ -361,13 +362,13 @@ pub(crate) struct Presign {
 pub(crate) enum BucketObjects {
     /// A bucket's objects, with their keys, sizes, and dates, one page at a time
     ///
-    /// The listing moves no bytes. Copy an object with the AWS CLI and the profile hipc s3
+    /// The listing moves no bytes. Copy an object with the AWS CLI and the profile hippius s3
     /// configure writes: aws --profile hippius s3 cp s3://photos/<key> .
     #[command(after_help = examples(&[
-        "hipc s3 buckets objects list photos",
-        "hipc s3 buckets objects list photos --prefix 2026/ --limit 50",
-        "hipc s3 buckets objects list photos --delimiter /",
-        "hipc s3 buckets objects list photos --all",
+        "hippius s3 buckets objects list photos",
+        "hippius s3 buckets objects list photos --prefix 2026/ --limit 50",
+        "hippius s3 buckets objects list photos --delimiter /",
+        "hippius s3 buckets objects list photos --all",
     ]))]
     List(ObjectsList),
     /// A presigned URL that downloads one object, or uploads it with --upload; needs --reveal
@@ -375,12 +376,12 @@ pub(crate) enum BucketObjects {
     /// Anyone holding the URL can read the object until it expires, with no other credential,
     /// so it is a secret: without --reveal nothing is sent, and it goes only to stdout. With
     /// --upload, anyone holding the URL can upload to, and replace, the key until it expires.
-    /// Nothing changes on the server until someone uses the URL, so it needs no --yes. hipc
+    /// Nothing changes on the server until someone uses the URL, so it needs no --yes. hippius
     /// moves no bytes; fetch the URL with curl or a browser, or upload with curl -T.
     #[command(after_help = examples(&[
-        "hipc s3 buckets objects presign photos 2026/cat.jpg --reveal",
-        "hipc s3 buckets objects presign photos report.pdf --expires-in 600 --reveal",
-        "hipc s3 buckets objects presign photos inbox/a.pdf --upload --expires-in 600 --reveal",
+        "hippius s3 buckets objects presign photos 2026/cat.jpg --reveal",
+        "hippius s3 buckets objects presign photos report.pdf --expires-in 600 --reveal",
+        "hippius s3 buckets objects presign photos inbox/a.pdf --upload --expires-in 600 --reveal",
     ]))]
     Presign(Presign),
 }
@@ -450,12 +451,12 @@ pub(crate) fn continuation_token(text: &str) -> Result<String, String> {
 pub(crate) enum BucketAcl {
     /// Every bucket, with the sub-token grants (actions and prefixes) that apply to it
     #[command(after_help = examples(&[
-        "hipc s3 buckets acl list",
+        "hippius s3 buckets acl list",
     ]))]
     List,
     /// A bucket's S3 bucket policy
     #[command(after_help = examples(&[
-        "hipc s3 buckets acl get photos",
+        "hippius s3 buckets acl get photos",
     ]))]
     Get {
         /// The bucket name
@@ -465,17 +466,17 @@ pub(crate) enum BucketAcl {
     /// Replace a bucket's whole S3 bucket policy; needs --yes, --public, and --remove-others
     ///
     /// A policy can make the bucket readable by anyone (a statement whose Principal is *), and
-    /// it replaces the whole policy, so every statement the file leaves out is removed. hipc does
-    /// not judge the policy, so both flags are always required, as hipc api requires them on the
-    /// same route.
+    /// it replaces the whole policy, so every statement the file leaves out is removed. hippius
+    /// does not judge the policy, so both flags are always required, as hippius api requires them
+    /// on the same route.
     ///
     /// A new bucket blocks public policies, as on AWS: S3 refuses a policy that makes it readable
     /// by anyone while the bucket's BlockPublicPolicy setting is on, and keeps anonymous reads
     /// refused while RestrictPublicBuckets is on. Both are turned off with an S3 client (aws
     /// s3api put-public-access-block) and the account's S3 master token; a sub token is refused.
-    /// hipc cannot change those settings; the error's hint gives the commands.
+    /// hippius cannot change those settings; the error's hint gives the commands.
     #[command(after_help = examples(&[
-        "hipc s3 buckets acl update photos --policy-file policy.json --public --remove-others --yes",
+        "hippius s3 buckets acl update photos --policy-file policy.json --public --remove-others --yes",
     ]))]
     Update(AclUpdate),
 }
@@ -487,7 +488,7 @@ pub(crate) struct AclUpdate {
     pub(crate) bucket_name: BucketName,
     /// The file holding the new policy as a JSON object, or - for stdin
     ///
-    /// The policy alone, as the policy field of hipc s3 buckets acl get prints it.
+    /// The policy alone, as the policy field of hippius s3 buckets acl get prints it.
     ///
     /// It is read only as a regular file, never through a symlink; /dev/stdin and <(...) are
     /// refused, so pass - for stdin.
@@ -510,10 +511,10 @@ pub(crate) enum Tokens {
     /// next_page_token is null.
     /// Secrets are never shown again; secret_preview is the last four characters.
     #[command(after_help = examples(&[
-        "hipc s3 tokens list",
-        "hipc s3 tokens list --status active",
-        "hipc s3 tokens list --status suspended --status expired",
-        "hipc s3 tokens list --status suspended,expired",
+        "hippius s3 tokens list",
+        "hippius s3 tokens list --status active",
+        "hippius s3 tokens list --status suspended --status expired",
+        "hippius s3 tokens list --status suspended,expired",
     ]))]
     List(TokenList),
     /// Create a token; needs --yes, and --reveal or --secret-file
@@ -524,14 +525,14 @@ pub(crate) enum Tokens {
     /// names; give an app one rather than a master token, which reaches every bucket and
     /// bypasses their policies.
     #[command(after_help = examples(&[
-        "hipc s3 tokens create --kind master --reveal --yes",
-        "hipc s3 tokens create --kind sub --bucket photos --action read --reveal --yes",
-        "hipc s3 tokens create --kind sub --bucket photos --action read --action write --secret-file s3.secret --yes",
+        "hippius s3 tokens create --kind master --reveal --yes",
+        "hippius s3 tokens create --kind sub --bucket photos --action read --reveal --yes",
+        "hippius s3 tokens create --kind sub --bucket photos --action read --action write --secret-file s3.secret --yes",
     ]))]
     Create(TokenCreate),
     /// Revoke a token; needs --yes
     #[command(after_help = examples(&[
-        "hipc s3 tokens revoke --kind master 0f8fad5b-d9cb-469f-a165-70867728950e --yes",
+        "hippius s3 tokens revoke --kind master 0f8fad5b-d9cb-469f-a165-70867728950e --yes",
     ]))]
     Revoke(TokenTarget),
     /// Replace a token with a new one and revoke the old one; needs --yes, and --reveal or
@@ -540,20 +541,20 @@ pub(crate) enum Tokens {
     /// The new secret is shown once, so --reveal, which prints it on stdout, or --secret-file,
     /// which writes it only to a new private file, is required.
     #[command(after_help = examples(&[
-        "hipc s3 tokens rotate --kind master 0f8fad5b-d9cb-469f-a165-70867728950e --reveal --yes",
-        "hipc s3 tokens rotate --kind sub 0f8fad5b-d9cb-469f-a165-70867728950e --secret-file s3-new.secret --yes",
+        "hippius s3 tokens rotate --kind master 0f8fad5b-d9cb-469f-a165-70867728950e --reveal --yes",
+        "hippius s3 tokens rotate --kind sub 0f8fad5b-d9cb-469f-a165-70867728950e --secret-file s3-new.secret --yes",
     ]))]
     Rotate(TokenRotate),
 }
 
-/// `hipc s3 tokens list`.
+/// `hippius s3 tokens list`.
 #[derive(Debug, Args)]
 pub(crate) struct TokenList {
     /// Only the tokens in this status, master and sub alike; repeat or comma-separate for more
     ///
-    /// The server filters the sub tokens, and hipc the master tokens by their status, so a
+    /// The server filters the sub tokens, and hippius the master tokens by their status, so a
     /// dry run shows the filter on the sub-token request alone. A master token with no status,
-    /// or one hipc does not know, is left out while a filter is given.
+    /// or one hippius does not know, is left out while a filter is given.
     #[arg(long, value_enum, value_delimiter = ',')]
     pub(crate) status: Vec<TokenStatus>,
 }
@@ -637,7 +638,7 @@ pub(crate) struct TokenCreate {
     ///
     /// The docs list read and write, the console's Object Read Only and Object Read & Write
     /// (https://docs.hippius.com/storage/s3/advanced#give-an-app-scoped-credentials): pass
-    /// --action read --action write for both. hipc sends the value as given, and the server
+    /// --action read --action write for both. hippius sends the value as given, and the server
     /// judges it.
     #[arg(long = "action", value_name = "ACTION")]
     pub(crate) actions: Vec<String>,
@@ -658,7 +659,7 @@ pub(crate) struct TokenTarget {
     /// The collection the token is in
     #[arg(long, value_enum)]
     pub(crate) kind: TokenKind,
-    /// The token's id (a UUID), from hipc s3 tokens list
+    /// The token's id (a UUID), from hippius s3 tokens list
     #[arg(value_parser = TokenId::parse)]
     pub(crate) token_id: TokenId,
 }
@@ -672,7 +673,7 @@ pub(crate) struct TokenRotate {
 }
 
 // The key pair comes from one place: the token document, or the id and the secret file
-// together. clap refuses any other mix before anything is read, and `hipc schema` lists the
+// together. clap refuses any other mix before anything is read, and `hippius schema` lists the
 // group in `required_groups`.
 #[derive(Debug, Args)]
 #[command(group(
@@ -683,13 +684,13 @@ pub(crate) struct TokenRotate {
 pub(crate) struct Configure {
     /// The AWS profile to write
     ///
-    /// Not --profile, which names the hipc profile.
+    /// Not --profile, which names the hippius profile.
     #[arg(long, default_value = "hippius", value_name = "NAME")]
     pub(crate) aws_profile: String,
-    /// The file holding the JSON that hipc s3 tokens create --reveal or rotate --reveal printed
+    /// The file holding the JSON that hippius s3 tokens create --reveal or rotate --reveal printed
     ///
-    /// Its access_key_id and secret are the key pair, so the secret goes from one hipc to the next
-    /// through a file, never through argv or a shell variable. From a create or rotate with
+    /// Its access_key_id and secret are the key pair, so the secret goes from one hippius to the
+    /// next through a file, never through argv or a shell variable. From a create or rotate with
     /// --secret-file, the document has secret_file in place of secret, and the secret is read
     /// from that file, a relative path from the current directory, as the create wrote it, held
     /// to the checks of --secret-key-file. Not with --access-key-id or
@@ -723,7 +724,7 @@ fn token_json_file(value: &str) -> Result<PathBuf, String> {
     if value == "-" {
         Err(
             "`--from-token-file` reads a file, not stdin, so a one-time secret is never lost \
-             in a pipe: save the JSON of `hipc --json s3 tokens create --reveal` to a file and \
+             in a pipe: save the JSON of `hippius --json s3 tokens create --reveal` to a file and \
              pass its path"
                 .to_owned(),
         )
@@ -743,7 +744,7 @@ mod tests {
         for bad in ["", "photos", "0f8fad5b-d9cb-469f-a165-70867728950g"] {
             assert_eq!(
                 bucket_id(bad).unwrap_err(),
-                "a bucket id is a UUID, from `hipc s3 buckets list` or `hipc s3 buckets usage`",
+                "a bucket id is a UUID, from `hippius s3 buckets list` or `hippius s3 buckets usage`",
                 "{bad}"
             );
         }

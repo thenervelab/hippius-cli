@@ -1,9 +1,9 @@
-//! A secret typed at the terminal, read without echo: the token `hipc auth login` asks for
+//! A secret typed at the terminal, read without echo: the token `hippius auth login` asks for
 //! when it runs at a terminal without `--token-file` (tenets 5 and 8).
 //!
-//! The terminal is put in a mode where `hipc` reads each byte as it is typed, with echo and
+//! The terminal is put in a mode where `hippius` reads each byte as it is typed, with echo and
 //! the signal keys off, and is put back as it was before the read returns. With the signal
-//! keys off, Ctrl-C reaches `hipc` as a byte, so the read ends and the terminal is restored,
+//! keys off, Ctrl-C reaches `hippius` as a byte, so the read ends and the terminal is restored,
 //! rather than the process dying with echo still off. A signal sent from elsewhere (`kill`,
 //! a closed terminal) still ends the process with the terminal as it was during the read.
 //!
@@ -74,7 +74,7 @@ pub(crate) fn discard_typed_ahead() {
 /// stdin is a terminal ([`crate::output::Terminal::can_prompt`]).
 ///
 /// Echo stays on meanwhile. Turning it off would need it put back however the wait ends, and
-/// `hipc` installs no signal handler (tenet 4), so a `kill` during a wait of up to 30 minutes
+/// `hippius` installs no signal handler (tenet 4), so a `kill` during a wait of up to 30 minutes
 /// would leave the shell's terminal silent. Ctrl-C needs nothing here: the terminal itself
 /// drops the typed input when it sends the signal.
 #[must_use = "what was typed is discarded when this is dropped"]

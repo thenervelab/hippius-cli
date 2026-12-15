@@ -1,4 +1,4 @@
-//! The grammar of `hipc account`, apart from the project and billing-account writes.
+//! The grammar of `hippius account`, apart from the project and billing-account writes.
 
 use std::path::PathBuf;
 
@@ -18,7 +18,7 @@ use crate::cli::{
 pub(crate) enum Account {
     /// The accounts the token can act in: the token's own first, then memberships
     #[command(after_help = examples(&[
-        "hipc account list",
+        "hippius account list",
     ]))]
     List,
     /// Select the account later commands act in; does not touch the network
@@ -26,8 +26,8 @@ pub(crate) enum Account {
     /// self goes back to the token's own account. Changing the account also clears the stored
     /// project and billing account, since each belongs to the account left.
     #[command(after_help = examples(&[
-        "hipc account use acct_0123456789abcdef0123",
-        "hipc account use self",
+        "hippius account use acct_0123456789abcdef0123",
+        "hippius account use self",
     ]))]
     Use {
         /// The account: self, or an id of acct_ and 20 lowercase hex characters
@@ -35,7 +35,7 @@ pub(crate) enum Account {
     },
     /// The selected account
     #[command(after_help = examples(&[
-        "hipc account get",
+        "hippius account get",
     ]))]
     Get,
     /// The signed-in user's email notification settings: low and zero balance alerts,
@@ -44,8 +44,8 @@ pub(crate) enum Account {
     /// They are the user's own, whichever account is selected.
     #[command(subcommand)]
     #[command(after_help = examples(&[
-        "hipc account notifications get",
-        "hipc account notifications update --low-credit-alerts true --marketing-emails false",
+        "hippius account notifications get",
+        "hippius account notifications update --low-credit-alerts true --marketing-emails false",
     ]))]
     Notifications(Notifications),
     /// The signed-in user's consent to marketing email: read it, or withdraw it
@@ -53,15 +53,15 @@ pub(crate) enum Account {
     /// It is the user's own, whichever account is selected.
     #[command(subcommand)]
     #[command(after_help = examples(&[
-        "hipc account marketing-consent get",
-        "hipc account marketing-consent update --granted false",
+        "hippius account marketing-consent get",
+        "hippius account marketing-consent update --granted false",
     ]))]
     MarketingConsent(MarketingConsent),
     /// The members of the selected account's team, their grants, and their permissions
     #[command(subcommand)]
     #[command(after_help = examples(&[
-        "hipc account members list",
-        "hipc account members update 12 --grant vms=operator --yes",
+        "hippius account members list",
+        "hippius account members update 12 --grant vms=operator --yes",
     ]))]
     Members(Members),
     /// The selected account's audit trail: who changed what, newest first, one page at a time
@@ -72,8 +72,8 @@ pub(crate) enum Account {
     /// and members with the Manage the team permission can read it; anyone else is refused
     /// with team_management_required. The server's page size is fixed, so there is no --limit.
     #[command(after_help = examples(&[
-        "hipc account audit-trail",
-        "hipc account audit-trail --all",
+        "hippius account audit-trail",
+        "hippius account audit-trail --all",
     ]))]
     AuditTrail(CursorArgs),
     /// Invites to the selected account's team
@@ -82,9 +82,9 @@ pub(crate) enum Account {
     /// pending invites.
     #[command(subcommand)]
     #[command(after_help = examples(&[
-        "hipc account invites list",
-        "hipc account invites create --email ana@example.com --grant vms=viewer --yes",
-        "hipc account invites accept --token-file invite.txt --yes",
+        "hippius account invites list",
+        "hippius account invites create --email ana@example.com --grant vms=viewer --yes",
+        "hippius account invites accept --token-file invite.txt --yes",
     ]))]
     Invites(Invites),
     /// The account's projects, and the one later commands act in
@@ -94,9 +94,9 @@ pub(crate) enum Account {
     /// The account itself is the Default project.
     #[command(subcommand)]
     #[command(after_help = examples_with_guide(&[
-        "hipc account projects list",
-        "hipc account projects create --name web",
-        "hipc account projects use proj_0a1b2c3d4e5f60718293",
+        "hippius account projects list",
+        "hippius account projects create --name web",
+        "hippius account projects use proj_0a1b2c3d4e5f60718293",
     ], "/use/console/projects"))]
     Projects(Projects),
     /// Projects offered to the token's own account, and those it offered to others
@@ -104,8 +104,8 @@ pub(crate) enum Account {
     /// The transfers are the token's own account's, whichever account is selected.
     #[command(subcommand)]
     #[command(after_help = examples(&[
-        "hipc account project-transfers list",
-        "hipc account project-transfers accept 5 --yes",
+        "hippius account project-transfers list",
+        "hippius account project-transfers accept 5 --yes",
     ]))]
     ProjectTransfers(ProjectTransfers),
     /// The account's billing accounts, what each paid, and the one later commands act on
@@ -114,10 +114,10 @@ pub(crate) enum Account {
     /// billing account.
     #[command(subcommand)]
     #[command(after_help = examples(&[
-        "hipc account billing-accounts list",
-        "hipc account billing-accounts create --name ops",
-        "hipc account billing-accounts costs default",
-        "hipc account billing-accounts use bill_9f8e7d6c5b4a39281706",
+        "hippius account billing-accounts list",
+        "hippius account billing-accounts create --name ops",
+        "hippius account billing-accounts costs default",
+        "hippius account billing-accounts use bill_9f8e7d6c5b4a39281706",
     ]))]
     BillingAccounts(BillingAccounts),
     /// The signed-in user's referral links, and the signups and top-ups they brought
@@ -127,9 +127,9 @@ pub(crate) enum Account {
     /// is selected.
     #[command(subcommand)]
     #[command(after_help = examples(&[
-        "hipc account referrals list",
-        "hipc account referrals create --name telegram",
-        "hipc account referrals analytics",
+        "hippius account referrals list",
+        "hippius account referrals create --name telegram",
+        "hippius account referrals analytics",
     ]))]
     Referrals(Referrals),
 }
@@ -138,14 +138,14 @@ pub(crate) enum Account {
 pub(crate) enum Referrals {
     /// The referral links, each with its name, slug, and code
     #[command(after_help = examples(&[
-        "hipc account referrals list",
+        "hippius account referrals list",
     ]))]
     List,
     /// Add a named referral link; the first one mints the user's referral code
     ///
     /// It costs nothing. Later links reuse the same code with a new slug.
     #[command(after_help = examples(&[
-        "hipc account referrals create --name telegram",
+        "hippius account referrals create --name telegram",
     ]))]
     Create {
         /// A label for the link, 1 to 64 characters, unique among yours; it stays on Hippius
@@ -154,10 +154,10 @@ pub(crate) enum Referrals {
     },
     /// Rename a referral link; the code and slug stay the same
     #[command(after_help = examples(&[
-        "hipc account referrals update 4 --name discord",
+        "hippius account referrals update 4 --name discord",
     ]))]
     Update {
-        /// The referral link id, from hipc account referrals list
+        /// The referral link id, from hippius account referrals list
         #[arg(value_parser = number(REFERRAL_ID))]
         referral_id: u64,
         /// The new label, 1 to 64 characters, unique among yours
@@ -169,8 +169,8 @@ pub(crate) enum Referrals {
     /// The referred users' emails come masked. The server keeps the figures for 5 minutes;
     /// --refresh counts them again.
     #[command(after_help = examples(&[
-        "hipc account referrals analytics",
-        "hipc account referrals analytics --refresh",
+        "hippius account referrals analytics",
+        "hippius account referrals analytics --refresh",
     ]))]
     Analytics {
         /// Count the figures again instead of reading the server's 5-minute cache
@@ -189,7 +189,7 @@ fn referral_name(value: &str) -> Result<String, String> {
 pub(crate) enum Notifications {
     /// The signed-in user's email notification settings
     #[command(after_help = examples(&[
-        "hipc account notifications get",
+        "hippius account notifications get",
     ]))]
     Get,
     /// Turn the notification settings given on or off; the others are kept; needs --yes to
@@ -198,16 +198,16 @@ pub(crate) enum Notifications {
     /// Only the flags given are sent. --email-enabled false turns every notification email off,
     /// whatever the other settings say. Turning off an alert, --email-enabled,
     /// --low-credit-alerts, --zero-balance-alerts, or --file-status-updates, needs --yes. The
-    /// marketing consent is kept apart: hipc account marketing-consent get reads it, and its
+    /// marketing consent is kept apart: hippius account marketing-consent get reads it, and its
     /// receives_marketing says whether marketing email goes out.
     #[command(after_help = examples(&[
-        "hipc account notifications update --low-credit-alerts true --marketing-emails false",
-        "hipc account notifications update --email-enabled false --yes",
+        "hippius account notifications update --low-credit-alerts true --marketing-emails false",
+        "hippius account notifications update --email-enabled false --yes",
     ]))]
     Update(NotificationsUpdate),
 }
 
-/// `hipc account notifications update`: the settings to change, named as the route names them.
+/// `hippius account notifications update`: the settings to change, named as the route names them.
 #[derive(Debug, Args)]
 #[command(group(
     clap::ArgGroup::new("change")
@@ -248,7 +248,7 @@ pub(crate) enum MarketingConsent {
     /// The signed-in user's marketing consent: state is yes, no, or never_asked, and
     /// receives_marketing says whether marketing email goes out
     #[command(after_help = examples(&[
-        "hipc account marketing-consent get",
+        "hippius account marketing-consent get",
     ]))]
     Get,
     /// Withdraw the signed-in user's consent to marketing email
@@ -256,7 +256,7 @@ pub(crate) enum MarketingConsent {
     /// Only false is taken: consent is given in the console, which shows the wording it is
     /// to. Each withdrawal is added to the consent history, from the settings.
     #[command(after_help = examples(&[
-        "hipc account marketing-consent update --granted false",
+        "hippius account marketing-consent update --granted false",
     ]))]
     Update {
         /// Withdraw the consent with false; true is refused, since consent is given in the console
@@ -269,8 +269,8 @@ pub(crate) enum MarketingConsent {
 pub(crate) enum Projects {
     /// The account's projects, each with the billing account that pays for it
     #[command(after_help = examples(&[
-        "hipc account projects list",
-        "hipc account projects list --account acct_0123456789abcdef0123",
+        "hippius account projects list",
+        "hippius account projects list --account acct_0123456789abcdef0123",
     ]))]
     List,
     /// Create a project in the selected account, billed to the Default billing account
@@ -278,12 +278,12 @@ pub(crate) enum Projects {
     /// A project is free, so the create is not confirmed. The answer is the project, with
     /// the id --project takes.
     #[command(after_help = examples(&[
-        "hipc account projects create --name web",
+        "hippius account projects create --name web",
     ]))]
     Create(ProjectCreate),
     /// Rename a project
     #[command(after_help = examples(&[
-        "hipc account projects update proj_0a1b2c3d4e5f60718293 --name web-prod",
+        "hippius account projects update proj_0a1b2c3d4e5f60718293 --name web-prod",
     ]))]
     Update(ProjectUpdate),
     /// Archive an empty project; needs --yes
@@ -291,34 +291,34 @@ pub(crate) enum Projects {
     /// The API archives the project rather than remove it, and refuses one that still owns
     /// a VM, database, cluster, public IP, CDN zone, bucket, S3 key, or runner.
     #[command(after_help = examples(&[
-        "hipc account projects delete proj_0a1b2c3d4e5f60718293 --yes",
+        "hippius account projects delete proj_0a1b2c3d4e5f60718293 --yes",
     ]))]
     Delete(ProjectTarget),
     /// Offer a project to another account, which accepts or declines it; needs --yes
     ///
     /// The project leaves the selected account once the other account accepts. Only the
-    /// account owner can offer one. hipc account project-transfers list shows the offer, and
-    /// hipc account project-transfers cancel withdraws it while it is pending. The projects are
+    /// account owner can offer one. hippius account project-transfers list shows the offer, and
+    /// hippius account project-transfers cancel withdraws it while it is pending. The projects are
     /// read first, and from the token's own account the accounts too, so the question names
     /// the project and both accounts; a project the account does not list, or an offer to the
     /// account the project is in, is refused.
     #[command(after_help = examples(&[
-        "hipc account projects transfer proj_0a1b2c3d4e5f60718293 \
+        "hippius account projects transfer proj_0a1b2c3d4e5f60718293 \
          --to-account acct_0123456789abcdef0123 --yes",
     ]))]
     Transfer(ProjectTransfer),
     /// A project's monthly budget
     #[command(subcommand)]
     #[command(after_help = examples(&[
-        "hipc account projects budget get proj_0a1b2c3d4e5f60718293",
-        "hipc account projects budget delete proj_0a1b2c3d4e5f60718293 --yes",
+        "hippius account projects budget get proj_0a1b2c3d4e5f60718293",
+        "hippius account projects budget delete proj_0a1b2c3d4e5f60718293 --yes",
     ]))]
     Budget(Budget),
     /// A project's own compute limits, inside the account's
     #[command(subcommand)]
     #[command(after_help = examples(&[
-        "hipc account projects quota get proj_0a1b2c3d4e5f60718293",
-        "hipc account projects quota update proj_0a1b2c3d4e5f60718293 --vms 5 --yes",
+        "hippius account projects quota get proj_0a1b2c3d4e5f60718293",
+        "hippius account projects quota update proj_0a1b2c3d4e5f60718293 --vms 5 --yes",
     ]))]
     Quota(Quota),
     /// Select the project later commands act in; does not touch the network
@@ -327,14 +327,14 @@ pub(crate) enum Projects {
     /// Core, databases, Kubernetes, runners, S3 buckets and sub tokens (not a master S3 token),
     /// CDN, and the S3 plan reads take a project; the stored one goes on those, is skipped on
     /// reads of every other route, and refuses a write there until --project default is passed,
-    /// apart from the writes that name a project (hipc account projects update, delete,
-    /// transfer, budget update and delete, and quota update) or a billing account (hipc account
+    /// apart from the writes that name a project (hippius account projects update, delete,
+    /// transfer, budget update and delete, and quota update) or a billing account (hippius account
     /// billing-accounts update), which skip it too. Archiving it clears it.
-    /// hipc account use clears it, since a project belongs to one account, and under an
+    /// hippius account use clears it, since a project belongs to one account, and under an
     /// --account that names another account it is not read and cannot be stored.
     #[command(after_help = examples(&[
-        "hipc account projects use proj_0a1b2c3d4e5f60718293",
-        "hipc account projects use default",
+        "hippius account projects use proj_0a1b2c3d4e5f60718293",
+        "hippius account projects use default",
     ]))]
     Use {
         /// The project: default, or an id of proj_ and 20 lowercase hex characters
@@ -346,7 +346,7 @@ pub(crate) enum Projects {
 pub(crate) enum BillingAccounts {
     /// The account's billing accounts, each with the projects it pays for
     #[command(after_help = examples(&[
-        "hipc account billing-accounts list",
+        "hippius account billing-accounts list",
     ]))]
     List,
     /// Create a billing account in the selected account
@@ -354,7 +354,7 @@ pub(crate) enum BillingAccounts {
     /// A billing account is free, so the create is not confirmed. The answer is the billing
     /// account, with the id --billing takes.
     #[command(after_help = examples(&[
-        "hipc account billing-accounts create --name ops",
+        "hippius account billing-accounts create --name ops",
     ]))]
     Create {
         /// The billing account's name, 1 to 64 characters on one line, none invisible, sent trimmed
@@ -363,10 +363,10 @@ pub(crate) enum BillingAccounts {
     },
     /// Rename a billing account
     #[command(after_help = examples(&[
-        "hipc account billing-accounts update bill_9f8e7d6c5b4a39281706 --name ops-eu",
+        "hippius account billing-accounts update bill_9f8e7d6c5b4a39281706 --name ops-eu",
     ]))]
     Update {
-        /// The billing account id, bill_ and 20 lowercase hex characters, from hipc account
+        /// The billing account id, bill_ and 20 lowercase hex characters, from hippius account
         /// billing-accounts list
         #[arg(value_parser = billing_account_id)]
         billing_account_id: hippius::BillingId,
@@ -378,10 +378,10 @@ pub(crate) enum BillingAccounts {
     ///
     /// Amounts are decimal strings in base units, with decimals places (18 for credits). The
     /// server's default range is the current UTC month up to today; a range is at most a
-    /// year. The CSV export stays on hipc api.
+    /// year. The CSV export stays on hippius api.
     #[command(after_help = examples(&[
-        "hipc account billing-accounts costs default",
-        "hipc account billing-accounts costs default --from 2026-09-01 --to 2026-09-30 \
+        "hippius account billing-accounts costs default",
+        "hippius account billing-accounts costs default --from 2026-09-01 --to 2026-09-30 \
          --group-by project",
     ]))]
     Costs(Costs),
@@ -391,12 +391,12 @@ pub(crate) enum BillingAccounts {
     /// balance, invoices, billing profile, top-ups, auto-reload, the legacy Stripe row, and
     /// the compute and S3 billing reads take one; the stored one goes on those and is
     /// skipped on every other route, reads and writes alike, so a write there that spends is
-    /// paid by the Default billing account. hipc account use clears
+    /// paid by the Default billing account. hippius account use clears
     /// it, since a billing account belongs to one account, and under an --account that names
     /// another account it is not read and cannot be stored.
     #[command(after_help = examples(&[
-        "hipc account billing-accounts use bill_9f8e7d6c5b4a39281706",
-        "hipc account billing-accounts use default",
+        "hippius account billing-accounts use bill_9f8e7d6c5b4a39281706",
+        "hippius account billing-accounts use default",
     ]))]
     Use {
         /// The billing account: default, or an id of bill_ and 20 lowercase hex characters
@@ -404,10 +404,10 @@ pub(crate) enum BillingAccounts {
     },
 }
 
-/// `hipc account billing-accounts costs`.
+/// `hippius account billing-accounts costs`.
 #[derive(Debug, Args)]
 pub(crate) struct Costs {
-    /// The billing account: default, or an id from hipc account billing-accounts list
+    /// The billing account: default, or an id from hippius account billing-accounts list
     #[arg(value_parser = BillingAccount::parse)]
     pub(crate) billing_account_id: BillingAccount,
     /// The first day, as YYYY-MM-DD in UTC
@@ -446,7 +446,7 @@ impl CostGroup {
 pub(crate) enum Members {
     /// The members, with the account owner beside them (owner)
     #[command(after_help = examples(&[
-        "hipc account members list",
+        "hippius account members list",
     ]))]
     List,
     /// Replace a member's whole grant list with the --grant flags given; needs --yes, and
@@ -454,24 +454,24 @@ pub(crate) enum Members {
     ///
     /// Nothing is merged with the current list: a grant the member has now that the --grant
     /// flags leave out is refused, unless --remove-others is passed to remove it. To add one
-    /// grant, read the member's grants with hipc account members list, then pass all of them.
+    /// grant, read the member's grants with hippius account members list, then pass all of them.
     /// Without --grant the grants are kept, and only --manage-team and --billing-permission change.
     ///
     /// The route takes no version or If-Match, so the grants are written whole, after a read
     /// unless --remove-others is passed: a change another admin makes before the write is
     /// lost, and a grant revoked meanwhile is restored if a --grant flag names it.
     #[command(after_help = examples(&[
-        "hipc account members update 12 --grant vms=operator --grant s3=viewer --yes",
-        "hipc account members update 12 --grant vms=admin --remove-others --yes",
-        "hipc account members update 12 --billing-permission true --yes",
+        "hippius account members update 12 --grant vms=operator --grant s3=viewer --yes",
+        "hippius account members update 12 --grant vms=admin --remove-others --yes",
+        "hippius account members update 12 --billing-permission true --yes",
     ]))]
     Update(MemberUpdate),
     /// Remove a member from the team; needs --yes
     #[command(after_help = examples(&[
-        "hipc account members delete 12 --yes",
+        "hippius account members delete 12 --yes",
     ]))]
     Delete {
-        /// The member id from hipc account members list
+        /// The member id from hippius account members list
         #[arg(value_parser = number(MEMBER_ID))]
         member_id: u64,
     },
@@ -479,7 +479,7 @@ pub(crate) enum Members {
 
 #[derive(Debug, Args)]
 pub(crate) struct MemberUpdate {
-    /// The member id from hipc account members list
+    /// The member id from hippius account members list
     #[arg(value_parser = number(MEMBER_ID))]
     pub(crate) member_id: u64,
     #[command(flatten)]
@@ -529,7 +529,7 @@ pub(crate) enum Invites {
     ///
     /// An invite to the signed-in user is not listed: it is only in the email it came in.
     #[command(after_help = examples(&[
-        "hipc account invites list",
+        "hippius account invites list",
     ]))]
     List,
     /// Email an invite to join the team, with the grants and permissions given; needs --yes
@@ -537,16 +537,16 @@ pub(crate) enum Invites {
     /// Without --grant the invite grants nothing; without --manage-team or --billing-permission
     /// that permission is not given.
     #[command(after_help = examples(&[
-        "hipc account invites create --email ana@example.com --yes",
-        "hipc account invites create --email ana@example.com --grant vms=operator --yes",
+        "hippius account invites create --email ana@example.com --yes",
+        "hippius account invites create --email ana@example.com --grant vms=operator --yes",
     ]))]
     Create(InviteCreate),
     /// Revoke a pending invite, so its email link stops working; needs --yes
     #[command(after_help = examples(&[
-        "hipc account invites revoke 5 --yes",
+        "hippius account invites revoke 5 --yes",
     ]))]
     Revoke {
-        /// The invite id from hipc account invites list
+        /// The invite id from hippius account invites list
         #[arg(value_parser = number(INVITE_ID))]
         invite_id: u64,
     },
@@ -558,7 +558,7 @@ pub(crate) enum Invites {
     /// nothing and needs no stored token. Needs --yes when the API origin is not
     /// https://api.hippius.com, because the invite token is sent there.
     #[command(after_help = examples(&[
-        "hipc account invites preview --token-file invite.txt",
+        "hippius account invites preview --token-file invite.txt",
     ]))]
     Preview {
         /// The file holding the invite token, or - for stdin
@@ -578,7 +578,7 @@ pub(crate) enum Invites {
     /// an address the signed-in user has not verified is refused here; accept it in the
     /// console instead.
     #[command(after_help = examples(&[
-        "hipc account invites accept --token-file invite.txt --yes",
+        "hippius account invites accept --token-file invite.txt --yes",
     ]))]
     Accept {
         /// The file holding the invite token, or - for stdin
@@ -739,7 +739,7 @@ fn grant_target(scope: &str, id: &str) -> Result<GrantTarget, String> {
         };
         format!(
             "{} is not a {noun} id: a grant on `{scope}` names a {noun}, `{prefix}` and 20 \
-             lowercase hex characters, from `hipc account {list} list`",
+             lowercase hex characters, from `hippius account {list} list`",
             phrase::quote(id)
         )
     })
@@ -789,7 +789,7 @@ mod tests {
         let not_a_project = |id: &str| {
             format!(
                 "`{id}` is not a project id: a grant on `vms` names a project, `proj_` and 20 \
-                 lowercase hex characters, from `hipc account projects list`"
+                 lowercase hex characters, from `hippius account projects list`"
             )
         };
         let not_a_scope = |scope: &str| format!("`{scope}` is not a grant scope: {scopes}");
@@ -819,7 +819,7 @@ mod tests {
             (
                 "billing=admin@proj_0a1b2c3d4e5f60718293",
                 "`proj_0a1b2c3d4e5f60718293` is not a billing account id: a grant on `billing` \
-                 names a billing account, `bill_` and 20 lowercase hex characters, from `hipc \
+                 names a billing account, `bill_` and 20 lowercase hex characters, from `hippius \
                  account billing-accounts list`"
                     .to_owned(),
             ),

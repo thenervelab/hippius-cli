@@ -1,5 +1,6 @@
-//! End-to-end stdio pipe tests for `hipc mcp` and `hipc mcp --read-only`: exercises real child
-//! `hipc` execution (`std::env::current_exe()`), newline-delimited and `Content-Length` JSON-RPC
+//! End-to-end stdio pipe tests for `hippius mcp` and `hippius mcp --read-only`: exercises real
+//! child
+//! `hippius` execution (`std::env::current_exe()`), newline-delimited and `Content-Length` JSON-RPC
 //! 2.0 framing, `0600` `--secret-file` safety (zero secrets on stdout), `nano` sandbox dry-run,
 //! `--read-only` mutation blocking, and clean `0` exits on EOF and `BrokenPipe`.
 
@@ -10,18 +11,18 @@ use std::process::Stdio;
 use hippius::routes::{billing, s3, support};
 use serde_json::{Value, json};
 
-use crate::common::{self, Hipc, Home, Reply, Server, TOKEN, route_of};
+use crate::common::{self, Hippius, Home, Reply, Server, TOKEN, route_of};
 
 #[test]
 fn dry_run_of_mcp_prints_local_action_without_blocking_on_stdin() {
     let home = Home::new();
-    let doc = Hipc::new(&home).run(&["--dry-run", "mcp"]).ok();
+    let doc = Hippius::new(&home).run(&["--dry-run", "mcp"]).ok();
     assert_eq!(doc["dry_run"], true);
     assert_eq!(doc["action"], "serve_mcp");
     assert_eq!(doc["transport"], "stdio");
     assert_eq!(doc["read_only"], false);
 
-    let ro_doc = Hipc::new(&home)
+    let ro_doc = Hippius::new(&home)
         .run(&["--dry-run", "mcp", "--read-only"])
         .ok();
     assert_eq!(ro_doc["read_only"], true);
@@ -81,7 +82,7 @@ fn stdio_mcp_round_trips_both_framings_executes_real_subcommands_and_keeps_secre
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    let mut child = cmd.spawn().expect("spawn hipc mcp");
+    let mut child = cmd.spawn().expect("spawn hippius mcp");
     let mut stdin = child.stdin.take().expect("mcp stdin");
     let mut stdout = BufReader::new(child.stdout.take().expect("mcp stdout"));
 
@@ -269,9 +270,9 @@ fn stdio_mcp_round_trips_both_framings_executes_real_subcommands_and_keeps_secre
         & 0o777;
     assert_eq!(mode, 0o600);
 
-    // 4. Closing stdin terminates `hipc mcp` cleanly with exit code 0!
+    // 4. Closing stdin terminates `hippius mcp` cleanly with exit code 0!
     drop(stdin);
-    let status = child.wait().expect("wait for hipc mcp");
+    let status = child.wait().expect("wait for hippius mcp");
     assert_eq!(status.code(), Some(0));
 }
 
@@ -287,7 +288,7 @@ fn read_only_mcp_blocks_writes_and_exits_zero_on_closed_stdout_pipe() {
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    let mut child = cmd.spawn().expect("spawn hipc mcp --read-only");
+    let mut child = cmd.spawn().expect("spawn hippius mcp --read-only");
     let mut stdin = child.stdin.take().expect("stdin");
     let mut stdout = BufReader::new(child.stdout.take().expect("stdout"));
 
@@ -340,7 +341,7 @@ fn read_only_mcp_blocks_writes_and_exits_zero_on_closed_stdout_pipe() {
     assert_eq!(r2["result"]["isError"], false);
     assert!(srv.requests().is_empty());
 
-    // Close stdout BEFORE sending another request so `hipc mcp` encounters `BrokenPipe` on write
+    // Close stdout BEFORE sending another request so `hippius mcp` encounters `BrokenPipe` on write
     // and must still exit `0`!
     drop(stdout);
     drop(writeln!(
@@ -366,7 +367,7 @@ fn full_stdout_on_mcp_reports_internal_error() {
         .stdin(Stdio::piped())
         .stdout(full)
         .stderr(Stdio::piped());
-    let mut child = cmd.spawn().expect("spawn hipc mcp to /dev/full");
+    let mut child = cmd.spawn().expect("spawn hippius mcp to /dev/full");
     {
         let mut stdin = child.stdin.take().expect("stdin");
         writeln!(

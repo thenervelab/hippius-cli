@@ -78,7 +78,7 @@ pub fn default_vault_path(home: Option<PathBuf>) -> Result<PathBuf> {
         Some(home) => Ok(home.join(".config").join("hippius").join("seal_vault.json")),
         None => Err(Error::usage(
             "`HOME` is not set, so the seal vault has no default path",
-            "set `HOME` to a private home directory before running `hipc compute seal`",
+            "set `HOME` to a private home directory before running `hippius compute seal`",
         )),
     }
 }
@@ -147,7 +147,7 @@ impl SealVaultHeader {
                     "unsupported seal vault version `{}` (expected `{SEAL_VAULT_VERSION}`)",
                     self.version
                 ),
-                "upgrade `hipc` or restore the vault with `hipc compute seal restore`",
+                "upgrade `hippius` or restore the vault with `hippius compute seal restore`",
             ));
         }
         if self.kdf != SEAL_VAULT_KDF {
@@ -156,7 +156,7 @@ impl SealVaultHeader {
                     "unsupported seal vault KDF `{}` (expected `{SEAL_VAULT_KDF}`)",
                     self.kdf
                 ),
-                "restore a valid vault with `hipc compute seal restore`",
+                "restore a valid vault with `hippius compute seal restore`",
             ));
         }
         if self.pbkdf2_iterations < min_iterations || self.pbkdf2_iterations > MAX_PBKDF2_ITERATIONS
@@ -166,25 +166,25 @@ impl SealVaultHeader {
                     "seal vault `pbkdf2_iterations` `{}` is outside `{min_iterations}..={MAX_PBKDF2_ITERATIONS}`",
                     self.pbkdf2_iterations
                 ),
-                "restore a valid vault with `hipc compute seal restore`",
+                "restore a valid vault with `hippius compute seal restore`",
             ));
         }
         let Some(pk) = decode_hex32_lower(&self.guardian_pubkey) else {
             return Err(Error::usage(
                 "seal vault `guardian_pubkey` is not 64 lowercase hexadecimal characters",
-                "restore a valid vault with `hipc compute seal restore`",
+                "restore a valid vault with `hippius compute seal restore`",
             ));
         };
         if !is_valid_owner_public_key(&pk) || VerifyingKey::from_bytes(&pk).is_err() {
             return Err(Error::usage(
                 "seal vault `guardian_pubkey` is not a valid Ed25519 public key",
-                "restore a valid vault with `hipc compute seal restore`",
+                "restore a valid vault with `hippius compute seal restore`",
             ));
         }
         let Some(salt) = decode_hex32_lower(&self.salt_hex) else {
             return Err(Error::usage(
                 "seal vault `salt_hex` is not 64 lowercase hexadecimal characters",
-                "restore a valid vault with `hipc compute seal restore`",
+                "restore a valid vault with `hippius compute seal restore`",
             ));
         };
         Ok((salt, pk))
@@ -222,7 +222,7 @@ impl SealVaultFile {
             Err(err) => {
                 return Err(Error::usage(
                     format!("malformed seal vault `{}`: `{err}`", path.display()),
-                    "restore the 24-word recovery phrase into a fresh vault with `hipc compute seal restore`",
+                    "restore the 24-word recovery phrase into a fresh vault with `hippius compute seal restore`",
                 ));
             }
         };
@@ -230,13 +230,13 @@ impl SealVaultFile {
         if decode_hex_exact::<12>(&parsed.nonce_hex).is_none() {
             return Err(Error::usage(
                 "seal vault `nonce_hex` is not 24 lowercase hexadecimal characters",
-                "restore a valid vault with `hipc compute seal restore`",
+                "restore a valid vault with `hippius compute seal restore`",
             ));
         }
         if decode_hex_exact::<48>(&parsed.ciphertext_hex).is_none() {
             return Err(Error::usage(
                 "seal vault `ciphertext_hex` is not 96 lowercase hexadecimal characters",
-                "restore a valid vault with `hipc compute seal restore`",
+                "restore a valid vault with `hippius compute seal restore`",
             ));
         }
         Ok(Some(parsed))
@@ -279,14 +279,14 @@ impl SealVaultFile {
             return Err(Error::new(
                 Failure::Conflict,
                 format!(
-                    "a seal vault already exists at `{}`, and `hipc` never overwrites an existing \
+                    "a seal vault already exists at `{}`, and `hippius` never overwrites an existing \
                      vault",
                     path.display()
                 ),
             )
             .with_hint(
-                "run `hipc compute seal status` to inspect the active vault, or move the file \
-                 aside only after verifying the 24-word recovery phrase with `hipc compute seal \
+                "run `hippius compute seal status` to inspect the active vault, or move the file \
+                 aside only after verifying the 24-word recovery phrase with `hippius compute seal \
                  backup-check`",
             ));
         }
@@ -356,7 +356,7 @@ impl SealVaultFile {
         let Some(stored) = Self::read_optional_with_min(path, min_iterations)? else {
             return Err(Error::usage(
                 format!("the seal vault `{}` does not exist", path.display()),
-                "run `hipc compute seal init` to create a new vault, or `hipc compute seal \
+                "run `hippius compute seal init` to create a new vault, or `hippius compute seal \
                  restore` to recover from the 24-word phrase",
             ));
         };
@@ -373,13 +373,13 @@ impl SealVaultFile {
         let Some(nonce) = decode_hex_exact::<12>(&self.nonce_hex) else {
             return Err(Error::usage(
                 "seal vault `nonce_hex` is not 24 lowercase hexadecimal characters",
-                "restore a valid vault with `hipc compute seal restore`",
+                "restore a valid vault with `hippius compute seal restore`",
             ));
         };
         let Some(ct) = decode_hex_exact::<48>(&self.ciphertext_hex) else {
             return Err(Error::usage(
                 "seal vault `ciphertext_hex` is not 96 lowercase hexadecimal characters",
-                "restore a valid vault with `hipc compute seal restore`",
+                "restore a valid vault with `hippius compute seal restore`",
             ));
         };
         let aad = self.header.canonical_aad();
@@ -398,8 +398,8 @@ impl SealVaultFile {
                 "cannot unlock the seal vault: wrong passphrase or modified vault file",
             )
             .with_hint(
-                "enter the vault passphrase chosen during `hipc compute seal init`, or recover \
-                 from the 24-word BIP-39 phrase with `hipc compute seal restore`",
+                "enter the vault passphrase chosen during `hippius compute seal init`, or recover \
+                 from the 24-word BIP-39 phrase with `hippius compute seal restore`",
             ));
         };
         let mut seed = Zeroizing::new([0_u8; 32]);
@@ -508,14 +508,14 @@ pub fn master_seed_from_mnemonic(phrase: &str) -> Result<Zeroizing<[u8; 32]>> {
                 "a seal recovery phrase has 24 BIP-39 words, and `{}` words were given",
                 words.len()
             ),
-            "provide the exact 24 English BIP-39 words printed by `hipc compute seal init`",
+            "provide the exact 24 English BIP-39 words printed by `hippius compute seal init`",
         ));
     }
     let joined = Zeroizing::new(words.join(" "));
     let Ok(mnemonic) = Mnemonic::parse_in(Language::English, &*joined) else {
         return Err(Error::usage(
             "the 24-word seal recovery phrase failed BIP-39 English word or checksum validation",
-            "check the spelling and order of all 24 words from the `hipc compute seal init` backup",
+            "check the spelling and order of all 24 words from the `hippius compute seal init` backup",
         ));
     };
     let (mut entropy, len) = mnemonic.to_entropy_array();
@@ -550,7 +550,7 @@ fn check_vm_id_bounds(vm_id: &str) -> Result<u16> {
     if vm_id.is_empty() || vm_id.len() > MAX_VM_ID_LEN {
         return Err(Error::usage(
             "`vm_id` must be 1 to 256 bytes",
-            "pass a valid VM id from `hipc compute vms list`",
+            "pass a valid VM id from `hippius compute vms list`",
         ));
     }
     Ok(u16::try_from(vm_id.len()).expect("MAX_VM_ID_LEN (256) fits u16"))
@@ -733,7 +733,7 @@ mod tests {
 
         assert!(default_vault_path(None).is_err());
         assert!(default_vault_path(Some(PathBuf::new())).is_err());
-        let dir = std::env::temp_dir().join(format!("hipc-seal-vault-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("hippius-seal-vault-{}", std::process::id()));
         drop(std::fs::remove_dir_all(&dir));
         let vault_path = default_vault_path(Some(dir.clone())).unwrap();
         assert!(SealVaultFile::read_optional(&vault_path).unwrap().is_none());

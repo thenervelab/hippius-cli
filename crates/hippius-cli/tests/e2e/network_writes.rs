@@ -7,7 +7,9 @@
 use hippius::routes::network;
 use serde_json::Value;
 
-use crate::common::{BILLING, Hipc, Home, MEMBER, PROJECT, Reply, Server, draft, route, route_of};
+use crate::common::{
+    BILLING, Hippius, Home, MEMBER, PROJECT, Reply, Server, draft, route, route_of,
+};
 
 /// A group, as the console's network types give one.
 const GROUP: &str = r#"{"id":5,"label":"build-boxes","is_default":false,"peer_count":0}"#;
@@ -235,7 +237,7 @@ fn each_write_sends_its_request_and_prints_the_answer() {
     let home = Home::new();
     for case in &SINGLE {
         let server = case.server();
-        let doc = Hipc::against(&home, &server).run(case.args).ok();
+        let doc = Hippius::against(&home, &server).run(case.args).ok();
         let printed = parsed(case.done.unwrap_or(case.answer));
         assert_eq!(doc, printed, "{:?}", case.args);
         let request = server.only_request();
@@ -265,7 +267,7 @@ fn a_policy_sends_every_field_given() {
         route_of(&network::POLICY_UPDATE, [&9], Reply::json(200, POLICY)),
     ]);
     let home = Home::new();
-    Hipc::against(&home, &server)
+    Hippius::against(&home, &server)
         .run(&[
             "network",
             "policies",
@@ -291,7 +293,7 @@ fn a_policy_sends_every_field_given() {
             "--yes",
         ])
         .ok();
-    Hipc::against(&home, &server)
+    Hippius::against(&home, &server)
         .run(&[
             "network",
             "policies",
@@ -355,7 +357,9 @@ fn a_port_without_a_protocol_that_has_ports_is_usage() {
                 if dry {
                     argv.insert(0, "--dry-run");
                 }
-                let error = Hipc::against(&home, &server).run(&argv).fails(2, "usage");
+                let error = Hippius::against(&home, &server)
+                    .run(&argv)
+                    .fails(2, "usage");
                 assert_eq!(
                     error["message"],
                     "`--port` needs `--protocol tcp` or `--protocol udp`: the other protocols \
@@ -387,7 +391,7 @@ fn a_resource_sends_every_field_given() {
         ),
     ]);
     let home = Home::new();
-    Hipc::against(&home, &server)
+    Hippius::against(&home, &server)
         .run(&[
             "network",
             "vpcs",
@@ -407,7 +411,7 @@ fn a_resource_sends_every_field_given() {
             "--yes",
         ])
         .ok();
-    Hipc::against(&home, &server)
+    Hippius::against(&home, &server)
         .run(&[
             "network",
             "vpcs",
@@ -484,11 +488,13 @@ fn issue_175_a_resource_address_is_checked_before_anything_is_sent() {
             let mut argv = command.to_vec();
             argv.extend_from_slice(flags);
             argv.push(last);
-            let error = Hipc::against(&home, &server).run(&argv).fails(2, "usage");
+            let error = Hippius::against(&home, &server)
+                .run(&argv)
+                .fails(2, "usage");
             assert_eq!(error["message"], message, "{argv:?}");
         }
     }
-    let error = Hipc::against(&home, &server)
+    let error = Hippius::against(&home, &server)
         .run(&[&create[..], &["--address", "x", "--kind", "host", "--yes"]].concat())
         .fails(2, "usage");
     assert_eq!(
@@ -503,7 +509,7 @@ fn issue_175_a_resource_address_is_checked_before_anything_is_sent() {
         let mut argv = create.to_vec();
         argv.extend_from_slice(flags);
         argv.push("--dry-run");
-        let doc = Hipc::against(&home, &server).run(&argv).ok();
+        let doc = Hippius::against(&home, &server).run(&argv).ok();
         assert_eq!(doc["requests"][0]["body"]["address"], flags[1]);
     }
     assert!(server.requests().is_empty());
@@ -517,7 +523,7 @@ fn a_router_sends_every_field_given() {
         [&3],
         Reply::json(201, r#"{"id":4}"#),
     )]);
-    Hipc::against(&Home::new(), &server)
+    Hippius::against(&Home::new(), &server)
         .run(&[
             "network",
             "vpcs",
@@ -627,7 +633,7 @@ fn a_confirmed_write_without_yes_is_refused_and_sends_nothing() {
             "switch the private network's isolation to `allow_intra`",
         ),
     ] {
-        let error = Hipc::against(&home, &server)
+        let error = Hippius::against(&home, &server)
             .run(&args)
             .fails(2, "confirmation_required");
         assert_eq!(
@@ -641,7 +647,7 @@ fn a_confirmed_write_without_yes_is_refused_and_sends_nothing() {
 }
 
 /// The isolation switch needs `--change-isolation` besides `--yes`, in either direction,
-/// before the token is read; `--yes` does not imply it. Its refusal is `hipc api`'s on the
+/// before the token is read; `--yes` does not imply it. Its refusal is `hippius api`'s on the
 /// same route, and its hint repeats the command with the flag.
 #[test]
 fn the_isolation_switch_needs_change_isolation() {
@@ -650,7 +656,7 @@ fn the_isolation_switch_needs_change_isolation() {
     for mode in ["allow_intra", "deny_intra"] {
         for yes in [&[][..], &["--yes"]] {
             let args = [&["network", "isolation", "update", "--mode", mode][..], yes].concat();
-            let error = Hipc::tokenless(&home, &server)
+            let error = Hippius::tokenless(&home, &server)
                 .env_remove("HIPPIUS_TOKEN")
                 .run(&args)
                 .fails(2, "change_isolation_required");
@@ -661,14 +667,14 @@ fn the_isolation_switch_needs_change_isolation() {
             );
             assert_eq!(
                 error["hint"],
-                format!("run `hipc {} --change-isolation`", args.join(" ")),
+                format!("run `hippius {} --change-isolation`", args.join(" ")),
                 "{args:?}"
             );
         }
     }
     assert!(server.requests().is_empty());
     // A mode the API does not name is refused by the parser.
-    Hipc::against(&home, &server)
+    Hippius::against(&home, &server)
         .run(&[
             "network",
             "isolation",
@@ -695,7 +701,7 @@ fn dry_runs_list_the_exact_request_and_send_nothing() {
             .copied()
             .filter(|arg| !matches!(*arg, "--yes" | "--change-isolation"))
             .collect();
-        let doc = Hipc::tokenless(&home, &server)
+        let doc = Hippius::tokenless(&home, &server)
             .env_remove("HIPPIUS_TOKEN")
             .run(&[&["--dry-run"], &args[..]].concat())
             .dry_ok();
@@ -709,7 +715,7 @@ fn dry_runs_list_the_exact_request_and_send_nothing() {
             "{args:?}"
         );
     }
-    let doc = Hipc::tokenless(&home, &server)
+    let doc = Hippius::tokenless(&home, &server)
         .env_remove("HIPPIUS_TOKEN")
         .run(&["--dry-run", "network", "topology"])
         .dry_ok();
@@ -726,7 +732,7 @@ fn dry_runs_list_the_exact_request_and_send_nothing() {
     );
     // `--system` adds the spec's `?system=1` to the topology read alone, and keeps the list
     // first, so it still needs no `--yes`.
-    let doc = Hipc::tokenless(&home, &server)
+    let doc = Hippius::tokenless(&home, &server)
         .env_remove("HIPPIUS_TOKEN")
         .run(&["--dry-run", "network", "topology", "--system"])
         .ok();
@@ -760,7 +766,7 @@ fn topology_reads_the_group_list_then_the_topology() {
         route_of(&network::GROUPS, [], Reply::json(200, "[]")),
         route_of(&network::TOPOLOGY, [], Reply::json(200, TOPOLOGY)),
     ]);
-    let doc = Hipc::against(&Home::new(), &server)
+    let doc = Hippius::against(&Home::new(), &server)
         .run(&["network", "topology"])
         .ok();
     assert_eq!(doc, serde_json::from_str::<Value>(TOPOLOGY).unwrap());
@@ -791,11 +797,11 @@ fn topology_system_asks_for_the_system_groups() {
         route_of(&network::GROUPS, [], Reply::json(200, "[]")),
         route_of(&network::TOPOLOGY, [], Reply::json(200, SYSTEM_TOPOLOGY)),
     ]);
-    let doc = Hipc::against(&Home::new(), &server)
+    let doc = Hippius::against(&Home::new(), &server)
         .run(&["network", "topology", "--system"])
         .ok();
     assert_eq!(doc, serde_json::from_str::<Value>(SYSTEM_TOPOLOGY).unwrap());
-    let run = Hipc::against(&Home::new(), &server)
+    let run = Hippius::against(&Home::new(), &server)
         .run(&["--output", "text", "network", "topology", "--system"]);
     assert_eq!(run.code(), Some(0), "{}", run.stderr());
     // The text form keeps every node and edge, the managed one included, as one JSON line.
@@ -824,7 +830,7 @@ fn topology_system_asks_for_the_system_groups() {
         ]
     );
     // The switch takes no value.
-    Hipc::against(&Home::new(), &server)
+    Hippius::against(&Home::new(), &server)
         .run(&["network", "topology", "--system=1"])
         .fails(2, "usage");
 }
@@ -839,7 +845,7 @@ fn topology_of_a_network_never_set_up_sends_no_topology_read() {
         [],
         Reply::json(403, NOT_SET_UP),
     )]);
-    let error = Hipc::against(&Home::new(), &server)
+    let error = Hippius::against(&Home::new(), &server)
         .run(&["network", "topology"])
         .fails(1, "permission");
     assert_eq!(
@@ -849,14 +855,14 @@ fn topology_of_a_network_never_set_up_sends_no_topology_read() {
     assert_eq!(
         error["hint"],
         format!(
-            "run `hipc --api-url {} network create --yes` to create the account's private \
+            "run `hippius --api-url {} network create --yes` to create the account's private \
              network",
             server.url()
         )
     );
     assert_eq!(server.calls(), ["GET /api/network/groups/"]);
     // `--system` keeps the group list first, so it creates no network either.
-    let error = Hipc::against(&Home::new(), &server)
+    let error = Hippius::against(&Home::new(), &server)
         .run(&["network", "topology", "--system"])
         .fails(1, "permission");
     assert_eq!(
@@ -875,7 +881,7 @@ fn topology_of_a_network_never_set_up_sends_no_topology_read() {
             Reply::json(502, r#"{"detail":"bad gateway"}"#),
         ),
     ]);
-    let error = Hipc::against(&Home::new(), &failing)
+    let error = Hippius::against(&Home::new(), &failing)
         .run(&["network", "topology"])
         .fails(1, "unavailable");
     assert_eq!(error["side_effects"], "none");
@@ -946,7 +952,7 @@ fn a_refused_write_keeps_its_code_and_names_the_list() {
             "/api/network/policies/9/",
             Reply::not_found(),
             "not_found",
-            Some("run `hipc network policies list` to see what exists"),
+            Some("run `hippius network policies list` to see what exists"),
         ),
         (
             &["network", "vpcs", "resources", "delete", "3", "7", "--yes"],
@@ -954,7 +960,7 @@ fn a_refused_write_keeps_its_code_and_names_the_list() {
             "/api/network/networks/3/resources/7/",
             Reply::not_found(),
             "not_found",
-            Some("run `hipc network vpcs resources list 3` to see what exists"),
+            Some("run `hippius network vpcs resources list 3` to see what exists"),
         ),
         (
             &["network", "vpcs", "routers", "delete", "3", "4", "--yes"],
@@ -962,7 +968,7 @@ fn a_refused_write_keeps_its_code_and_names_the_list() {
             "/api/network/networks/3/routers/4/",
             Reply::not_found(),
             "not_found",
-            Some("run `hipc network vpcs routers list 3` to see what exists"),
+            Some("run `hippius network vpcs routers list 3` to see what exists"),
         ),
         (
             &["network", "vpcs", "delete", "3", "--yes"],
@@ -970,7 +976,7 @@ fn a_refused_write_keeps_its_code_and_names_the_list() {
             "/api/network/networks/3/",
             Reply::not_found(),
             "not_found",
-            Some("run `hipc network vpcs list` to see what exists"),
+            Some("run `hippius network vpcs list` to see what exists"),
         ),
         (
             &["network", "groups", "delete", "5", "--yes"],
@@ -978,12 +984,12 @@ fn a_refused_write_keeps_its_code_and_names_the_list() {
             "/api/network/groups/5/",
             Reply::not_found(),
             "not_found",
-            Some("run `hipc network groups list` to see what exists"),
+            Some("run `hippius network groups list` to see what exists"),
         ),
     ];
     for (args, method, path, reply, code, hint) in cases {
         let server = Server::start(vec![route(method, path, reply)]);
-        let error = Hipc::against(&home, &server).run(args).fails(1, code);
+        let error = Hippius::against(&home, &server).run(args).fails(1, code);
         assert_eq!(error["side_effects"], "none", "{args:?}");
         if let Some(hint) = hint {
             assert_eq!(error["hint"], hint, "{args:?}");
@@ -1000,7 +1006,7 @@ fn a_5xx_after_a_write_is_partial() {
         [&9],
         Reply::json(502, r#"{"detail":"bad gateway"}"#),
     )]);
-    let error = Hipc::against(&Home::new(), &server)
+    let error = Hippius::against(&Home::new(), &server)
         .run(&["network", "policies", "delete", "9", "--yes"])
         .fails(1, "unavailable");
     assert_eq!(error["side_effects"], "partial");
@@ -1016,7 +1022,7 @@ fn every_write_acts_in_the_selected_account_and_names_a_network_never_set_up() {
     for case in &SINGLE {
         let (args, method, path) = (case.args, case.method, case.path);
         let server = case.server();
-        Hipc::against(&home, &server)
+        Hippius::against(&home, &server)
             .run(&[&["--account", MEMBER][..], args].concat())
             .ok();
         assert_eq!(
@@ -1029,13 +1035,13 @@ fn every_write_acts_in_the_selected_account_and_names_a_network_never_set_up() {
             ("--billing", BILLING, "billing_scope_unsupported"),
         ] {
             let refused = Server::start(vec![]);
-            Hipc::against(&home, &refused)
+            Hippius::against(&home, &refused)
                 .run(&[&[flag, id][..], args].concat())
                 .fails(2, code);
             assert!(refused.requests().is_empty());
         }
         let unset = Server::start(vec![route(method, path, Reply::json(403, NOT_SET_UP))]);
-        let error = Hipc::against(&home, &unset)
+        let error = Hippius::against(&home, &unset)
             .run(args)
             .fails(1, "permission");
         assert!(
@@ -1057,7 +1063,7 @@ fn an_id_outside_its_rule_is_usage() {
     for (args, words) in [
         (
             vec!["network", "groups", "delete", "x5", "--yes"],
-            "a group id is a whole number, from `hipc network groups list`",
+            "a group id is a whole number, from `hippius network groups list`",
         ),
         (
             vec!["network", "policies", "delete", "9x", "--yes"],
@@ -1082,7 +1088,9 @@ fn an_id_outside_its_rule_is_usage() {
             "a VPC network id is 1 to 64",
         ),
     ] {
-        let error = Hipc::against(&home, &server).run(&args).fails(2, "usage");
+        let error = Hippius::against(&home, &server)
+            .run(&args)
+            .fails(2, "usage");
         assert!(
             error["message"].as_str().unwrap().contains(words),
             "{args:?}: {error}"
@@ -1168,7 +1176,9 @@ fn a_name_or_a_value_outside_its_rule_is_usage() {
             "a metric is a whole number",
         ),
     ] {
-        let error = Hipc::against(&home, &server).run(&args).fails(2, "usage");
+        let error = Hippius::against(&home, &server)
+            .run(&args)
+            .fails(2, "usage");
         assert!(
             error["message"].as_str().unwrap().contains(words),
             "{args:?}: {error}"
@@ -1179,7 +1189,7 @@ fn a_name_or_a_value_outside_its_rule_is_usage() {
         &["network", "policies", "update", "9", "--yes"][..],
         &["network", "vpcs", "resources", "update", "3", "7", "--yes"],
     ] {
-        Hipc::against(&home, &server).run(args).fails(2, "usage");
+        Hippius::against(&home, &server).run(args).fails(2, "usage");
     }
     assert!(server.requests().is_empty());
 }
@@ -1195,7 +1205,7 @@ fn isolation_get_reads_the_group_list_first() {
         route_of(&network::ISOLATION, [], Reply::json(200, mode)),
     ]);
     let home = Home::new();
-    let doc = Hipc::against(&home, &server)
+    let doc = Hippius::against(&home, &server)
         .run(&["network", "isolation", "get"])
         .ok();
     assert_eq!(doc, parsed(mode));
@@ -1208,11 +1218,11 @@ fn isolation_get_reads_the_group_list_first() {
         [],
         Reply::json(403, NOT_SET_UP),
     )]);
-    Hipc::against(&home, &unset)
+    Hippius::against(&home, &unset)
         .run(&["network", "isolation", "get"])
         .fails(1, "permission");
     assert_eq!(unset.calls(), ["GET /api/network/groups/"]);
-    let doc = Hipc::tokenless(&home, &server)
+    let doc = Hippius::tokenless(&home, &server)
         .env_remove("HIPPIUS_TOKEN")
         .run(&["--dry-run", "network", "isolation", "get"])
         .dry_ok();
@@ -1246,7 +1256,7 @@ fn a_policy_port_list_that_drops_a_port_needs_remove_others() {
         ]
         .concat()
     };
-    let error = Hipc::against(&home, &server)
+    let error = Hippius::against(&home, &server)
         .run(&update(&["--yes"]))
         .fails(2, "remove_others_required");
     assert_eq!(
@@ -1256,14 +1266,14 @@ fn a_policy_port_list_that_drops_a_port_needs_remove_others() {
     );
     assert_eq!(
         error["hint"],
-        "run `hipc network policies update 9 --protocol tcp --port 22 --yes --remove-others` \
+        "run `hippius network policies update 9 --protocol tcp --port 22 --yes --remove-others` \
          to remove `443`"
     );
     assert_eq!(server.calls(), ["GET /api/network/policies/"]);
-    Hipc::against(&home, &server)
+    Hippius::against(&home, &server)
         .run(&update(&["--port", "443", "--port", "8080", "--yes"]))
         .ok();
-    Hipc::against(&home, &server)
+    Hippius::against(&home, &server)
         .run(&update(&["--remove-others", "--yes"]))
         .ok();
     assert_eq!(
@@ -1275,7 +1285,7 @@ fn a_policy_port_list_that_drops_a_port_needs_remove_others() {
             "PATCH /api/network/policies/9/",
         ]
     );
-    let doc = Hipc::tokenless(&home, &server)
+    let doc = Hippius::tokenless(&home, &server)
         .env_remove("HIPPIUS_TOKEN")
         .run(&[&["--dry-run"][..], &update(&[])].concat())
         .dry_ok();
@@ -1287,7 +1297,7 @@ fn a_policy_port_list_that_drops_a_port_needs_remove_others() {
 }
 
 /// A policy the list does not hold is `not_found`, and a policy without a port list is a
-/// shape `hipc` does not read; neither sends the PATCH.
+/// shape `hippius` does not read; neither sends the PATCH.
 #[test]
 fn a_policy_the_list_cannot_show_sends_nothing() {
     let home = Home::new();
@@ -1312,7 +1322,7 @@ fn a_policy_the_list_cannot_show_sends_nothing() {
             [],
             Reply::json(200, list),
         )]);
-        let error = Hipc::against(&home, &server).run(&args).fails(1, code);
+        let error = Hippius::against(&home, &server).run(&args).fails(1, code);
         if code == "not_found" {
             assert_eq!(
                 error["message"],
@@ -1320,7 +1330,7 @@ fn a_policy_the_list_cannot_show_sends_nothing() {
             );
             assert_eq!(
                 error["hint"],
-                "run `hipc api GET /network/policies/` to see what exists"
+                "run `hippius api GET /network/policies/` to see what exists"
             );
         }
         assert_eq!(server.calls(), ["GET /api/network/policies/"], "{list}");
@@ -1352,7 +1362,7 @@ fn a_resource_group_list_that_drops_a_group_needs_remove_others() {
         "--group",
         "6",
     ];
-    let error = Hipc::against(&home, &server)
+    let error = Hippius::against(&home, &server)
         .run(&[&base[..], &["--yes"]].concat())
         .fails(2, "remove_others_required");
     assert_eq!(
@@ -1360,7 +1370,7 @@ fn a_resource_group_list_that_drops_a_group_needs_remove_others() {
         "this would remove 1 group that the resource `7` has now, and `--remove-others` was \
          not passed"
     );
-    Hipc::against(&home, &server)
+    Hippius::against(&home, &server)
         .run(&[&base[..], &["--group", "5", "--yes"]].concat())
         .ok();
     assert_eq!(body_text(&server.requests()[2]), r#"{"groups":[6,5]}"#);
@@ -1369,7 +1379,7 @@ fn a_resource_group_list_that_drops_a_group_needs_remove_others() {
         [&3],
         Reply::json(200, r#"[{"id":7}]"#),
     )]);
-    Hipc::against(&home, &unreadable)
+    Hippius::against(&home, &unreadable)
         .run(&[&base[..], &["--yes"]].concat())
         .fails(1, "internal");
 }

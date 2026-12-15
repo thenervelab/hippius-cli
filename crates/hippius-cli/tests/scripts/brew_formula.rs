@@ -14,10 +14,10 @@ const SUMS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/scripts/SHA256SUM
 
 /// The formula the generator prints for version 1.2.3 and [`SUMS`]. Regenerate it with
 /// `scripts/brew-formula.sh 1.2.3 crates/hippius-cli/tests/scripts/SHA256SUMS >
-/// crates/hippius-cli/tests/scripts/hipc.rb`, and read the diff before committing it.
-const FORMULA: &str = include_str!("hipc.rb");
+/// crates/hippius-cli/tests/scripts/hippius.rb`, and read the diff before committing it.
+const FORMULA: &str = include_str!("hippius.rb");
 
-/// The `hipc` crate's manifest, whose description the formula's must stay in step with.
+/// The `hippius` crate's manifest, whose description the formula's must stay in step with.
 const CRATE_MANIFEST: &str = include_str!("../../Cargo.toml");
 
 fn generate(version: &str, sums: &str) -> Output {
@@ -41,18 +41,18 @@ fn the_formula_matches_the_checked_in_one() {
     let formula = String::from_utf8(out.stdout).expect("the formula is UTF-8");
     assert_eq!(
         formula, FORMULA,
-        "the formula changed: regenerate tests/scripts/hipc.rb as its doc comment says"
+        "the formula changed: regenerate tests/scripts/hippius.rb as its doc comment says"
     );
 }
 
-/// The formula is `hipc`, so `brew install thenervelab/tap/hipc` finds it in
-/// `Formula/hipc.rb`, where it replaces the formula of the deprecated IPFS-era tool of that
-/// name, and it installs the `hipc` binary. The caveats tell an upgraded user of the old
-/// `hipc` what changed, and the description does not start with the formula name, which
+/// The formula is `hippius`, so `brew install thenervelab/tap/hippius` finds it in
+/// `Formula/hippius.rb`, where it replaces `Formula/hipc.rb`, the formula up to 0.28.0, and it
+/// installs the `hippius` binary. The caveats tell an upgraded user of `hipc` the new name, and
+/// the description does not start with the formula name, which
 /// Homebrew's audit refuses.
 #[test]
-fn the_formula_is_hipc_and_installs_hipc() {
-    assert!(FORMULA.contains("\nclass Hipc < Formula\n"), "{FORMULA}");
+fn the_formula_is_hippius_and_installs_hippius() {
+    assert!(FORMULA.contains("\nclass Hippius < Formula\n"), "{FORMULA}");
     // The release job is what puts the formula at that path in the tap. The tap is shared,
     // so the job stages its own formula and removes only the two names this tool's releases
     // used before, and nothing else.
@@ -63,8 +63,11 @@ fn the_formula_is_hipc_and_installs_hipc() {
     ));
     let lines: Vec<&str> = push.lines().map(str::trim).collect();
     for line in [
-        r#"cp "${RUNNER_TEMP}/hipc.rb" Formula/hipc.rb"#,
-        "git add Formula/hipc.rb",
+        r#"cp "${RUNNER_TEMP}/hippius.rb" Formula/hippius.rb"#,
+        "git add Formula/hippius.rb",
+        // The rename of an installed hipc is this entry of the tap's formula_renames.json.
+        r#"jq -S '. + {"hipc": "hippius"}' formula_renames.json > "${RUNNER_TEMP}/formula_renames.json""#,
+        "git add formula_renames.json",
     ] {
         assert!(
             lines.contains(&line),
@@ -78,7 +81,7 @@ fn the_formula_is_hipc_and_installs_hipc() {
         .collect();
     assert_eq!(
         removals,
-        ["git rm --quiet --ignore-unmatch Formula/hip.rb Formula/hippius.rb"],
+        ["git rm --quiet --ignore-unmatch Formula/hip.rb Formula/hipc.rb"],
         "the homebrew job removes something other than this tool's earlier formulas"
     );
     let desc = FORMULA
@@ -86,7 +89,7 @@ fn the_formula_is_hipc_and_installs_hipc() {
         .find_map(|line| line.strip_prefix("  desc \""))
         .and_then(|rest| rest.strip_suffix('"'))
         .expect("a desc line");
-    assert!(!desc.to_lowercase().starts_with("hipc"), "{desc}");
+    assert!(!desc.to_lowercase().starts_with("hippius"), "{desc}");
     // Homebrew's audit caps a description at 80 characters.
     assert!(desc.len() <= 80, "{desc}");
     // The rest of the audit's description rules: no leading article, a capital first
@@ -110,7 +113,10 @@ fn the_formula_is_hipc_and_installs_hipc() {
         crate_desc.starts_with("Hippius console "),
         "the crate description changed: reword the formula desc in scripts/brew-formula.sh"
     );
-    assert!(FORMULA.contains("    bin.install \"hipc\"\n"), "{FORMULA}");
+    assert!(
+        FORMULA.contains("    bin.install \"hippius\"\n"),
+        "{FORMULA}"
+    );
     // Homebrew reads the version from the release URLs, and `brew audit --strict` refuses a
     // `version` line that repeats it. The test block's `#{version}` is the URL's.
     assert!(
@@ -121,8 +127,8 @@ fn the_formula_is_hipc_and_installs_hipc() {
     );
     assert!(
         FORMULA.contains(
-            "  def caveats\n    \"This hipc is the Hippius console CLI; \
-             the IPFS-era hipc commands are gone. Run `hipc --help` to start.\"\n"
+            "  def caveats\n    \"The command is hippius; it was named hipc up to 0.28.0. \
+             Run `hippius --help` to start.\"\n"
         ),
         "{FORMULA}"
     );
@@ -153,7 +159,7 @@ fn each_platform_installs_its_own_target() {
         let mut lines = rest[at..].lines().skip(1);
         let url = format!(
             "      url \"https://github.com/thenervelab/hippius-cli/releases/download/v1.2.3/\
-             hipc-{target}.tar.gz\""
+             hippius-{target}.tar.gz\""
         );
         assert_eq!(lines.next(), Some(url.as_str()));
         let sha = format!("      sha256 \"{}\"", hash.to_string().repeat(64));
@@ -184,7 +190,7 @@ fn a_bad_version_or_sums_file_prints_no_formula() {
         (
             "1.2.3",
             partial,
-            "no single well-formed line for hipc-aarch64-unknown-linux-musl",
+            "no single well-formed line for hippius-aarch64-unknown-linux-musl",
         ),
     ] {
         let out = generate(version, sums);

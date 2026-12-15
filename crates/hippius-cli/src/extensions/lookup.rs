@@ -1,9 +1,9 @@
-//! Where `hipc` finds an extension's program, and whether it is safe to run (contract v1,
+//! Where `hippius` finds an extension's program, and whether it is safe to run (contract v1,
 //! amendment E).
 //!
-//! Two places only, both derived from where `hipc` itself is: the directory of its own
+//! Two places only, both derived from where `hippius` itself is: the directory of its own
 //! executable, and, for a Homebrew install, the formula's `opt` link under the prefix that
-//! holds `hipc`'s own Cellar. No `PATH` scan and no guessed prefix: a program another user,
+//! holds `hippius`'s own Cellar. No `PATH` scan and no guessed prefix: a program another user,
 //! or a repository's `.envrc`, put on the search path must not receive the token (tenet 8).
 
 use std::fs;
@@ -19,22 +19,22 @@ use serde_json::json;
 ///
 /// `usage` when a place holds it but it is not safe to run ([`unsafe_program`]).
 pub(crate) fn find(binary: &str) -> Result<Option<PathBuf>> {
-    // The canonical path, so a symlink to `hipc` (Homebrew's `bin/hipc`) is read as the
+    // The canonical path, so a symlink to `hippius` (Homebrew's `bin/hippius`) is read as the
     // Cellar path the Homebrew place is derived from.
     let exe = std::env::current_exe().and_then(fs::canonicalize).ok();
     let places = exe
         .as_deref()
         .map_or_else(Vec::new, |exe| places(exe, binary));
-    let hipc_owner = exe.as_deref().and_then(owner);
+    let hippius_owner = exe.as_deref().and_then(owner);
     for place in places {
         if let Some(program) = canonical_if_present(&place)? {
-            return checked(&place, program, binary, hipc_owner).map(Some);
+            return checked(&place, program, binary, hippius_owner).map(Some);
         }
     }
     Ok(None)
 }
 
-/// Where `binary` is looked for, in order, given `exe`, the canonical path of `hipc`.
+/// Where `binary` is looked for, in order, given `exe`, the canonical path of `hippius`.
 pub(crate) fn places(exe: &Path, binary: &str) -> Vec<PathBuf> {
     let beside = exe.parent().map(|dir| dir.join(binary));
     let brew =
@@ -42,16 +42,16 @@ pub(crate) fn places(exe: &Path, binary: &str) -> Vec<PathBuf> {
     beside.into_iter().chain(brew).collect()
 }
 
-/// The Homebrew prefix of `exe` when it is `<prefix>/Cellar/hipc/<version>/bin/hipc`, the
-/// path Homebrew installs the `hipc` formula's program at.
+/// The Homebrew prefix of `exe` when it is `<prefix>/Cellar/hippius/<version>/bin/hippius`, the
+/// path Homebrew installs the `hippius` formula's program at.
 fn homebrew_prefix(exe: &Path) -> Option<&Path> {
     let bin = exe.parent()?;
     let formula = bin.parent()?.parent()?;
     let cellar = formula.parent()?;
     let named = |path: &Path, name: &str| path.file_name().is_some_and(|found| found == name);
-    let in_cellar = named(exe, "hipc")
+    let in_cellar = named(exe, "hippius")
         && named(bin, "bin")
-        && named(formula, "hipc")
+        && named(formula, "hippius")
         && named(cellar, "Cellar");
     in_cellar.then(|| cellar.parent()).flatten()
 }
@@ -64,20 +64,20 @@ fn homebrew_prefix(exe: &Path) -> Option<&Path> {
 ///
 /// `usage` when it is no longer safe to run ([`unsafe_program`]).
 pub(crate) fn recheck(program: &Path, binary: &str) -> Result<()> {
-    let hipc_owner = std::env::current_exe()
+    let hippius_owner = std::env::current_exe()
         .and_then(fs::canonicalize)
         .ok()
         .as_deref()
         .and_then(owner);
     match canonical_if_present(program)? {
         Some(canonical) if canonical == program => {
-            checked(program, canonical, binary, hipc_owner).map(drop)
+            checked(program, canonical, binary, hippius_owner).map(drop)
         }
-        _ => Err(unsafe_program(program, "it changed since hipc found it")),
+        _ => Err(unsafe_program(program, "it changed since hippius found it")),
     }
 }
 
-/// The refusal of a program `hipc` will not run: `usage`, with the path and why in the
+/// The refusal of a program `hippius` will not run: `usage`, with the path and why in the
 /// details.
 pub(crate) fn unsafe_program(path: &Path, reason: &str) -> hippius::Error {
     hippius::Error::usage(
@@ -102,14 +102,14 @@ pub(crate) enum Kind {
 
 /// Why a path whose owner and mode bits are `stat` (`None` when they cannot be read) is not
 /// safe for a process of `euid` to run or load code from, or `None`. Its owner must be that
-/// user, root, or the owner of `hipc`'s own executable (`hipc_owner`: a Homebrew prefix often
+/// user, root, or the owner of `hippius`'s own executable (`hippius_owner`: a Homebrew prefix often
 /// belongs to another user than the one who runs it), and it must not be writable by every
 /// user. A group-writable one is accepted, since Homebrew makes its prefix group-writable.
 pub(crate) fn unsafe_reason(
     stat: Option<(u32, u32)>,
     kind: Kind,
     euid: u32,
-    hipc_owner: Option<u32>,
+    hippius_owner: Option<u32>,
 ) -> Option<String> {
     const FILE_TYPE: u32 = 0o170_000;
     const REGULAR_FILE: u32 = 0o100_000;
@@ -122,9 +122,11 @@ pub(crate) fn unsafe_reason(
     if mode & 0o002 != 0 {
         return Some("it is writable by every user".to_owned());
     }
-    let trusted = owner == euid || owner == 0 || Some(owner) == hipc_owner;
+    let trusted = owner == euid || owner == 0 || Some(owner) == hippius_owner;
     (!trusted).then(|| {
-        format!("it belongs to the user {owner}, who is not this user, root, or the owner of hipc")
+        format!(
+            "it belongs to the user {owner}, who is not this user, root, or the owner of hippius"
+        )
     })
 }
 
@@ -139,7 +141,7 @@ fn owner(path: &Path) -> Option<u32> {
 /// one-directory build loads its code from beside it (with that build's
 /// `base_library.zip`), are safe to run ([`unsafe_reason`]).
 ///
-/// The name keeps a link beside `hipc` from pointing at another program that passes the
+/// The name keeps a link beside `hippius` from pointing at another program that passes the
 /// owner check, such as `/bin/sh` (Homebrew's `bin/hipc-drive -> ../libexec/hipc-drive`
 /// keeps it); the link's own directory keeps a link someone else put there from running.
 #[cfg(unix)]
@@ -147,7 +149,7 @@ fn checked(
     place: &Path,
     program: PathBuf,
     binary: &str,
-    hipc_owner: Option<u32>,
+    hippius_owner: Option<u32>,
 ) -> Result<PathBuf> {
     use std::os::unix::fs::MetadataExt as _;
     if program.file_name().is_none_or(|name| name != binary) {
@@ -183,7 +185,7 @@ fn checked(
         let stat = fs::metadata(path)
             .ok()
             .map(|metadata| (metadata.uid(), metadata.mode()));
-        if let Some(reason) = unsafe_reason(stat, kind, euid, hipc_owner) {
+        if let Some(reason) = unsafe_reason(stat, kind, euid, hippius_owner) {
             return Err(unsafe_program(path, &reason));
         }
     }
@@ -208,13 +210,13 @@ fn owner(_: &Path) -> Option<u32> {
     None
 }
 
-/// No release of `hipc` for another system runs an extension (tenet 13 ships no such
+/// No release of `hippius` for another system runs an extension (tenet 13 ships no such
 /// binary), so a program found there is refused rather than run unchecked.
 #[cfg(not(unix))]
 fn checked(_: &Path, program: PathBuf, _: &str, _: Option<u32>) -> Result<PathBuf> {
     Err(unsafe_program(
         &program,
-        "hipc runs extensions only on Linux and macOS",
+        "hippius runs extensions only on Linux and macOS",
     ))
 }
 
@@ -222,14 +224,14 @@ fn checked(_: &Path, program: PathBuf, _: &str, _: Option<u32>) -> Result<PathBu
 mod tests {
     use super::*;
 
-    /// The owner must be the user, root, or `hipc`'s owner; every-user-writable is refused
+    /// The owner must be the user, root, or `hippius`'s owner; every-user-writable is refused
     /// whoever owns it, and group-writable is not. The program must be a regular file, and a
     /// path that cannot be read is refused.
     #[test]
     fn the_owner_and_mode_decide_whether_a_file_is_safe() {
         let euid = 1000;
         let program =
-            |owner, mode, hipc| unsafe_reason(Some((owner, mode)), Kind::Program, euid, hipc);
+            |owner, mode, hippius| unsafe_reason(Some((owner, mode)), Kind::Program, euid, hippius);
         assert_eq!(program(1000, 0o100_755, None), None);
         assert_eq!(program(0, 0o100_755, None), None);
         assert_eq!(program(1001, 0o100_775, Some(1001)), None);
@@ -239,7 +241,9 @@ mod tests {
         );
         assert_eq!(
             program(1002, 0o100_755, Some(1001)).as_deref(),
-            Some("it belongs to the user 1002, who is not this user, root, or the owner of hipc")
+            Some(
+                "it belongs to the user 1002, who is not this user, root, or the owner of hippius"
+            )
         );
         assert!(program(1002, 0o100_755, None).is_some());
         for owner in [0, 1000, 1001] {
@@ -258,29 +262,29 @@ mod tests {
         );
     }
 
-    /// Beside `hipc` first; then the `opt` link of the prefix, only when `hipc` is the
+    /// Beside `hippius` first; then the `opt` link of the prefix, only when `hippius` is the
     /// program of a Cellar keg, whatever its version.
     #[test]
-    fn the_places_are_beside_hipc_and_the_homebrew_opt_link() {
+    fn the_places_are_beside_hippius_and_the_homebrew_opt_link() {
         let at = |exe: &str| places(Path::new(exe), "hipc-drive");
         assert_eq!(
-            at("/opt/homebrew/Cellar/hipc/0.21.0/bin/hipc"),
+            at("/opt/homebrew/Cellar/hippius/0.21.0/bin/hippius"),
             [
-                PathBuf::from("/opt/homebrew/Cellar/hipc/0.21.0/bin/hipc-drive"),
+                PathBuf::from("/opt/homebrew/Cellar/hippius/0.21.0/bin/hipc-drive"),
                 PathBuf::from("/opt/homebrew/opt/hipc-drive/bin/hipc-drive"),
             ]
         );
         assert_eq!(
-            at("/home/linuxbrew/.linuxbrew/Cellar/hipc/1.0.0_1/bin/hipc")[1],
+            at("/home/linuxbrew/.linuxbrew/Cellar/hippius/1.0.0_1/bin/hippius")[1],
             PathBuf::from("/home/linuxbrew/.linuxbrew/opt/hipc-drive/bin/hipc-drive")
         );
         for exe in [
-            "/home/u/.local/bin/hipc",
-            "/opt/homebrew/Cellar/hipc/0.21.0/bin/hipc-old",
-            "/opt/homebrew/Cellar/hipc/0.21.0/libexec/hipc",
-            "/opt/homebrew/Cellar/other/0.21.0/bin/hipc",
-            "/opt/homebrew/Kegs/hipc/0.21.0/bin/hipc",
-            "/bin/hipc",
+            "/home/u/.local/bin/hippius",
+            "/opt/homebrew/Cellar/hippius/0.21.0/bin/hippius-old",
+            "/opt/homebrew/Cellar/hippius/0.21.0/libexec/hippius",
+            "/opt/homebrew/Cellar/other/0.21.0/bin/hippius",
+            "/opt/homebrew/Kegs/hippius/0.21.0/bin/hippius",
+            "/bin/hippius",
         ] {
             assert_eq!(at(exe).len(), 1, "{exe}");
         }
@@ -312,14 +316,14 @@ mod tests {
             error.details(),
             Some(&json!({
                 "path": "/nonexistent/hipc-drive",
-                "reason": "it changed since hipc found it",
+                "reason": "it changed since hippius found it",
             }))
         );
         // `/bin/../bin/sh` resolves to another path than itself.
         let error = recheck(Path::new("/bin/../bin/sh"), "sh").unwrap_err();
         assert_eq!(
             error.details().unwrap()["reason"],
-            "it changed since hipc found it"
+            "it changed since hippius found it"
         );
     }
 

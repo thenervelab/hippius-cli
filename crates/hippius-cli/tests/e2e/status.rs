@@ -1,9 +1,9 @@
-//! `hipc status`: the state of each product, a top-level read of `GET /api/services/status/`.
+//! `hippius status`: the state of each product, a top-level read of `GET /api/services/status/`.
 
 use hippius::routes::support;
 use serde_json::json;
 
-use crate::common::{Hipc, Home, MEMBER, Reply, Server, TOKEN, draft, route_of};
+use crate::common::{Hippius, Home, MEMBER, Reply, Server, TOKEN, draft, route_of};
 
 const STATUS: &str = concat!(
     r#"{"hub":{"state":"none"},"drive":{"state":"active"},"#,
@@ -24,7 +24,9 @@ fn server() -> Server {
 #[test]
 fn status_prints_the_answer_and_sends_the_token() {
     let server = server();
-    let doc = Hipc::against(&Home::new(), &server).run(&["status"]).ok();
+    let doc = Hippius::against(&Home::new(), &server)
+        .run(&["status"])
+        .ok();
     assert_eq!(
         doc["s3"],
         json!({"state": "active", "buckets": 2, "total_bytes": 1024})
@@ -43,7 +45,7 @@ fn status_prints_the_answer_and_sends_the_token() {
 fn status_follows_api_url_and_withholds_a_stored_token_from_another_origin() {
     let server = server();
     let home = Home::new();
-    Hipc::new(&home)
+    Hippius::new(&home)
         .with_env_token(server.url(), TOKEN)
         .run(&["--api-url", server.url(), "status"])
         .ok();
@@ -51,11 +53,11 @@ fn status_follows_api_url_and_withholds_a_stored_token_from_another_origin() {
     home.write_config(&format!(
         "[profiles.default]\napi_url = \"https://api.hippius.com\"\ntoken = \"{TOKEN}\"\n"
     ));
-    Hipc::new(&home)
+    Hippius::new(&home)
         .run(&["--api-url", server.url(), "status"])
         .fails(1, "auth");
     // No token at all is `auth` too, with nothing sent.
-    Hipc::tokenless(&Home::new(), &server)
+    Hippius::tokenless(&Home::new(), &server)
         .run(&["status"])
         .fails(1, "auth");
     assert_eq!(server.requests().len(), 1);
@@ -66,11 +68,11 @@ fn status_follows_api_url_and_withholds_a_stored_token_from_another_origin() {
 #[test]
 fn status_refuses_a_membership_and_a_dry_run_sends_nothing() {
     let server = server();
-    Hipc::against(&Home::new(), &server)
+    Hippius::against(&Home::new(), &server)
         .env("HIPPIUS_ACCOUNT", MEMBER)
         .run(&["status"])
         .fails(2, "account_scope_unsupported");
-    let doc = Hipc::tokenless(&Home::new(), &server)
+    let doc = Hippius::tokenless(&Home::new(), &server)
         .run(&["--dry-run", "status"])
         .ok();
     assert_eq!(draft(&doc)["method"], "GET");
@@ -81,7 +83,7 @@ fn status_refuses_a_membership_and_a_dry_run_sends_nothing() {
     assert!(server.requests().is_empty());
 }
 
-/// A membership stored by `hipc account use` is skipped rather than refused: the read goes out
+/// A membership stored by `hippius account use` is skipped rather than refused: the read goes out
 /// without `X-Hippius-Account` and reports the signed-in user's own products, as the console
 /// does (#173). One given for the run is still refused, above.
 #[test]
@@ -89,16 +91,16 @@ fn status_skips_a_stored_membership() {
     let server = server();
     let home = Home::new();
     home.write_config(&format!("[profiles.default]\naccount = \"{MEMBER}\"\n"));
-    let doc = Hipc::against(&home, &server).run(&["status"]).ok();
+    let doc = Hippius::against(&home, &server).run(&["status"]).ok();
     assert_eq!(doc["drive"], json!({"state": "active"}));
     let request = server.only_request();
     assert_eq!(request.header("x-hippius-account"), None);
-    let dry = Hipc::against(&home, &server)
+    let dry = Hippius::against(&home, &server)
         .run(&["--dry-run", "status"])
         .ok();
     assert_eq!(draft(&dry)["account_header"], json!(null));
     // `--account` names the stored membership for this run, so it is refused.
-    Hipc::against(&home, &server)
+    Hippius::against(&home, &server)
         .run(&["--account", MEMBER, "status"])
         .fails(2, "account_scope_unsupported");
     assert_eq!(server.requests().len(), 1);

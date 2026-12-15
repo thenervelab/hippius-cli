@@ -135,8 +135,8 @@ fn drive_ws_loop(
                     ),
                 )
                 .with_hint(format!(
-                    "run `hipc compute vms get {vm_id}` to inspect `boot_phase` and `guardian_wait`, \
-                     then retry `hipc compute vms unlock {vm_id}`"
+                    "run `hippius compute vms get {vm_id}` to inspect `boot_phase` and `guardian_wait`, \
+                     then retry `hippius compute vms unlock {vm_id}`"
                 )));
             }
             Err(err) => return Err(map_ws_io_err(&err, vm_id)),
@@ -260,7 +260,7 @@ fn handle_relayed_request(
             .with_hint(if reason == super::state::GuardianDenyReason::AwaitingApproval {
                 format!(
                     "if this VM's volume was intentionally wiped or replaced, authorize a one-time \
-                     blank-disk format with `hipc compute seal approve-reinit {vm_id} --yes`"
+                     blank-disk format with `hippius compute seal approve-reinit {vm_id} --yes`"
                 )
             } else {
                 "verify the VM's measured boot recipe and AMD SEV-SNP attestation state before \
@@ -389,8 +389,8 @@ fn map_ws_io_err(err: &io::Error, vm_id: &str) -> Error {
             format!("timed out waiting for the VM `{vm_id}` to complete guardian unlock ({IO_TIMED_OUT})"),
         )
         .with_hint(format!(
-            "check `hipc compute vms get {vm_id}` to verify the VM is booting in \
-             `awaiting_guardian`, then re-run `hipc compute vms unlock {vm_id}`"
+            "check `hippius compute vms get {vm_id}` to verify the VM is booting in \
+             `awaiting_guardian`, then re-run `hippius compute vms unlock {vm_id}`"
         ))
     } else {
         Error::new(
@@ -536,7 +536,7 @@ mod tests {
 
     #[test]
     fn ws_unlock_session_completes_customer_and_split_flows_and_handles_errors() {
-        let dir = std::env::temp_dir().join(format!("hipc-seal-ws-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("hippius-seal-ws-{}", std::process::id()));
         drop(std::fs::remove_dir_all(&dir));
         let state_path = crate::seal::state::default_state_path(Some(dir.clone())).unwrap();
 

@@ -145,10 +145,10 @@ pub(crate) use crate::cli::support::{
     TicketSort, TicketUpdateStatus, Tickets,
 };
 
-/// `hipc`: the Hippius console control plane.
+/// `hippius`: the Hippius console control plane.
 #[derive(Debug, Parser)]
 #[command(
-    name = "hipc",
+    name = "hippius",
     version,
     about = "The Hippius console control plane, for agents and people",
     after_help = top_level_after_help(),
@@ -161,7 +161,7 @@ pub(crate) struct Cli {
     pub(crate) command: Command,
 }
 
-/// Flags accepted anywhere after `hipc`.
+/// Flags accepted anywhere after `hippius`.
 ///
 /// They sit under their own heading in every `--help`, after the command's own options, so a
 /// command's required flags are not lost among the ones every command takes.
@@ -190,27 +190,27 @@ pub(crate) struct Global {
     /// HIPPIUS_TOKEN_ORIGIN names; another origin exits 1 auth before sending.
     #[arg(long, global = true, value_name = "URL")]
     pub(crate) api_url: Option<String>,
-    /// The account to act in: self, or an id from hipc account list; overrides HIPPIUS_ACCOUNT
+    /// The account to act in: self, or an id from hippius account list; overrides HIPPIUS_ACCOUNT
     #[arg(long, global = true, value_name = "ID")]
     pub(crate) account: Option<String>,
-    /// The project to act in: default, or an id from hipc account projects list; overrides
+    /// The project to act in: default, or an id from hippius account projects list; overrides
     /// HIPPIUS_PROJECT
     ///
     /// Only compute, Agent Core, databases, Kubernetes, runners, S3 buckets and sub tokens, CDN,
     /// DNS, and the S3 plan reads take a project; a master S3 token does not. A personal route goes
     /// out without it, and any other request exits 2 until --project default is passed. A project
-    /// stored with hipc account projects use is skipped on reads and refused on writes of the
+    /// stored with hippius account projects use is skipped on reads and refused on writes of the
     /// routes that do not take it, apart from the writes to a route that names a project or a
     /// billing account in its path, which skip it too.
     #[arg(long, global = true, value_name = "ID")]
     pub(crate) project: Option<String>,
-    /// The billing account to act on: default, or an id from hipc account billing-accounts
+    /// The billing account to act on: default, or an id from hippius account billing-accounts
     /// list; overrides HIPPIUS_BILLING
     ///
     /// Only the balance, invoices, billing profile, top-ups, auto-reload, the legacy Stripe
     /// row, and the compute and S3 billing reads take one; a personal route goes out without it,
     /// and any other request exits 2 until --billing default is passed. A billing account
-    /// stored with hipc account billing-accounts use is skipped on every route that does not
+    /// stored with hippius account billing-accounts use is skipped on every route that does not
     /// take it, reads and writes alike, so a write there that spends is paid by the Default
     /// billing account.
     #[arg(long, global = true, value_name = "ID")]
@@ -226,7 +226,7 @@ pub(crate) struct Global {
     /// Print the requests a real run would send, and send nothing
     ///
     /// It exits 0, or 2 when an argument is wrong, when a local file the command reads first is
-    /// missing or open to the group or others, when the route is one hipc api never sends, or
+    /// missing or open to the group or others, when the route is one hippius api never sends, or
     /// when the account, project, or billing account is refused: a route that does not take the
     /// one selected, or a membership with no billing account on a route that needs one.
     #[arg(long, global = true)]
@@ -251,14 +251,14 @@ pub(crate) struct Global {
 }
 
 /// The line every page of help but the root's ends with, in place of the global options:
-/// the root's help lists them, and so does `hipc schema`. Repeated on every page, about 60
+/// the root's help lists them, and so does `hippius schema`. Repeated on every page, about 60
 /// lines of the same flags filled most of a short command's help and an agent's context.
-pub(crate) const GLOBAL_OPTIONS_POINTER: &str = "Global options: see hipc --help";
+pub(crate) const GLOBAL_OPTIONS_POINTER: &str = "Global options: see hippius --help";
 
-/// The command `hipc` parses argv with: [`Cli`], built, so every subcommand holds the global
+/// The command `hippius` parses argv with: [`Cli`], built, so every subcommand holds the global
 /// options, with those options hidden from every page of help but the root's, and
 /// [`GLOBAL_OPTIONS_POINTER`] at the end of each such page. Hidden flags still parse, so a
-/// global option works at any depth as before. The completion script and `hipc schema` are
+/// global option works at any depth as before. The completion script and `hippius schema` are
 /// built from [`Cli`] itself, which shows every flag.
 pub(crate) fn parse_command() -> clap::Command {
     use clap::CommandFactory as _;
@@ -318,7 +318,7 @@ pub(crate) const GLOBAL_VALUE_OPTIONS: [&str; 7] = [
 
 /// The first global option given more than once, or `--json` with `--output`, anywhere up
 /// to a `--` (tenet 3). clap refuses a repeat at one command level, but a global given at
-/// two levels (`hipc --json version --output text`) is merged with the last one winning, so
+/// two levels (`hippius --json version --output text`) is merged with the last one winning, so
 /// this scan of raw argv catches what clap lets through. Like clap, it does not take a word
 /// that starts with `-` as a value.
 pub(crate) fn repeated_global(args: &[OsString]) -> Option<&'static str> {
@@ -364,7 +364,7 @@ pub(crate) enum OutputArg {
     Json,
 }
 
-/// Flags of `hipc mcp`.
+/// Flags of `hippius mcp`.
 #[derive(Debug, Clone, Copy, Args)]
 pub(crate) struct McpArgs {
     /// Expose and allow only read-only operations and --dry-run previews
@@ -376,19 +376,19 @@ pub(crate) struct McpArgs {
 pub(crate) enum Command {
     /// Print the version; does not touch the network
     #[command(after_help = examples(&[
-        "hipc version",
+        "hippius version",
     ]))]
     Version,
     /// The state of each product for the signed-in user: Hub, Drive, S3, and compute
     ///
     /// GET /api/services/status/, the read behind the console's banners, printed as sent. It
     /// needs a token: the API serves it to the signed-in user, never another account. An
-    /// account given by --account or HIPPIUS_ACCOUNT is refused; one stored by hipc account
+    /// account given by --account or HIPPIUS_ACCOUNT is refused; one stored by hippius account
     /// use is skipped, and the read reports the signed-in user's own products. A
-    /// next_charge_unix_day counts days since 1970-01-01 UTC; hipc drive subscription get adds
+    /// next_charge_unix_day counts days since 1970-01-01 UTC; hippius drive subscription get adds
     /// the date beside it.
     #[command(after_help = examples(&[
-        "hipc status",
+        "hippius status",
     ]))]
     Status,
     /// Print every command with its effect, or only the commands under a path, as JSON in
@@ -406,9 +406,9 @@ pub(crate) enum Command {
     /// GET /api/compute/vms/{vm_id}/. api sends to the route it is given, so it lists only the
     /// guarded routes no other command sends to.
     #[command(after_help = examples(&[
-        "hipc schema",
-        "hipc schema compute app-engine",
-        "hipc schema s3 buckets create",
+        "hippius schema",
+        "hippius schema compute app-engine",
+        "hippius schema s3 buckets create",
     ]))]
     Schema {
         /// The command path to list, one word per argument; without it, every command
@@ -417,8 +417,8 @@ pub(crate) enum Command {
     },
     /// Print a shell completion script
     #[command(after_help = examples(&[
-        "hipc completions zsh",
-        "hipc completions bash",
+        "hippius completions zsh",
+        "hippius completions bash",
     ]))]
     Completions {
         /// The shell to complete for
@@ -428,21 +428,21 @@ pub(crate) enum Command {
     ///
     /// Speaks JSON-RPC 2.0 Model Context Protocol frames on stdin and stdout, auto-detecting
     /// newline-delimited JSON-RPC or Content-Length headers on each request and replying with the
-    /// same framing until stdin reaches EOF or stdout closes. Tool calls invoke child hipc
+    /// same framing until stdin reaches EOF or stdout closes. Tool calls invoke child hippius
     /// commands in JSON mode with AI_AGENT=1 and --no-input, forwarding any --profile, --api-url,
-    /// --account, --project, --billing, and --request-timeout selectors passed to hipc mcp, and
+    /// --account, --project, --billing, and --request-timeout selectors passed to hippius mcp, and
     /// expose curated tools alongside hippius_cli_search and hippius_cli_run over the full
-    /// hipc schema command table.
+    /// hippius schema command table.
     ///
     /// Never passes --reveal, requiring --secret-file or --credentials-dir for one-time secrets so
-    /// secret values never appear in chat; refuses any command marked confirmed in hipc schema
+    /// secret values never appear in chat; refuses any command marked confirmed in hippius schema
     /// unless confirm is true or dry_run is true; refuses interactive or daemon commands (mcp,
     /// completions, sandbox forward, and compute vms ssh without a remote command); and with
     /// --read-only exposes and allows only read-only operations and --dry-run previews, blocking
     /// every mutating call even when confirm is true.
     #[command(after_help = examples(&[
-        "hipc mcp",
-        "hipc mcp --read-only",
+        "hippius mcp",
+        "hippius mcp --read-only",
     ]))]
     Mcp(McpArgs),
     /// Store, check, or remove the console API token
@@ -462,8 +462,8 @@ pub(crate) enum Command {
     /// Drive plans and the Drive subscription, and Drive files and the Drive keys through the
     /// drive extension
     ///
-    /// hipc moves no Drive file itself. The files and key groups belong to the drive extension,
-    /// hipc-drive, which encrypts and signs each file on this machine: hipc runs it with the
+    /// hippius moves no Drive file itself. The files and key groups belong to the drive extension,
+    /// hipc-drive, which encrypts and signs each file on this machine: hippius runs it with the
     /// same words when it is installed (brew install thenervelab/tap/hipc-drive), and until then
     /// they exit 2 with code extension_missing and send nothing. It also runs on its own with
     /// the same grammar, as hipc-drive files list.
@@ -477,22 +477,22 @@ pub(crate) enum Command {
     #[command(after_help = examples_with_guide(S3_EXAMPLES, "/storage/s3/advanced"))]
     S3(S3),
     /// Hub plans, the Hub subscription, the registry namespace, its usage, its repositories and
-    /// artifacts, and its CI keys (hipc hub keys)
+    /// artifacts, and its CI keys (hippius hub keys)
     ///
     /// Model and image transfers use stock huggingface_hub (hf), docker, or oras with a scoped
-    /// Hub CI key from hipc hub keys create --role push --secret-file <path>. Private Hub
+    /// Hub CI key from hippius hub keys create --role push --secret-file <path>. Private Hub
     /// storage is included in the free starter allowance; making a namespace or repository public
-    /// requires passing the public exposure gate (inspected via hipc billing free-tier).
+    /// requires passing the public exposure gate (inspected via hippius billing free-tier).
     #[command(subcommand)]
     #[command(after_help = examples_with_guide(HUB_EXAMPLES, "/use/console/hub"))]
     Hub(Hub),
     /// Virtual machines with their catalog, quota, public IPv4, firewall, exposures, and backups,
     /// App Engine apps, managed databases and Kubernetes, GitHub Actions runners, and SSH keys
     ///
-    /// hipc does not open SSH; use ssh for that. A launch attaches a public IPv4 only with
-    /// --public-ip; hipc compute public-ip create attaches one to a VM that exists. The balance
+    /// hippius does not open SSH; use ssh for that. A launch attaches a public IPv4 only with
+    /// --public-ip; hippius compute public-ip create attaches one to a VM that exists. The balance
     /// is not a spending cap: an hour it cannot pay becomes debt the account owes, and VMs keep
-    /// running. A project's monthly budget, hipc account projects budget update, is what limits
+    /// running. A project's monthly budget, hippius account projects budget update, is what limits
     /// a month: it mails alerts and, with --block-launches true, refuses new launches that add
     /// cost at its limit; it does not stop a VM that runs.
     #[command(subcommand)]
@@ -502,8 +502,8 @@ pub(crate) enum Command {
     /// and rules, traffic, and WAF, plus the WAF lists, the regions, the prices, and an estimate
     ///
     /// CDN is billed by usage from the balance, plus a monthly fee per custom hostname, and the
-    /// WAF add-on by the hour while its mode is not off; hipc cdn prices is the price list. There
-    /// is no CDN plan.
+    /// WAF add-on by the hour while its mode is not off; hippius cdn prices is the price list.
+    /// There is no CDN plan.
     #[command(subcommand)]
     #[command(after_help = examples_with_guide(CDN_EXAMPLES, "/use/cdn"))]
     Cdn(Cdn),
@@ -522,16 +522,16 @@ pub(crate) enum Command {
     /// and close it
     ///
     /// A ticket is read by a person on the Hippius support team. The handoff from the chat
-    /// stays on hipc api.
+    /// stays on hippius api.
     #[command(subcommand)]
     #[command(after_help = examples_with_guide(SUPPORT_EXAMPLES, "/use/console/support"))]
     Support(Support),
     /// The account's private network: its peers, groups, access policies, VPC networks,
     /// isolation, and topology
     ///
-    /// An account's network is created by hipc network create, or by the first hipc network
+    /// An account's network is created by hippius network create, or by the first hippius network
     /// get; until then the other network commands answer that it is not set up. Enrolling a
-    /// device and its enroll keys stay on hipc api.
+    /// device and its enroll keys stay on hippius api.
     #[command(subcommand)]
     #[command(after_help = examples_with_guide(
         NETWORK_EXAMPLES,
@@ -543,7 +543,7 @@ pub(crate) enum Command {
     /// list, and delete files, extend lifetime, and destroy
     ///
     /// Each sandbox is an isolated confidential VM booted for one client's Ed25519 key, billed
-    /// per second from attested ready (60s minimum once ready) until its TTL expires or hipc
+    /// per second from attested ready (60s minimum once ready) until its TTL expires or hippius
     /// sandbox delete destroys it and erases its disk key. A suspended sandbox remains billed
     /// until its end with no automatic refund or credit; contact support to review a manual credit
     /// request. Commands, files, and --env secrets go end-to-end encrypted to the guest agent via
@@ -566,96 +566,96 @@ pub(crate) enum Command {
 /// The examples of the top level and of each command group, the most common call first
 /// (clig.dev "Lead with examples"). A test parses every one, so none goes stale.
 const TOP_EXAMPLES: &[&str] = &[
-    "hipc auth login --token-file token.txt",
-    "hipc account list",
-    "hipc compute vms list",
-    "hipc --dry-run s3 buckets create photos",
-    "hipc api GET /accounts/",
+    "hippius auth login --token-file token.txt",
+    "hippius account list",
+    "hippius compute vms list",
+    "hippius --dry-run s3 buckets create photos",
+    "hippius api GET /accounts/",
 ];
 const AUTH_EXAMPLES: &[&str] = &[
-    "hipc auth login --web",
-    "hipc auth login --token-file token.txt",
-    "hipc auth status",
-    "hipc auth logout --yes",
+    "hippius auth login --web",
+    "hippius auth login --token-file token.txt",
+    "hippius auth status",
+    "hippius auth logout --yes",
 ];
 const ACCOUNT_EXAMPLES: &[&str] = &[
-    "hipc account list",
-    "hipc account use acct_0123456789abcdef0123",
-    "hipc account get",
-    "hipc account members list",
+    "hippius account list",
+    "hippius account use acct_0123456789abcdef0123",
+    "hippius account get",
+    "hippius account members list",
 ];
 const BILLING_EXAMPLES: &[&str] = &[
-    "hipc billing balance",
-    "hipc billing summary",
-    "hipc billing subscriptions",
-    "hipc billing usage --month 2026-09",
-    "hipc billing invoices get 42 --output-file invoice-42.pdf",
-    "hipc billing native-quote",
+    "hippius billing balance",
+    "hippius billing summary",
+    "hippius billing subscriptions",
+    "hippius billing usage --month 2026-09",
+    "hippius billing invoices get 42 --output-file invoice-42.pdf",
+    "hippius billing native-quote",
 ];
 const DRIVE_EXAMPLES: &[&str] = &[
-    "hipc drive plans",
-    "hipc drive subscription get",
-    "hipc drive subscription subscribe --plan solo --yes",
+    "hippius drive plans",
+    "hippius drive subscription get",
+    "hippius drive subscription subscribe --plan solo --yes",
 ];
 const S3_EXAMPLES: &[&str] = &[
-    "hipc s3 buckets list",
-    "hipc s3 buckets create photos --yes",
-    "hipc s3 tokens create --kind master --reveal --yes",
-    "hipc s3 configure --access-key-id hip_A1B2 --secret-key-file secret.txt",
+    "hippius s3 buckets list",
+    "hippius s3 buckets create photos --yes",
+    "hippius s3 tokens create --kind master --reveal --yes",
+    "hippius s3 configure --access-key-id hip_A1B2 --secret-key-file secret.txt",
 ];
 const HUB_EXAMPLES: &[&str] = &[
-    "hipc hub plans",
-    "hipc hub subscription subscribe --plan Pro --yes",
-    "hipc hub namespace create my-team --reveal --yes",
+    "hippius hub plans",
+    "hippius hub subscription subscribe --plan Pro --yes",
+    "hippius hub namespace create my-team --reveal --yes",
 ];
 const COMPUTE_EXAMPLES: &[&str] = &[
-    "hipc compute flavors",
-    "hipc compute ssh-keys list",
-    "hipc compute vms create --flavor small --ssh-key-id 1 --yes",
-    "hipc compute vms list",
+    "hippius compute flavors",
+    "hippius compute ssh-keys list",
+    "hippius compute vms create --flavor small --ssh-key-id 1 --yes",
+    "hippius compute vms list",
 ];
 const CDN_EXAMPLES: &[&str] = &[
-    "hipc cdn zones list",
-    "hipc cdn zones create --name site --bucket photos --public --yes",
-    "hipc cdn purges create zab12cd34ef56 --everything",
+    "hippius cdn zones list",
+    "hippius cdn zones create --name site --bucket photos --public --yes",
+    "hippius cdn purges create zab12cd34ef56 --everything",
 ];
 const DNS_EXAMPLES: &[&str] = &[
-    "hipc dns zones list",
-    "hipc dns zones create example.com --yes",
-    "hipc dns zones verify dz_a1b2c3d4e5f6a7b8",
-    "hipc dns records create dz_a1b2c3d4e5f6a7b8 --record-type A --name @ --content 203.0.113.10",
-    "hipc dns zones dnssec update dz_a1b2c3d4e5f6a7b8 --enable --yes",
+    "hippius dns zones list",
+    "hippius dns zones create example.com --yes",
+    "hippius dns zones verify dz_a1b2c3d4e5f6a7b8",
+    "hippius dns records create dz_a1b2c3d4e5f6a7b8 --record-type A --name @ --content 203.0.113.10",
+    "hippius dns zones dnssec update dz_a1b2c3d4e5f6a7b8 --enable --yes",
 ];
 const SUPPORT_EXAMPLES: &[&str] = &[
-    "hipc support tickets list --status open",
-    "hipc support tickets create --subject Refund --body-file message.txt --yes",
-    "hipc support tickets get 42",
-    "hipc support tickets reply 42 --body-file message.txt",
-    "hipc support tickets messages list 42",
-    "hipc support tickets messages attach 42 3 --file screenshot.png --yes",
-    "hipc support tickets update 42 --status closed --yes",
+    "hippius support tickets list --status open",
+    "hippius support tickets create --subject Refund --body-file message.txt --yes",
+    "hippius support tickets get 42",
+    "hippius support tickets reply 42 --body-file message.txt",
+    "hippius support tickets messages list 42",
+    "hippius support tickets messages attach 42 3 --file screenshot.png --yes",
+    "hippius support tickets update 42 --status closed --yes",
 ];
 const NETWORK_EXAMPLES: &[&str] = &[
-    "hipc network create --yes",
-    "hipc network peers list",
-    "hipc network topology",
-    "hipc network groups update 5 --peer 12 --peer 13 --yes",
-    "hipc network peers delete 12 --yes",
+    "hippius network create --yes",
+    "hippius network peers list",
+    "hippius network topology",
+    "hippius network groups update 5 --peer 12 --peer 13 --yes",
+    "hippius network peers delete 12 --yes",
 ];
 const SANDBOX_EXAMPLES: &[&str] = &[
-    "hipc sandbox create --template python-3.12 --yes",
-    "hipc sandbox list",
-    "hipc sandbox exec sbx_0123456789abcdef01234567 -- python3 -V",
-    "hipc sandbox cp message.txt sbx_0123456789abcdef01234567:/workspace/message.txt",
-    "hipc sandbox ls sbx_0123456789abcdef01234567",
-    "hipc sandbox rm sbx_0123456789abcdef01234567 /workspace/message.txt --yes",
-    "hipc sandbox delete sbx_0123456789abcdef01234567 --yes",
+    "hippius sandbox create --template python-3.12 --yes",
+    "hippius sandbox list",
+    "hippius sandbox exec sbx_0123456789abcdef01234567 -- python3 -V",
+    "hippius sandbox cp message.txt sbx_0123456789abcdef01234567:/workspace/message.txt",
+    "hippius sandbox ls sbx_0123456789abcdef01234567",
+    "hippius sandbox rm sbx_0123456789abcdef01234567 /workspace/message.txt --yes",
+    "hippius sandbox delete sbx_0123456789abcdef01234567 --yes",
 ];
 const API_EXAMPLES: &[&str] = &[
-    "hipc api GET /accounts/",
-    "hipc api GET /billing/transactions/ --all",
-    "hipc api POST /objectstore/buckets/ --body-file bucket.json --yes",
-    "hipc api DELETE /cdn/lists/blocked/items/ --body-file items.json --yes",
+    "hippius api GET /accounts/",
+    "hippius api GET /billing/transactions/ --all",
+    "hippius api POST /objectstore/buckets/ --body-file bucket.json --yes",
+    "hippius api DELETE /cdn/lists/blocked/items/ --body-file items.json --yes",
 ];
 
 /// An `Examples:` section of help, one command per line.
@@ -691,19 +691,19 @@ Exit codes:
   1  the API or the runtime failed
   2  the invocation must change: a flag, a variable, or a local file
 
-Agents and CI: when CI or AI_AGENT is set, hipc treats the caller as a program. --output auto
+Agents and CI: when CI or AI_AGENT is set, hippius treats the caller as a program. --output auto
 prints JSON, and a command that needs confirmation exits 2 with code confirmation_required
 instead of asking, having changed nothing (a command whose question names its target may
-read first); pass --yes only for the write you meant. hipc network get is one such command:
+read first); pass --yes only for the write you meant. hippius network get is one such command:
 the first call for an account may create its private network. A flag always wins over the
 detection: --output text prints text. AI_AGENT that is empty, or 0, false, no, or off in any
 case and around spaces, counts as unset.
 stdout is also JSON when it is not a terminal, or with --json.
-To find a command, run hipc <group> --help down the tree; hipc schema <path>, such as
-hipc schema s3 buckets, prints each command's effect, confirmation, and guards as JSON,
+To find a command, run hippius <group> --help down the tree; hippius schema <path>, such as
+hippius schema s3 buckets, prints each command's effect, confirmation, and guards as JSON,
 and every error code. Guide: https://github.com/thenervelab/hippius-cli/blob/main/docs/agents.md
 
-Flags: the global options go anywhere after hipc. Every other flag, --reveal, --public, and
+Flags: the global options go anywhere after hippius. Every other flag, --reveal, --public, and
 --replace included, goes after the command it belongs to.
 
 Docs: {DOCS_URL}
@@ -752,7 +752,7 @@ fn reference(value: &str) -> Result<String, String> {
     } else {
         Err(
             "an artifact reference is a tag, such as `v1`, or a digest, such as `sha256:0a1b2c`, \
-             as `hipc hub artifacts list` prints them"
+             as `hippius hub artifacts list` prints them"
                 .to_owned(),
         )
     }
@@ -760,26 +760,27 @@ fn reference(value: &str) -> Result<String, String> {
 
 // The refusal of each numeric id: what it is, and which command prints it.
 const SUBSCRIPTION_ID: &str =
-    "a subscription id is a whole number, from `hipc hub subscription get`";
+    "a subscription id is a whole number, from `hippius hub subscription get`";
 const RESIZE_ID: &str =
-    "a resize id is a whole number, from the answer of `hipc compute vms resize`";
-const SSH_KEY_ID: &str = "an SSH key id is a whole number, from `hipc compute ssh-keys list`";
-const EXPOSURE_ID: &str = "an exposure id is a whole number, from `hipc compute exposures list`";
+    "a resize id is a whole number, from the answer of `hippius compute vms resize`";
+const SSH_KEY_ID: &str = "an SSH key id is a whole number, from `hippius compute ssh-keys list`";
+const EXPOSURE_ID: &str = "an exposure id is a whole number, from `hippius compute exposures list`";
 const INSTALLATION_ID: &str =
-    "an installation id is a whole number, from `hipc compute runners installations list`";
-const PURGE_ID: &str = "a purge id is a whole number, from the answer of `hipc cdn purges create`";
-const INVOICE_ID: &str = "an invoice id is a whole number, from `hipc billing invoices list`";
-const MEMBER_ID: &str = "a member id is a whole number, from `hipc account members list`";
-const INVITE_ID: &str = "an invite id is a whole number, from `hipc account invites list`";
-const TICKET_ID: &str = "a ticket id is a whole number, from `hipc support tickets list`";
+    "an installation id is a whole number, from `hippius compute runners installations list`";
+const PURGE_ID: &str =
+    "a purge id is a whole number, from the answer of `hippius cdn purges create`";
+const INVOICE_ID: &str = "an invoice id is a whole number, from `hippius billing invoices list`";
+const MEMBER_ID: &str = "a member id is a whole number, from `hippius account members list`";
+const INVITE_ID: &str = "an invite id is a whole number, from `hippius account invites list`";
+const TICKET_ID: &str = "a ticket id is a whole number, from `hippius support tickets list`";
 const MESSAGE_ID: &str =
-    "a message id is a whole number, from `hipc support tickets messages list`";
+    "a message id is a whole number, from `hippius support tickets messages list`";
 const REFERRAL_ID: &str =
-    "a referral link id is a whole number, from `hipc account referrals list`";
+    "a referral link id is a whole number, from `hippius account referrals list`";
 
 /// A compute region: two ASCII letters (ISO 3166-1 alpha-2), as swagger documents every
 /// compute `region` (the launch, feasibility, and public IP availability) and as runners
-/// store it. Sent in uppercase, the ISO spelling and the one `hipc compute regions` lists:
+/// store it. Sent in uppercase, the ISO spelling and the one `hippius compute regions` lists:
 /// the availability query takes either case, and the other routes are not known to. Every
 /// command that takes a country code parses it here, so
 /// each checks and spells it the same way. The CDN and S3 regions are other
@@ -861,7 +862,7 @@ pub(crate) fn opaque_cursor(text: &str) -> Result<String, String> {
     }
 }
 
-/// `value` when a printed `hipc` command can take it as written: `parse` accepts it, and clap
+/// `value` when a printed `hippius` command can take it as written: `parse` accepts it, and clap
 /// cannot read it as a flag. A hint or `next_step` built from server text names a value only
 /// through this, because an agent runs those commands as written (tenet 15) and a `;`, a
 /// `$(`, or a line break in the value would become part of the command.
@@ -869,7 +870,7 @@ pub(crate) fn as_argument<T>(value: &str, parse: fn(&str) -> Result<T, String>) 
     (parse(value).is_ok() && !value.starts_with('-')).then_some(value)
 }
 
-/// The printed command `hipc <words> <id> <flags>` for an `id` its argument rule accepts: an
+/// The printed command `hippius <words> <id> <flags>` for an `id` its argument rule accepts: an
 /// id clap would read as a flag, such as one with a leading `-`, goes last, after `--`, so
 /// the command still runs as written (tenet 15).
 pub(crate) fn with_id(words: &str, id: &str, flags: &str) -> String {
@@ -879,9 +880,9 @@ pub(crate) fn with_id(words: &str, id: &str, flags: &str) -> String {
         format!(" {flags}")
     };
     if id.starts_with('-') {
-        format!("hipc {words}{flags} -- {id}")
+        format!("hippius {words}{flags} -- {id}")
     } else {
-        format!("hipc {words} {id}{flags}")
+        format!("hippius {words} {id}{flags}")
     }
 }
 
@@ -945,7 +946,7 @@ pub(crate) fn new_file(text: &str, what: &str) -> Result<PathBuf, String> {
     let path = PathBuf::from(text);
     if std::fs::symlink_metadata(&path).is_ok() {
         return Err(
-            "something is already at that path, and hipc never overwrites it: name a new \
+            "something is already at that path, and hippius never overwrites it: name a new \
              path, or move it away"
                 .to_owned(),
         );
@@ -998,9 +999,9 @@ pub(crate) struct OneTimeSecret {
     pub(crate) path: Option<PathBuf>,
 }
 
-/// The long help of `hipc api --reveal`: the short help, then every route the library knows
-/// to return a secret except [`UNLISTED_SECRET_ROUTES`], written as `hipc api` takes the
-/// path, then the rule for a route `hipc` does not know. It is built from the routes and the
+/// The long help of `hippius api --reveal`: the short help, then every route the library knows
+/// to return a secret except [`UNLISTED_SECRET_ROUTES`], written as `hippius api` takes the
+/// path, then the rule for a route `hippius` does not know. It is built from the routes and the
 /// table, so a route added there is listed here without a second edit.
 fn reveal_long_help() -> String {
     let mut text = "Print a secret; required for the requests that return one, or nothing is \
@@ -1013,18 +1014,18 @@ fn reveal_long_help() -> String {
         }
     }
     text.push_str(
-        "\nA GET of a route no command sends (one that no command of hipc schema lists in its \
-         routes) needs --reveal too: hipc does not know what its answer holds. So does every \
+        "\nA GET of a route no command sends (one that no command of hippius schema lists in its \
+         routes) needs --reveal too: hippius does not know what its answer holds. So does every \
          request but a HEAD through the Agent Core agent proxy, listed above: the API passes \
          it to the agent inside the VM, whose answers the API does not document.\n",
     );
     text
 }
 
-/// The short help of `hipc api`: the writes need `--yes`, and so does a `GET` or `HEAD` of
+/// The short help of `hippius api`: the writes need `--yes`, and so does a `GET` or `HEAD` of
 /// every route of the library's provisioning table, named from the table as
-/// [`reveal_long_help`] names the secret table, so the help, `hipc schema`, and the guard
-/// cannot drift: `GET or HEAD of /network/me/ or /network/topology/`. It is the line `hipc
+/// [`reveal_long_help`] names the secret table, so the help, `hippius schema`, and the guard
+/// cannot drift: `GET or HEAD of /network/me/ or /network/topology/`. It is the line `hippius
 /// --help` shows for the command, so it stays short; the auth and account rules go in the
 /// long help.
 fn api_about() -> String {
@@ -1042,7 +1043,7 @@ fn api_about() -> String {
     )
 }
 
-/// The long help of `hipc api`: the short help, as clap takes it from a doc comment, then
+/// The long help of `hippius api`: the short help, as clap takes it from a doc comment, then
 /// what the short help has no room for. Each route it never sends is named from its row, with
 /// the row's reason and the one path to its effect (`api::rules::refusals_explained`).
 fn api_long_about() -> String {
@@ -1062,15 +1063,15 @@ fn api_long_about() -> String {
          character splits it, or an access key (12 to 24 BIP-39 words in a row whose checksum \
          holds), is never sent: a person on the support team may read it. Without a token, a \
          PATCH of one support ticket (PATCH /support/tickets/<ticket_id>/) is sent with the \
-         body given: the server decides which fields a customer may change, and hipc support \
+         body given: the server decides which fields a customer may change, and hippius support \
          tickets update sends only the close. A resume of a Kubernetes operation blocked on \
-         data loss is sent: the server is the guard, and the refusal of hipc compute \
-         kubernetes operations resume is a courtesy. hipc api sends no If-Match, so a PUT of a \
+         data loss is sent: the server is the guard, and the refusal of hippius compute \
+         kubernetes operations resume is a courtesy. hippius api sends no If-Match, so a PUT of a \
          zone's WAF rules or rate limits (/cdn/zones/<zone_id>/waf/rules/, \
          /cdn/zones/<zone_id>/waf/rate-limits/) is not conditional and writes over a version \
-         another client published since it was read; hipc cdn waf rules update and hipc cdn \
+         another client published since it was read; hippius cdn waf rules update and hippius cdn \
          waf rate-limits update send the version they read and stop on a conflict. A route no \
-         command sends (one no command of hipc schema lists in its routes) is one hipc does \
+         command sends (one no command of hippius schema lists in its routes) is one hippius does \
          not know: a GET of it needs --reveal, since its answer may hold a secret, and a write \
          needs --yes, as any write does, and warns. Every request but a HEAD through the Agent \
          Core agent proxy (/agentcore/instances/<vm_id>/agent/ and every path under it) needs \
@@ -1082,8 +1083,8 @@ fn api_long_about() -> String {
     )
 }
 
-/// Secret-table routes the `--reveal` help leaves out: staff and operator routes that no `hipc`
-/// command sends, and `GET /auth/token/`, which `hipc api` refuses outright. The guard still
+/// Secret-table routes the `--reveal` help leaves out: staff and operator routes that no `hippius`
+/// command sends, and `GET /auth/token/`, which `hippius api` refuses outright. The guard still
 /// applies to them.
 const UNLISTED_SECRET_ROUTES: &[(hippius::Method, &str)] = &[
     (
@@ -1105,7 +1106,7 @@ const UNLISTED_SECRET_ROUTES: &[(hippius::Method, &str)] = &[
     (hippius::Method::Get, "/api/auth/token/"),
 ];
 
-/// A route of the secret table as a person types it to `hipc api`: without the /api prefix,
+/// A route of the secret table as a person types it to `hippius api`: without the /api prefix,
 /// with `<id>` for `{id}`, because clap's help renderer reads `{n}` as a line break, and
 /// with `...` for a last `{..}/`, the rest of the path.
 fn typed_route(route: &str) -> String {
@@ -1123,12 +1124,12 @@ mod tests {
 
     use super::*;
 
-    /// How `parser` refuses `hipc` with `argv`: the kind of refusal, and clap's message, which
+    /// How `parser` refuses `hippius` with `argv`: the kind of refusal, and clap's message, which
     /// holds a validator's refusal as it is. One parser serves a whole table, since building it
     /// costs about 90 ms in a debug build.
     pub(super) fn refusal(parser: &mut clap::Command, argv: &[&str]) -> (ErrorKind, String) {
         let parsed =
-            parser.try_get_matches_from_mut(std::iter::once("hipc").chain(argv.iter().copied()));
+            parser.try_get_matches_from_mut(std::iter::once("hippius").chain(argv.iter().copied()));
         assert!(parsed.is_err(), "{argv:?} parses");
         let error = parsed.expect_err("asserted above");
         (error.kind(), error.to_string())
@@ -1192,11 +1193,11 @@ mod tests {
     fn a_printed_command_puts_a_dash_id_after_the_separator() {
         assert_eq!(
             with_id("compute firewall get", "vm-1", ""),
-            "hipc compute firewall get vm-1"
+            "hippius compute firewall get vm-1"
         );
         assert_eq!(
             with_id("compute firewall update", "-vm1", "--rules-file <path>"),
-            "hipc compute firewall update --rules-file <path> -- -vm1"
+            "hippius compute firewall update --rules-file <path> -- -vm1"
         );
         for command in [
             with_id("compute firewall get", "-vm1", ""),
@@ -1262,7 +1263,7 @@ mod tests {
             "Exit codes:",
             "Agents and CI: when CI or AI_AGENT is set",
             "--json",
-            "hipc schema",
+            "hippius schema",
             hippius::ISSUES_URL,
         ] {
             assert!(
@@ -1274,8 +1275,8 @@ mod tests {
         // schema of a path, and the guide.
         let words = help.split_whitespace().collect::<Vec<_>>().join(" ");
         for part in [
-            "run hipc <group> --help down the tree;",
-            "hipc schema <path>, such as hipc schema s3 buckets, prints",
+            "run hippius <group> --help down the tree;",
+            "hippius schema <path>, such as hippius schema s3 buckets, prints",
             "Guide: https://github.com/thenervelab/hippius-cli/blob/main/docs/agents.md",
         ] {
             assert!(
@@ -1285,10 +1286,10 @@ mod tests {
         }
     }
 
-    /// The problems of the examples of `command`, whose words after `hipc` are `path`, and of
+    /// The problems of the examples of `command`, whose words after `hippius` are `path`, and of
     /// every command under it.
     fn examples_of(command: &clap::Command, path: &[String], problems: &mut Vec<String>) {
-        let page = format!("hipc {}", path.join(" "));
+        let page = format!("hippius {}", path.join(" "));
         let after = command
             .get_after_help()
             .map(ToString::to_string)
@@ -1327,7 +1328,7 @@ mod tests {
     }
 
     /// The help pages that link a guide on the docs site, and the page each links: every
-    /// top-level group, `hipc api`, and each group below that a guide page covers.
+    /// top-level group, `hippius api`, and each group below that a guide page covers.
     const GUIDES: [(&str, &str); 27] = [
         ("auth", "/use/console/settings"),
         ("account", "/use/console/team"),
@@ -1359,13 +1360,13 @@ mod tests {
     ];
 
     /// The rendered help of each page in [`GUIDES`] links its guide on one line between its
-    /// examples and the global options pointer, so an agent that reads `hipc cdn --help` finds
+    /// examples and the global options pointer, so an agent that reads `hippius cdn --help` finds
     /// the CDN guide; and no other page below the top level links one.
     #[test]
     fn the_group_help_pages_link_their_guides_after_the_examples() {
         assert_eq!(
-            examples_with_guide(&["hipc cdn zones list"], "/use/cdn"),
-            "Examples:\n  hipc cdn zones list\n\nGuide: https://docs.hippius.com/use/cdn\n"
+            examples_with_guide(&["hippius cdn zones list"], "/use/cdn"),
+            "Examples:\n  hippius cdn zones list\n\nGuide: https://docs.hippius.com/use/cdn\n"
         );
 
         let mut root = parse_command();
@@ -1381,9 +1382,13 @@ mod tests {
             assert!(
                 help.find(&line)
                     .is_some_and(|at| examples.is_some_and(|examples| examples < at)),
-                "hipc {path} --help lacks {line:?} after its examples:\n{help}"
+                "hippius {path} --help lacks {line:?} after its examples:\n{help}"
             );
-            assert_eq!(help.matches("\nGuide: ").count(), 1, "hipc {path}:\n{help}");
+            assert_eq!(
+                help.matches("\nGuide: ").count(),
+                1,
+                "hippius {path}:\n{help}"
+            );
         }
 
         let mut linked = Vec::new();
@@ -1414,13 +1419,13 @@ mod tests {
     #[test]
     fn the_examples_check_refuses_what_an_example_must_not_be() {
         for (after, problem) in [
-            ("", "`hipc auth status` has no examples"),
+            ("", "`hippius auth status` has no examples"),
             (
-                "Examples:\n  hipc auth status --nope\n",
-                "`hipc auth status --nope` does not parse",
+                "Examples:\n  hippius auth status --nope\n",
+                "`hippius auth status --nope` does not parse",
             ),
             (
-                "Examples:\n  hipc auth login --token-file t\n",
+                "Examples:\n  hippius auth login --token-file t\n",
                 "runs another",
             ),
         ] {
@@ -1435,9 +1440,9 @@ mod tests {
         }
     }
 
-    /// The `hipc api` help names every read of the library's provisioning table, as `hipc api`
-    /// takes the path, on the line `hipc --help` shows for the command and at the top of `hipc
-    /// api --help`, which goes on to the long text; the help stays plain text.
+    /// The `hippius api` help names every read of the library's provisioning table, as
+    /// `hippius api` takes the path, on the line `hippius --help` shows for the command and at the
+    /// top of `hippius api --help`, which goes on to the long text; the help stays plain text.
     #[test]
     fn the_api_help_names_every_provisioning_read() {
         let about = api_about();
@@ -1449,7 +1454,7 @@ mod tests {
             ),
             "{about}"
         );
-        // `hipc --help` wraps the line at the width of the other commands'; a longer one
+        // `hippius --help` wraps the line at the width of the other commands'; a longer one
         // would take a third line where every other command takes one or two.
         assert!(about.chars().count() <= 140, "{about}");
         for row in hippius::routes::all().filter(|row| row.provisions()) {
@@ -1467,7 +1472,7 @@ mod tests {
         );
         let api = root
             .find_subcommand_mut("api")
-            .expect("hipc api is a command");
+            .expect("hippius api is a command");
         let long = api.render_long_help().to_string();
         assert!(long.contains("GET or HEAD of /network/me/"), "{long}");
         // Each refused route is named from its row, with the row's reason and hint.
@@ -1482,7 +1487,7 @@ mod tests {
         assert!(
             long.contains(
                 "GET or HEAD of /kubernetes/clusters/<cluster_id>/secrets/ is never sent: its \
-                 answer holds the cluster's sealed kubeconfig; run hipc compute kubernetes \
+                 answer holds the cluster's sealed kubeconfig; run hippius compute kubernetes \
                  clusters kubeconfig, which opens"
             ),
             "{long}"
@@ -1490,7 +1495,7 @@ mod tests {
         assert!(
             long.contains(
                 "A write of /compute/app-engine/apps/ whose body sets secrets is never sent: \
-                 the body holds the app's secret values; run hipc compute app-engine apps \
+                 the body holds the app's secret values; run hippius compute app-engine apps \
                  create --secrets-file, which reads the values from a private file and keeps \
                  them out of every output; without secrets it is sent as usual."
             ),
@@ -1510,7 +1515,7 @@ mod tests {
         assert!(api_long_about().starts_with(&format!("{about}\n\n")));
     }
 
-    /// The reveal help lists every customer route of the library's secret table, as `hipc api`
+    /// The reveal help lists every customer route of the library's secret table, as `hippius api`
     /// takes the path (without /api), so a person with only the binary can see them. The staff
     /// routes in `UNLISTED_SECRET_ROUTES` stay guarded but are left out of the help.
     #[test]
@@ -1518,7 +1523,7 @@ mod tests {
         let mut root = Cli::command();
         let api = root
             .find_subcommand_mut("api")
-            .expect("hipc api is a command");
+            .expect("hippius api is a command");
         let help = api.render_long_help().to_string();
         assert!(!help.contains("PLAN.md"), "{help}");
         // The long help repeats the short help, which clap takes from the doc comment.
@@ -1580,7 +1585,7 @@ mod tests {
     #[test]
     fn every_help_text_is_plain_and_one_sentence_per_short_line() {
         let mut problems = Vec::new();
-        walk(&Cli::command(), "hipc", &mut problems);
+        walk(&Cli::command(), "hippius", &mut problems);
         assert!(problems.is_empty(), "{}", problems.join("\n"));
     }
 
@@ -1693,7 +1698,7 @@ mod tests {
         let mut root = Cli::command();
         root.build();
         let mut found = Vec::new();
-        walk(&mut root, "hipc", &mut found);
+        walk(&mut root, "hippius", &mut found);
         assert!(found.is_empty(), "{}", found.join("\n"));
         // The walk finds the word in a nested command's flag help, in any case.
         let mut bad = clap::Command::new("x").subcommand(
@@ -1705,14 +1710,14 @@ mod tests {
         assert!(found[0].starts_with("x y: "), "{found:?}");
     }
 
-    /// Every `--name` a help text names is a flag of some `hipc` command, so a help sentence
+    /// Every `--name` a help text names is a flag of some `hippius` command, so a help sentence
     /// cannot name a flag that does not exist (`--grants` for `--grant`). A help may name a
     /// flag of another command (`vms create --ssh-key-id`), so the whole tree counts.
     /// The examples after the help are left out: they parse.
     #[test]
     fn the_help_names_only_flags_that_exist() {
         let root = Cli::command();
-        // `--hippius-token` is a flag of hippius-hub, which the `hipc hub` help names.
+        // `--hippius-token` is a flag of hippius-hub, which the `hippius hub` help names.
         let mut known = vec![
             "help".to_owned(),
             "version".to_owned(),
@@ -1720,7 +1725,7 @@ mod tests {
         ];
         longs(&root, &mut known);
         let mut problems = Vec::new();
-        unknown_flags(&root, "hipc", &known, &mut problems);
+        unknown_flags(&root, "hippius", &known, &mut problems);
         assert!(problems.is_empty(), "{}", problems.join("\n"));
     }
 
@@ -1806,7 +1811,7 @@ mod tests {
     fn repeated_global_reads_argv_as_clap_does() {
         use std::os::unix::ffi::OsStringExt as _;
         let argv = |words: &[&str]| -> Vec<OsString> {
-            std::iter::once("hipc")
+            std::iter::once("hippius")
                 .chain(words.iter().copied())
                 .map(OsString::from)
                 .collect()
@@ -1855,7 +1860,7 @@ mod tests {
     #[test]
     fn global_flags_work_after_the_subcommand() {
         let cli = Cli::try_parse_from([
-            "hipc",
+            "hippius",
             "auth",
             "status",
             "--json",
@@ -1868,7 +1873,7 @@ mod tests {
         assert!(cli.global.json && cli.global.yes && cli.global.debug);
         assert_eq!(cli.global.profile.as_deref(), Some("work"));
         assert_eq!(cli.global.request_timeout, 30);
-        let cli = Cli::try_parse_from(["hipc", "schema", "--output", "text"]).unwrap();
+        let cli = Cli::try_parse_from(["hippius", "schema", "--output", "text"]).unwrap();
         assert!(matches!(cli.global.output, OutputArg::Text));
     }
 
@@ -1876,20 +1881,20 @@ mod tests {
     fn request_timeout_is_bounded() {
         for bad in ["0", "3601", "-1", "ten"] {
             assert!(
-                Cli::try_parse_from(["hipc", "--request-timeout", bad, "version"]).is_err(),
+                Cli::try_parse_from(["hippius", "--request-timeout", bad, "version"]).is_err(),
                 "{bad}"
             );
         }
-        let cli = Cli::try_parse_from(["hipc", "--request-timeout", "3600", "version"]).unwrap();
+        let cli = Cli::try_parse_from(["hippius", "--request-timeout", "3600", "version"]).unwrap();
         assert_eq!(cli.global.request_timeout, 3600);
     }
 
-    /// The ways into `hipc auth login`: the browser sign-in, `--paste`, and `--token-file`.
+    /// The ways into `hippius auth login`: the browser sign-in, `--paste`, and `--token-file`.
     #[test]
     fn a_login_takes_one_way_in() {
         // Without a flag, a terminal gets the browser sign-in, and a run nobody can answer is
         // refused (`auth::signs_in_through_browser`).
-        let cli = Cli::try_parse_from(["hipc", "auth", "login"]).unwrap();
+        let cli = Cli::try_parse_from(["hippius", "auth", "login"]).unwrap();
         assert!(matches!(
             &cli.command,
             Command::Auth(Auth::Login(bare))
@@ -1897,49 +1902,27 @@ mod tests {
         ));
         // `--token-file` and `--paste` each store a token the caller holds, so they take
         // neither each other nor a flag of the browser sign-in.
-        for invalid in [
-            ["hipc", "auth", "login", "--web", "--token-file", "t.txt"].as_slice(),
-            &["hipc", "auth", "login", "--web", "--paste"],
-            &["hipc", "auth", "login", "--paste", "--token-file", "t.txt"],
-            &["hipc", "auth", "login", "--paste", "--no-browser"],
-            &["hipc", "auth", "login", "--paste", "--scopes", "compute"],
-            &["hipc", "auth", "login", "--paste", "--label", "dev"],
-            &[
-                "hipc",
-                "auth",
-                "login",
-                "--token-file",
-                "t.txt",
-                "--no-browser",
-            ],
-            &[
-                "hipc",
-                "auth",
-                "login",
-                "--token-file",
-                "t.txt",
-                "--scopes",
-                "compute",
-            ],
-            &[
-                "hipc",
-                "auth",
-                "login",
-                "--token-file",
-                "t.txt",
-                "--name",
-                "dev",
-            ],
+        for flags in [
+            ["--web", "--token-file", "t.txt"].as_slice(),
+            &["--web", "--paste"],
+            &["--paste", "--token-file", "t.txt"],
+            &["--paste", "--no-browser"],
+            &["--paste", "--scopes", "compute"],
+            &["--paste", "--label", "dev"],
+            &["--token-file", "t.txt", "--no-browser"],
+            &["--token-file", "t.txt", "--scopes", "compute"],
+            &["--token-file", "t.txt", "--name", "dev"],
         ] {
-            assert!(Cli::try_parse_from(invalid).is_err(), "{invalid:?}");
+            let invalid = [&["hippius", "auth", "login"][..], flags].concat();
+            assert!(Cli::try_parse_from(&invalid).is_err(), "{invalid:?}");
         }
         // Each flag only the browser sign-in takes asks for it, with or without `--web`.
         for browser in [
-            ["hipc", "auth", "login", "--web"].as_slice(),
-            &["hipc", "auth", "login", "--no-browser"],
-            &["hipc", "auth", "login", "--scopes", "compute"],
-            &["hipc", "auth", "login", "--label", "dev"],
-            &["hipc", "auth", "login", "--name", "dev"],
+            ["hippius", "auth", "login", "--web"].as_slice(),
+            &["hippius", "auth", "login", "--no-browser"],
+            &["hippius", "auth", "login", "--scopes", "compute"],
+            &["hippius", "auth", "login", "--label", "dev"],
+            &["hippius", "auth", "login", "--name", "dev"],
         ] {
             let cli = Cli::try_parse_from(browser).unwrap();
             assert!(
@@ -1947,7 +1930,7 @@ mod tests {
                 "{browser:?}"
             );
         }
-        let paste = Cli::try_parse_from(["hipc", "auth", "login", "--paste"]).unwrap();
+        let paste = Cli::try_parse_from(["hippius", "auth", "login", "--paste"]).unwrap();
         assert!(matches!(
             paste.command,
             Command::Auth(Auth::Login(LoginArgs {
@@ -1961,7 +1944,7 @@ mod tests {
             }))
         ));
         let web = Cli::try_parse_from([
-            "hipc",
+            "hippius",
             "auth",
             "login",
             "--web",
@@ -1990,8 +1973,8 @@ mod tests {
 
     #[test]
     fn there_is_no_token_flag() {
-        assert!(Cli::try_parse_from(["hipc", "auth", "login", "--token", "x"]).is_err());
-        let logout = Cli::try_parse_from(["hipc", "auth", "logout", "--local-only"]).unwrap();
+        assert!(Cli::try_parse_from(["hippius", "auth", "login", "--token", "x"]).is_err());
+        let logout = Cli::try_parse_from(["hippius", "auth", "logout", "--local-only"]).unwrap();
         assert!(matches!(
             logout.command,
             Command::Auth(Auth::Logout(LogoutArgs {
@@ -2002,7 +1985,7 @@ mod tests {
         ));
         // `--revoke` asks for the server's revocation, which `--local-only` rules out.
         assert!(
-            Cli::try_parse_from(["hipc", "auth", "logout", "--local-only", "--revoke"]).is_err()
+            Cli::try_parse_from(["hippius", "auth", "logout", "--local-only", "--revoke"]).is_err()
         );
         // Nor a flag that takes a seed phrase: the access-key login is gone, so each of its
         // flags is an unknown argument.
@@ -2013,7 +1996,7 @@ mod tests {
             &["--access-key-file", "k"],
             &["--new-account"],
         ] {
-            let args = [&["hipc", "auth", "login"][..], flag].concat();
+            let args = [&["hippius", "auth", "login"][..], flag].concat();
             let error = Cli::try_parse_from(args).unwrap_err();
             assert_eq!(
                 error.kind(),
@@ -2025,8 +2008,8 @@ mod tests {
 
     #[test]
     fn dash_v_is_not_a_flag() {
-        assert!(Cli::try_parse_from(["hipc", "-v", "version"]).is_err());
-        let error = Cli::try_parse_from(["hipc", "-V"]).unwrap_err();
+        assert!(Cli::try_parse_from(["hippius", "-v", "version"]).is_err());
+        let error = Cli::try_parse_from(["hippius", "-V"]).unwrap_err();
         assert_eq!(error.kind(), clap::error::ErrorKind::DisplayVersion);
     }
 
@@ -2046,21 +2029,21 @@ mod tests {
             64,
             values::Charset::Slug,
             values::Dash::Taken,
-            "a sandbox id is 1 to 64 letters, digits, `-`, and `_`, from `hipc sandbox list`",
+            "a sandbox id is 1 to 64 letters, digits, `-`, and `_`, from `hippius sandbox list`",
         ),
         (
             &["dns", "zones", "get", "--", "{}"],
             64,
             values::Charset::Slug,
             values::Dash::Taken,
-            "a DNS zone id is 1 to 64 letters, digits, `-`, and `_`, from `hipc dns zones list`",
+            "a DNS zone id is 1 to 64 letters, digits, `-`, and `_`, from `hippius dns zones list`",
         ),
         (
             &["dns", "records", "get", "dz_1", "--", "{}"],
             64,
             values::Charset::Slug,
             values::Dash::Taken,
-            "a DNS record id is 1 to 64 letters, digits, `-`, and `_`, from `hipc dns records \
+            "a DNS record id is 1 to 64 letters, digits, `-`, and `_`, from `hippius dns records \
              list`",
         ),
         (
@@ -2075,7 +2058,7 @@ mod tests {
             64,
             values::Charset::Slug,
             values::Dash::Taken,
-            "a peer id is 1 to 64 letters, digits, `-`, and `_`, from `hipc network peers list`",
+            "a peer id is 1 to 64 letters, digits, `-`, and `_`, from `hippius network peers list`",
         ),
         (
             &["network", "vpcs", "routers", "list", "--", "{}"],
@@ -2083,7 +2066,7 @@ mod tests {
             values::Charset::Slug,
             values::Dash::Taken,
             "a VPC network id is 1 to 64 letters, digits, `-`, and `_`, from \
-             `hipc network vpcs list`",
+             `hippius network vpcs list`",
         ),
         (
             &["compute", "kubernetes", "nodes", "delete", "7", "--", "{}"],
@@ -2091,7 +2074,7 @@ mod tests {
             values::Charset::Slug,
             values::Dash::Taken,
             "a node name is 1 to 64 letters, digits, `-`, and `_`, from \
-             `hipc compute kubernetes node-pools list`",
+             `hippius compute kubernetes node-pools list`",
         ),
         (
             &["s3", "subscription", "checkout", "--", "{}"],
@@ -2168,7 +2151,7 @@ mod tests {
         use values::Dash::{Refused, Taken};
         for (line, max, charset, dash, refusal) in WORD_PARSERS {
             let parse = |value: &str| {
-                let argv = ["hipc".to_owned()]
+                let argv = ["hippius".to_owned()]
                     .into_iter()
                     .chain(line.iter().map(|word| word.replace("{}", value)));
                 Cli::try_parse_from(argv)

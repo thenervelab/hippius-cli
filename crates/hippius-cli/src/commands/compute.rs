@@ -1,9 +1,9 @@
-//! `hipc compute`: the VM catalog, and one module per compute resource.
+//! `hippius compute`: the VM catalog, and one module per compute resource.
 //!
 //! The compute routes are account-scoped, so a membership sends `X-Hippius-Account` (tenet
 //! 12). `/api/ssh-keys/` is personal: the header is never sent there, and a membership still
 //! sends the request. The owner's keys, `/api/compute/account-ssh-keys/`, are under compute
-//! and scoped like the rest of it. `hipc` opens no SSH session. A launch exposes no port at
+//! and scoped like the rest of it. `hippius` opens no SSH session. A launch exposes no port at
 //! the edge (`exposures create` does, as its own confirmed command), though `--open-port`
 //! sets the new VM's firewall rules. A launch attaches a public IPv4 only with
 //! `--public-ip`; `public-ip create` attaches one to a VM that exists.
@@ -112,7 +112,7 @@ pub(crate) fn run(ctx: &Context<'_>, command: &Compute) -> Result<Printed> {
             let request = Request::to(&compute::FEASIBILITY, [])
                 .query("flavor", flavor)
                 .about(format!("check whether the flavor `{flavor}` can launch"))
-                .listed_by("hipc compute flavors");
+                .listed_by("hippius compute flavors");
             let request = match region {
                 Some(region) => request.query("region", region),
                 None => request,
@@ -144,7 +144,7 @@ pub(crate) fn run(ctx: &Context<'_>, command: &Compute) -> Result<Printed> {
     }
 }
 
-pub(super) const VMS_LIST_COMMAND: &str = "hipc compute vms list";
+pub(super) const VMS_LIST_COMMAND: &str = "hippius compute vms list";
 
 /// A request to `route` of the VM `vm_id`, whose action is `verb` and the VM, such as
 /// `get the backups of` and then "the VM `vm_1`"; a VM that is not there is found with

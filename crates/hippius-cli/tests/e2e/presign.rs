@@ -1,10 +1,10 @@
-//! `hipc s3 buckets objects presign`: a presigned download URL is a bearer credential for the
+//! `hippius s3 buckets objects presign`: a presigned download URL is a bearer credential for the
 //! object, so it needs `--reveal`, goes only to stdout, and `--debug` never shows the query
 //! values.
 
 use hippius::routes::s3;
 
-use crate::common::{BILLING, Hipc, Home, MEMBER, PROJECT, Reply, Server, draft, route_of};
+use crate::common::{BILLING, Hippius, Home, MEMBER, PROJECT, Reply, Server, draft, route_of};
 
 const PATH: &str = "/api/objectstore/buckets/photos/presigned-url/";
 
@@ -35,7 +35,7 @@ fn server() -> Server {
 fn reveal_prints_the_url_on_stdout_and_nothing_on_stderr() {
     let server = server();
     let home = Home::new();
-    let run = Hipc::against(&home, &server).run(&[
+    let run = Hippius::against(&home, &server).run(&[
         "s3",
         "buckets",
         "objects",
@@ -57,7 +57,7 @@ fn reveal_prints_the_url_on_stdout_and_nothing_on_stderr() {
     );
 
     // Text mode prints it on stdout too, and adds no note that could repeat it.
-    let run = Hipc::against(&home, &server).run(&[
+    let run = Hippius::against(&home, &server).run(&[
         "--output",
         "text",
         "s3",
@@ -83,7 +83,7 @@ fn reveal_prints_the_url_on_stdout_and_nothing_on_stderr() {
 #[test]
 fn debug_shows_query_names_and_no_values() {
     let server = server();
-    let run = Hipc::against(&Home::new(), &server).run(&[
+    let run = Hippius::against(&Home::new(), &server).run(&[
         "--debug",
         "s3",
         "buckets",
@@ -114,7 +114,7 @@ fn without_reveal_nothing_is_sent() {
     for extra in [&[][..], &["--yes"]] {
         let mut args = vec!["s3", "buckets", "objects", "presign", "photos", "a.txt"];
         args.extend(extra);
-        let error = Hipc::against(&Home::new(), &server)
+        let error = Hippius::against(&Home::new(), &server)
             .run(&args)
             .fails(2, "reveal_required");
         assert!(
@@ -129,7 +129,7 @@ fn without_reveal_nothing_is_sent() {
 #[test]
 fn a_dry_run_needs_no_reveal_and_sends_nothing() {
     let server = server();
-    let doc = Hipc::tokenless(&Home::new(), &server)
+    let doc = Hippius::tokenless(&Home::new(), &server)
         .run(&[
             "--dry-run",
             "s3",
@@ -178,11 +178,11 @@ fn a_bad_argument_is_usage_before_reveal() {
             "soon",
         ],
     ] {
-        Hipc::against(&Home::new(), &server)
+        Hippius::against(&Home::new(), &server)
             .run(args)
             .fails(2, "usage");
     }
-    let error = Hipc::against(&Home::new(), &server)
+    let error = Hippius::against(&Home::new(), &server)
         .run(&[
             "s3", "buckets", "objects", "presign", "photos", "", "--reveal",
         ])
@@ -213,7 +213,7 @@ fn expires_in_is_at_most_seven_days() {
         ]
     };
     let server = server();
-    let error = Hipc::against(&Home::new(), &server)
+    let error = Hippius::against(&Home::new(), &server)
         .run(&presign("604801"))
         .fails(2, "usage");
     assert!(
@@ -221,7 +221,7 @@ fn expires_in_is_at_most_seven_days() {
         "{error}"
     );
     assert!(server.requests().is_empty());
-    Hipc::against(&Home::new(), &server)
+    Hippius::against(&Home::new(), &server)
         .run(&presign("604800"))
         .ok();
     assert_eq!(
@@ -230,15 +230,15 @@ fn expires_in_is_at_most_seven_days() {
     );
 }
 
-/// `hipc api` holds the route to the same rule: `--reveal` or nothing is sent.
+/// `hippius api` holds the route to the same rule: `--reveal` or nothing is sent.
 #[test]
-fn hipc_api_needs_reveal_on_the_route() {
+fn hippius_api_needs_reveal_on_the_route() {
     let server = server();
     let target = "/objectstore/buckets/photos/presigned-url/?key=a.txt";
-    Hipc::against(&Home::new(), &server)
+    Hippius::against(&Home::new(), &server)
         .run(&["api", "GET", target])
         .fails(2, "reveal_required");
-    Hipc::against(&Home::new(), &server)
+    Hippius::against(&Home::new(), &server)
         .run(&[
             "api",
             "GET",
@@ -246,7 +246,7 @@ fn hipc_api_needs_reveal_on_the_route() {
         ])
         .fails(2, "reveal_required");
     assert!(server.requests().is_empty());
-    let run = Hipc::against(&Home::new(), &server).run(&["api", "GET", target, "--reveal"]);
+    let run = Hippius::against(&Home::new(), &server).run(&["api", "GET", target, "--reveal"]);
     assert!(run.ok()["url"].as_str().unwrap().contains(SIGNATURE));
     assert_eq!(server.requests().len(), 1);
 }
@@ -266,7 +266,7 @@ fn a_membership_and_a_project_go_on_the_request_and_a_billing_account_is_refused
         "2026/cat.jpg",
         "--reveal",
     ];
-    Hipc::against(&Home::new(), &server)
+    Hippius::against(&Home::new(), &server)
         .env("HIPPIUS_ACCOUNT", MEMBER)
         .env("HIPPIUS_PROJECT", PROJECT)
         .run(&argv)
@@ -274,7 +274,7 @@ fn a_membership_and_a_project_go_on_the_request_and_a_billing_account_is_refused
     let request = server.only_request();
     assert_eq!(request.header("x-hippius-account"), Some(MEMBER));
     assert_eq!(request.header("x-hippius-project"), Some(PROJECT));
-    Hipc::against(&Home::new(), &server)
+    Hippius::against(&Home::new(), &server)
         .run(&[&["--billing", BILLING][..], &argv].concat())
         .fails(2, "billing_scope_unsupported");
     assert_eq!(server.requests().len(), 1);
@@ -298,7 +298,7 @@ fn upload_sends_action_put_with_and_without_an_expiry() {
         ];
         args.extend(extra);
         args.push("--reveal");
-        Hipc::against(&home, &server).run(&args)
+        Hippius::against(&home, &server).run(&args)
     };
     let run = presign(&["--upload", "--expires-in", "600"]);
     assert!(run.ok()["url"].as_str().unwrap().contains(SIGNATURE));
@@ -330,7 +330,7 @@ fn upload_without_reveal_nothing_is_sent() {
         "s3", "buckets", "objects", "presign", "photos", "a.txt", "--upload",
     ];
     for extra in [&[][..], &["--yes"]] {
-        let error = Hipc::against(&Home::new(), &server)
+        let error = Hippius::against(&Home::new(), &server)
             .run(&[&argv[..], extra].concat())
             .fails(2, "reveal_required");
         let hint = error["hint"].as_str().unwrap();
@@ -339,7 +339,7 @@ fn upload_without_reveal_nothing_is_sent() {
             "{error}"
         );
     }
-    Hipc::against(&Home::new(), &server)
+    Hippius::against(&Home::new(), &server)
         .run(&[&argv[..], &["--secret-file", "url.secret"]].concat())
         .fails(2, "usage");
     assert!(server.requests().is_empty());
@@ -349,7 +349,7 @@ fn upload_without_reveal_nothing_is_sent() {
 #[test]
 fn upload_debug_shows_query_names_and_no_values() {
     let server = server();
-    let run = Hipc::against(&Home::new(), &server).run(&[
+    let run = Hippius::against(&Home::new(), &server).run(&[
         "--debug",
         "s3",
         "buckets",
@@ -379,7 +379,7 @@ fn upload_debug_shows_query_names_and_no_values() {
 #[test]
 fn an_upload_dry_run_shows_action_put_and_sends_nothing() {
     let server = server();
-    let doc = Hipc::tokenless(&Home::new(), &server)
+    let doc = Hippius::tokenless(&Home::new(), &server)
         .run(&[
             "--dry-run",
             "s3",
@@ -415,7 +415,7 @@ fn a_failed_upload_names_the_upload() {
         let mut args = vec!["s3", "buckets", "objects", "presign", "photos", "a.txt"];
         args.extend(extra);
         args.push("--reveal");
-        Hipc::against(&Home::new(), &server)
+        Hippius::against(&Home::new(), &server)
             .run(&args)
             .fails(1, "validation")
     };

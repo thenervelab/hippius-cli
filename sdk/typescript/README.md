@@ -1,22 +1,20 @@
 # @hippius/sandbox (Official TypeScript SDK)
 
-Typed, zero-dependency TypeScript/Node.js client for Hippius Confidential Sandboxes, wrapping the `hipc` binary so every command, background job, and file transfer automatically verifies the sandbox's AMD SEV-SNP hardware attestation chain (`ARK -> ASK -> VCEK -> report`) and communicates end-to-end encrypted over pinned TLS 1.3 Ed25519 RA-TLS mTLS. An execution receipt is the sandbox owner's signed statement of a command and its result.
+Typed, zero-dependency TypeScript/Node.js client for Hippius Confidential Sandboxes, wrapping the `hippius` binary so every command, background job, and file transfer automatically verifies the sandbox's AMD SEV-SNP hardware attestation chain (`ARK -> ASK -> VCEK -> report`) and communicates end-to-end encrypted over pinned TLS 1.3 Ed25519 RA-TLS mTLS. An execution receipt is the sandbox owner's signed statement of a command and its result.
 
 ## Prerequisites
 
-Install the `hipc` CLI binary (`0.29.0` or newer):
+Install the `hippius` CLI binary (`0.29.0` or newer; `0.28.0` and earlier installed `hipc`):
 
 ```sh
 pip install --upgrade hippius
 # or with Homebrew:
-brew trust thenervelab/tap && brew install thenervelab/tap/hipc
+brew trust thenervelab/tap && brew install thenervelab/tap/hippius
 # or with the signed release installer:
 curl -q --proto '=https' --tlsv1.2 -fsSL https://github.com/thenervelab/hippius-cli/releases/latest/download/install.sh | sh
 ```
 
-Passing `env` needs a `hipc` newer than 0.28.0: the values go to it in a private `--env-file` in the temporary directory, removed when it ends, never on its command line. A process that is killed outright can leave that file, readable by your user only.
-
-> **Warning:** Do **not** run `pip install hipc` — `hipc` on PyPI is an unrelated third-party package, not Hippius.
+Passing `env` needs a `hippius` newer than 0.28.0: the values go to it in a private `--env-file` in the temporary directory, removed when it ends, never on its command line. A process that is killed outright can leave that file, readable by your user only.
 
 ## Quick Start
 

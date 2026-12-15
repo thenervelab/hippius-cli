@@ -1,4 +1,4 @@
-//! `hipc auth login`, `status`, and `logout`.
+//! `hippius auth login`, `status`, and `logout`.
 
 use std::os::unix::fs::PermissionsExt as _;
 
@@ -6,7 +6,7 @@ use hippius::routes::account;
 use serde_json::Value;
 
 use crate::common::{
-    ACCOUNTS, Hipc, Home, ME, MEMBER, Recorded, Reply, Server, TOKEN, draft, no_server, route,
+    ACCOUNTS, Hippius, Home, ME, MEMBER, Recorded, Reply, Server, TOKEN, draft, no_server, route,
     route_each, route_of, status_routes,
 };
 
@@ -22,7 +22,7 @@ fn mode(path: &std::path::Path) -> u32 {
 fn login_stores_the_token_in_a_private_dot_hippius() {
     let home = Home::new();
     let token_file = home.file("token", format!("{TOKEN}\n").as_bytes());
-    let doc = Hipc::without_api_url(&home)
+    let doc = Hippius::without_api_url(&home)
         .run(&[
             "auth",
             "login",
@@ -46,7 +46,7 @@ fn login_warns_of_a_token_file_others_can_read() {
     let home = Home::new();
     let file = home.file("token", TOKEN.as_bytes());
     let login = || {
-        Hipc::without_api_url(&home)
+        Hippius::without_api_url(&home)
             .run(&["auth", "login", "--token-file", file.to_str().unwrap()])
             .ok()
     };
@@ -68,7 +68,7 @@ fn login_warns_of_a_token_file_others_can_read() {
 #[test]
 fn login_reads_stdin_for_a_dash_and_trims_whitespace() {
     let home = Home::new();
-    Hipc::without_api_url(&home)
+    Hippius::without_api_url(&home)
         .stdin(format!("  {TOKEN}\r\n").as_bytes())
         .run(&["auth", "login", "--token-file", "-"])
         .ok();
@@ -80,11 +80,11 @@ fn login_into_a_named_profile() {
     let home = Home::new();
     let token_file = home.file("token", TOKEN.as_bytes());
     let path = token_file.to_str().unwrap();
-    let doc = Hipc::without_api_url(&home)
+    let doc = Hippius::without_api_url(&home)
         .run(&["auth", "login", "--token-file", path, "--profile", "work"])
         .ok();
     assert_eq!(doc["profile"], "work");
-    let doc = Hipc::without_api_url(&home)
+    let doc = Hippius::without_api_url(&home)
         .env("HIPPIUS_PROFILE", "env-profile")
         .run(&["auth", "login", "--token-file", path])
         .ok();
@@ -113,7 +113,7 @@ fn login_refuses_bad_token_sources_and_writes_nothing() {
         (
             &huge,
             format!(
-                "{} is larger than 65536 bytes, the most hipc reads for the token",
+                "{} is larger than 65536 bytes, the most hippius reads for the token",
                 named(&huge)
             ),
         ),
@@ -124,7 +124,7 @@ fn login_refuses_bad_token_sources_and_writes_nothing() {
                 .to_owned(),
         ),
     ] {
-        let error = Hipc::new(&home)
+        let error = Hippius::new(&home)
             .run(&["auth", "login", "--token-file", path.to_str().unwrap()])
             .fails(2, "usage");
         assert_eq!(error["message"], message, "{}", path.display());
@@ -132,14 +132,14 @@ fn login_refuses_bad_token_sources_and_writes_nothing() {
     assert!(!home.config().exists());
 }
 
-/// A token file that cannot be opened is named, with the reason in hipc's words rather than
+/// A token file that cannot be opened is named, with the reason in hippius's words rather than
 /// the system's sentence.
 #[test]
 fn login_says_why_the_token_file_cannot_be_read() {
     let home = Home::new();
     let missing = home.path().join("missing");
     let path = missing.to_str().unwrap();
-    let error = Hipc::new(&home)
+    let error = Hippius::new(&home)
         .run(&["auth", "login", "--token-file", path])
         .fails(2, "usage");
     assert_eq!(
@@ -149,12 +149,12 @@ fn login_says_why_the_token_file_cannot_be_read() {
     );
     // A directory is not a regular file, which every file flag reads.
     let path = home.path().to_str().unwrap();
-    let error = Hipc::new(&home)
+    let error = Hippius::new(&home)
         .run(&["auth", "login", "--token-file", path])
         .fails(2, "usage");
     assert_eq!(error["message"], format!("`{path}` is not a regular file"));
     // Stdin is read whatever it is; a read that fails is named with its reason.
-    let error = Hipc::new(&home)
+    let error = Hippius::new(&home)
         .stdin_from(std::fs::File::open(home.path()).unwrap())
         .run(&["--json", "auth", "login", "--token-file", "-"])
         .fails(2, "usage");
@@ -168,7 +168,7 @@ fn login_says_why_the_token_file_cannot_be_read() {
 #[test]
 fn login_without_a_token_file_is_usage_even_when_hippius_token_is_set() {
     let home = Home::new();
-    let run = Hipc::new(&home)
+    let run = Hippius::new(&home)
         .env("HIPPIUS_TOKEN", TOKEN)
         .run(&["auth", "login"]);
     let error = run.fails(2, "usage");
@@ -185,13 +185,13 @@ fn login_without_a_token_file_is_usage_even_when_hippius_token_is_set() {
 }
 
 /// With `HIPPIUS_TOKEN` set, a login warns that later commands keep sending it, not the token
-/// just stored, and names no `hipc auth status` to check it, since that would check the
+/// just stored, and names no `hippius auth status` to check it, since that would check the
 /// variable.
 #[test]
 fn a_login_under_hippius_token_warns_that_the_variable_still_wins() {
     let home = Home::new();
     let token_file = home.file("token", b"tok_stored_by_the_login_0123456789abcdef\n");
-    let run = Hipc::without_api_url(&home)
+    let run = Hippius::without_api_url(&home)
         .env("HIPPIUS_TOKEN", TOKEN)
         .run(&[
             "--output",
@@ -212,7 +212,7 @@ fn a_login_under_hippius_token_warns_that_the_variable_still_wins() {
             .contains("tok_stored_by_the_login_0123456789abcdef")
     );
     // Without the variable there is no warning, and text mode names the check instead.
-    let run = Hipc::without_api_url(&home).run(&[
+    let run = Hippius::without_api_url(&home).run(&[
         "--output",
         "text",
         "auth",
@@ -223,7 +223,8 @@ fn a_login_under_hippius_token_warns_that_the_variable_still_wins() {
     assert_eq!(run.code(), Some(0), "{}", run.stderr());
     assert!(!run.stderr().contains("HIPPIUS_TOKEN"), "{}", run.stderr());
     assert!(
-        run.stderr().contains("run `hipc auth status` to check it"),
+        run.stderr()
+            .contains("run `hippius auth status` to check it"),
         "{}",
         run.stderr()
     );
@@ -245,7 +246,7 @@ fn the_removed_access_key_flags_are_usage_errors() {
         ),
         (vec!["auth", "login", "--new-account"], "--new-account"),
     ] {
-        let error = Hipc::new(&home)
+        let error = Hippius::new(&home)
             .env("HIPPIUS_API_URL", server.url())
             .run(&args)
             .fails(2, "usage");
@@ -307,7 +308,7 @@ fn a_seed_phrase_on_the_command_line_is_refused_without_being_repeated() {
             "--dry-run",
         ],
     ] {
-        let run = Hipc::new(&home)
+        let run = Hippius::new(&home)
             .env("HIPPIUS_API_URL", server.url())
             .run(&args);
         assert_eq!(run.code(), Some(2), "{args:?}");
@@ -332,7 +333,7 @@ fn a_seed_phrase_on_the_command_line_is_refused_without_being_repeated() {
 fn login_dry_run_writes_nothing() {
     let home = Home::new();
     let token_file = home.file("token", TOKEN.as_bytes());
-    let doc = Hipc::without_api_url(&home)
+    let doc = Hippius::without_api_url(&home)
         .run(&[
             "auth",
             "login",
@@ -379,7 +380,7 @@ fn login_over_a_different_stored_token_needs_yes() {
     let login = |extra: &[&str]| {
         let mut args = vec!["auth", "login", "--token-file", path];
         args.extend(extra);
-        Hipc::without_api_url(&home).run(&args)
+        Hippius::without_api_url(&home).run(&args)
     };
     let dry = login(&["--dry-run"]).ok();
     assert_eq!(dry["replaces_token"], true);
@@ -417,7 +418,9 @@ fn login_dry_run_parses_the_origin_as_the_real_run_does() {
         if dry_run {
             args.push("--dry-run");
         }
-        Hipc::new(&home).env("HIPPIUS_API_URL", api_url).run(&args)
+        Hippius::new(&home)
+            .env("HIPPIUS_API_URL", api_url)
+            .run(&args)
     };
     let refused = login("ftp://x", true).fails(2, "usage");
     assert_eq!(login("ftp://x", false).fails(2, "usage"), refused);
@@ -433,8 +436,8 @@ fn login_dry_run_parses_the_origin_as_the_real_run_does() {
 fn login_honors_hippius_config() {
     let home = Home::new();
     let token_file = home.file("token", TOKEN.as_bytes());
-    let elsewhere = home.path().join("custom").join("hipc.toml");
-    let doc = Hipc::without_api_url(&home)
+    let elsewhere = home.path().join("custom").join("hippius.toml");
+    let doc = Hippius::without_api_url(&home)
         .env("HIPPIUS_CONFIG", elsewhere.to_str().unwrap())
         .run(&[
             "auth",
@@ -452,7 +455,7 @@ fn login_honors_hippius_config() {
 fn status_proves_the_token_without_the_account_header() {
     let server = Server::start(status_routes());
     let home = Home::new();
-    let doc = Hipc::against(&home, &server)
+    let doc = Hippius::against(&home, &server)
         .env("HIPPIUS_ACCOUNT", MEMBER)
         .run(&["auth", "status"])
         .ok();
@@ -493,7 +496,7 @@ fn status_reads_the_user_from_a_page_of_one() {
         route_of(&account::ACCOUNTS, [], Reply::json(200, ACCOUNTS)),
         route_of(&account::USER, [], Reply::json(200, &page)),
     ]);
-    let doc = Hipc::against(&Home::new(), &server)
+    let doc = Hippius::against(&Home::new(), &server)
         .run(&["auth", "status"])
         .ok();
     assert_eq!(doc["user"]["username"], "ana");
@@ -502,10 +505,10 @@ fn status_reads_the_user_from_a_page_of_one() {
 
 /// A failed user read keeps the token check: exit 0, no `ok` field, `user` null, and
 /// `user_error` with the failure's code and message; text mode warns on stderr. An
-/// answer `hipc` does not read is such a failure, never a user.
+/// answer `hippius` does not read is such a failure, never a user.
 #[test]
 fn status_keeps_the_token_check_when_the_user_read_fails() {
-    let unreadable = "cannot read the signed-in user: the API answered with a shape `hipc` \
+    let unreadable = "cannot read the signed-in user: the API answered with a shape `hippius` \
                       does not read";
     for (reply, code, message) in [
         (
@@ -540,14 +543,15 @@ fn status_keeps_the_token_check_when_the_user_read_fails() {
             route_of(&account::ACCOUNTS, [], Reply::json(200, ACCOUNTS)),
             route_of(&account::USER, [], reply),
         ]);
-        let doc = Hipc::against(&Home::new(), &server)
+        let doc = Hippius::against(&Home::new(), &server)
             .run(&["auth", "status"])
             .ok();
         assert_eq!(doc.get("ok"), None);
         assert_eq!(doc["user"], Value::Null);
         assert_eq!(doc["user_error"]["code"], code, "{doc}");
         assert_eq!(doc["user_error"]["message"], message, "{doc}");
-        let run = Hipc::against(&Home::new(), &server).run(&["--output", "text", "auth", "status"]);
+        let run =
+            Hippius::against(&Home::new(), &server).run(&["--output", "text", "auth", "status"]);
         assert_eq!(run.code(), Some(0));
         assert!(
             run.stderr().contains(&format!(
@@ -564,7 +568,7 @@ fn status_with_a_stored_token() {
     let server = Server::start(status_routes());
     let home = Home::new();
     let token_file = home.file("token", b"stored-token-abcd");
-    Hipc::tokenless(&home, &server)
+    Hippius::tokenless(&home, &server)
         .run(&[
             "auth",
             "login",
@@ -573,7 +577,7 @@ fn status_with_a_stored_token() {
             token_file.to_str().unwrap(),
         ])
         .ok();
-    let doc = Hipc::tokenless(&home, &server)
+    let doc = Hippius::tokenless(&home, &server)
         .run(&["auth", "status"])
         .ok();
     assert_eq!(doc["token_preview"], "abcd");
@@ -596,7 +600,7 @@ fn status_with_a_rejected_token_is_auth() {
         Reply::json(401, r#"{"detail":"Invalid token."}"#),
     )]);
     let home = Home::new();
-    let error = Hipc::against(&home, &server)
+    let error = Hippius::against(&home, &server)
         .run(&["auth", "status"])
         .fails(1, "auth");
     assert_eq!(
@@ -614,12 +618,12 @@ fn status_with_a_rejected_token_is_auth() {
         "[profiles.default]\ntoken = \"stored-token-abcd\"\ntoken_origin = \"{}\"\n",
         server.url()
     ));
-    let error = Hipc::tokenless(&home, &server)
+    let error = Hippius::tokenless(&home, &server)
         .run(&["auth", "status"])
         .fails(1, "auth");
     assert_eq!(
         error["hint"],
-        "run `hipc auth login --token-file <path>` to store a valid token"
+        "run `hippius auth login --token-file <path>` to store a valid token"
     );
 }
 
@@ -627,10 +631,15 @@ fn status_with_a_rejected_token_is_auth() {
 fn status_without_any_token_sends_nothing() {
     let server = Server::start(vec![]);
     let home = Home::new();
-    let error = Hipc::tokenless(&home, &server)
+    let error = Hippius::tokenless(&home, &server)
         .run(&["auth", "status"])
         .fails(1, "auth");
-    assert!(error["hint"].as_str().unwrap().contains("hipc auth login"));
+    assert!(
+        error["hint"]
+            .as_str()
+            .unwrap()
+            .contains("hippius auth login")
+    );
     assert!(server.requests().is_empty());
 }
 
@@ -638,7 +647,7 @@ fn status_without_any_token_sends_nothing() {
 fn status_dry_run_describes_the_request() {
     let server = Server::start(vec![]);
     let home = Home::new();
-    let doc = Hipc::against(&home, &server)
+    let doc = Hippius::against(&home, &server)
         .run(&["auth", "status", "--dry-run"])
         .ok();
     assert_eq!(doc["dry_run"], true);
@@ -671,7 +680,7 @@ const KEPT_LOCAL_ONLY: &str = "the stored token was removed locally only; it sta
 
 fn logged_in(home: &Home) {
     let token_file = home.file("token", TOKEN.as_bytes());
-    Hipc::without_api_url(home)
+    Hippius::without_api_url(home)
         .run(&[
             "auth",
             "login",
@@ -685,12 +694,12 @@ fn logged_in(home: &Home) {
 fn logout_on_a_pipe_needs_yes_and_keeps_the_token() {
     let home = Home::new();
     logged_in(&home);
-    let error = Hipc::new(&home)
+    let error = Hippius::new(&home)
         .run(&["auth", "logout"])
         .fails(2, "confirmation_required");
     assert_eq!(error["hint"], "pass `--yes` to confirm");
     assert!(home.config_text().contains(TOKEN));
-    let error = Hipc::new(&home)
+    let error = Hippius::new(&home)
         .run(&["auth", "logout", "--no-input"])
         .fails(2, "confirmation_required");
     assert_eq!(error["side_effects"], "none");
@@ -705,7 +714,7 @@ fn logout_with_yes_removes_the_token_and_repeats_cleanly() {
     )]);
     let home = Home::new();
     let token_file = home.file("token", TOKEN.as_bytes());
-    Hipc::tokenless(&home, &server)
+    Hippius::tokenless(&home, &server)
         .run(&[
             "auth",
             "login",
@@ -714,7 +723,7 @@ fn logout_with_yes_removes_the_token_and_repeats_cleanly() {
             token_file.to_str().expect("a UTF-8 temp path"),
         ])
         .ok();
-    let doc = Hipc::tokenless(&home, &server)
+    let doc = Hippius::tokenless(&home, &server)
         .run(&["auth", "logout", "--revoke", "--yes"])
         .ok();
     assert_eq!(
@@ -729,7 +738,7 @@ fn logout_with_yes_removes_the_token_and_repeats_cleanly() {
     assert!(!home.config_text().contains(TOKEN));
     assert_eq!(server.requests().len(), 1);
     assert_eq!(
-        Hipc::tokenless(&home, &server)
+        Hippius::tokenless(&home, &server)
             .run(&["auth", "logout", "--yes"])
             .ok(),
         serde_json::json!({
@@ -741,7 +750,7 @@ fn logout_with_yes_removes_the_token_and_repeats_cleanly() {
     );
     assert_eq!(server.requests().len(), 1);
     assert_eq!(
-        Hipc::new(&Home::new())
+        Hippius::new(&Home::new())
             .run(&["auth", "logout", "--yes"])
             .ok(),
         serde_json::json!({
@@ -763,7 +772,7 @@ fn logout_from_a_hard_linked_config_warns_that_the_other_link_keeps_the_token() 
     logged_in(&home);
     let other = home.path().join("dotfiles-config.toml");
     std::fs::hard_link(home.config(), &other).unwrap();
-    let run = Hipc::new(&home).run(&[
+    let run = Hippius::new(&home).run(&[
         "--output",
         "text",
         "auth",
@@ -784,7 +793,7 @@ fn logout_from_a_hard_linked_config_warns_that_the_other_link_keeps_the_token() 
     assert!(std::fs::read_to_string(&other).unwrap().contains(TOKEN));
     // The link is split now, so a second write has nothing to warn about.
     logged_in(&home);
-    let run = Hipc::new(&home).run(&[
+    let run = Hippius::new(&home).run(&[
         "--output",
         "text",
         "auth",
@@ -797,7 +806,7 @@ fn logout_from_a_hard_linked_config_warns_that_the_other_link_keeps_the_token() 
     logged_in(&home);
     std::fs::remove_file(&other).unwrap();
     std::fs::hard_link(home.config(), &other).unwrap();
-    let run = Hipc::new(&home).run(&["--json", "auth", "logout", "--local-only", "--yes"]);
+    let run = Hippius::new(&home).run(&["--json", "auth", "logout", "--local-only", "--yes"]);
     assert_eq!(run.code(), Some(0));
     assert_eq!(run.stderr(), "");
     assert_eq!(
@@ -819,7 +828,7 @@ fn logout_from_a_hard_linked_config_warns_that_the_other_link_keeps_the_token() 
     );
     // With no other link, only the logout's own warning.
     logged_in(&home);
-    let doc = Hipc::new(&home)
+    let doc = Hippius::new(&home)
         .run(&["--json", "auth", "logout", "--local-only", "--yes"])
         .ok();
     assert_eq!(
@@ -845,7 +854,7 @@ fn issue_153_logout_revokes_only_a_token_the_browser_sign_in_stored() {
         server.url()
     );
     home.write_config(&stored);
-    let refused = Hipc::tokenless(&home, &server)
+    let refused = Hippius::tokenless(&home, &server)
         .run(&["auth", "logout"])
         .fails(2, "confirmation_required");
     assert_eq!(
@@ -853,11 +862,12 @@ fn issue_153_logout_revokes_only_a_token_the_browser_sign_in_stored() {
         "this would remove the stored token from the profile `default`, and `--yes` was not \
          passed"
     );
-    let run = Hipc::tokenless(&home, &server).run(&["--output", "text", "auth", "logout", "--yes"]);
+    let run =
+        Hippius::tokenless(&home, &server).run(&["--output", "text", "auth", "logout", "--yes"]);
     assert_eq!(run.code(), Some(0), "{}", run.stderr());
     assert_eq!(
         run.stderr(),
-        "warning: the stored token has no `token_id`, so `hipc auth login --web` did not store \
+        "warning: the stored token has no `token_id`, so `hippius auth login --web` did not store \
          it; it may be in use elsewhere and was removed locally only; it stays valid on the \
          server until it is revoked or rotated at `https://console.hippius.com/dashboard/settings`\n"
     );
@@ -865,7 +875,7 @@ fn issue_153_logout_revokes_only_a_token_the_browser_sign_in_stored() {
     assert!(!home.config_text().contains(TOKEN));
 
     home.write_config(&stored);
-    let doc = Hipc::tokenless(&home, &server)
+    let doc = Hippius::tokenless(&home, &server)
         .run(&["auth", "logout", "--revoke", "--yes"])
         .ok();
     assert_eq!(doc["server_revoked"], true);
@@ -894,13 +904,13 @@ fn issue_179_logout_clears_the_stored_account_selection() {
         "[profiles.default]\ntoken = \"{TOKEN}\"\ntoken_origin = \"{}\"\n{selected}",
         no_server()
     ));
-    Hipc::new(&home)
+    Hippius::new(&home)
         .run(&["auth", "logout", "--local-only", "--yes"])
         .ok();
     cleared(&home);
 
     home.write_config(&format!("[profiles.default]\n{selected}"));
-    Hipc::new(&home).run(&["auth", "logout", "--yes"]).ok();
+    Hippius::new(&home).run(&["auth", "logout", "--yes"]).ok();
     cleared(&home);
 
     let slot = format!(
@@ -908,7 +918,7 @@ fn issue_179_logout_clears_the_stored_account_selection() {
          token_origin = \"https://api.hippius.com\"\n"
     );
     home.write_config(&format!("[profiles.default]\n{selected}{slot}"));
-    Hipc::new(&home)
+    Hippius::new(&home)
         .run(&[
             "auth",
             "logout",
@@ -926,7 +936,7 @@ fn issue_179_logout_clears_the_stored_account_selection() {
 fn logout_dry_run_keeps_the_token() {
     let home = Home::new();
     logged_in(&home);
-    let local_doc = Hipc::new(&home)
+    let local_doc = Hippius::new(&home)
         .run(&["auth", "logout", "--local-only", "--dry-run"])
         .ok();
     assert_eq!(
@@ -937,9 +947,11 @@ fn logout_dry_run_keeps_the_token() {
         )
     );
     // A token from `--token-file` is not revoked unless `--revoke` asks for it.
-    let default_doc = Hipc::new(&home).run(&["auth", "logout", "--dry-run"]).ok();
+    let default_doc = Hippius::new(&home)
+        .run(&["auth", "logout", "--dry-run"])
+        .ok();
     assert_eq!(default_doc, local_doc);
-    let server_doc = Hipc::new(&home)
+    let server_doc = Hippius::new(&home)
         .run(&["auth", "logout", "--revoke", "--dry-run"])
         .ok();
     assert_eq!(server_doc["dry_run"], true);
@@ -956,7 +968,7 @@ fn logout_dry_run_keeps_the_token() {
 #[test]
 fn a_short_token_has_no_preview() {
     let server = Server::start(status_routes());
-    let doc = Hipc::tokenless(&Home::new(), &server)
+    let doc = Hippius::tokenless(&Home::new(), &server)
         .with_env_token(server.url(), "short")
         .run(&["auth", "status"])
         .ok();
@@ -969,7 +981,7 @@ fn a_stored_token_is_sent_only_to_the_origin_it_was_stored_for() {
     let other = Server::start(status_routes());
     let home = Home::new();
     let file = home.file("token", TOKEN.as_bytes());
-    let doc = Hipc::new(&home)
+    let doc = Hippius::new(&home)
         .env("HIPPIUS_API_URL", &api.url().to_uppercase())
         .run(&[
             "auth",
@@ -984,23 +996,25 @@ fn a_stored_token_is_sent_only_to_the_origin_it_was_stored_for() {
         api.url(),
         "printed as stored, normalized"
     );
-    Hipc::tokenless(&home, &api).run(&["auth", "status"]).ok();
+    Hippius::tokenless(&home, &api)
+        .run(&["auth", "status"])
+        .ok();
     assert_eq!(
         api.requests()[0].header("authorization"),
         Some(&*format!("Token {TOKEN}"))
     );
     // Another origin, by flag or by variable: the stored token is withheld, nothing is sent.
-    for (hipc, args) in [
-        (Hipc::tokenless(&home, &other), vec!["auth", "status"]),
+    for (hippius, args) in [
+        (Hippius::tokenless(&home, &other), vec!["auth", "status"]),
         (
-            Hipc::tokenless(&home, &api),
+            Hippius::tokenless(&home, &api),
             vec!["--api-url", other.url(), "auth", "status"],
         ),
         // Neither is set, so the run targets the default origin: the hint cannot be to
         // remove them. The check refuses before anything is sent.
-        (Hipc::without_api_url(&home), vec!["auth", "status"]),
+        (Hippius::without_api_url(&home), vec!["auth", "status"]),
     ] {
-        let error = hipc.run(&args).fails(1, "auth");
+        let error = hippius.run(&args).fails(1, "auth");
         assert!(
             error["message"]
                 .as_str()
@@ -1021,14 +1035,14 @@ fn a_stored_token_is_sent_only_to_the_origin_it_was_stored_for() {
         "the token never reached the other origin"
     );
     // HIPPIUS_TOKEN goes to another origin only when HIPPIUS_TOKEN_ORIGIN names it.
-    Hipc::tokenless(&home, &other)
+    Hippius::tokenless(&home, &other)
         .with_env_token(other.url(), "tok_for_the_other_host_0123456789")
         .run(&["auth", "status"])
         .ok();
     assert_eq!(other.requests().len(), 2);
 }
 
-/// A command whose routes need no token, such as `hipc api`, refuses a withheld
+/// A command whose routes need no token, such as `hippius api`, refuses a withheld
 /// `HIPPIUS_TOKEN` too, before anything is sent: the run asked for a token, and a request
 /// without it would answer for no one. A dry run still works.
 #[test]
@@ -1036,8 +1050,8 @@ fn a_withheld_token_variable_refuses_every_command_before_sending() {
     let server = Server::start(vec![]);
     let home = Home::new();
     let body = home.file("body.json", b"{}");
-    let hipc = || {
-        Hipc::tokenless(&home, &server)
+    let hippius = || {
+        Hippius::tokenless(&home, &server)
             .env("HIPPIUS_TOKEN", TOKEN)
             .env_remove("HIPPIUS_TOKEN_ORIGIN")
     };
@@ -1053,11 +1067,13 @@ fn a_withheld_token_variable_refuses_every_command_before_sending() {
         ],
         &["drive", "plans"],
     ] {
-        let error = hipc().run(args).fails(1, "auth");
+        let error = hippius().run(args).fails(1, "auth");
         let hint = error["hint"].as_str().unwrap();
         assert!(hint.contains("HIPPIUS_TOKEN_ORIGIN"), "{args:?}: {hint}");
     }
-    hipc().run(&["api", "GET", "/accounts/", "--dry-run"]).ok();
+    hippius()
+        .run(&["api", "GET", "/accounts/", "--dry-run"])
+        .ok();
     assert!(server.requests().is_empty());
 }
 
@@ -1073,7 +1089,7 @@ fn the_token_variable_is_sent_only_to_the_origin_it_is_bound_to() {
     let home = Home::new();
     let file = home.file("token", TOKEN.as_bytes());
     // A stored token for this origin, which a withheld variable must not fall back to.
-    Hipc::tokenless(&home, &other)
+    Hippius::tokenless(&home, &other)
         .run(&[
             "auth",
             "login",
@@ -1092,19 +1108,19 @@ fn the_token_variable_is_sent_only_to_the_origin_it_is_bound_to() {
         (Some("https://api.hippius.com".to_owned()), true),
     ] {
         // The harness binds the variable to its dead origin; `None` is no binding at all.
-        let mut hipc = Hipc::new(&home)
+        let mut hippius = Hippius::new(&home)
             .env("HIPPIUS_TOKEN", variable)
             .env_remove("HIPPIUS_TOKEN_ORIGIN");
         if let Some(bound) = &bound {
-            hipc = hipc.env("HIPPIUS_TOKEN_ORIGIN", bound);
+            hippius = hippius.env("HIPPIUS_TOKEN_ORIGIN", bound);
         }
         let args: Vec<&str> = if by_flag {
             vec!["--api-url", other.url(), "auth", "status"]
         } else {
-            hipc = hipc.env("HIPPIUS_API_URL", other.url());
+            hippius = hippius.env("HIPPIUS_API_URL", other.url());
             vec!["auth", "status"]
         };
-        let error = hipc.run(&args).fails(1, "auth");
+        let error = hippius.run(&args).fails(1, "auth");
         let expected_bound = bound.as_deref().unwrap_or("https://api.hippius.com");
         assert_eq!(
             error["message"],
@@ -1124,7 +1140,7 @@ fn the_token_variable_is_sent_only_to_the_origin_it_is_bound_to() {
     assert!(other.requests().is_empty(), "nothing was sent");
     assert!(elsewhere.requests().is_empty());
     // A value that is no origin is refused, naming the variable.
-    let error = Hipc::tokenless(&home, &other)
+    let error = Hippius::tokenless(&home, &other)
         .with_env_token(other.url(), variable)
         .env("HIPPIUS_TOKEN_ORIGIN", "127.0.0.1")
         .run(&["auth", "status"])
@@ -1141,7 +1157,7 @@ fn the_token_variable_is_sent_only_to_the_origin_it_is_bound_to() {
         other.url().replace("http://", "HTTP://"),
         format!("{}/", other.url()),
     ] {
-        Hipc::tokenless(&home, &other)
+        Hippius::tokenless(&home, &other)
             .with_env_token(&spelling, variable)
             .run(&["auth", "status"])
             .ok();
@@ -1172,7 +1188,7 @@ fn a_profile_stored_before_token_origins_holds_a_token_for_the_default_api() {
     )
     .unwrap();
     std::fs::set_permissions(&config, std::fs::Permissions::from_mode(0o600)).unwrap();
-    let error = Hipc::tokenless(&home, &server)
+    let error = Hippius::tokenless(&home, &server)
         .run(&["auth", "status"])
         .fails(1, "auth");
     assert!(
@@ -1188,7 +1204,7 @@ fn a_profile_stored_before_token_origins_holds_a_token_for_the_default_api() {
 #[test]
 fn the_token_is_checked_after_argv_reveal_and_dry_run_and_before_the_question() {
     let server = Server::start(vec![]);
-    let no_token = |args: &[&str]| Hipc::tokenless(&Home::new(), &server).run(args);
+    let no_token = |args: &[&str]| Hippius::tokenless(&Home::new(), &server).run(args);
     // A dry run needs no token: the document has no header values.
     let doc = no_token(&["s3", "tokens", "create", "--kind", "master", "--dry-run"]).ok();
     assert_eq!(draft(&doc)["method"], "POST");
@@ -1220,7 +1236,7 @@ fn the_token_is_checked_after_argv_reveal_and_dry_run_and_before_the_question() 
         &["drive", "subscription", "cancel"],
         &["drive", "subscription", "cancel", "--dry-run"],
     ] {
-        Hipc::tokenless(&Home::new(), &server)
+        Hippius::tokenless(&Home::new(), &server)
             .env("HIPPIUS_ACCOUNT", MEMBER)
             .run(args)
             .fails(2, "account_scope_unsupported");
@@ -1250,7 +1266,7 @@ fn wallet_login_generates_0600_phrase_signs_sr25519_challenge_and_never_leaks_se
     let token_out = home.path().join("issued.token");
     let (wallet_str, token_str) = (wallet_path.to_str().unwrap(), token_out.to_str().unwrap());
 
-    let dry = Hipc::tokenless(&home, &server)
+    let dry = Hippius::tokenless(&home, &server)
         .run(&[
             "auth",
             "wallet",
@@ -1266,7 +1282,7 @@ fn wallet_login_generates_0600_phrase_signs_sr25519_challenge_and_never_leaks_se
     assert_eq!(dry["token_file"], token_str);
     assert!(!wallet_path.exists() && !token_out.exists());
 
-    let run = Hipc::tokenless(&home, &server).run(&[
+    let run = Hippius::tokenless(&home, &server).run(&[
         "--output",
         "text",
         "auth",
@@ -1308,7 +1324,7 @@ fn wallet_login_generates_0600_phrase_signs_sr25519_challenge_and_never_leaks_se
         130
     );
 
-    Hipc::tokenless(&home, &server)
+    Hippius::tokenless(&home, &server)
         .run(&[
             "auth",
             "wallet",
@@ -1318,7 +1334,7 @@ fn wallet_login_generates_0600_phrase_signs_sr25519_challenge_and_never_leaks_se
             "--yes",
         ])
         .fails(2, "usage");
-    Hipc::tokenless(&home, &server)
+    Hippius::tokenless(&home, &server)
         .run(&[
             "auth",
             "wallet",
@@ -1337,54 +1353,49 @@ fn wallet_login_overwrite_confirmation_token_redaction_and_side_effects() {
     // 1. Default origin + fresh profile + existing non-empty `--phrase-file` requires `--yes`
     // (confirm_phrase_overwrite) without sending any network request or touching the file.
     let fresh_home = Home::new();
-    let existing = fresh_home.file(
-        "keep.key",
-        format!("{}\n", crate::common::SEED_PHRASES[0]).as_bytes(),
-    );
+    let seed0 = crate::common::SEED_PHRASES[0];
+    let existing = fresh_home.file("keep.key", format!("{seed0}\n").as_bytes());
     let existing_str = existing.to_str().unwrap();
-    let confirm_err = Hipc::without_api_url(&fresh_home)
-        .run(&[
-            "auth",
-            "wallet",
-            "--generate",
-            "--phrase-file",
-            existing_str,
-        ])
+    let gen_args = [
+        "auth",
+        "wallet",
+        "--generate",
+        "--phrase-file",
+        existing_str,
+    ];
+    let confirm_err = Hippius::without_api_url(&fresh_home)
+        .run(&gen_args)
         .fails(2, "confirmation_required");
     assert!(
         confirm_err["message"]
             .as_str()
             .unwrap()
-            .contains("overwrite the existing wallet phrase"),
-        "{confirm_err}"
+            .contains("overwrite the existing wallet phrase")
     );
     assert_eq!(confirm_err["side_effects"], "none");
-    assert_eq!(
-        std::fs::read_to_string(&existing).unwrap().trim(),
-        crate::common::SEED_PHRASES[0]
-    );
+    assert_eq!(std::fs::read_to_string(&existing).unwrap().trim(), seed0);
 
-    // 2. With `--yes`, `--generate` overwrites `--phrase-file` and immediately marks written, so a
-    // subsequent `/api/auth/mnemonic/` failure reports `side_effects: "partial"` and `retryable: false`.
+    // 2. With `--yes`, `--generate` overwrites `--phrase-file` and immediately marks written.
     let fail_srv = Server::start(vec![route(
         "POST",
         "/api/auth/mnemonic/",
         Reply::json(503, r#"{"detail":"temporarily unavailable"}"#),
     )]);
-    let partial_err = Hipc::tokenless(&fresh_home, &fail_srv)
-        .run(&[
-            "auth",
-            "wallet",
-            "--generate",
-            "--phrase-file",
-            existing_str,
-            "--yes",
-        ])
+    let gen_yes = [
+        "auth",
+        "wallet",
+        "--generate",
+        "--phrase-file",
+        existing_str,
+        "--yes",
+    ];
+    let partial_err = Hippius::tokenless(&fresh_home, &fail_srv)
+        .run(&gen_yes)
         .fails(1, "unavailable");
     assert_eq!(partial_err["side_effects"], "partial");
     assert_eq!(partial_err["retryable"], false);
     let overwritten = std::fs::read_to_string(&existing).unwrap();
-    assert_ne!(overwritten.trim(), crate::common::SEED_PHRASES[0]);
+    assert_ne!(overwritten.trim(), seed0);
     assert_eq!(overwritten.split_whitespace().count(), 12);
 
     // 3. Verify response refusals & errors never leak `"token"` in stderr or `error.details`.
@@ -1410,12 +1421,15 @@ fn wallet_login_overwrite_confirmation_token_redaction_and_side_effects() {
                 ),
                 Reply::json(200, r#"{"token":"secret tok 456"}"#),
                 Reply::json(200, r#"{"token":""}"#),
-                Reply::json(401, r#"{"detail":"bad sig","token":"secret-err-tok-789"}"#),
+                Reply::json(
+                    401,
+                    r#"{"detail":"secret-err-tok-789","token":"secret-err-tok-789","items":[{"token":"nested-tok-321"}]}"#,
+                ),
             ],
         ),
     ]);
     for expected_code in ["internal", "internal", "internal", "auth"] {
-        let run = Hipc::tokenless(&fresh_home, &leak_srv).run(&[
+        let run = Hippius::tokenless(&fresh_home, &leak_srv).run(&[
             "auth",
             "wallet",
             "--phrase-file",
@@ -1423,7 +1437,12 @@ fn wallet_login_overwrite_confirmation_token_redaction_and_side_effects() {
             "--yes",
         ]);
         let err = run.fails(1, expected_code);
-        for leaked in ["secret-tok-123", "secret tok 456", "secret-err-tok-789"] {
+        for leaked in [
+            "secret-tok-123",
+            "secret tok 456",
+            "secret-err-tok-789",
+            "nested-tok-321",
+        ] {
             assert!(!run.stderr().contains(leaked), "{}", run.stderr());
             assert!(!err.to_string().contains(leaked), "{err}");
         }
@@ -1496,16 +1515,16 @@ fn wallet_login_covers_existing_file_stdin_env_warning_and_server_error_branches
     let phrase_file = home.file("existing.key", format!("{phrase_text}\n").as_bytes());
     let phrase_str = phrase_file.to_str().unwrap();
 
-    let dry_stdin = Hipc::against(&home, &server)
+    let dry_stdin = Hippius::against(&home, &server)
         .stdin(phrase_text.as_bytes())
         .run(&["auth", "wallet", "--phrase-file", "-", "--dry-run"])
         .ok();
     assert_eq!(dry_stdin["phrase_file"], serde_json::Value::Null);
-    Hipc::tokenless(&home, &server)
+    Hippius::tokenless(&home, &server)
         .run(&["auth", "wallet", "--phrase-file", phrase_str])
         .fails(2, "confirmation_required");
 
-    let doc = Hipc::against(&home, &server)
+    let doc = Hippius::against(&home, &server)
         .with_env_token(server.url(), "env_override_tok_123")
         .stdin(phrase_text.as_bytes())
         .run(&["auth", "wallet", "--phrase-file", "-", "--yes"])
@@ -1515,7 +1534,7 @@ fn wallet_login_covers_existing_file_stdin_env_warning_and_server_error_branches
     assert_eq!(doc["stored"], true);
 
     for _ in 0..4 {
-        Hipc::tokenless(&home, &server)
+        Hippius::tokenless(&home, &server)
             .run(&["auth", "wallet", "--phrase-file", phrase_str, "--yes"])
             .fails(1, "internal");
     }
@@ -1526,7 +1545,7 @@ fn wallet_login_covers_existing_file_stdin_env_warning_and_server_error_branches
         std::fs::create_dir(&ro_dir).unwrap();
         std::fs::set_permissions(&ro_dir, std::fs::Permissions::from_mode(0o500)).unwrap();
         let ro_tok = ro_dir.join("out.tok");
-        let err = Hipc::tokenless(&home, &server)
+        let err = Hippius::tokenless(&home, &server)
             .run(&[
                 "auth",
                 "wallet",
@@ -1547,7 +1566,7 @@ fn a_token_stored_for_another_origin_still_allows_a_dry_run() {
     let server = Server::start(vec![]);
     let home = Home::new();
     let file = home.file("token", TOKEN.as_bytes());
-    Hipc::without_api_url(&home)
+    Hippius::without_api_url(&home)
         .run(&[
             "auth",
             "login",
@@ -1556,11 +1575,11 @@ fn a_token_stored_for_another_origin_still_allows_a_dry_run() {
             "--yes",
         ])
         .ok();
-    let hipc = || Hipc::tokenless(&home, &server);
-    hipc()
+    let hippius = || Hippius::tokenless(&home, &server);
+    hippius()
         .run(&["compute", "vms", "delete", "vm-1", "--dry-run"])
         .ok();
-    let error = hipc()
+    let error = hippius()
         .run(&["compute", "vms", "delete", "vm-1"])
         .fails(1, "auth");
     assert!(
@@ -1577,11 +1596,11 @@ fn a_token_stored_for_another_origin_still_allows_a_dry_run() {
 fn login_refuses_a_token_with_a_line_break_inside_and_writes_nothing() {
     let home = Home::new();
     let file = home.file("token", b"tok_aaaaaaaaaaaa\ntok_bbbbbbbbbbbb\n");
-    Hipc::new(&home)
+    Hippius::new(&home)
         .run(&["auth", "login", "--token-file", file.to_str().unwrap()])
         .fails(2, "usage");
     assert!(!home.config().exists());
-    Hipc::new(&home)
+    Hippius::new(&home)
         .env("HIPPIUS_TOKEN", "tok_a\ntok_b")
         .run(&["auth", "status"])
         .fails(2, "usage");
@@ -1596,10 +1615,10 @@ fn login_repairs_a_profile_whose_stored_token_is_broken() {
     let file = home.file("token", TOKEN.as_bytes());
     let args = ["auth", "login", "--token-file", file.to_str().unwrap()];
     // The broken token is still another token, so the replacement is confirmed.
-    Hipc::without_api_url(&home)
+    Hippius::without_api_url(&home)
         .run(&args)
         .fails(2, "confirmation_required");
-    let doc = Hipc::without_api_url(&home)
+    let doc = Hippius::without_api_url(&home)
         .run(&[&args[..], &["--yes"]].concat())
         .ok();
     assert_eq!(doc["token_origin"], "https://api.hippius.com");
@@ -1614,7 +1633,9 @@ fn a_legacy_profile_with_its_own_api_url_keeps_its_token_there() {
         "[profiles.default]\napi_url = \"{}\"\ntoken = \"{TOKEN}\"\n",
         server.url()
     ));
-    Hipc::without_api_url(&home).run(&["auth", "status"]).ok();
+    Hippius::without_api_url(&home)
+        .run(&["auth", "status"])
+        .ok();
     assert_eq!(
         server.requests()[0].header("authorization"),
         Some(&*format!("Token {TOKEN}"))
@@ -1622,7 +1643,7 @@ fn a_legacy_profile_with_its_own_api_url_keeps_its_token_there() {
 }
 
 #[test]
-fn public_routes_and_hipc_api_go_to_another_origin_without_the_stored_token() {
+fn public_routes_and_hippius_api_go_to_another_origin_without_the_stored_token() {
     let home_api = Server::start(vec![]);
     let other = Server::start(vec![
         route("GET", "/api/x/", Reply::json(200, "{}")),
@@ -1630,7 +1651,7 @@ fn public_routes_and_hipc_api_go_to_another_origin_without_the_stored_token() {
     ]);
     let home = Home::new();
     let file = home.file("token", TOKEN.as_bytes());
-    Hipc::tokenless(&home, &home_api)
+    Hippius::tokenless(&home, &home_api)
         .run(&[
             "auth",
             "login",
@@ -1643,7 +1664,7 @@ fn public_routes_and_hipc_api_go_to_another_origin_without_the_stored_token() {
         vec!["--api-url", other.url(), "api", "--reveal", "GET", "/x/"],
         vec!["--api-url", other.url(), "drive", "plans"],
     ] {
-        let run = Hipc::new(&home).run(&args);
+        let run = Hippius::new(&home).run(&args);
         assert_eq!(run.code(), Some(0), "{args:?}: {}", run.stderr());
     }
     assert_eq!(other.requests().len(), 2);
@@ -1657,7 +1678,7 @@ fn login_for_an_origin_other_than_the_default_needs_yes_and_names_its_source() {
     let server = Server::start(vec![]);
     let home = Home::new();
     let file = home.file("token", TOKEN.as_bytes());
-    let error = Hipc::tokenless(&home, &server)
+    let error = Hippius::tokenless(&home, &server)
         .run(&["auth", "login", "--token-file", file.to_str().unwrap()])
         .fails(2, "confirmation_required");
     assert!(
@@ -1667,7 +1688,7 @@ fn login_for_an_origin_other_than_the_default_needs_yes_and_names_its_source() {
             .contains("named by `HIPPIUS_API_URL`"),
         "{error}"
     );
-    let error = Hipc::new(&home)
+    let error = Hippius::new(&home)
         .run(&[
             "--api-url",
             server.url(),
@@ -1686,7 +1707,7 @@ fn login_for_an_origin_other_than_the_default_needs_yes_and_names_its_source() {
     );
     assert!(!home.config().exists(), "nothing was stored");
     // The default origin needs no confirmation.
-    Hipc::without_api_url(&home)
+    Hippius::without_api_url(&home)
         .run(&["auth", "login", "--token-file", file.to_str().unwrap()])
         .ok();
 }
@@ -1699,7 +1720,7 @@ fn login_names_a_profile_api_url_as_the_source() {
         no_server()
     ));
     let file = home.file("token", TOKEN.as_bytes());
-    let error = Hipc::without_api_url(&home)
+    let error = Hippius::without_api_url(&home)
         .run(&["auth", "login", "--token-file", file.to_str().unwrap()])
         .fails(2, "confirmation_required");
     assert!(
@@ -1712,7 +1733,7 @@ fn login_names_a_profile_api_url_as_the_source() {
 }
 
 /// A word of token length that a command refuses as an unknown argument, value, or command
-/// is not repeated by any command, not only by `hipc auth`, and the hint names the
+/// is not repeated by any command, not only by `hippius auth`, and the hint names the
 /// command's help.
 #[test]
 fn a_token_shaped_word_is_never_repeated_by_any_usage_error() {
@@ -1722,7 +1743,7 @@ fn a_token_shaped_word_is_never_repeated_by_any_usage_error() {
         &["compute", "vms", "list", pasted],
         &["compute", "vms", "lisst-pasted-somewhere-wrong"],
     ] {
-        let run = Hipc::new(&Home::new()).run(args);
+        let run = Hippius::new(&Home::new()).run(args);
         let error = run.fails(2, "usage");
         assert!(
             !run.stderr().contains("pasted"),
@@ -1753,7 +1774,7 @@ fn a_token_shaped_word_is_never_repeated_by_any_usage_error() {
             "invalid value for `--name <NAME>`: ",
         ),
     ] {
-        let run = Hipc::new(&Home::new()).run(args);
+        let run = Hippius::new(&Home::new()).run(args);
         let error = run.fails(2, "usage");
         assert!(
             !run.stderr().contains("pasted"),
@@ -1766,7 +1787,7 @@ fn a_token_shaped_word_is_never_repeated_by_any_usage_error() {
         );
     }
     // A short word is still quoted, so a typo is easy to see.
-    let error = Hipc::new(&Home::new())
+    let error = Hippius::new(&Home::new())
         .run(&["completions", "lots"])
         .fails(2, "usage");
     assert!(
@@ -1787,19 +1808,19 @@ fn a_token_in_the_wrong_place_is_never_repeated() {
     let cases: [(Vec<&str>, &str); 10] = [
         (
             vec!["auth", pasted],
-            "`hipc auth` takes no such argument or value, so the word given is not repeated here",
+            "`hippius auth` takes no such argument or value, so the word given is not repeated here",
         ),
         (
             vec!["auth", "status", pasted],
-            "`hipc auth status` takes no such argument or value, so the word given is not repeated here",
+            "`hippius auth status` takes no such argument or value, so the word given is not repeated here",
         ),
         (
             vec!["auth", "login", pasted],
-            "`hipc auth login` takes no such argument or value, so the word given is not repeated here",
+            "`hippius auth login` takes no such argument or value, so the word given is not repeated here",
         ),
         (
             vec!["--output", "text", "auth", "login", "--yes", pasted],
-            "`hipc auth login` takes no such argument or value, so the word given is not repeated here",
+            "`hippius auth login` takes no such argument or value, so the word given is not repeated here",
         ),
         (
             vec!["version", stored],
@@ -1845,7 +1866,7 @@ fn a_token_in_the_wrong_place_is_never_repeated() {
         ),
     ];
     for (args, says) in cases {
-        let run = Hipc::new(&home).run(&args);
+        let run = Hippius::new(&home).run(&args);
         assert_eq!(run.code(), Some(2), "{args:?}: {}", run.stderr());
         let out = format!("{}{}", run.stdout(), run.stderr());
         assert!(out.contains(says), "{args:?}: {out}");
@@ -1855,8 +1876,8 @@ fn a_token_in_the_wrong_place_is_never_repeated() {
         }
     }
     // A flag clap does not know is still quoted, as is a word after another command.
-    let run = Hipc::new(&home).run(&["auth", "login", "--tokn-file", "x"]);
+    let run = Hippius::new(&home).run(&["auth", "login", "--tokn-file", "x"]);
     assert!(run.stderr().contains("`--tokn-file`"), "{}", run.stderr());
-    let run = Hipc::new(&home).run(&["version", "extra"]);
+    let run = Hippius::new(&home).run(&["version", "extra"]);
     assert!(run.stderr().contains("`extra`"), "{}", run.stderr());
 }

@@ -1,4 +1,4 @@
-//! `hipc account referrals`: the signed-in user's referral links, and what they brought.
+//! `hippius account referrals`: the signed-in user's referral links, and what they brought.
 //!
 //! `/api/referral-codes/` and `/api/referral/analytics/` act as the signed-in user: swagger
 //! speaks of "my referral codes" and "the current user's referral code", and the console
@@ -19,7 +19,7 @@ use crate::cli::Referrals;
 use crate::commands::{Printed, print_body, print_list_with};
 use crate::context::{Context, Gate};
 
-const REFERRALS_LIST_COMMAND: &str = "hipc account referrals list";
+const REFERRALS_LIST_COMMAND: &str = "hippius account referrals list";
 
 pub(crate) fn run(ctx: &Context<'_>, command: &Referrals) -> Result<Printed> {
     let client = ctx.load_authed_client()?;

@@ -1,5 +1,5 @@
-//! `hipc compute vms ssh` and `hipc compute vms ssh-proxy`: zero-install encrypted OpenSSH access
-//! to running VMs over the private overlay network via single-use WebSocket SSH tickets.
+//! `hippius compute vms ssh` and `hippius compute vms ssh-proxy`: zero-install encrypted OpenSSH
+//! access to running VMs over the private overlay network via single-use WebSocket SSH tickets.
 
 use std::ffi::OsString;
 use std::fs::{File, Permissions};
@@ -233,7 +233,7 @@ fn probe_and_pin_sha256_host_key(
 fn resolve_exe_fallback(exe: Option<&Path>) -> &Path {
     match exe {
         Some(p) => p,
-        None => Path::new("hipc"),
+        None => Path::new("hippius"),
     }
 }
 
@@ -550,11 +550,20 @@ fn ensure_or_generate_vm_ssh_keypair_with_bin(
     }
     drop(std::fs::remove_file(&pub_path));
     let mut cmd = Command::new(keygen_bin);
-    cmd.args(["-q", "-t", "ed25519", "-N", "", "-C", "hipc-vm-ssh", "-f"])
-        .arg(&priv_path)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
+    cmd.args([
+        "-q",
+        "-t",
+        "ed25519",
+        "-N",
+        "",
+        "-C",
+        "hippius-vm-ssh",
+        "-f",
+    ])
+    .arg(&priv_path)
+    .stdin(Stdio::null())
+    .stdout(Stdio::null())
+    .stderr(Stdio::null());
     let status = spawn_status(&mut cmd, keygen_bin, "OpenSSH (`ssh-keygen`)")?;
     if !status.success() {
         return Err(Error::internal(format!(
@@ -791,11 +800,14 @@ pub(in crate::commands) fn build_proxy_command(
 ) -> Result<String> {
     let Some(exe_str) = exe.to_str() else {
         return Err(Error::internal(
-            "current `hipc` executable path is not valid UTF-8 for OpenSSH `ProxyCommand`",
+            "current `hippius` executable path is not valid UTF-8 for OpenSSH `ProxyCommand`",
         ));
     };
     let mut words = Vec::with_capacity(10);
-    words.push(single_quote_proxy_word(exe_str, "`hipc` executable path")?);
+    words.push(single_quote_proxy_word(
+        exe_str,
+        "`hippius` executable path",
+    )?);
     let g = ctx.global();
     for (flag, val) in [
         ("--profile", g.profile.as_deref()),
@@ -842,7 +854,7 @@ mod tests {
     )]
     fn proxy_command_and_low_level_helpers_cover_every_branch() {
         let cli = Cli::try_parse_from([
-            "hipc",
+            "hippius",
             "--profile",
             "dev's",
             "--api-url",
@@ -865,10 +877,10 @@ mod tests {
             crate::spec::Asks::Never,
         );
         let vm_id = VmId::parse("vm-1a2b").unwrap();
-        let cmd = build_proxy_command(Path::new("/opt/my bin/hipc%1"), &ctx, &vm_id).unwrap();
+        let cmd = build_proxy_command(Path::new("/opt/my bin/hippius%1"), &ctx, &vm_id).unwrap();
         assert_eq!(
             cmd,
-            "'/opt/my bin/hipc%%1' '--profile=dev'\\''s' \
+            "'/opt/my bin/hippius%%1' '--profile=dev'\\''s' \
              '--api-url=https://api.example.com:8443/v1%%20x' '--account=acct_1' \
              '--project=proj_1' '--billing=bill_1' 'compute' 'vms' 'ssh-proxy' 'vm-1a2b'"
         );
@@ -876,11 +888,16 @@ mod tests {
         assert!(build_proxy_command(non_utf8, &ctx, &vm_id).is_err());
         assert!(format_known_hosts_option(non_utf8).is_err());
         assert!(single_quote_proxy_word("bad\nline", "flag").is_err());
-
-        assert_eq!(resolve_exe_fallback(None), Path::new("hipc"));
+        let newline_exe = build_proxy_command(Path::new("/tmp/bad\nline"), &ctx, &vm_id);
         assert_eq!(
-            resolve_exe_fallback(Some(Path::new("/bin/hipc"))),
-            Path::new("/bin/hipc")
+            newline_exe.unwrap_err().to_string(),
+            "`hippius` executable path cannot hold NUL or newline characters in OpenSSH `ProxyCommand`"
+        );
+
+        assert_eq!(resolve_exe_fallback(None), Path::new("hippius"));
+        assert_eq!(
+            resolve_exe_fallback(Some(Path::new("/bin/hippius"))),
+            Path::new("/bin/hippius")
         );
         assert_eq!(parent_or_dot(Path::new("bare.txt")), Path::new("."));
         assert_eq!(parent_or_dot(Path::new("/tmp/bare.txt")), Path::new("/tmp"));
@@ -941,7 +958,7 @@ mod tests {
         assert!(
             rustix_ok::<()>(Err(rustix::io::Errno::NOENT), "open", Path::new("/tmp/x")).is_err()
         );
-        let mut missing_cmd = Command::new("/nonexistent/hipc-missing-ssh-binary");
+        let mut missing_cmd = Command::new("/nonexistent/hippius-missing-ssh-binary");
         assert!(spawn_status(&mut missing_cmd, Path::new("missing-ssh"), "OpenSSH").is_err());
 
         assert_eq!(
@@ -961,7 +978,7 @@ mod tests {
         reason = "exercises pre-auth KEX probe, known_hosts pinning, missing-.pub safety, and identity checks"
     )]
     fn host_key_pinning_kex_probe_and_missing_pub_preservation_cover_every_branch() {
-        let dir = std::env::temp_dir().join(format!("hipc-vmssh-unit-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("hippius-vmssh-unit-{}", std::process::id()));
         drop(std::fs::remove_dir_all(&dir));
         std::fs::create_dir_all(&dir).unwrap();
         let (vm_ssh_dir, kh) = ensure_vm_ssh_dir_and_known_hosts(Some(dir.clone())).unwrap();
@@ -1054,7 +1071,7 @@ mod tests {
         assert!(
             probe_and_pin_sha256_host_key(
                 &probe_script,
-                ("'hipc'", "ubuntu", "vm-1"),
+                ("'hippius'", "ubuntu", "vm-1"),
                 (&vm_ssh_dir, &kh),
                 expected_sha,
             )
@@ -1083,7 +1100,7 @@ mod tests {
         assert!(
             probe_and_pin_sha256_host_key(
                 &probe_script,
-                ("'hipc'", "ubuntu", "vm-1"),
+                ("'hippius'", "ubuntu", "vm-1"),
                 (&vm_ssh_dir, &kh),
                 wrong_sha,
             )
@@ -1091,7 +1108,7 @@ mod tests {
         );
         probe_and_pin_sha256_host_key(
             &probe_script,
-            ("'hipc'", "ubuntu", "vm-1"),
+            ("'hippius'", "ubuntu", "vm-1"),
             (&vm_ssh_dir, &kh),
             expected_sha,
         )
@@ -1140,14 +1157,14 @@ mod tests {
         let ok_derive_keygen = dir.join("derive_keygen.sh");
         std::fs::write(
             &ok_derive_keygen,
-            b"#!/bin/sh\nprintf 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8g derived@hipc\\n'\n",
+            b"#!/bin/sh\nprintf 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8g derived@hippius\\n'\n",
         )
         .unwrap();
         std::fs::set_permissions(&ok_derive_keygen, Permissions::from_mode(0o700)).unwrap();
         let (kept_priv, derived_pub) =
             ensure_or_generate_vm_ssh_keypair_with_bin(&vm_ssh_dir, &ok_derive_keygen).unwrap();
         assert_eq!(kept_priv, default_priv);
-        assert!(derived_pub.contains("derived@hipc"));
+        assert!(derived_pub.contains("derived@hippius"));
         assert!(default_pub.exists());
         assert_eq!(
             std::fs::read(&default_priv).unwrap(),

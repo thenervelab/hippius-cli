@@ -1,5 +1,5 @@
-//! The grammar of `hipc cdn waf` and `hipc cdn lists`, and the
-//! `--waf` of `hipc cdn estimate`.
+//! The grammar of `hippius cdn waf` and `hippius cdn lists`, and the
+//! `--waf` of `hippius cdn estimate`.
 
 use std::path::PathBuf;
 
@@ -15,60 +15,60 @@ pub(crate) enum CdnWaf {
     /// The zone's WAF settings: its mode, tier, block response, active version, and the tier's
     /// limits
     #[command(after_help = examples(&[
-        "hipc cdn waf get zab12cd34ef56",
+        "hippius cdn waf get zab12cd34ef56",
     ]))]
     Get(ZoneTarget),
     /// Change the zone's WAF settings: only the flags given are sent; spends money while the mode
     /// is not off: needs --yes
     ///
     /// The WAF is billed from the balance while its mode is not off, log included, at the price
-    /// of its tier, which hipc cdn prices lists under waf. Each change publishes a new version.
+    /// of its tier, which hippius cdn prices lists under waf. Each change publishes a new version.
     #[command(after_help = examples(&[
-        "hipc cdn waf update zab12cd34ef56 --mode on --tier standard --yes",
-        "hipc cdn waf update zab12cd34ef56 --block-status 403 --block-content-type html \
+        "hippius cdn waf update zab12cd34ef56 --mode on --tier standard --yes",
+        "hippius cdn waf update zab12cd34ef56 --block-status 403 --block-content-type html \
          --block-body-file block.html --yes",
     ]))]
     Update(WafUpdate),
     /// The zone's live cache nodes, and how many of them run the active version
     #[command(after_help = examples(&[
-        "hipc cdn waf status zab12cd34ef56",
+        "hippius cdn waf status zab12cd34ef56",
     ]))]
     Status(ZoneTarget),
     /// The zone's WAF matches over a window, as counters
     #[command(after_help = examples(&[
-        "hipc cdn waf analytics zab12cd34ef56 --step 1h --group-by rule",
+        "hippius cdn waf analytics zab12cd34ef56 --step 1h --group-by rule",
     ]))]
     Analytics(WafAnalytics),
     /// Sampled WAF matches, with each visitor's IP address
     ///
     /// Needs CDN operator or admin access. Requests that match no rule are never recorded.
     #[command(after_help = examples(&[
-        "hipc cdn waf events zab12cd34ef56 --action block",
+        "hippius cdn waf events zab12cd34ef56 --action block",
     ]))]
     Events(WafEvents),
     /// Whether a request matches an expression, or which published rules it matches
     ///
     /// Changes nothing and publishes nothing. Needs CDN operator access.
     #[command(after_help = examples(&[
-        "hipc cdn waf test zab12cd34ef56 --request-file waf-request.json",
+        "hippius cdn waf test zab12cd34ef56 --request-file waf-request.json",
     ]))]
     Test(WafTest),
     /// The zone's custom rules: the ordered list that blocks, allows, or logs a request
     #[command(subcommand, after_help = examples(&[
-        "hipc cdn waf rules get zab12cd34ef56",
-        "hipc cdn waf rules update zab12cd34ef56 --rules-file waf-rules.json --yes",
+        "hippius cdn waf rules get zab12cd34ef56",
+        "hippius cdn waf rules update zab12cd34ef56 --rules-file waf-rules.json --yes",
     ]))]
     Rules(WafRules),
     /// The zone's rate limits, each answered 429 once a client passes it
     #[command(subcommand, after_help = examples(&[
-        "hipc cdn waf rate-limits get zab12cd34ef56",
-        "hipc cdn waf rate-limits update zab12cd34ef56 --rules-file rate-limits.json --yes",
+        "hippius cdn waf rate-limits get zab12cd34ef56",
+        "hippius cdn waf rate-limits update zab12cd34ef56 --rules-file rate-limits.json --yes",
     ]))]
     RateLimits(WafRateLimits),
     /// The versions each WAF change publishes, and a rollback to one of them
     #[command(subcommand, after_help = examples(&[
-        "hipc cdn waf versions list zab12cd34ef56",
-        "hipc cdn waf versions rollback zab12cd34ef56 3 --yes",
+        "hippius cdn waf versions list zab12cd34ef56",
+        "hippius cdn waf versions rollback zab12cd34ef56 3 --yes",
     ]))]
     Versions(WafVersions),
 }
@@ -90,7 +90,7 @@ pub(crate) struct WafUpdate {
     /// Enforce the Managed AOF enumeration rate limit
     #[arg(long, action = clap::ArgAction::Set, value_name = "BOOL")]
     pub(crate) aof_enum_rate_limit: Option<bool>,
-    /// Keep a sample of the matching requests, which hipc cdn waf events reads
+    /// Keep a sample of the matching requests, which hippius cdn waf events reads
     #[arg(long, value_name = "BOOL")]
     pub(crate) event_sampling: Option<bool>,
     /// The HTTP status of a blocked request
@@ -282,7 +282,7 @@ pub(crate) struct WafTest {
     /// A JSON file holding the request, or - for stdin, with exactly ten keys
     ///
     /// The keys are ip, country, asn (a number), host, method, path, query, headers (an object
-    /// of lowercase names), version, and ssl (true or false). hipc refuses another key, and
+    /// of lowercase names), version, and ssl (true or false). hippius refuses another key, and
     /// the API refuses a request that leaves one out. For example: {"ip": "203.0.113.7",
     /// "country": "FR", "asn": 64496, "host": "example.com", "method": "GET", "path":
     /// "/admin", "query": "", "headers": {"user-agent": "curl/8"}, "version": "HTTP/1.1",
@@ -301,7 +301,7 @@ pub(crate) struct WafTest {
 pub(crate) enum WafRules {
     /// The zone's custom rules, in order, and the version they are in
     #[command(after_help = examples(&[
-        "hipc cdn waf rules get zab12cd34ef56",
+        "hippius cdn waf rules get zab12cd34ef56",
     ]))]
     Get(ZoneTarget),
     /// Replace the whole custom rule list with a file's, publishing a new version; needs --yes,
@@ -323,9 +323,9 @@ pub(crate) enum WafRules {
         reason = "the help shows an example file, whose JSON arrays of strings look like links"
     )]
     #[command(after_help = examples(&[
-        "hipc cdn waf rules update zab12cd34ef56 --rules-file waf-rules.json --check",
-        "hipc cdn waf rules update zab12cd34ef56 --rules-file waf-rules.json --yes",
-        "hipc cdn waf rules update zab12cd34ef56 --rules-file waf-rules.json --remove-others --yes",
+        "hippius cdn waf rules update zab12cd34ef56 --rules-file waf-rules.json --check",
+        "hippius cdn waf rules update zab12cd34ef56 --rules-file waf-rules.json --yes",
+        "hippius cdn waf rules update zab12cd34ef56 --rules-file waf-rules.json --remove-others --yes",
     ]))]
     Update {
         #[command(flatten)]
@@ -362,7 +362,7 @@ pub(crate) enum WafRules {
 pub(crate) enum WafRateLimits {
     /// The zone's rate limits, and the version they are in
     #[command(after_help = examples(&[
-        "hipc cdn waf rate-limits get zab12cd34ef56",
+        "hippius cdn waf rate-limits get zab12cd34ef56",
     ]))]
     Get(ZoneTarget),
     // The keys, periods, and actions are the docs' (https://docs.hippius.com/use/cdn/firewall).
@@ -384,9 +384,9 @@ pub(crate) enum WafRateLimits {
     /// the tier's limit, publishing nothing; that needs no --yes. An invalid list exits 1
     /// validation, with the server's answer in error.details.
     #[command(after_help = examples(&[
-        "hipc cdn waf rate-limits update zab12cd34ef56 --rules-file rate-limits.json --check",
-        "hipc cdn waf rate-limits update zab12cd34ef56 --rules-file rate-limits.json --yes",
-        "hipc cdn waf rate-limits update zab12cd34ef56 --rules-file rate-limits.json \
+        "hippius cdn waf rate-limits update zab12cd34ef56 --rules-file rate-limits.json --check",
+        "hippius cdn waf rate-limits update zab12cd34ef56 --rules-file rate-limits.json --yes",
+        "hippius cdn waf rate-limits update zab12cd34ef56 --rules-file rate-limits.json \
          --remove-others --yes",
     ]))]
     Update {
@@ -420,23 +420,23 @@ pub(crate) enum WafRateLimits {
     },
 }
 
-const VERSION: &str = "a WAF version is a whole number, from `hipc cdn waf versions list`";
+const VERSION: &str = "a WAF version is a whole number, from `hippius cdn waf versions list`";
 
 #[derive(Debug, Subcommand)]
 pub(crate) enum WafVersions {
     /// The zone's last 50 WAF versions, newest first
     #[command(after_help = examples(&[
-        "hipc cdn waf versions list zab12cd34ef56",
+        "hippius cdn waf versions list zab12cd34ef56",
     ]))]
     List(ZoneTarget),
     /// One version and its source
     #[command(after_help = examples(&[
-        "hipc cdn waf versions get zab12cd34ef56 3",
+        "hippius cdn waf versions get zab12cd34ef56 3",
     ]))]
     Get {
         #[command(flatten)]
         zone: ZoneTarget,
-        /// The version number from hipc cdn waf versions list
+        /// The version number from hippius cdn waf versions list
         #[arg(value_parser = number(VERSION))]
         version_number: u64,
     },
@@ -445,12 +445,12 @@ pub(crate) enum WafVersions {
     ///
     /// The history is kept. The WAF is billed while the mode it then has is not off.
     #[command(after_help = examples(&[
-        "hipc cdn waf versions rollback zab12cd34ef56 3 --yes",
+        "hippius cdn waf versions rollback zab12cd34ef56 3 --yes",
     ]))]
     Rollback {
         #[command(flatten)]
         zone: ZoneTarget,
-        /// The version number from hipc cdn waf versions list
+        /// The version number from hippius cdn waf versions list
         #[arg(value_parser = number(VERSION))]
         version_number: u64,
     },
@@ -460,22 +460,22 @@ pub(crate) enum WafVersions {
 pub(crate) enum CdnLists {
     /// The account's WAF lists
     #[command(after_help = examples(&[
-        "hipc cdn lists list",
+        "hippius cdn lists list",
     ]))]
     List,
     /// One list and its items
     #[command(after_help = examples(&[
-        "hipc cdn lists get blocked_ips",
+        "hippius cdn lists get blocked_ips",
     ]))]
     Get {
-        /// The list name from hipc cdn lists list
+        /// The list name from hippius cdn lists list
         #[arg(value_parser = list_name)]
         list_name: String,
     },
     /// Create a list of IP addresses and networks, AS numbers, or country codes
     #[command(after_help = examples(&[
-        "hipc cdn lists create blocked_ips --kind ip --items-file items.txt",
-        "hipc cdn lists create blocked_countries --kind country",
+        "hippius cdn lists create blocked_ips --kind ip --items-file items.txt",
+        "hippius cdn lists create blocked_countries --kind country",
     ]))]
     Create {
         /// The new list name: 1 to 32 lowercase letters, digits, and _, such as blocked_ips
@@ -496,10 +496,10 @@ pub(crate) enum CdnLists {
     },
     /// Change a list's description
     #[command(after_help = examples(&[
-        "hipc cdn lists update blocked_ips --description Abusers",
+        "hippius cdn lists update blocked_ips --description Abusers",
     ]))]
     Update {
-        /// The list name from hipc cdn lists list
+        /// The list name from hippius cdn lists list
         #[arg(value_parser = list_name)]
         list_name: String,
         /// A note for people, at most 256 characters
@@ -510,17 +510,17 @@ pub(crate) enum CdnLists {
     ///
     /// A list a rule uses cannot be deleted.
     #[command(after_help = examples(&[
-        "hipc cdn lists delete blocked_ips --yes",
+        "hippius cdn lists delete blocked_ips --yes",
     ]))]
     Delete {
-        /// The list name from hipc cdn lists list
+        /// The list name from hippius cdn lists list
         #[arg(value_parser = list_name)]
         list_name: String,
     },
     /// Add, replace, or remove a list's items; each change republishes every zone that uses it
     #[command(subcommand, after_help = examples(&[
-        "hipc cdn lists items create blocked_ips --items-file items.txt --yes",
-        "hipc cdn lists items delete blocked_ips --items-file items.txt --yes",
+        "hippius cdn lists items create blocked_ips --items-file items.txt --yes",
+        "hippius cdn lists items delete blocked_ips --items-file items.txt --yes",
     ]))]
     Items(ListItems),
 }
@@ -550,10 +550,10 @@ pub(crate) enum ListItems {
     /// Every zone whose WAF uses the list publishes it again, and an item changes what those
     /// zones let through or block.
     #[command(after_help = examples(&[
-        "hipc cdn lists items create blocked_ips --items-file items.txt --yes",
+        "hippius cdn lists items create blocked_ips --items-file items.txt --yes",
     ]))]
     Create {
-        /// The list name from hipc cdn lists list
+        /// The list name from hippius cdn lists list
         #[arg(value_parser = list_name)]
         list_name: String,
         /// A text file of items, one per line, or - for stdin; # starts a comment
@@ -571,11 +571,11 @@ pub(crate) enum ListItems {
     /// read unless --remove-others is passed: an item someone else adds before the write is
     /// lost, and one removed meanwhile comes back if the file names it.
     #[command(after_help = examples(&[
-        "hipc cdn lists items update blocked_ips --items-file items.txt --yes",
-        "hipc cdn lists items update blocked_ips --items-file items.txt --remove-others --yes",
+        "hippius cdn lists items update blocked_ips --items-file items.txt --yes",
+        "hippius cdn lists items update blocked_ips --items-file items.txt --remove-others --yes",
     ]))]
     Update {
-        /// The list name from hipc cdn lists list
+        /// The list name from hippius cdn lists list
         #[arg(value_parser = list_name)]
         list_name: String,
         /// A text file of items, one per line, or - for stdin; # starts a comment
@@ -590,16 +590,16 @@ pub(crate) enum ListItems {
         ///
         /// Without it the current items are read first, and the update is refused when the file
         /// leaves out one of them. The list stores items in canonical form, merged and sorted, so
-        /// an item is compared with the form hipc cdn lists get prints.
+        /// an item is compared with the form hippius cdn lists get prints.
         #[arg(long)]
         remove_others: bool,
     },
     /// Remove the file's items from the list; needs --yes
     #[command(after_help = examples(&[
-        "hipc cdn lists items delete blocked_ips --items-file items.txt --yes",
+        "hippius cdn lists items delete blocked_ips --items-file items.txt --yes",
     ]))]
     Delete {
-        /// The list name from hipc cdn lists list
+        /// The list name from hippius cdn lists list
         #[arg(value_parser = list_name)]
         list_name: String,
         /// A text file of items, one per line, or - for stdin; # starts a comment
@@ -640,7 +640,7 @@ fn list_description(value: &str) -> Result<String, String> {
 /// /api/cdn/estimate/`: `maximum` 10^6).
 const MAX_ESTIMATE_WAF_ZONES: u32 = 1_000_000;
 
-/// One `--waf TIER=ZONES` of `hipc cdn estimate`.
+/// One `--waf TIER=ZONES` of `hippius cdn estimate`.
 #[derive(Debug, Clone)]
 pub(crate) struct TierZones {
     pub(crate) tier: WafTier,

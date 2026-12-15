@@ -39,7 +39,7 @@ use crate::source::{Given, Source};
 use crate::time::date_of_unix_day;
 use crate::url::{Origin, without_query_values};
 
-/// The largest response body `hipc` reads, in bytes. Console answers are small JSON
+/// The largest response body `hippius` reads, in bytes. Console answers are small JSON
 /// documents; 32 MiB is an arbitrary ceiling far above any of them that still bounds
 /// memory if a server misbehaves.
 const MAX_BODY_BYTES: u64 = 32 * 1024 * 1024;
@@ -60,12 +60,12 @@ const MAX_QUOTED_CHARS: usize = 512;
 
 /// The hint when no token is configured for `profile`: one imperative (tenet 15). An agent
 /// cannot sign in, so it names who can and how: the user, at their own terminal, where
-/// `hipc auth login` signs in through their browser, for the same profile.
+/// `hippius auth login` signs in through their browser, for the same profile.
 fn no_token_hint(profile: &str) -> String {
     let login = if profile == crate::config::DEFAULT_PROFILE {
-        "hipc auth login".to_owned()
+        "hippius auth login".to_owned()
     } else {
-        format!("hipc auth login --profile {profile}")
+        format!("hippius auth login --profile {profile}")
     };
     format!(
         "ask the user to run {} in their own terminal, which signs in through their browser",
@@ -166,7 +166,7 @@ impl Request {
     }
 
     /// A request without a body to `route`, with `values` in its placeholders
-    /// ([`Route::path`]). The target is kept as `hipc api` takes it, without [`API_BASE`], so
+    /// ([`Route::path`]). The target is kept as `hippius api` takes it, without [`API_BASE`], so
     /// a hint that names the route reads as a caller would type it; the client adds the base
     /// back when it sends. The row decides how the request pages and whether a read of it
     /// provisions ([`Request::provisions`]), so no caller marks either by hand.
@@ -203,7 +203,7 @@ impl Request {
         self
     }
 
-    /// Names the command that lists what the request addresses by id, such as `hipc compute
+    /// Names the command that lists what the request addresses by id, such as `hippius compute
     /// vms list`: a 404 then hints to run it.
     #[must_use]
     pub fn listed_by(mut self, command: impl Into<String>) -> Self {
@@ -223,7 +223,7 @@ impl Request {
     /// Sends `If-Match: <version>` as given, unquoted, as the Hippius WAF takes it
     /// (<https://docs.hippius.com/use/cdn/firewall>); the server refuses the write with 412
     /// when the resource changed since `version` was read. Only curated commands set it, from
-    /// a version they read: `hipc api` takes no header.
+    /// a version they read: `hippius api` takes no header.
     #[must_use]
     pub fn if_match(mut self, version: impl Into<String>) -> Self {
         self.if_match = Some(version.into());
@@ -232,7 +232,7 @@ impl Request {
 
     /// Sends `Idempotency-Key: <key>`: the server answers a repeat with the same key as it
     /// answered the first, rather than doing the work again. Only curated commands set it, on
-    /// a route that honours it: `hipc api` takes no header.
+    /// a route that honours it: `hippius api` takes no header.
     #[must_use]
     pub fn idempotency_key(mut self, key: impl Into<String>) -> Self {
         self.idempotency_key = Some(key.into());
@@ -258,7 +258,7 @@ impl Request {
     }
 
     /// What the request does: what [`Request::about`] named, else `call` and the method and
-    /// target, with every query value redacted, as `hipc api` gives them.
+    /// target, with every query value redacted, as `hippius api` gives them.
     pub fn action(&self) -> String {
         self.about.clone().unwrap_or_else(|| {
             format!(
@@ -270,7 +270,7 @@ impl Request {
     }
 
     /// The target as given to [`Request::new`]: a swagger path such as `/accounts/`, as
-    /// `hipc api` takes it, a path under `/api/`, or a full URL. Without the query.
+    /// `hippius api` takes it, a path under `/api/`, or a full URL. Without the query.
     pub fn target(&self) -> &str {
         &self.target
     }
@@ -283,7 +283,7 @@ impl Request {
     }
 
     /// Sets a JSON body, sent with `Content-Type: application/json`: a route's body type
-    /// (beside its route in [`crate::routes`]), or a `Value` `hipc api` was given.
+    /// (beside its route in [`crate::routes`]), or a `Value` `hippius api` was given.
     ///
     /// # Panics
     ///
@@ -332,7 +332,7 @@ impl Request {
     }
 
     /// Marks a POST that changes nothing on the server, such as an estimate: a failure is
-    /// then a read's, with no side effects and safe to retry, as `hipc schema` calls the
+    /// then a read's, with no side effects and safe to retry, as `hippius schema` calls the
     /// command `read_only`.
     #[must_use]
     pub fn changes_nothing(mut self) -> Self {
@@ -377,7 +377,7 @@ enum Payload {
     Json(Zeroizing<Vec<u8>>),
     /// A form that carries one file. It is not cleared when dropped, and an error answer is
     /// not redacted of what it holds, so a caller of [`Request::file_form`] must not send a
-    /// secret in it: `hipc support tickets messages attach` refuses a file that holds the
+    /// secret in it: `hippius support tickets messages attach` refuses a file that holds the
     /// token or an access key before it builds the form.
     Form(FileForm),
     /// Raw bytes sent as `application/octet-stream`, cleared when dropped, with `shown` printed
@@ -636,7 +636,7 @@ fn parse_json(body: &[u8]) -> Option<Value> {
 
 /// Whether a request body is a JSON object whose top-level `key` is exactly `false`, for a
 /// route rule that needs its flag otherwise. No body, a body without the key, and a body that
-/// is not a JSON object all answer no, so a shape `hipc` does not read fails closed. A key
+/// is not a JSON object all answer no, so a shape `hippius` does not read fails closed. A key
 /// given twice counts as its last copy, the one `serde_json` and Python's `json` both keep.
 fn sets_key_to_false(body: Option<&[u8]>, key: &str) -> bool {
     body.is_some_and(|body| match serde_json::from_slice::<Value>(body) {
@@ -647,7 +647,7 @@ fn sets_key_to_false(body: Option<&[u8]>, key: &str) -> bool {
 
 /// Whether a request body sets the top-level `key`, for a route rule that depends on it.
 /// No body sets nothing. A body that is not a JSON object counts as setting it, so a shape
-/// `hipc` does not read cannot turn the rule off. A key given twice is set whichever copy a
+/// `hippius` does not read cannot turn the rule off. A key given twice is set whichever copy a
 /// parser keeps.
 fn sets_key(body: Option<&[u8]>, key: &str) -> bool {
     body.is_some_and(|body| match serde_json::from_slice::<Value>(body) {
@@ -701,7 +701,7 @@ fn deprecation_warning(
     if let Some(until) = until {
         warning.push_str(&format!(", and it may stop answering on {until}"));
     }
-    warning.push_str(": a newer `hipc` may send another route");
+    warning.push_str(": a newer `hippius` may send another route");
     Some(warning)
 }
 
@@ -811,7 +811,7 @@ impl Client {
 
     /// A client authenticated strictly with `token` against its bound `origin`, sending no
     /// account, project, or billing header and ignoring `HIPPIUS_TOKEN`: for
-    /// `hipc auth logout`'s `POST /api/auth/tokens/revoke-self/`.
+    /// `hippius auth logout`'s `POST /api/auth/tokens/revoke-self/`.
     ///
     /// # Errors
     ///
@@ -978,7 +978,7 @@ impl Client {
         format!("{} {fingerprint:016x}", self.origin.as_str())
     }
 
-    /// Whether the answer to `request` holds a secret, which hipc prints only with
+    /// Whether the answer to `request` holds a secret, which hippius prints only with
     /// `--reveal` (tenet 9): its route's row says so ([`crate::routes`]), and for a route with
     /// no row, the secret table in `account`.
     ///
@@ -1003,7 +1003,7 @@ impl Client {
     }
 
     /// Whether `request` reads by its method yet may create something on the server, such
-    /// as the first `GET /api/network/me/` for an account: `hipc api` then marks it with
+    /// as the first `GET /api/network/me/` for an account: `hippius api` then marks it with
     /// [`Request::provisions`] and confirms it as the curated command does (tenets 5 and
     /// 7). Its route's row says so ([`crate::routes`]); a route with no row does not.
     ///
@@ -1018,7 +1018,7 @@ impl Client {
         Ok(account::provisions(request.method, target.api_path()))
     }
 
-    /// Whether `request` cannot be undone, such as a Hub repository delete: `hipc api` then
+    /// Whether `request` cannot be undone, such as a Hub repository delete: `hippius api` then
     /// asks with the warning the curated command gives. The routes are the permanent table
     /// in `account`. Like [`Client::provisions`], it depends on the method and the target
     /// alone.
@@ -1035,7 +1035,7 @@ impl Client {
     /// `request`, matched by the rules of the route tables here: a path without its trailing
     /// `/`, with a format suffix, or in another letter case, matches its route, and the first
     /// row that matches wins.
-    /// `hipc api` keeps the consequences its questions give in such a table.
+    /// `hippius api` keeps the consequences its questions give in such a table.
     ///
     /// # Errors
     ///
@@ -1053,7 +1053,7 @@ impl Client {
         ))
     }
 
-    /// The flags `hipc api` needs beyond `--yes` to send `request`, in the order it checks
+    /// The flags `hippius api` needs beyond `--yes` to send `request`, in the order it checks
     /// them, each with the template of the route whose guard needs it, and empty when it needs
     /// none (tenet 5). The template is the guard's own route's, also when a write method
     /// borrows it, so a refusal can name what that route changes. Its route's row gives the guard
@@ -1105,7 +1105,7 @@ impl Client {
 
     /// The row of `hippius::routes` that `request` reaches, in any of the forms the route
     /// tables match (a slashless path, a format suffix, another letter case), or `None` for
-    /// a route `hipc` does not know: no command sends it, and only `hipc api` can. Like
+    /// a route `hippius` does not know: no command sends it, and only `hippius api` can. Like
     /// [`Client::returns_secret`], it depends on the method and the target alone.
     ///
     /// # Errors
@@ -1205,7 +1205,7 @@ impl Client {
             (self.origin.as_str().to_owned(), path)
         } else if request.target.contains("://") {
             let (base, rest) = split_url(&request.target)?;
-            // Only the configured origin: `hipc` is no general HTTP client, so a full URL
+            // Only the configured origin: `hippius` is no general HTTP client, so a full URL
             // cannot carry a body, a query, or a probe of a loopback port anywhere else, and
             // the token and the selector headers need no rule for another origin.
             match Origin::parse(&base) {
@@ -1224,7 +1224,7 @@ impl Client {
                         ),
                         format!(
                             "start the URL's path with `{API_BASE}/`, or pass the path alone, \
-                             such as `/compute/vms/`, which `hipc` sends under `{API_BASE}`"
+                             such as `/compute/vms/`, which `hippius` sends under `{API_BASE}`"
                         ),
                     ));
                 }
@@ -1234,7 +1234,7 @@ impl Client {
                     let (url, not_repeated) = refused_value(&target, "the URL");
                     return Err(Error::usage(
                         format!(
-                            "{url} is not on the API origin `{}`: `hipc` sends only \
+                            "{url} is not on the API origin `{}`: `hippius` sends only \
                              there{not_repeated}",
                             self.origin.as_str()
                         ),
@@ -1566,7 +1566,7 @@ impl Client {
     /// Takes the warnings of the routes the API marked deprecated in this client's answers
     /// since the last take, with a `Deprecation` (RFC 9745) or a `Sunset` (RFC 8594) header,
     /// each route once, in the order they came, so the caller prints them as `warning:` lines
-    /// or a `warnings` array (tenet 15). `hipc` surfaces them and changes nothing about the
+    /// or a `warnings` array (tenet 15). `hippius` surfaces them and changes nothing about the
     /// request.
     pub fn take_deprecation_warnings(&self) -> Vec<String> {
         self.deprecations.take()
@@ -1732,7 +1732,9 @@ pub(crate) fn proxy_from_env() -> Result<Option<ureq::Proxy>> {
         });
     if usable.is_none() {
         return Err(Error::usage(
-            format!("`{name}` is not an `http` or `https` proxy URL, the only proxies `hipc` uses"),
+            format!(
+                "`{name}` is not an `http` or `https` proxy URL, the only proxies `hippius` uses"
+            ),
             format!("unset `{name}`, or set it to an `http://` or `https://` proxy"),
         ));
     }
@@ -1758,7 +1760,7 @@ fn under_api_base(path: &str) -> bool {
         .is_some_and(|under| under.starts_with('/'))
 }
 
-/// Refuses an API path the server could read as a different route than `hipc` classified.
+/// Refuses an API path the server could read as a different route than `hippius` classified.
 ///
 /// The account header is decided from the path as written (`crate::account`). A `.` or
 /// `..` segment, an encoded `.` or `/`, or a backslash can be normalized by a proxy or the
@@ -1766,7 +1768,7 @@ fn under_api_base(path: &str) -> bool {
 /// one, which would then act on the caller's own account without the header.
 ///
 /// The message quotes `written`, the target as the caller gave it, not the path with the
-/// `/api` prefix hipc adds, when it is short enough to quote ([`refused_value`]).
+/// `/api` prefix hippius adds, when it is short enough to quote ([`refused_value`]).
 fn check_path(path_and_query: &str, written: &str) -> Result<()> {
     let written = written
         .split_once(['?', '#'])
@@ -1980,7 +1982,7 @@ fn status_error(answer: &StatusAnswer<'_>) -> Error {
             .unwrap_or(Refused::Failed(Failure::Permission)),
         status => Refused::Failed(Failure::of_status(status)),
     };
-    // The message is hipc's own sentence about what it was doing; the server's words follow,
+    // The message is hippius's own sentence about what it was doing; the server's words follow,
     // quoted, so a person and an agent can tell the two apart (tenet 15). The server's body
     // stays whole in `details`.
     let server_says = details.as_ref().and_then(server_says);
@@ -2064,7 +2066,7 @@ fn status_error(answer: &StatusAnswer<'_>) -> Error {
     if let Some(hint) = scope_hint.or(gate_hint) {
         return error.with_hint(hint);
     }
-    // The route this `hipc` sends is gone from the API (tenet 15); a newer release sends the
+    // The route this `hippius` sends is gone from the API (tenet 15); a newer release sends the
     // one it serves now.
     if status == 410 && !maybe_done {
         return error.with_hint(RETIRED_HINT);
@@ -2101,7 +2103,7 @@ fn read_body(
 }
 
 /// The hint of a `410 Gone`: the API retired the route.
-const RETIRED_HINT: &str = "the API has retired this route: upgrade `hipc` to its latest release, \
+const RETIRED_HINT: &str = "the API has retired this route: upgrade `hippius` to its latest release, \
                             which sends the routes the API serves now";
 
 /// Why the body of a non-2xx answer could not be read, as the end of a sentence about it.
@@ -2377,7 +2379,7 @@ fn activation_gate_hint(status: u16, details: Option<&Value>) -> Option<String> 
     match code {
         "active_account_required" => Some(format!(
             "activate the account with a `${min_usd}` deposit via x402 USDC, Gamma, TAO, or \
-             hAlpha (`${card_min_usd}` minimum by card): run `hipc billing top-up --method x402 \
+             hAlpha (`${card_min_usd}` minimum by card): run `hippius billing top-up --method x402 \
              --amount {min_usd} --yes` (see `{docs}`)"
         )),
         "public_exposure_locked" => {
@@ -2403,7 +2405,7 @@ fn activation_gate_hint(status: u16, details: Option<&Value>) -> Option<String> 
             Some(format!(
                 "public buckets, public Hub repos, and custom CDN domains unlock at \
                  `${total_min}` in total payments, or `{age_days}` days after the first \
-                 `${aged_min}` payment: run `hipc billing free-tier` or `hipc billing top-up \
+                 `${aged_min}` payment: run `hippius billing free-tier` or `hippius billing top-up \
                  --method x402 --amount {total_min} --yes` (see `{docs}`)"
             ))
         }
@@ -2413,16 +2415,16 @@ fn activation_gate_hint(status: u16, details: Option<&Value>) -> Option<String> 
 
 /// The browser sign-in that gets a token holding `scope` without losing a scope a default
 /// login has: `--scopes` sets the whole list, so naming `scope` alone would replace the
-/// stored token with a one-scope one. A bare `hipc auth login --web` when the default scopes
+/// stored token with a one-scope one. A bare `hippius auth login --web` when the default scopes
 /// hold `scope` (or, for `x:read`, hold `x`); otherwise `--scopes` with the default scopes
 /// and `scope` after them.
 fn login_for_scope(scope: &str) -> String {
     let default = |name: &str| DEFAULT_SCOPES.contains(&name);
     if default(scope) || scope.strip_suffix(":read").is_some_and(default) {
-        return "hipc auth login --web".to_owned();
+        return "hippius auth login --web".to_owned();
     }
     format!(
-        "hipc auth login --web --scopes {},{scope}",
+        "hippius auth login --web --scopes {},{scope}",
         DEFAULT_SCOPES.join(",")
     )
 }
@@ -2451,7 +2453,7 @@ impl Attempt<'_> {
                     "unset `HIPPIUS_TOKEN`, or set it to a valid console token".to_owned()
                 }
                 TokenFrom::Stored => {
-                    "run `hipc auth login --token-file <path>` to store a valid token".to_owned()
+                    "run `hippius auth login --token-file <path>` to store a valid token".to_owned()
                 }
             }),
             Code::Permission
@@ -2463,9 +2465,9 @@ impl Attempt<'_> {
             {
                 Some(crate::error::ACCOUNT_SELF_HINT.to_owned())
             }
-            Code::NotAMember => {
-                Some("run `hipc account list` to see the accounts the token can act in".to_owned())
-            }
+            Code::NotAMember => Some(
+                "run `hippius account list` to see the accounts the token can act in".to_owned(),
+            ),
             Code::NotFound => self
                 .listed_by
                 .map(|command| format!("run `{command}` to see what exists")),
@@ -2511,7 +2513,7 @@ fn wait_for(retry_after_ms: Option<u64>) -> Option<String> {
     })
 }
 
-/// The `usage` refusal of `hipc api` sending `method` to `route`, the template or pattern of
+/// The `usage` refusal of `hippius api` sending `method` to `route`, the template or pattern of
 /// the row that refuses it, written as a person types it (`<cluster_id>` for
 /// `{cluster_id}`), because of `why`; `key` names the body key the refusal depends on. The
 /// method is the request's, so a write that borrows the refusal of another write method of
@@ -2520,7 +2522,7 @@ fn refusal(method: Method, route: &str, key: Option<&str>, why: &str, hint: &'st
     let route = route.replace('{', "<").replace('}', ">");
     let with = key.map(|key| format!(" with `{key}`")).unwrap_or_default();
     Error::usage(
-        format!("`hipc api` does not send `{method} {route}`{with}: {why}"),
+        format!("`hippius api` does not send `{method} {route}`{with}: {why}"),
         hint,
     )
 }
@@ -2831,7 +2833,7 @@ fn transport_error_as(
         | ureq::Error::LargeResponseHeader(..) => Failure::Internal,
         _ => Failure::Unavailable,
     };
-    // hipc's sentence names the host and what went wrong; ureq's own text, which names
+    // hippius's sentence names the host and what went wrong; ureq's own text, which names
     // neither the operation nor the fix, goes to `details`.
     let message = format!(
         "cannot {}: {}",

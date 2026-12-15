@@ -1,5 +1,5 @@
-//! The `hipc` commands the README and the getting-started and agent pages show, against
-//! `hipc schema` and the parser `hipc` parses with, in-process, and the size of the agent
+//! The `hippius` commands the README and the getting-started and agent pages show, against
+//! `hippius schema` and the parser `hippius` parses with, in-process, and the size of the agent
 //! pages (`TENETS.md` tenet 16). The end-to-end suite keeps one of them, run by the binary
 //! (`tests/e2e/contract.rs`).
 
@@ -22,7 +22,7 @@ macro_rules! page {
     };
 }
 
-/// The pages that show `hipc` commands. The agent pages have a size: `docs/agents.md` is read
+/// The pages that show `hippius` commands. The agent pages have a size: `docs/agents.md` is read
 /// first, whole, and each page under `docs/agents/` only when a task needs it. The user
 /// journeys show flags before the path, so they are not here.
 const PAGES: [(&str, &str, Option<usize>); 8] = [
@@ -36,7 +36,7 @@ const PAGES: [(&str, &str, Option<usize>); 8] = [
     page!("docs/agents/secrets.md", Some(6 * 1024)),
 ];
 
-/// Every command path `hipc schema` lists, each as its words joined by one space.
+/// Every command path `hippius schema` lists, each as its words joined by one space.
 fn schema_paths() -> BTreeSet<String> {
     let doc = schema(&[]).expect("the whole schema has no path to refuse");
     let commands = doc["commands"].as_array().expect("the schema has commands");
@@ -53,7 +53,7 @@ fn schema_paths() -> BTreeSet<String> {
         .collect()
 }
 
-/// Every group of commands `hipc schema` lists, as its words joined by one space: each path
+/// Every group of commands `hippius schema` lists, as its words joined by one space: each path
 /// of a command with its last word left off, and its shorter prefixes, such as `s3` and
 /// `s3 buckets`. A page may show a group only with `--help`, which lists what it holds.
 fn group_paths(paths: &BTreeSet<String>) -> BTreeSet<String> {
@@ -67,7 +67,7 @@ fn group_paths(paths: &BTreeSet<String>) -> BTreeSet<String> {
 }
 
 /// The path a page's command starts with: the longest command path of `paths` it begins with,
-/// so `hipc compute vms list` is not read as a shorter one, or, for `--help` alone on the top
+/// so `hippius compute vms list` is not read as a shorter one, or, for `--help` alone on the top
 /// level or on a group of `groups`, that group (empty for the top level).
 fn shown_path(
     args: &[&str],
@@ -86,12 +86,12 @@ fn shown_path(
     })
 }
 
-/// Shell words that end the arguments of a `hipc` command in the README.
+/// Shell words that end the arguments of a `hippius` command in the README.
 const SHELL_OPERATORS: [&str; 6] = ["|", "||", "&&", ";", ">", ">>"];
 
-/// Each `hipc` command in `readme`, as the text it was read from and its arguments: every
+/// Each `hippius` command in `readme`, as the text it was read from and its arguments: every
 /// command on a line of a fenced code block, and every command in an inline code span
-/// outside one. A command with no arguments is skipped, because a bare `hipc` names the
+/// outside one. A command with no arguments is skipped, because a bare `hippius` names the
 /// binary, not a command.
 fn readme_commands(readme: &str) -> Vec<(&str, Vec<&str>)> {
     let mut in_block = false;
@@ -111,15 +111,15 @@ fn readme_commands(readme: &str) -> Vec<(&str, Vec<&str>)> {
     commands
 }
 
-/// The arguments of each `hipc` command in `text`. A word `hipc` starts a command, also after
-/// `(` or `$(`, so the README names the binary file `./hipc`. Its arguments are the words
+/// The arguments of each `hippius` command in `text`. A word `hippius` starts a command, also after
+/// `(` or `$(`, so the README names the binary file `./hippius`. Its arguments are the words
 /// after it, up to a shell operator, a `#` comment, or a word that ends in `)` or `;`,
 /// which closes a subshell or the command.
 fn commands_in(text: &str) -> Vec<Vec<&str>> {
     let words: Vec<&str> = text.split_whitespace().collect();
     let mut commands = Vec::new();
     for (i, word) in words.iter().enumerate() {
-        if word.trim_start_matches(['$', '(']) != "hipc" {
+        if word.trim_start_matches(['$', '(']) != "hippius" {
             continue;
         }
         let mut args = Vec::new();
@@ -140,16 +140,16 @@ fn commands_in(text: &str) -> Vec<Vec<&str>> {
     commands
 }
 
-/// Every `hipc` command the README, `docs/getting-started.md`, and the agent pages show, in
-/// a code block or an inline code span, starts with a command path of `hipc schema`, and `hipc`
-/// parses it, so a rename that forgets a page fails here. The one other thing a page may show
-/// is `--help` alone, on the top level or on a group, which is how a page teaches an agent to
+/// Every `hippius` command the README, `docs/getting-started.md`, and the agent pages show, in
+/// a code block or an inline code span, starts with a command path of `hippius schema`, and
+/// `hippius` parses it, so a rename that forgets a page fails here. The one other thing a page may
+/// show is `--help` alone, on the top level or on a group, which is how a page teaches an agent to
 /// walk the tree. The parse stops at `--help`, which
-/// `hipc` runs without reading a file or the network, and fails on a word the command
-/// does not take, such as the old `show` after `hipc billing stripe`. A stale word that the
+/// `hippius` runs without reading a file or the network, and fails on a word the command
+/// does not take, such as the old `show` after `hippius billing stripe`. A stale word that the
 /// command takes as a positional argument still parses; only the path and the flags are
 /// checked. A page may not show a global flag before the path, or a placeholder in it. A
-/// command under a group an extension serves, such as `hipc drive files list`, need only parse:
+/// command under a group an extension serves, such as `hippius drive files list`, need only parse:
 /// the words after the group are the extension's.
 #[test]
 fn page_commands_start_with_a_schema_path_and_parse() {
@@ -161,13 +161,13 @@ fn page_commands_start_with_a_schema_path_and_parse() {
         for (source, args) in readme_commands(markdown) {
             let source = source.trim();
             let line = args.join(" ");
-            // A command under a group an extension serves is the extension's: `hipc` parses
+            // A command under a group an extension serves is the extension's: `hippius` parses
             // it as the group's words, and its own `--help` belongs to the extension.
             if let Some((extension, group)) = crate::extensions::mounted(&args) {
-                let argv = [&["hipc"], args.as_slice()].concat();
+                let argv = [&["hippius"], args.as_slice()].concat();
                 assert!(
                     parser.try_get_matches_from_mut(argv).is_ok(),
-                    "{page} `{source}`: `hipc {line}` does not parse"
+                    "{page} `{source}`: `hippius {line}` does not parse"
                 );
                 let mounted = [extension.parent, &[group]].concat().join(" ");
                 found.insert((page, mounted));
@@ -176,19 +176,19 @@ fn page_commands_start_with_a_schema_path_and_parse() {
             let path = shown_path(&args, &paths, &groups);
             assert!(
                 path.is_some(),
-                "{page} `{source}`: `hipc {line}` starts with no `hipc schema` path \
+                "{page} `{source}`: `hippius {line}` starts with no `hippius schema` path \
                  (a renamed command, or a flag before the path)"
             );
             found.insert((page, path.expect("a schema path was found, asserted above")));
 
-            let argv = [&["hipc"], args.as_slice(), &["--help"]].concat();
+            let argv = [&["hippius"], args.as_slice(), &["--help"]].concat();
             let stop = parser
                 .try_get_matches_from_mut(argv)
                 .expect_err("`--help` stops the parse with the help");
             assert_eq!(
                 stop.kind(),
                 ErrorKind::DisplayHelp,
-                "{page} `{source}`: `hipc {line}` does not parse: {stop}"
+                "{page} `{source}`: `hippius {line}` does not parse: {stop}"
             );
         }
     }
@@ -219,13 +219,13 @@ fn page_commands_start_with_a_schema_path_and_parse() {
     for (page, expected) in anchors {
         assert!(
             found.contains(&(page, expected.to_owned())),
-            "{page} shows no `hipc {expected}`"
+            "{page} shows no `hippius {expected}`"
         );
     }
 }
 
 /// Each agent page stays within its size, so what an agent reads first stays small; a
-/// paragraph that does not fit belongs in `--help`, in `hipc schema`, or in a page under
+/// paragraph that does not fit belongs in `--help`, in `hippius schema`, or in a page under
 /// `docs/agents/`. Every page under `docs/agents/` is in [`PAGES`] with a size, so its
 /// commands are parsed and its size is held too.
 #[test]
@@ -283,19 +283,19 @@ fn shown_path_reads_commands_and_help_on_groups() {
 }
 
 /// The README scan reads every command on a fenced line, after `(` and `$(` too, and the
-/// commands of inline code spans outside fences, skipping a bare `hipc`; arguments end at a
+/// commands of inline code spans outside fences, skipping a bare `hippius`; arguments end at a
 /// shell operator, a comment, or a word that ends in `)` or `;`.
 #[test]
 fn readme_commands_reads_fences_and_inline_spans() {
     // After the first line, each line ends a command on one stop alone: `|`, `>`, a
     // closing `)`, `#`, `&&`, a trailing `;`, `>>`, `||`, and a bare `;`.
-    let readme = "run `hipc schema` or `hipc`, not hipc account\n```sh\n\
-                  hipc auth login --token-file x | hipc schema > out\n\
-                  echo $(hipc account) (hipc --json schema) ./hipc\n\
-                  hipc version # note\n\
-                  hipc version && hipc schema\n\
-                  hipc schema; hipc auth status >> log\n\
-                  hipc account || hipc account ; hipc\n```\n";
+    let readme = "run `hippius schema` or `hippius`, not hippius account\n```sh\n\
+                  hippius auth login --token-file x | hippius schema > out\n\
+                  echo $(hippius account) (hippius --json schema) ./hippius\n\
+                  hippius version # note\n\
+                  hippius version && hippius schema\n\
+                  hippius schema; hippius auth status >> log\n\
+                  hippius account || hippius account ; hippius\n```\n";
     let commands: Vec<Vec<&str>> = readme_commands(readme)
         .into_iter()
         .map(|(_, args)| args)

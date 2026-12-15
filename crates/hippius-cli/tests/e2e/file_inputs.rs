@@ -1,6 +1,6 @@
 //! Every file flag reads a regular file, or stdin for `-`: a symlink is not followed and a
 //! FIFO is refused, so a planted link cannot send the config file and a read cannot wait for
-//! ever. The hipc config file and the AWS credentials file are refused whatever names them,
+//! ever. The hippius config file and the AWS credentials file are refused whatever names them,
 //! a hard link or stdin included: a file flag sends what it reads, to the API, to support
 //! staff, or into a published page.
 //!
@@ -10,7 +10,7 @@
 
 use std::path::Path;
 
-use crate::common::{Hipc, Home, Server, draft};
+use crate::common::{Hippius, Home, Server, draft};
 
 const ZONE: &str = "zab12cd34ef56";
 
@@ -68,7 +68,7 @@ fn refused(home: &Home, path: &Path, message: impl Fn(&str, &str) -> String) {
     let shown = path.to_str().expect("a test path is UTF-8");
     for (flag, args) in commands(shown) {
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
-        let run = Hipc::against(home, &server).run(&args);
+        let run = Hippius::against(home, &server).run(&args);
         assert!(!run.stdout().contains("s3cr3t"), "{}", run.stdout());
         assert!(!run.stderr().contains("s3cr3t"), "{}", run.stderr());
         let error = run.fails(2, "usage");
@@ -98,7 +98,7 @@ fn the_config_file_is_refused_by_any_name_or_link() {
     let home = home_with_config();
     let config = |path: &str, flag: &str| {
         format!(
-            "`{path}` is the hipc config file, which holds the token, and `{flag}` never reads it"
+            "`{path}` is the hippius config file, which holds the token, and `{flag}` never reads it"
         )
     };
     refused(&home, &home.config(), config);
@@ -117,7 +117,7 @@ fn the_default_config_file_is_refused_when_hippius_config_names_another() {
     let other = home.file("other.toml", b"[profiles.default]\n");
     let path = home.config();
     let shown = path.to_str().unwrap();
-    let error = Hipc::against(&home, &server)
+    let error = Hippius::against(&home, &server)
         .env("HIPPIUS_CONFIG", other.to_str().unwrap())
         .run(&[
             "--dry-run",
@@ -133,7 +133,7 @@ fn the_default_config_file_is_refused_when_hippius_config_names_another() {
     assert_eq!(
         error["message"],
         format!(
-            "`{shown}` is the hipc config file, which holds the token, and `--body-file` never \
+            "`{shown}` is the hippius config file, which holds the token, and `--body-file` never \
              reads it"
         )
     );
@@ -157,7 +157,7 @@ fn the_aws_files_are_refused_at_their_default_paths_and_where_the_variables_poin
     let moved = home.file("keys.ini", b"[default]\naws_secret_access_key = s3cr3t\n");
     let server = Server::start(vec![]);
     let shown = moved.to_str().unwrap();
-    let error = Hipc::against(&home, &server)
+    let error = Hippius::against(&home, &server)
         .env("AWS_SHARED_CREDENTIALS_FILE", shown)
         .run(&[
             "--dry-run",
@@ -171,7 +171,7 @@ fn the_aws_files_are_refused_at_their_default_paths_and_where_the_variables_poin
         ])
         .fails(2, "usage");
     assert_eq!(error["message"], message(shown, "--body-file"));
-    let error = Hipc::against(&home, &server)
+    let error = Hippius::against(&home, &server)
         .env("AWS_CONFIG_FILE", shown)
         .run(&[
             "--dry-run",
@@ -215,13 +215,13 @@ fn stdin_is_read_unless_it_is_the_config_file() {
         "--body-file",
         "-",
     ];
-    let doc = Hipc::new(&home)
+    let doc = Hippius::new(&home)
         .env("HIPPIUS_TOKEN", "hip_test_token")
         .stdin(b"the VM will not boot\n")
         .run(&args)
         .ok();
     assert_eq!(draft(&doc)["body"]["description"], "the VM will not boot\n");
-    let run = Hipc::new(&home)
+    let run = Hippius::new(&home)
         .env("HIPPIUS_TOKEN", "hip_test_token")
         .stdin_from(std::fs::File::open(home.config()).unwrap())
         .run(&[&["--json"][..], &args].concat());
@@ -230,7 +230,7 @@ fn stdin_is_read_unless_it_is_the_config_file() {
     assert!(!stderr.contains("s3cr3t"), "{stderr}");
     assert!(
         stderr.contains(
-            "stdin is the hipc config file, which holds the token, and `--body-file` never reads it"
+            "stdin is the hippius config file, which holds the token, and `--body-file` never reads it"
         ),
         "{stderr}"
     );
@@ -244,7 +244,7 @@ fn a_public_key_link_is_followed_to_a_regular_file_that_is_not_the_config() {
     let server = Server::start(vec![]);
     let key = |path: &Path| {
         let path = path.to_str().expect("a test path is UTF-8").to_owned();
-        Hipc::against(&home, &server).run(&[
+        Hippius::against(&home, &server).run(&[
             "--dry-run",
             "compute",
             "ssh-keys",
@@ -268,7 +268,7 @@ fn a_public_key_link_is_followed_to_a_regular_file_that_is_not_the_config() {
     assert_eq!(
         error["message"],
         format!(
-            "`{}` is the hipc config file, which holds the token, and `--public-key-file` never \
+            "`{}` is the hippius config file, which holds the token, and `--public-key-file` never \
              reads it",
             to_config.display()
         )

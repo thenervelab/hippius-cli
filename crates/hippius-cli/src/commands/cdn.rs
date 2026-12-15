@@ -1,4 +1,4 @@
-//! `hipc cdn`: CDN zones, their spend cap, custom hostnames, purges, cache rules, and
+//! `hippius cdn`: CDN zones, their spend cap, custom hostnames, purges, cache rules, and
 //! traffic. The WAF and the WAF lists are in [`waf`].
 //!
 //! Every `/api/cdn/` route these commands call is account-scoped, so a membership sends
@@ -7,7 +7,7 @@
 //!
 //! `estimate` is a POST that changes nothing, marked so (`Request::changes_nothing`): a
 //! lost answer is a read's, with no side effects and safe to retry. `hostnames verify` checks
-//! the DNS records again, which `hipc schema` calls idempotent, not read-only, so it stays a
+//! the DNS records again, which `hippius schema` calls idempotent, not read-only, so it stays a
 //! write.
 
 mod rule_list;
@@ -66,7 +66,7 @@ pub(crate) fn run(ctx: &Context<'_>, command: &Cdn) -> Result<Printed> {
     }
 }
 
-const ZONES_LIST_COMMAND: &str = "hipc cdn zones list";
+const ZONES_LIST_COMMAND: &str = "hippius cdn zones list";
 
 fn cap(ctx: &Context<'_>, client: &Client, command: &CdnCap) -> Result<Printed> {
     match command {
@@ -98,7 +98,7 @@ fn base_units(credits: &str) -> Option<String> {
 
 /// `PATCH .../cap/ {"monthly_cap"}`, after a read of the cap in force. Only a change that can
 /// raise spend is confirmed (tenet 5), as every spend cap is: a higher cap than the read's
-/// `monthly_cap` (base units) or, without that, its `monthly_cap_credits`, or any cap hipc
+/// `monthly_cap` (base units) or, without that, its `monthly_cap_credits`, or any cap hippius
 /// cannot compare. A lower cap, or
 /// the same one, is sent unasked. The dry run lists the read, then the write.
 fn cap_update(
@@ -182,7 +182,7 @@ fn purges(ctx: &Context<'_>, client: &Client, command: &CdnPurges) -> Result<Pri
                 .about(format!(
                     "get the purge `{purge_id}` of the CDN zone `{zone_id}`"
                 ))
-                .listed_by(format!("hipc cdn purges list {zone_id}"));
+                .listed_by(format!("hippius cdn purges list {zone_id}"));
             print_body(ctx, client, &request, Gate::Open)
         }
     }
@@ -288,7 +288,7 @@ fn zones(ctx: &Context<'_>, command: &CdnZones) -> Result<Printed> {
 ///
 /// Whether the bucket is private is known only from that answer, after the zone exists:
 /// swagger gives a bucket list with names only, and a bucket ACL read returns an S3 policy
-/// `hipc` would have to judge, which a member with CDN admin but not S3 admin may not be
+/// `hippius` would have to judge, which a member with CDN admin but not S3 admin may not be
 /// allowed to read. So every create needs `--public`, the safe side.
 fn create_zone(ctx: &Context<'_>, args: &ZoneCreate) -> Result<Printed> {
     check_settings(&args.settings)?;
@@ -384,7 +384,7 @@ fn update_zone(ctx: &Context<'_>, args: &ZoneUpdate) -> Result<Printed> {
     if set.is_empty() && origin.is_none() && cors.is_none() {
         // An empty PATCH changes nothing and only returns the zone.
         return Err(Error::usage(
-            "`hipc cdn zones update` was given nothing to change",
+            "`hippius cdn zones update` was given nothing to change",
             "pass at least one field to change, such as `--name`",
         ));
     }
@@ -661,13 +661,13 @@ fn hostnames(ctx: &Context<'_>, command: &CdnHostnames) -> Result<Printed> {
         } => {
             let request = Request::to(&cdn::HOSTNAME_VERIFY, [zone_id, hostname])
                 .about(format!("verify the custom hostname `{hostname}`"))
-                .listed_by(format!("hipc cdn hostnames list {zone_id}"));
+                .listed_by(format!("hippius cdn hostnames list {zone_id}"));
             print_body(ctx, &client()?, &request, Gate::Open)
         }
         CdnHostnames::DnsSetup(args) => dns_setup(ctx, args),
         // Swagger documents no answer shape. It is printed as sent; when it holds the link as
         // a string `url`, `next_step` names the read that shows when the records are
-        // published: hipc does not wait for a person in a browser, as with a card checkout
+        // published: hippius does not wait for a person in a browser, as with a card checkout
         // (tenet 3). Swagger: a 404 while the feature flag is off, and the console offers the
         // link only when the provider has the template, so a 404 says both.
         CdnHostnames::DomainConnect {
@@ -678,7 +678,7 @@ fn hostnames(ctx: &Context<'_>, command: &CdnHostnames) -> Result<Printed> {
                 .about(format!(
                     "get the Domain Connect link of the custom hostname `{hostname}`"
                 ))
-                .listed_by(format!("hipc cdn hostnames list {zone_id}"));
+                .listed_by(format!("hippius cdn hostnames list {zone_id}"));
             print_with(ctx, &client()?, &request, Gate::Open, |response| {
                 let mut link = response.document()?;
                 crate::commands::drop_next_step(&mut link);
@@ -703,7 +703,7 @@ fn hostnames(ctx: &Context<'_>, command: &CdnHostnames) -> Result<Printed> {
             .map_err(|error| {
                 if error.http_status() == Some(404) {
                     error.with_hint(format!(
-                        "check the hostname with `hipc cdn hostnames list {zone_id}`; if it is \
+                        "check the hostname with `hippius cdn hostnames list {zone_id}`; if it is \
                          there, its DNS provider has no Domain Connect template, or Domain \
                          Connect is off on this server"
                     ))
@@ -717,7 +717,7 @@ fn hostnames(ctx: &Context<'_>, command: &CdnHostnames) -> Result<Printed> {
             hostname,
         } => {
             let request = Request::to(&cdn::HOSTNAME_DELETE, [zone_id, hostname])
-                .listed_by(format!("hipc cdn hostnames list {zone_id}"))
+                .listed_by(format!("hippius cdn hostnames list {zone_id}"))
                 .about(format!(
                     "remove the custom hostname `{hostname}` from the CDN zone `{zone_id}`"
                 ));
@@ -740,7 +740,7 @@ fn hostnames(ctx: &Context<'_>, command: &CdnHostnames) -> Result<Printed> {
 /// The server never echoes the credential, but if an answer or an error did, it would reach
 /// stdout or stderr (tenet 9), in forms no list of spellings can foresee (base64, a Python
 /// repr, `\uXXXX` escapes, a truncated copy). So nothing the server wrote as text is printed:
-/// the answer keeps only values hipc can check against what it sent or against swagger's enums
+/// the answer keeps only values hippius can check against what it sent or against swagger's enums
 /// ([`dns_setup_answer`]), and an error says only its status, not the server's words
 /// ([`dns_setup_error`]). `--debug` prints no body.
 fn dns_setup(ctx: &Context<'_>, args: &DnsSetup) -> Result<Printed> {
@@ -758,7 +758,7 @@ fn dns_setup(ctx: &Context<'_>, args: &DnsSetup) -> Result<Printed> {
                 provider: provider.code(),
                 credentials,
             })
-            .listed_by(format!("hipc cdn hostnames list {zone_id}"))
+            .listed_by(format!("hippius cdn hostnames list {zone_id}"))
             .about(format!(
                 "write the DNS records of the custom hostname `{hostname}` at `{}`",
                 provider.code()
@@ -814,7 +814,7 @@ fn dns_setup_answer(answer: Value, provider: &str) -> Value {
 
 /// A failed DNS setup, without the server's words. Tenet 15 quotes the server's text in a
 /// message and keeps its body in `details`; here the body may repeat the credential in a form
-/// hipc cannot recognise, so the message says only the status and `details` is dropped. The
+/// hippius cannot recognise, so the message says only the status and `details` is dropped. The
 /// code, the hint, `retryable`, and `side_effects` stay as the status set them, and
 /// `request_id`, a header, is kept once each spelling of the secrets is redacted from it. An
 /// error with no status (a refused connection, a timeout) holds no server text and is kept.
@@ -885,10 +885,10 @@ fn stats(ctx: &Context<'_>, args: &CdnStats) -> Result<Printed> {
     print_body(ctx, &client, &with_query(request, &query), Gate::Open)
 }
 
-/// What a CDN zone delete ends, for its question and `hipc api`'s.
+/// What a CDN zone delete ends, for its question and `hippius api`'s.
 pub(crate) const ZONE_DELETED: &str = "its hostnames stop serving, and its billing stops";
 
-/// What a CDN hostname delete ends, for its question and `hipc api`'s.
+/// What a CDN hostname delete ends, for its question and `hippius api`'s.
 pub(crate) const HOSTNAME_DELETED: &str = "it stops serving, and its billing stops";
 
 #[cfg(test)]

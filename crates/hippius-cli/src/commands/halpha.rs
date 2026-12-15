@@ -1,4 +1,4 @@
-//! `hipc billing native-quote` and `hipc billing top-up --method halpha`: the hAlpha price,
+//! `hippius billing native-quote` and `hippius billing top-up --method halpha`: the hAlpha price,
 //! and a buy of credits with the account's hAlpha.
 //!
 //! Every amount is an 18-decimal integer (10^18 planck is one hAlpha, and one credit), sent
@@ -8,7 +8,7 @@
 //! The custodial buy is `POST /api/billing/native/buy/`: the API signs
 //! `Marketplace.buy_credits` from the account's own Hippius address. An account whose key the
 //! API does not hold signs its own buys (`custodial` false in the quote, or a 409
-//! `self_sign`), which only the console makes: `hipc` never signs with an account's own key,
+//! `self_sign`), which only the console makes: `hippius` never signs with an account's own key,
 //! so it refuses them and names the console.
 
 use std::time::{Duration, Instant, SystemTime};
@@ -59,7 +59,7 @@ const QUOTE_AMOUNTS: &[&str] = &["alpha_price", "min_alpha", "native_balance"];
 /// The fields of a purchase that are 18-decimal amounts.
 const PURCHASE_AMOUNTS: &[&str] = &["alpha_amount", "credit_amount", "alpha_price"];
 
-/// `hipc billing native-quote`: the quote as the server sent it, with its amounts as decimals
+/// `hippius billing native-quote`: the quote as the server sent it, with its amounts as decimals
 /// in text mode.
 pub(crate) fn native_quote(ctx: &Context<'_>) -> Result<Printed> {
     let client = ctx.load_authed_client()?;
@@ -157,7 +157,7 @@ impl Quote {
                 ),
             )
             .with_hint(format!(
-                "run `hipc api GET {}` to find the first buy; if it is not there, top up again \
+                "run `hippius api GET {}` to find the first buy; if it is not there, top up again \
                  without `--idempotency-key`",
                 purchases_request().target()
             )));
@@ -169,7 +169,7 @@ impl Quote {
     /// of a quote that rules the buy out. Nothing has been sent but the read, so each refusal
     /// is `conflict` with no HTTP status (tenet 4).
     fn order(&self, alpha: Planck) -> Result<(Planck, Planck)> {
-        let again = "run `hipc billing native-quote` until it says";
+        let again = "run `hippius billing native-quote` until it says";
         if !self.enabled {
             let why = self
                 .reason
@@ -220,7 +220,7 @@ impl Quote {
         let credits = credits_for(alpha.0, self.alpha_price).ok_or_else(|| {
             Error::internal(format!(
                 "the quote's `alpha_price` of {} makes a buy of `{alpha}` hAlpha larger than \
-                 `hipc` counts",
+                 `hippius` counts",
                 phrase::quote(self.alpha_price)
             ))
         })?;
@@ -262,13 +262,13 @@ fn self_sign(error: Error) -> Error {
     error
         .with_message(
             "the account signs its own hAlpha buys (`self_sign`), and those are made in the \
-             console; a card or Bitcoin top-up works with `hipc` too",
+             console; a card or Bitcoin top-up works with `hippius` too",
         )
         .with_hint(SELF_SIGN_HINT)
 }
 
 /// [`self_sign`]'s hint: the one place such a buy is made, one action (tenet 15); the message
-/// names the top-ups `hipc` makes for such an account.
+/// names the top-ups `hippius` makes for such an account.
 const SELF_SIGN_HINT: &str = "top up with hAlpha in the console at `https://console.hippius.com`";
 
 /// The buy, with the `min_credits` it sends and its key.
@@ -325,7 +325,7 @@ fn refuse_in_flight(page: &Value, now: u64) -> Result<()> {
             ),
         )
         .with_hint(format!(
-            "run `hipc api GET {}` until it is `completed` or `failed`, then top up again",
+            "run `hippius api GET {}` until it is `completed` or `failed`, then top up again",
             purchases_request().target()
         )));
     }
@@ -344,7 +344,7 @@ fn check_in_flight(ctx: &Context<'_>, client: &Client, recent: &Request) -> Resu
     refuse_in_flight(&answer.document()?, now.earliest)
 }
 
-/// `hipc billing top-up --method halpha --alpha <HALPHA>`: reads the quote and the purchases,
+/// `hippius billing top-up --method halpha --alpha <HALPHA>`: reads the quote and the purchases,
 /// asks, reads the purchases again when a person was asked, buys, and follows the purchase. A
 /// `retry` resends a buy that may have reached the server, with its key and amounts: it reads
 /// only the quote, for [`Quote::check_retry`], since a new `min_credits` would make the
@@ -413,7 +413,7 @@ pub(crate) fn top_up(
         &buy.action(),
         Some("the hAlpha is spent on chain, and a buy cannot be undone"),
     )?;
-    // A buy another `hipc` or the console started while the question waited was not seen
+    // A buy another `hippius` or the console started while the question waited was not seen
     // when it was asked, so the list is read again.
     if asked && retry.is_none() {
         check_in_flight(ctx, &client, &recent)?;
@@ -510,7 +510,7 @@ impl Wait for Purchase<'_> {
             ", and the purchases list never showed it"
         };
         self.ctx.warning(&format!(
-            "the purchase {} was still {} after {}{unseen}; `hipc billing balance` shows the \
+            "the purchase {} was still {} after {}{unseen}; `hippius billing balance` shows the \
              credits once it completes",
             self.quoted,
             status_of(&view_of::<billing::Purchase>(&self.row).status),
@@ -547,7 +547,7 @@ fn follow(
     if !started.is_object() {
         return Err(
             Error::internal("the buy answer is not a purchase, so it cannot be followed")
-                .with_hint("run `hipc billing balance` to see whether the credits arrived")
+                .with_hint("run `hippius billing balance` to see whether the credits arrived")
                 .after_write(json!({ "idempotency_key": key })),
         );
     }
@@ -561,7 +561,7 @@ fn follow(
         "the buy was accepted as the purchase {quoted} under the key `{key}`; following it"
     ));
     let follow_hint = format!(
-        "run `hipc api GET {}` to see where the purchase {quoted} stands",
+        "run `hippius api GET {}` to see where the purchase {quoted} stands",
         purchases_request().target()
     );
     let schedule = Schedule {
@@ -587,7 +587,7 @@ fn follow(
     match purchase.status {
         PurchaseStatus::Completed => {
             ctx.note(&format!(
-                "the purchase {quoted} completed; `hipc billing balance` shows the credits"
+                "the purchase {quoted} completed; `hippius billing balance` shows the credits"
             ));
             Ok(Printed::Document(print(&row)))
         }
@@ -606,9 +606,9 @@ fn follow(
                 json!({ "purchase": id, "status": "failed", "error": error }),
                 SideEffects::Partial,
             )
-            .with_hint("run `hipc billing native-quote` to check the price and the hAlpha"))
+            .with_hint("run `hippius billing native-quote` to check the price and the hAlpha"))
         }
-        // A status `hipc` does not know may be a refusal: not reported as a success. One in
+        // A status `hippius` does not know may be a refusal: not reported as a success. One in
         // flight never gets here: the follow stops only on a status out of flight.
         PurchaseStatus::Unset
         | PurchaseStatus::Queued
@@ -618,12 +618,12 @@ fn follow(
         | PurchaseStatus::NotText => {
             let status = status_of(&purchase.status);
             Err(Error::partial_failure(
-                format!("the purchase {quoted} is {status}, a status `hipc` does not know"),
+                format!("the purchase {quoted} is {status}, a status `hippius` does not know"),
                 print(&row),
                 json!({ "purchase": id, "status": row.get("status").cloned().unwrap_or(Value::Null) }),
                 SideEffects::Partial,
             )
-            .with_hint("run `hipc billing balance` to see whether the credits arrived"))
+            .with_hint("run `hippius billing balance` to see whether the credits arrived"))
         }
     }
 }

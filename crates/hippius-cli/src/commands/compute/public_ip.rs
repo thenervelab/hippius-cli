@@ -1,4 +1,4 @@
-//! `hipc compute public-ip`: the public IPv4 of a VM.
+//! `hippius compute public-ip`: the public IPv4 of a VM.
 
 use hippius::routes::compute;
 use hippius::{Client, Request, Result};
@@ -79,5 +79,5 @@ pub(super) fn inbound_blocked(vm_id: &str) -> String {
     )
 }
 
-/// What a public IPv4 detach gives up, for its question and `hipc api`'s.
+/// What a public IPv4 detach gives up, for its question and `hippius api`'s.
 pub(crate) const IP_DETACHED: &str = "a later attach may get a different address";

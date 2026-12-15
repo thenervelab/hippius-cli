@@ -1,4 +1,4 @@
-//! `hipc hub namespace update` and `hipc hub namespace robot rotate`: opening or closing the
+//! `hippius hub namespace update` and `hippius hub namespace robot rotate`: opening or closing the
 //! namespace, which needs `--public` to open it (tenet 5), and issuing a new docker robot
 //! secret, which needs `--reveal` (tenet 9) and keeps every `docker login` command the server
 //! sends off stdout. Both need `--yes`, and `/api/registry/` refuses a membership.
@@ -6,7 +6,7 @@
 use hippius::routes::hub;
 use serde_json::{Value, json};
 
-use crate::common::{Hipc, Home, MEMBER, Reply, Server, docker_logins, draft, route_of};
+use crate::common::{Hippius, Home, MEMBER, Reply, Server, docker_logins, draft, route_of};
 
 const PUBLICITY: &str = "/api/registry/me/publicity/";
 
@@ -26,7 +26,7 @@ fn rotate(reply: Reply) -> Server {
 #[test]
 fn update_public_sends_true_and_prints_the_answer() {
     let server = publicity(Reply::json(200, r#"{"public":true}"#));
-    let doc = Hipc::against(&Home::new(), &server)
+    let doc = Hippius::against(&Home::new(), &server)
         .run(&[
             "hub",
             "namespace",
@@ -58,7 +58,7 @@ fn update_private_sends_false_and_needs_no_public() {
             "--yes",
         ];
         args.extend(extra);
-        let doc = Hipc::against(&Home::new(), &server).run(&args).ok();
+        let doc = Hippius::against(&Home::new(), &server).run(&args).ok();
         assert_eq!(doc, json!({"public": false}));
         assert_eq!(server.only_request().json(), json!({"public": false}));
     }
@@ -81,7 +81,7 @@ fn update_public_without_public_is_refused_and_sends_nothing() {
         ][..],
         &["hub", "namespace", "update", "--visibility", "public"],
     ] {
-        let error = Hipc::against(&home, &server)
+        let error = Hippius::against(&home, &server)
             .run(args)
             .fails(2, "public_required");
         assert_eq!(
@@ -95,7 +95,7 @@ fn update_public_without_public_is_refused_and_sends_nothing() {
         );
         assert_eq!(error["side_effects"], "none");
         // Before the token check too.
-        Hipc::tokenless(&home, &server)
+        Hippius::tokenless(&home, &server)
             .run(args)
             .fails(2, "public_required");
     }
@@ -125,14 +125,16 @@ fn update_without_yes_is_refused_and_names_the_change() {
             "make the Hub namespace private",
         ),
     ] {
-        let error = Hipc::against(&home, &server)
+        let error = Hippius::against(&home, &server)
             .run(args)
             .fails(2, "confirmation_required");
         assert!(
             error["message"].as_str().unwrap().contains(action),
             "{error}"
         );
-        Hipc::tokenless(&home, &server).run(args).fails(1, "auth");
+        Hippius::tokenless(&home, &server)
+            .run(args)
+            .fails(1, "auth");
     }
     assert!(server.requests().is_empty());
 }
@@ -160,7 +162,7 @@ fn update_needs_a_known_visibility() {
         ],
         &["hub", "namespace", "update", "--public", "--yes"],
     ] {
-        Hipc::against(&Home::new(), &server)
+        Hippius::against(&Home::new(), &server)
             .run(args)
             .fails(2, "usage");
     }
@@ -173,7 +175,7 @@ fn update_dry_run_shows_the_patch_and_sends_nothing() {
     let server = Server::start(vec![]);
     let base = server.url();
     for (visibility, public) in [("public", true), ("private", false)] {
-        let doc = Hipc::new(&Home::new())
+        let doc = Hippius::new(&Home::new())
             .env("HIPPIUS_API_URL", base)
             .run(&[
                 "--dry-run",
@@ -198,7 +200,7 @@ fn update_without_a_project_hints_at_provision() {
         403,
         r#"{"detail":"You must call /api/registry/provision/ first."}"#,
     ));
-    let error = Hipc::against(&Home::new(), &server)
+    let error = Hippius::against(&Home::new(), &server)
         .run(&[
             "hub",
             "namespace",
@@ -217,7 +219,7 @@ fn update_without_a_project_hints_at_provision() {
     );
 }
 
-/// `hipc api` holds the same route to the same flag (tenet 5): a body that opens the
+/// `hippius api` holds the same route to the same flag (tenet 5): a body that opens the
 /// namespace needs `--public`, one that closes it does not.
 #[test]
 fn api_publicity_patch_needs_public_to_open_the_namespace() {
@@ -225,7 +227,7 @@ fn api_publicity_patch_needs_public_to_open_the_namespace() {
     let home = Home::new();
     let open = home.file("open.json", br#"{"public": true}"#);
     let open = open.to_str().unwrap();
-    let error = Hipc::against(&home, &server)
+    let error = Hippius::against(&home, &server)
         .run(&[
             "api",
             "PATCH",
@@ -260,13 +262,13 @@ fn api_publicity_patch_needs_public_to_open_the_namespace() {
         &["api", "PATCH", "/registry/me/publicity/", "--yes"],
         &["api", "PATCH", "/registry/me/publicity", "--yes"],
     ] {
-        Hipc::against(&home, &server)
+        Hippius::against(&home, &server)
             .run(args)
             .fails(2, "public_required");
     }
     assert!(server.requests().is_empty());
     // A bucket route keeps the bucket sentence.
-    let error = Hipc::against(&home, &server)
+    let error = Hippius::against(&home, &server)
         .run(&["api", "POST", "/cdn/zones/", "--yes"])
         .fails(2, "public_required");
     assert!(
@@ -276,7 +278,7 @@ fn api_publicity_patch_needs_public_to_open_the_namespace() {
             .starts_with("this may make a private bucket readable by anyone"),
         "{error}"
     );
-    let doc = Hipc::against(&home, &server)
+    let doc = Hippius::against(&home, &server)
         .run(&[
             "api",
             "PATCH",
@@ -289,7 +291,7 @@ fn api_publicity_patch_needs_public_to_open_the_namespace() {
         .ok();
     assert_eq!(doc, json!({"public": true}));
     let closed = home.file("closed.json", br#"{"public": false}"#);
-    Hipc::against(&home, &server)
+    Hippius::against(&home, &server)
         .run(&[
             "api",
             "PATCH",
@@ -308,11 +310,11 @@ fn api_publicity_patch_needs_public_to_open_the_namespace() {
 }
 
 /// The new secret goes on stdout and nowhere else (`ok` checks stderr is empty), with the
-/// `docker login` command `hipc` builds, which reads the secret from stdin.
+/// `docker login` command `hippius` builds, which reads the secret from stdin.
 #[test]
 fn rotate_prints_the_new_secret_on_stdout_only() {
     let server = rotate(Reply::json(201, ROTATED));
-    let doc = Hipc::against(&Home::new(), &server)
+    let doc = Hippius::against(&Home::new(), &server)
         .run(&["hub", "namespace", "robot", "rotate", "--reveal", "--yes"])
         .ok();
     assert_eq!(
@@ -328,7 +330,7 @@ fn rotate_prints_the_new_secret_on_stdout_only() {
     assert_eq!(request.method, "POST");
     assert!(request.body.is_empty(), "{:?}", request.body);
     // In text mode too: the secret is on stdout, not stderr.
-    let run = Hipc::against(&Home::new(), &server).run(&[
+    let run = Hippius::against(&Home::new(), &server).run(&[
         "--output",
         "text",
         "hub",
@@ -342,7 +344,7 @@ fn rotate_prints_the_new_secret_on_stdout_only() {
     assert!(run.stdout().contains("s3cr3t-rotated"), "{}", run.stdout());
     assert!(!run.stderr().contains("s3cr3t-rotated"), "{}", run.stderr());
     // `--debug` names the request on stderr and never its answer.
-    let run = Hipc::against(&Home::new(), &server).run(&[
+    let run = Hippius::against(&Home::new(), &server).run(&[
         "--debug",
         "hub",
         "namespace",
@@ -378,7 +380,7 @@ fn rotate_builds_the_login_command_from_the_name_it_finds() {
         (json!({"robot_login": 7, "secret": "s"}), Value::Null),
     ] {
         let server = rotate(Reply::json(201, &body.to_string()));
-        let doc = Hipc::against(&Home::new(), &server)
+        let doc = Hippius::against(&Home::new(), &server)
             .run(&["hub", "namespace", "robot", "rotate", "--reveal", "--yes"])
             .ok();
         assert_eq!(doc["docker_login_command"], login, "{body}");
@@ -386,7 +388,7 @@ fn rotate_builds_the_login_command_from_the_name_it_finds() {
     }
     // An answer that is not an object is printed as sent: there is nowhere to add the field.
     let server = rotate(Reply::json(201, r#""s3cr3t""#));
-    let doc = Hipc::against(&Home::new(), &server)
+    let doc = Hippius::against(&Home::new(), &server)
         .run(&["hub", "namespace", "robot", "rotate", "--reveal", "--yes"])
         .ok();
     assert_eq!(doc, json!("s3cr3t"));
@@ -410,7 +412,7 @@ fn rotate_drops_every_command_field_the_server_sends() {
             "nested": {"login_cmd": command, "command": command},
         });
         let server = rotate(Reply::json(201, &body.to_string()));
-        let doc = Hipc::against(&Home::new(), &server)
+        let doc = Hippius::against(&Home::new(), &server)
             .run(&["hub", "namespace", "robot", "rotate", "--reveal", "--yes"])
             .ok();
         assert_eq!(
@@ -439,7 +441,7 @@ fn rotate_refuses_an_answer_with_any_other_docker_login_command() {
         .chain([json!({"robot_secret": "s3cr3t-rotated", "secret": "DOCKER LOGIN"})]);
     for body in bodies {
         let server = rotate(Reply::json(201, &body.to_string()));
-        let run = Hipc::against(&Home::new(), &server)
+        let run = Hippius::against(&Home::new(), &server)
             .env("HIPPIUS_PROFILE", "work")
             .run(&["hub", "namespace", "robot", "rotate", "--reveal", "--yes"]);
         assert_eq!(run.stdout(), "");
@@ -457,7 +459,7 @@ fn rotate_refuses_an_answer_with_any_other_docker_login_command() {
         assert_eq!(
             error["hint"],
             format!(
-                "run `hipc --profile work --api-url {} hub namespace robot rotate --reveal --yes` \
+                "run `hippius --profile work --api-url {} hub namespace robot rotate --reveal --yes` \
                  to issue a new secret, and if it is refused too, report the refused answer at \
                  `{}`",
                 server.url(),
@@ -469,14 +471,14 @@ fn rotate_refuses_an_answer_with_any_other_docker_login_command() {
     // value.
     let body = json!({"robot_secret": "s3cr3t-rotated", "help": "docker login"});
     let server = rotate(Reply::json(201, &body.to_string()));
-    let error = Hipc::against(&Home::new(), &server)
+    let error = Hippius::against(&Home::new(), &server)
         .env("HIPPIUS_PROFILE", "-work")
         .run(&["hub", "namespace", "robot", "rotate", "--reveal", "--yes"])
         .fails(1, "internal");
     assert_eq!(
         error["hint"],
         format!(
-            "run `hipc --profile=-work --api-url {} hub namespace robot rotate --reveal --yes` to \
+            "run `hippius --profile=-work --api-url {} hub namespace robot rotate --reveal --yes` to \
              issue a new secret, and if it is refused too, report the refused answer at `{}`",
             server.url(),
             "https://github.com/thenervelab/hippius-cli/issues"
@@ -494,14 +496,14 @@ fn rotate_without_reveal_is_refused_and_sends_nothing() {
         &["hub", "namespace", "robot", "rotate", "--yes"][..],
         &["hub", "namespace", "robot", "rotate"],
     ] {
-        let error = Hipc::against(&home, &server)
+        let error = Hippius::against(&home, &server)
             .run(args)
             .fails(2, "reveal_required");
         assert!(
             error["hint"].as_str().unwrap().contains("--reveal"),
             "{error}"
         );
-        Hipc::tokenless(&home, &server)
+        Hippius::tokenless(&home, &server)
             .run(args)
             .fails(2, "reveal_required");
     }
@@ -513,7 +515,7 @@ fn rotate_without_yes_is_refused_and_names_the_rotate() {
     let server = Server::start(vec![]);
     let home = Home::new();
     let args = ["hub", "namespace", "robot", "rotate", "--reveal"];
-    let error = Hipc::against(&home, &server)
+    let error = Hippius::against(&home, &server)
         .run(&args)
         .fails(2, "confirmation_required");
     assert!(
@@ -523,7 +525,9 @@ fn rotate_without_yes_is_refused_and_names_the_rotate() {
             .contains("rotate the Hub robot secret"),
         "{error}"
     );
-    Hipc::tokenless(&home, &server).run(&args).fails(1, "auth");
+    Hippius::tokenless(&home, &server)
+        .run(&args)
+        .fails(1, "auth");
     assert!(server.requests().is_empty());
 }
 
@@ -531,7 +535,7 @@ fn rotate_without_yes_is_refused_and_names_the_rotate() {
 fn rotate_dry_run_needs_neither_reveal_nor_yes() {
     let server = Server::start(vec![]);
     let base = server.url();
-    let doc = Hipc::new(&Home::new())
+    let doc = Hippius::new(&Home::new())
         .env("HIPPIUS_API_URL", base)
         .run(&["--dry-run", "hub", "namespace", "robot", "rotate"])
         .ok();
@@ -546,18 +550,18 @@ fn rotate_dry_run_needs_neither_reveal_nor_yes() {
 #[test]
 fn rotate_failures_keep_their_codes_and_hints() {
     let server = rotate(Reply::not_found());
-    let error = Hipc::against(&Home::new(), &server)
+    let error = Hippius::against(&Home::new(), &server)
         .run(&["hub", "namespace", "robot", "rotate", "--reveal", "--yes"])
         .fails(1, "not_found");
     assert_eq!(
         error["hint"],
-        "run `hipc hub namespace robot get` to see what exists"
+        "run `hippius hub namespace robot get` to see what exists"
     );
     let server = rotate(Reply::json(
         403,
         r#"{"detail":"You must call /api/registry/provision/ first."}"#,
     ));
-    let error = Hipc::against(&Home::new(), &server)
+    let error = Hippius::against(&Home::new(), &server)
         .run(&["hub", "namespace", "robot", "rotate", "--reveal", "--yes"])
         .fails(1, "permission");
     assert!(
@@ -593,7 +597,7 @@ fn update_and_rotate_refuse_a_membership_before_sending() {
         &["hub", "namespace", "robot", "rotate", "--reveal", "--yes"],
         &["hub", "namespace", "robot", "rotate", "--dry-run"],
     ] {
-        Hipc::against(&Home::new(), &server)
+        Hippius::against(&Home::new(), &server)
             .env("HIPPIUS_ACCOUNT", MEMBER)
             .run(args)
             .fails(2, "account_scope_unsupported");
@@ -610,7 +614,7 @@ const ROBOTS_RETIRED: &str = concat!(
 
 /// The API retired the robot logins: the read and the rotate fail `validation` as a `410`
 /// does, and the hint names the command that issues a Hub access key in their place, not an
-/// upgrade of `hipc`. Another `410` to them keeps the generic hint.
+/// upgrade of `hippius`. Another `410` to them keeps the generic hint.
 #[test]
 fn the_retired_robot_commands_point_to_a_hub_access_key() {
     let server = Server::start(vec![
@@ -618,7 +622,7 @@ fn the_retired_robot_commands_point_to_a_hub_access_key() {
         route_of(&hub::ROBOT_ROTATE, [], Reply::json(410, ROBOTS_RETIRED)),
     ]);
     let hint = format!(
-        "run `hipc --api-url {} hub keys create --name <name> --role push --secret-file <path> \
+        "run `hippius --api-url {} hub keys create --name <name> --role push --secret-file <path> \
          --yes` to issue a Hub access key: the API retired the robot login, and a key logs in to the \
          registry in its place",
         server.url()
@@ -627,7 +631,7 @@ fn the_retired_robot_commands_point_to_a_hub_access_key() {
         &["hub", "namespace", "robot", "get"][..],
         &["hub", "namespace", "robot", "rotate", "--reveal", "--yes"],
     ] {
-        let error = Hipc::against(&Home::new(), &server)
+        let error = Hippius::against(&Home::new(), &server)
             .run(args)
             .fails(1, "validation");
         assert_eq!(error["http_status"], 410, "{args:?}");
@@ -635,11 +639,14 @@ fn the_retired_robot_commands_point_to_a_hub_access_key() {
         assert_eq!(error["hint"], hint, "{args:?}");
     }
     let gone = rotate(Reply::json(410, r#"{"detail":"Gone."}"#));
-    let error = Hipc::against(&Home::new(), &gone)
+    let error = Hippius::against(&Home::new(), &gone)
         .run(&["hub", "namespace", "robot", "rotate", "--reveal", "--yes"])
         .fails(1, "validation");
     assert!(
-        error["hint"].as_str().unwrap().contains("upgrade `hipc`"),
+        error["hint"]
+            .as_str()
+            .unwrap()
+            .contains("upgrade `hippius`"),
         "{error}"
     );
 }

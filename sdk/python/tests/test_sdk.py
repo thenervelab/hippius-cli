@@ -1,4 +1,4 @@
-"""Unit tests for the `hippius-sandbox` Python SDK using a stub `hipc` executable."""
+"""Unit tests for the `hippius-sandbox` Python SDK using a stub `hippius` executable."""
 
 from __future__ import annotations
 
@@ -13,15 +13,15 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from hippius_sandbox import HipcError, Sandbox, SandboxClientOptions, SandboxFlavor  # noqa: E402
+from hippius_sandbox import HippiusError, Sandbox, SandboxClientOptions, SandboxFlavor  # noqa: E402
 
 
-FAKE_HIPC_SCRIPT = textwrap.dedent(
+FAKE_HIPPIUS_SCRIPT = textwrap.dedent(
     """\
     #!/usr/bin/env python3
     import json, os, sys
 
-    log_path = os.environ["FAKE_HIPC_LOG"]
+    log_path = os.environ["FAKE_HIPPIUS_LOG"]
     env_file = next(
         (a.split("=", 1)[1] for a in sys.argv[1:] if a.startswith("--env-file=")), None
     )
@@ -172,7 +172,7 @@ FAKE_HIPC_SCRIPT = textwrap.dedent(
         pos = positionals_after_dd(tail_args)
         print(json.dumps({"path": pos[1], "items": [{"name": "app.py", "size": 99, "type": "file"}], "next_page_token": None}))
     elif sub == "rm":
-        # `hipc sandbox rm` deletes, so it refuses without `--yes`.
+        # `hippius sandbox rm` deletes, so it refuses without `--yes`.
         if "--yes" not in args:
             print(json.dumps({"error": {"code": "confirmation_required"}}), file=sys.stderr)
             sys.exit(2)
@@ -200,7 +200,7 @@ FAKE_HIPC_SCRIPT = textwrap.dedent(
             "files_migrated": not skip,
             "archive_sha256": None if skip else ("ab" * 32),
             "sandbox_deleted": not keep,
-            "ssh_command": "hipc compute vms ssh vm-promoted-py-1",
+            "ssh_command": "hippius compute vms ssh vm-promoted-py-1",
         }))
     elif sub == "delete":
         pos = positionals_after_dd(tail_args)
@@ -234,17 +234,17 @@ class SandboxPythonSdkTests(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.dir = Path(self.tmp.name)
         self.log_path = self.dir / "calls.jsonl"
-        self.hipc_path = self.dir / "fake_hipc.py"
-        self.hipc_path.write_text(FAKE_HIPC_SCRIPT, encoding="utf-8")
-        self.hipc_path.chmod(stat.S_IRWXU)
-        self.prev_log = os.environ.get("FAKE_HIPC_LOG")
-        os.environ["FAKE_HIPC_LOG"] = str(self.log_path)
+        self.hippius_path = self.dir / "fake_hippius.py"
+        self.hippius_path.write_text(FAKE_HIPPIUS_SCRIPT, encoding="utf-8")
+        self.hippius_path.chmod(stat.S_IRWXU)
+        self.prev_log = os.environ.get("FAKE_HIPPIUS_LOG")
+        os.environ["FAKE_HIPPIUS_LOG"] = str(self.log_path)
 
     def tearDown(self) -> None:
         if self.prev_log is None:
-            os.environ.pop("FAKE_HIPC_LOG", None)
+            os.environ.pop("FAKE_HIPPIUS_LOG", None)
         else:
-            os.environ["FAKE_HIPC_LOG"] = self.prev_log
+            os.environ["FAKE_HIPPIUS_LOG"] = self.prev_log
         self.tmp.cleanup()
 
     def _logged_calls(self) -> list[dict[str, object]]:
@@ -256,11 +256,11 @@ class SandboxPythonSdkTests(unittest.TestCase):
 
     def test_env_values_go_in_a_private_file_that_is_removed(self) -> None:
         env = {"API_SECRET": "top_secret", "TEXT": 'two\nlines "\u00e9"'}
-        opts = SandboxClientOptions(hipc_bin=str(self.hipc_path))
+        opts = SandboxClientOptions(hippius_bin=str(self.hippius_path))
         sbx = Sandbox.create(env=env, options=opts)
         sbx.exec(["true"], env=env)
         sbx.exec_detach(["true"], env=env)
-        with self.assertRaises(HipcError):
+        with self.assertRaises(HippiusError):
             sbx.exec(["fail-cmd"], env=env)
         sbx.exec(["true"], env={})
 
@@ -278,7 +278,7 @@ class SandboxPythonSdkTests(unittest.TestCase):
     def test_full_lifecycle_jobs_files_receipts_and_token_hygiene(self) -> None:
         secret_tok = "hipc_pat_unit_test_secret_value"
         opts = SandboxClientOptions(
-            hipc_bin=str(self.hipc_path),
+            hippius_bin=str(self.hippius_path),
             api_url="https://api.hippius.com",
             token=secret_tok,
             project="proj_0123456789abcdef0123",
@@ -306,8 +306,8 @@ class SandboxPythonSdkTests(unittest.TestCase):
             self.assertEqual(res.exit_code, 0)
             self.assertEqual(res.stdout, "42\n")
 
-            # Non-zero exit raises HipcError by default, and returns ExecResult when check=False
-            with self.assertRaises(HipcError) as ctx:
+            # Non-zero exit raises HippiusError by default, and returns ExecResult when check=False
+            with self.assertRaises(HippiusError) as ctx:
                 sbx.exec(["fail-cmd"])
             self.assertEqual(ctx.exception.code, "validation")
             self.assertEqual(ctx.exception.partial_result["partial"], True)
@@ -368,7 +368,7 @@ class SandboxPythonSdkTests(unittest.TestCase):
         self.assertEqual(conv["key_mode"], "customer")
         self.assertTrue(conv["files_migrated"])
         self.assertFalse(conv["sandbox_deleted"])
-        self.assertEqual(conv["ssh_command"], "hipc compute vms ssh vm-promoted-py-1")
+        self.assertEqual(conv["ssh_command"], "hippius compute vms ssh vm-promoted-py-1")
         self.assertEqual(p_sbx.converted_vm_id, "vm-promoted-py-1")
         self.assertIsNone(p_sbx.converted_at)
 
@@ -381,7 +381,7 @@ class SandboxPythonSdkTests(unittest.TestCase):
             self.dir / "rcpt.json",
             expected_owner_pk="ef" * 32,
             expected_measurement="ab" * 48,
-            hipc_bin=str(self.hipc_path),
+            hippius_bin=str(self.hippius_path),
         )
         self.assertTrue(verdict.verified)
         self.assertEqual(verdict.product, "Genoa")
@@ -401,7 +401,7 @@ class SandboxPythonSdkTests(unittest.TestCase):
         sbx = Sandbox(
             {"id": "sbx_fallback_id", "size": "medium"},
             SandboxClientOptions(
-                hipc_bin=str(self.hipc_path),
+                hippius_bin=str(self.hippius_path),
                 profile="work",
                 account="acct_0123456789abcdef0123",
                 owner_key_file=self.dir / "owner.key",
@@ -423,7 +423,7 @@ class SandboxPythonSdkTests(unittest.TestCase):
 
     def test_flag_injection_hardening_and_id_validation(self) -> None:
         opts = SandboxClientOptions(
-            hipc_bin=str(self.hipc_path),
+            hippius_bin=str(self.hippius_path),
             direct=True,
             owner_key_file=self.dir / "owner.key",
         )

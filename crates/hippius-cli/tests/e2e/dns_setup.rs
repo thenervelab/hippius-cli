@@ -1,4 +1,4 @@
-//! `hipc cdn hostnames dns-setup` and `domain-connect`: the two ways to publish a custom
+//! `hippius cdn hostnames dns-setup` and `domain-connect`: the two ways to publish a custom
 //! hostname's DNS records. The DNS setup sends a provider credential read from a private
 //! file; these tests hold that it reaches no argv, output, `--debug` line, or error message.
 
@@ -9,7 +9,7 @@ use hippius::routes::cdn;
 use serde_json::{Value, json};
 
 use crate::common::{
-    Hipc, Home, MEMBER, PROJECT, Reply, Run, Server, TOKEN, draft, no_server, route_of,
+    Hippius, Home, MEMBER, PROJECT, Reply, Run, Server, TOKEN, draft, no_server, route_of,
 };
 
 const ZONE: &str = "zab12cd34ef56";
@@ -83,7 +83,7 @@ fn the_credential_is_sent_in_the_body_and_printed_nowhere() {
     )]);
     let home = Home::new();
     let file = path_text(&home.file("cf.json", cloudflare().as_bytes()));
-    let run = Hipc::against(&home, &server).run(&setup_args("cloudflare", &file, &["--yes"]));
+    let run = Hippius::against(&home, &server).run(&setup_args("cloudflare", &file, &["--yes"]));
     assert_eq!(run.ok(), serde_json::from_str::<Value>(answer).unwrap());
     assert_run_clean(&run);
     let sent = server.only_request().json();
@@ -95,7 +95,7 @@ fn the_credential_is_sent_in_the_body_and_printed_nowhere() {
         })
     );
 
-    let run = Hipc::against(&home, &server).run(
+    let run = Hippius::against(&home, &server).run(
         &[
             &["--output", "text"][..],
             &setup_args("cloudflare", &file, &["--yes"]),
@@ -119,7 +119,7 @@ fn route53_sends_its_fields_and_debug_shows_no_body() {
     let home = Home::new();
     let file = path_text(&home.file("aws.json", route53().as_bytes()));
     let run =
-        Hipc::against(&home, &server).run(&setup_args("route53", &file, &["--yes", "--debug"]));
+        Hippius::against(&home, &server).run(&setup_args("route53", &file, &["--yes", "--debug"]));
     assert_eq!(run.code(), Some(0), "{}", run.stderr());
     assert_run_clean(&run);
     assert_eq!(
@@ -137,7 +137,7 @@ fn route53_sends_its_fields_and_debug_shows_no_body() {
     );
 }
 
-/// The answer keeps only what hipc can check: the provider it sent, a `mode` swagger lists,
+/// The answer keeps only what hippius can check: the provider it sent, a `mode` swagger lists,
 /// and a boolean `replace`. Text the server chose (a `confirm`, another provider, an unknown
 /// mode, a string `replace`, `credentials`, any other key) is dropped, and an answer that is
 /// not an object prints as an empty one.
@@ -151,7 +151,8 @@ fn the_answer_keeps_only_values_hip_can_check() {
             [&ZONE, &HOST],
             Reply::json(201, answer),
         )]);
-        let run = Hipc::against(&home, &server).run(&setup_args("cloudflare", &file, &["--yes"]));
+        let run =
+            Hippius::against(&home, &server).run(&setup_args("cloudflare", &file, &["--yes"]));
         assert_run_clean(&run);
         run.ok()
     };
@@ -175,7 +176,7 @@ fn the_answer_keeps_only_values_hip_can_check() {
     assert_eq!(run_with(&format!(r#""{CF_TOKEN}""#)), json!({}));
 }
 
-/// A failed setup says only its status: the message is hipc's own sentence, `details` is
+/// A failed setup says only its status: the message is hippius's own sentence, `details` is
 /// dropped, and the code, the hint, and `side_effects` are as the status sets them, in JSON
 /// and text mode.
 #[test]
@@ -200,7 +201,7 @@ fn an_error_says_only_its_status() {
     ]);
     let home = Home::new();
     let file = path_text(&home.file("cf.json", cloudflare().as_bytes()));
-    let run = Hipc::against(&home, &server).run(&setup_args("cloudflare", &file, &["--yes"]));
+    let run = Hippius::against(&home, &server).run(&setup_args("cloudflare", &file, &["--yes"]));
     let error = run.fails(1, "validation");
     assert_run_clean(&run);
     assert_eq!(
@@ -217,21 +218,21 @@ fn an_error_says_only_its_status() {
 
     let mut args = setup_args("cloudflare", &file, &["--yes"]);
     args[4] = "www.example.com";
-    let error = Hipc::against(&home, &server)
+    let error = Hippius::against(&home, &server)
         .run(&args)
         .fails(1, "not_found");
     assert_eq!(
         error["hint"],
-        format!("run `hipc cdn hostnames list {ZONE}` to see what exists")
+        format!("run `hippius cdn hostnames list {ZONE}` to see what exists")
     );
     args[4] = "api.example.com";
-    let error = Hipc::against(&home, &server)
+    let error = Hippius::against(&home, &server)
         .run(&args)
         .fails(1, "unavailable");
     assert_eq!(error["side_effects"], "partial");
     assert_eq!(error["details"], serde_json::Value::Null, "{error}");
 
-    let run = Hipc::against(&home, &server).run(
+    let run = Hippius::against(&home, &server).run(
         &[
             &["--output", "text"][..],
             &setup_args("cloudflare", &file, &["--yes"]),
@@ -242,8 +243,8 @@ fn an_error_says_only_its_status() {
     assert_run_clean(&run);
     assert!(run.stderr().contains("status `400`"), "{}", run.stderr());
 
-    // An error with no status holds no server text, and keeps hipc's own message.
-    let error = Hipc::new(&home)
+    // An error with no status holds no server text, and keeps hippius's own message.
+    let error = Hippius::new(&home)
         .env("HIPPIUS_TOKEN", TOKEN)
         .run(&setup_args("cloudflare", &file, &["--yes"]))
         .fails(1, "unavailable");
@@ -272,7 +273,7 @@ fn overlapping_credentials_in_the_request_id_are_one_redacted_span() {
     )]);
     let home = Home::new();
     let path = path_text(&home.file("aws.json", file.as_bytes()));
-    let run = Hipc::against(&home, &server).run(&setup_args("route53", &path, &["--yes"]));
+    let run = Hippius::against(&home, &server).run(&setup_args("route53", &path, &["--yes"]));
     let error = run.fails(1, "validation");
     assert_eq!(error["request_id"], "req-<redacted>");
     for part in ["Zr42", "tail-9"] {
@@ -287,12 +288,12 @@ fn it_needs_yes_and_a_dry_run_shows_a_placeholder() {
     let server = Server::start(vec![]);
     let home = Home::new();
     let file = path_text(&home.file("cf.json", cloudflare().as_bytes()));
-    let run = Hipc::against(&home, &server).run(&setup_args("cloudflare", &file, &[]));
+    let run = Hippius::against(&home, &server).run(&setup_args("cloudflare", &file, &[]));
     let error = run.fails(2, "confirmation_required");
     assert_run_clean(&run);
     assert!(error["hint"].as_str().unwrap().contains("--yes"));
 
-    let run = Hipc::tokenless(&home, &server)
+    let run = Hippius::tokenless(&home, &server)
         .run(&[&["--dry-run"][..], &setup_args("cloudflare", &file, &[])].concat());
     let doc = run.ok();
     assert_run_clean(&run);
@@ -311,12 +312,12 @@ fn it_needs_yes_and_a_dry_run_shows_a_placeholder() {
     assert!(server.requests().is_empty());
 }
 
-/// The credential has no flag of its own: the command takes a path, and `hipc schema` lists
+/// The credential has no flag of its own: the command takes a path, and `hippius schema` lists
 /// no other way in.
 #[test]
 fn the_credential_has_no_argv_form() {
     let schema: Value =
-        serde_json::from_str(Hipc::new(&Home::new()).run(&["schema"]).stdout()).unwrap();
+        serde_json::from_str(Hippius::new(&Home::new()).run(&["schema"]).stdout()).unwrap();
     let command = schema["commands"]
         .as_array()
         .unwrap()
@@ -338,7 +339,7 @@ fn the_credential_has_no_argv_form() {
     assert_eq!(command["effect"], "idempotent");
 }
 
-/// Credential files `hipc` refuses, written in `home`, each with what its refusal says.
+/// Credential files `hippius` refuses, written in `home`, each with what its refusal says.
 fn bad_files(home: &Home) -> Vec<(PathBuf, &'static str, &'static str)> {
     let bad = |name: &str, text: &[u8], mode: u32| -> PathBuf {
         let path = home.file(name, text);
@@ -445,7 +446,7 @@ fn a_bad_credentials_file_is_usage_with_zero_requests() {
     for (path, provider, says) in bad_files(&home) {
         let file = path_text(&path);
         for extra in [&["--yes"][..], &["--dry-run"]] {
-            let run = Hipc::against(&home, &server).run(&setup_args(provider, &file, extra));
+            let run = Hippius::against(&home, &server).run(&setup_args(provider, &file, extra));
             let error = run.fails(2, "usage");
             assert_run_clean(&run);
             let message = error["message"].as_str().unwrap();
@@ -457,7 +458,7 @@ fn a_bad_credentials_file_is_usage_with_zero_requests() {
         }
     }
     let open = path_text(&home.path().join("open.json"));
-    let error = Hipc::against(&home, &server)
+    let error = Hippius::against(&home, &server)
         .run(&setup_args("cloudflare", &open, &["--yes"]))
         .fails(2, "usage");
     assert!(
@@ -468,7 +469,7 @@ fn a_bad_credentials_file_is_usage_with_zero_requests() {
         "{error}"
     );
     let missing = path_text(&home.path().join("missing.json"));
-    let error = Hipc::against(&home, &server)
+    let error = Hippius::against(&home, &server)
         .run(&setup_args("route53", &missing, &["--yes"]))
         .fails(2, "usage");
     assert_eq!(
@@ -479,7 +480,7 @@ fn a_bad_credentials_file_is_usage_with_zero_requests() {
     // The token itself passed in place of the path names no file, and is not repeated, a
     // dry run included.
     let run =
-        Hipc::against(&home, &server).run(&setup_args("cloudflare", CF_TOKEN, &["--dry-run"]));
+        Hippius::against(&home, &server).run(&setup_args("cloudflare", CF_TOKEN, &["--dry-run"]));
     let error = run.fails(2, "usage");
     assert_run_clean(&run);
     assert_eq!(
@@ -499,11 +500,11 @@ fn the_file_is_checked_before_the_token() {
     let open = home.file("open.json", cloudflare().as_bytes());
     std::fs::set_permissions(&open, std::fs::Permissions::from_mode(0o644)).unwrap();
     let good = path_text(&home.file("cf.json", cloudflare().as_bytes()));
-    let hipc = || Hipc::tokenless(&home, &server);
-    hipc()
+    let hippius = || Hippius::tokenless(&home, &server);
+    hippius()
         .run(&setup_args("cloudflare", &path_text(&open), &["--yes"]))
         .fails(2, "usage");
-    hipc()
+    hippius()
         .run(&setup_args("cloudflare", &good, &["--yes"]))
         .fails(1, "auth");
     assert!(server.requests().is_empty());
@@ -524,17 +525,20 @@ fn domain_connect_prints_the_link_and_the_next_step() {
     )]);
     let home = Home::new();
     let args = ["cdn", "hostnames", "domain-connect", ZONE, HOST];
-    let doc = Hipc::against(&home, &server).run(&args).ok();
+    let doc = Hippius::against(&home, &server).run(&args).ok();
     assert_eq!(
         doc["url"],
         serde_json::from_str::<Value>(LINK).unwrap()["url"]
     );
     // `HIPPIUS_API_URL` names the origin, so the next command repeats it.
-    let next = format!("hipc --api-url {} cdn hostnames list {ZONE}", server.url());
+    let next = format!(
+        "hippius --api-url {} cdn hostnames list {ZONE}",
+        server.url()
+    );
     assert_eq!(doc["next_step"], next);
     assert_eq!(server.only_request().target, path);
 
-    let run = Hipc::against(&home, &server).run(&[&["--output", "text"][..], &args].concat());
+    let run = Hippius::against(&home, &server).run(&[&["--output", "text"][..], &args].concat());
     assert_eq!(run.code(), Some(0), "{}", run.stderr());
     assert_eq!(
         run.stderr(),
@@ -570,12 +574,12 @@ fn domain_connect_next_step_carries_the_selectors_of_the_run() {
         HOST,
     ];
     let next = format!(
-        "hipc --api-url {} --account {MEMBER} --project {PROJECT} cdn hostnames list {ZONE}",
+        "hippius --api-url {} --account {MEMBER} --project {PROJECT} cdn hostnames list {ZONE}",
         server.url()
     );
-    let hipc = || Hipc::new(&home).with_env_token(server.url(), TOKEN);
-    assert_eq!(hipc().run(&args).ok()["next_step"], next);
-    let run = hipc().run(&[&["--output", "text"][..], &args].concat());
+    let hippius = || Hippius::new(&home).with_env_token(server.url(), TOKEN);
+    assert_eq!(hippius().run(&args).ok()["next_step"], next);
+    let run = hippius().run(&[&["--output", "text"][..], &args].concat());
     assert_eq!(
         run.stderr(),
         format!(
@@ -589,14 +593,14 @@ fn domain_connect_next_step_carries_the_selectors_of_the_run() {
 
     // A profile name with a space is not one plain word: no command is named.
     home.write_config("[profiles.\"café\"]\n");
-    let run = hipc()
+    let run = hippius()
         .env("HIPPIUS_PROFILE", "café")
         .run(&[&["--output", "text"][..], &args].concat());
     assert_eq!(
         run.stderr(),
         "note: open the `url` in the output to publish the records\n"
     );
-    let doc = hipc().env("HIPPIUS_PROFILE", "café").run(&args).ok();
+    let doc = hippius().env("HIPPIUS_PROFILE", "café").run(&args).ok();
     assert_eq!(doc.get("next_step"), None, "{doc}");
 }
 
@@ -639,12 +643,13 @@ fn domain_connect_without_a_url_or_a_template() {
         ("c.example.com", json!({"url": 7})),
     ] {
         let args = ["cdn", "hostnames", "domain-connect", ZONE, host];
-        assert_eq!(Hipc::against(&home, &server).run(&args).ok(), answer);
-        let run = Hipc::against(&home, &server).run(&[&["--output", "text"][..], &args].concat());
+        assert_eq!(Hippius::against(&home, &server).run(&args).ok(), answer);
+        let run =
+            Hippius::against(&home, &server).run(&[&["--output", "text"][..], &args].concat());
         assert_eq!(run.code(), Some(0), "{}", run.stderr());
         assert_eq!(run.stderr(), "", "{host}");
     }
-    let error = Hipc::against(&home, &server)
+    let error = Hippius::against(&home, &server)
         .run(&[
             "cdn",
             "hostnames",
@@ -656,12 +661,12 @@ fn domain_connect_without_a_url_or_a_template() {
     assert_eq!(
         error["hint"],
         format!(
-            "check the hostname with `hipc cdn hostnames list {ZONE}`; if it is there, its DNS \
+            "check the hostname with `hippius cdn hostnames list {ZONE}`; if it is there, its DNS \
              provider has no Domain Connect template, or Domain Connect is off on this server"
         )
     );
     // Any other error keeps its own hint.
-    let error = Hipc::against(&home, &server)
+    let error = Hippius::against(&home, &server)
         .run(&["cdn", "hostnames", "domain-connect", ZONE, "d.example.com"])
         .fails(1, "permission");
     assert!(
@@ -671,7 +676,7 @@ fn domain_connect_without_a_url_or_a_template() {
             .contains("Domain Connect"),
         "{error}"
     );
-    Hipc::against(&home, &server)
+    Hippius::against(&home, &server)
         .run(&["cdn", "hostnames", "domain-connect", "bad", "a.example.com"])
         .fails(2, "usage");
     assert_eq!(server.requests().len(), 8);
@@ -717,11 +722,11 @@ fn echoes_in_unforeseen_forms_reach_no_output() {
     let home = Home::new();
     let path = path_text(&home.file("aws.json", file.as_bytes()));
     let mut args = setup_args("route53", &path, &["--yes"]);
-    let mut runs = vec![Hipc::against(&home, &server).run(&args)];
+    let mut runs = vec![Hippius::against(&home, &server).run(&args)];
     assert_eq!(runs[0].ok(), json!({}));
     args[4] = "www.example.com";
     for mode in ["json", "text"] {
-        let run = Hipc::against(&home, &server).run(&[&["--output", mode][..], &args].concat());
+        let run = Hippius::against(&home, &server).run(&[&["--output", mode][..], &args].concat());
         assert_eq!(run.code(), Some(1), "{}", run.stderr());
         runs.push(run);
     }

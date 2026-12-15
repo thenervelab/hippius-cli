@@ -1,11 +1,11 @@
-//! `hipc s3 buckets objects list`: a bucket's objects, read from the control plane, one page
+//! `hippius s3 buckets objects list`: a bucket's objects, read from the control plane, one page
 //! at a time or every page with `--all`. No object bytes move.
 
 use hippius::routes::s3;
 use serde_json::{Value, json};
 
 use crate::common::{
-    BILLING, Hipc, Home, MEMBER, PROJECT, Reply, Route, Run, Server, draft, route, route_of,
+    BILLING, Hippius, Home, MEMBER, PROJECT, Reply, Route, Run, Server, draft, route, route_of,
 };
 
 const PATH: &str = "/api/objectstore/buckets/photos/objects/";
@@ -25,10 +25,10 @@ fn objects(args: &[&str]) -> Vec<String> {
     argv
 }
 
-fn hipc(server: &Server, args: &[&str]) -> Run {
+fn hippius(server: &Server, args: &[&str]) -> Run {
     let argv = objects(args);
     let argv: Vec<&str> = argv.iter().map(String::as_str).collect();
-    Hipc::against(&Home::new(), server).run(&argv)
+    Hippius::against(&Home::new(), server).run(&argv)
 }
 
 /// The objects route answering `query` (with its `?`). One without a query answers every
@@ -68,7 +68,7 @@ fn one_page_is_the_envelope_of_contents_with_the_token_and_the_other_fields() {
         OBJECT = OBJECT
     );
     let server = Server::start(vec![page("", &first)]);
-    let run = hipc(&server, &["photos"]);
+    let run = hippius(&server, &["photos"]);
     let doc = run.ok();
     let object: Value = serde_json::from_str(OBJECT).unwrap();
     assert_eq!(doc["items"], json!([object]));
@@ -95,7 +95,7 @@ fn one_page_is_the_envelope_of_contents_with_the_token_and_the_other_fields() {
 #[test]
 fn the_flags_become_max_keys_prefix_and_the_continuation_token() {
     let server = Server::start(vec![page("", &listing(&["2026/b"], None))]);
-    let doc = hipc(
+    let doc = hippius(
         &server,
         &[
             "photos",
@@ -110,7 +110,7 @@ fn the_flags_become_max_keys_prefix_and_the_continuation_token() {
     .ok();
     assert_eq!(doc["items"], json!([{"Key": "2026/b"}]));
     assert_eq!(doc["next_page_token"], Value::Null);
-    hipc(&server, &["photos", "--limit", "1"]).ok();
+    hippius(&server, &["photos", "--limit", "1"]).ok();
     assert_eq!(
         targets(&server),
         [
@@ -126,7 +126,7 @@ fn text_mode_prints_the_objects() {
     let argv = objects(&["photos"]);
     let mut full = vec!["--output", "text"];
     full.extend(argv.iter().map(String::as_str));
-    let run = Hipc::against(&Home::new(), &server).run(&full);
+    let run = Hippius::against(&Home::new(), &server).run(&full);
     assert_eq!(run.code(), Some(0), "{}", run.stderr());
     assert!(run.stdout().contains("2026/a.jpg"), "{}", run.stdout());
 }
@@ -140,7 +140,7 @@ fn text_mode_escapes_the_control_characters_of_a_key() {
     let argv = objects(&["photos"]);
     let mut full = vec!["--output", "text"];
     full.extend(argv.iter().map(String::as_str));
-    let run = Hipc::against(&Home::new(), &server).run(&full);
+    let run = Hippius::against(&Home::new(), &server).run(&full);
     assert_eq!(run.code(), Some(0), "{}", run.stderr());
     assert!(
         !run.stdout().contains(['\u{1b}', '\u{7}']),
@@ -163,10 +163,10 @@ fn an_empty_bucket_is_an_empty_page_and_an_empty_token_is_the_last_page() {
         r#"{"Contents":[],"IsTruncated":false,"NextContinuationToken":""}"#,
     ] {
         let server = Server::start(vec![page("", body)]);
-        let doc = hipc(&server, &["photos"]).ok();
+        let doc = hippius(&server, &["photos"]).ok();
         assert_eq!(doc["items"], json!([]), "{body}");
         assert_eq!(doc["next_page_token"], Value::Null, "{body}");
-        let all = hipc(&server, &["photos", "--all"]).ok();
+        let all = hippius(&server, &["photos", "--all"]).ok();
         assert_eq!(all, json!([]), "{body}");
         assert_eq!(server.requests().len(), 2, "{body}");
     }
@@ -182,7 +182,7 @@ fn all_follows_the_tokens_until_none_is_left_and_prints_one_array() {
         page("?max_keys=2&continuation_token=t2", &listing(&["e"], None)),
         page("?max_keys=2", &listing(&["a", "b"], Some("t1"))),
     ]);
-    let all = hipc(&server, &["photos", "--limit", "2", "--all"]).ok();
+    let all = hippius(&server, &["photos", "--limit", "2", "--all"]).ok();
     assert_eq!(
         all,
         json!([{"Key": "a"}, {"Key": "b"}, {"Key": "c"}, {"Key": "d"}, {"Key": "e"}])
@@ -203,7 +203,7 @@ fn all_follows_the_tokens_until_none_is_left_and_prints_one_array() {
         ),
         page("?max_keys=100&prefix=p%2F", &listing(&["p/a"], Some("t1"))),
     ]);
-    let all = hipc(&prefixed, &["photos", "--prefix", "p/", "--all"]).ok();
+    let all = hippius(&prefixed, &["photos", "--prefix", "p/", "--all"]).ok();
     assert_eq!(all, json!([{"Key": "p/a"}, {"Key": "p/b"}]));
 }
 
@@ -220,7 +220,7 @@ fn all_stops_on_a_token_that_leads_back() {
         ),
         page("?max_keys=100", &listing(&[], Some("t1"))),
     ]);
-    let error = hipc(&server, &["photos", "--all"]).fails(1, "internal");
+    let error = hippius(&server, &["photos", "--all"]).fails(1, "internal");
     assert_eq!(
         error["message"],
         "the API's next page leads back to `t1`, which was already read"
@@ -241,7 +241,7 @@ fn all_stops_after_a_thousand_pages() {
     });
     let argv = objects(&["photos", "--all"]);
     let argv: Vec<&str> = argv.iter().map(String::as_str).collect();
-    let error = Hipc::against(&Home::new(), &server)
+    let error = Hippius::against(&Home::new(), &server)
         .run(&argv)
         .fails(1, "internal");
     assert!(
@@ -265,7 +265,7 @@ fn all_stops_once_the_pages_hold_more_than_64_mib() {
         page("?max_keys=100&continuation_token=t2", &padded("t3")),
         page("?max_keys=100", &padded("t1")),
     ]);
-    let error = hipc(&server, &["photos", "--all"]).fails(1, "internal");
+    let error = hippius(&server, &["photos", "--all"]).fails(1, "internal");
     assert_eq!(
         error["message"],
         "the list is larger than 64 MiB across its pages, so reading stopped"
@@ -315,12 +315,12 @@ fn an_answer_that_is_not_a_listing_is_internal() {
         ),
     ] {
         let server = Server::start(vec![page("", body)]);
-        let error = hipc(&server, &["photos"]).fails(1, "internal");
+        let error = hippius(&server, &["photos"]).fails(1, "internal");
         assert!(
             error["message"].as_str().unwrap().contains(says),
             "{body}: {error}"
         );
-        hipc(&server, &["photos", "--all"]).fails(1, "internal");
+        hippius(&server, &["photos", "--all"]).fails(1, "internal");
     }
 }
 
@@ -331,7 +331,7 @@ fn a_server_token_that_page_token_would_refuse_is_internal() {
         for truncated in [r#","IsTruncated":true"#, ""] {
             let body = format!(r#"{{"Contents":[]{truncated},"NextContinuationToken":"{token}"}}"#);
             let server = Server::start(vec![page("", &body)]);
-            let error = hipc(&server, &["photos"]).fails(1, "internal");
+            let error = hippius(&server, &["photos"]).fails(1, "internal");
             assert!(
                 error["message"]
                     .as_str()
@@ -343,7 +343,7 @@ fn a_server_token_that_page_token_would_refuse_is_internal() {
                 !error["message"].as_str().unwrap().contains("aaaa"),
                 "the token is not quoted"
             );
-            hipc(&server, &["photos", "--all"]).fails(1, "internal");
+            hippius(&server, &["photos", "--all"]).fails(1, "internal");
         }
     }
 }
@@ -360,10 +360,10 @@ fn every_printed_token_is_one_page_token_takes() {
         ),
         page("?max_keys=100", &listing(&["a"], Some(&token))),
     ]);
-    let first = hipc(&server, &["photos"]).ok();
+    let first = hippius(&server, &["photos"]).ok();
     let printed = first["next_page_token"].as_str().unwrap().to_owned();
     assert_eq!(printed, token);
-    let next = hipc(&server, &["photos", "--page-token", &printed]).ok();
+    let next = hippius(&server, &["photos", "--page-token", &printed]).ok();
     assert_eq!(next["items"], json!([{"Key": "b"}]));
     assert_eq!(next["next_page_token"], Value::Null);
 }
@@ -372,10 +372,10 @@ fn every_printed_token_is_one_page_token_takes() {
 fn a_page_that_is_not_truncated_is_the_last_whatever_token_it_carries() {
     let body = r#"{"Contents":[{"Key":"a"}],"IsTruncated":false,"NextContinuationToken":"t1"}"#;
     let server = Server::start(vec![page("", body)]);
-    let doc = hipc(&server, &["photos"]).ok();
+    let doc = hippius(&server, &["photos"]).ok();
     assert_eq!(doc["items"], json!([{"Key": "a"}]));
     assert_eq!(doc["next_page_token"], Value::Null);
-    let all = hipc(&server, &["photos", "--all"]).ok();
+    let all = hippius(&server, &["photos", "--all"]).ok();
     assert_eq!(all, json!([{"Key": "a"}]));
     assert_eq!(server.requests().len(), 2);
     // Not even a token `--page-token` would refuse is read on the last page.
@@ -383,7 +383,10 @@ fn a_page_that_is_not_truncated_is_the_last_whatever_token_it_carries() {
         "",
         r#"{"Contents":[],"IsTruncated":false,"NextContinuationToken":"a b"}"#,
     )]);
-    assert_eq!(hipc(&odd, &["photos"]).ok()["next_page_token"], Value::Null);
+    assert_eq!(
+        hippius(&odd, &["photos"]).ok()["next_page_token"],
+        Value::Null
+    );
 }
 
 #[test]
@@ -395,7 +398,7 @@ fn a_repeated_token_is_quoted_whole() {
         ),
         page("?max_keys=100", &listing(&[], Some("a?b=c#d"))),
     ]);
-    let error = hipc(&server, &["photos", "--all"]).fails(1, "internal");
+    let error = hippius(&server, &["photos", "--all"]).fails(1, "internal");
     assert_eq!(
         error["message"],
         "the API's next page leads back to `a?b=c#d`, which was already read"
@@ -420,11 +423,11 @@ fn bad_flags_are_usage_before_any_request_or_token() {
     ] {
         let argv = objects(args);
         let argv: Vec<&str> = argv.iter().map(String::as_str).collect();
-        Hipc::tokenless(&Home::new(), &server)
+        Hippius::tokenless(&Home::new(), &server)
             .run(&argv)
             .fails(2, "usage");
     }
-    let error = hipc(&server, &["photos", "--page-token", "a b"]).fails(2, "usage");
+    let error = hippius(&server, &["photos", "--page-token", "a b"]).fails(2, "usage");
     assert!(
         error["message"]
             .as_str()
@@ -434,11 +437,11 @@ fn bad_flags_are_usage_before_any_request_or_token() {
     );
     // The longest token is taken.
     let longest = "a".repeat(16 * 1024);
-    hipc(&server, &["photos", "--page-token", &longest, "--dry-run"]).ok();
+    hippius(&server, &["photos", "--page-token", &longest, "--dry-run"]).ok();
     assert!(server.requests().is_empty());
     let argv = objects(&["photos"]);
     let argv: Vec<&str> = argv.iter().map(String::as_str).collect();
-    Hipc::tokenless(&Home::new(), &server)
+    Hippius::tokenless(&Home::new(), &server)
         .run(&argv)
         .fails(1, "auth");
     assert!(server.requests().is_empty());
@@ -451,7 +454,7 @@ fn a_missing_bucket_is_not_found_with_a_hint_to_list_the_buckets() {
         [&"photos"],
         Reply::json(404, r#"{"detail":"Bucket not found"}"#),
     )]);
-    let error = hipc(&server, &["photos"]).fails(1, "not_found");
+    let error = hippius(&server, &["photos"]).fails(1, "not_found");
     assert_eq!(
         error["message"],
         "cannot list the objects of the bucket `photos`: the API says `Bucket not found`"
@@ -460,7 +463,7 @@ fn a_missing_bucket_is_not_found_with_a_hint_to_list_the_buckets() {
         error["hint"]
             .as_str()
             .unwrap()
-            .contains("hipc s3 buckets list"),
+            .contains("hippius s3 buckets list"),
         "{error}"
     );
     assert_eq!(error["side_effects"], "none");
@@ -471,15 +474,15 @@ fn a_membership_and_a_project_go_on_the_request_and_a_billing_account_is_refused
     let server = Server::start(vec![page("", &listing(&[], None))]);
     let argv = objects(&["photos"]);
     let argv: Vec<&str> = argv.iter().map(String::as_str).collect();
-    Hipc::against(&Home::new(), &server)
+    Hippius::against(&Home::new(), &server)
         .env("HIPPIUS_ACCOUNT", MEMBER)
         .env("HIPPIUS_PROJECT", PROJECT)
         .run(&argv)
         .ok();
     let mut flagged = vec!["--project", PROJECT];
     flagged.extend(&argv);
-    Hipc::against(&Home::new(), &server).run(&flagged).ok();
-    hipc(&server, &["photos"]).ok();
+    Hippius::against(&Home::new(), &server).run(&flagged).ok();
+    hippius(&server, &["photos"]).ok();
     let sent: Vec<(Option<String>, Option<String>)> = server
         .requests()
         .iter()
@@ -501,7 +504,7 @@ fn a_membership_and_a_project_go_on_the_request_and_a_billing_account_is_refused
     );
     let mut billed = vec!["--billing", BILLING];
     billed.extend(&argv);
-    Hipc::against(&Home::new(), &server)
+    Hippius::against(&Home::new(), &server)
         .run(&billed)
         .fails(2, "billing_scope_unsupported");
     assert_eq!(server.requests().len(), 3);
@@ -529,7 +532,7 @@ fn a_dry_run_names_the_first_request_without_a_token() {
         let mut argv = objects(args);
         argv.push("--dry-run".to_owned());
         let argv: Vec<&str> = argv.iter().map(String::as_str).collect();
-        let doc = Hipc::tokenless(&Home::new(), &server)
+        let doc = Hippius::tokenless(&Home::new(), &server)
             .env("HIPPIUS_ACCOUNT", MEMBER)
             .run(&argv)
             .ok();
@@ -547,7 +550,7 @@ fn a_dry_run_names_the_first_request_without_a_token() {
 
 #[test]
 fn the_help_points_at_the_aws_cli_with_the_profile_s3_configure_writes() {
-    let run = Hipc::new(&Home::new()).run(&["s3", "buckets", "objects", "list", "--help"]);
+    let run = Hippius::new(&Home::new()).run(&["s3", "buckets", "objects", "list", "--help"]);
     assert_eq!(run.code(), Some(0), "{}", run.stderr());
     assert!(
         run.stdout()
@@ -555,8 +558,8 @@ fn the_help_points_at_the_aws_cli_with_the_profile_s3_configure_writes() {
         "{}",
         run.stdout()
     );
-    // The profile named is the one `hipc s3 configure` writes by default.
-    let configure = Hipc::new(&Home::new()).run(&["s3", "configure", "--help"]);
+    // The profile named is the one `hippius s3 configure` writes by default.
+    let configure = Hippius::new(&Home::new()).run(&["s3", "configure", "--help"]);
     assert!(
         configure.stdout().contains("[default: hippius]"),
         "{}",
@@ -577,7 +580,7 @@ fn text(server: &Server, args: &[&str]) -> String {
     let argv = objects(args);
     let mut full = vec!["--output", "text"];
     full.extend(argv.iter().map(String::as_str));
-    let run = Hipc::against(&Home::new(), server).run(&full);
+    let run = Hippius::against(&Home::new(), server).run(&full);
     assert_eq!(run.code(), Some(0), "{}", run.stderr());
     run.stdout().to_owned()
 }
@@ -585,8 +588,8 @@ fn text(server: &Server, args: &[&str]) -> String {
 #[test]
 fn delimiter_goes_after_the_prefix_and_before_the_token_and_is_left_out_without_the_flag() {
     let server = Server::start(vec![page("", &listing(&[], None))]);
-    hipc(&server, &["photos", "--delimiter", "/"]).ok();
-    hipc(
+    hippius(&server, &["photos", "--delimiter", "/"]).ok();
+    hippius(
         &server,
         &[
             "photos",
@@ -599,7 +602,7 @@ fn delimiter_goes_after_the_prefix_and_before_the_token_and_is_left_out_without_
         ],
     )
     .ok();
-    hipc(&server, &["photos", "--prefix", "2026/"]).ok();
+    hippius(&server, &["photos", "--prefix", "2026/"]).ok();
     assert_eq!(
         targets(&server),
         [
@@ -618,7 +621,7 @@ fn one_page_keeps_its_folders_in_common_prefixes_beside_the_objects() {
         "",
         &folder_listing(&["2025/", "2026/"], &["top.txt"], Some("t1")),
     )]);
-    let doc = hipc(&server, &["photos", "--delimiter", "/"]).ok();
+    let doc = hippius(&server, &["photos", "--delimiter", "/"]).ok();
     assert_eq!(doc["items"], json!([{"Key": "top.txt"}]));
     assert_eq!(
         doc["CommonPrefixes"],
@@ -643,7 +646,7 @@ fn all_puts_every_pages_folders_once_before_the_objects() {
             &folder_listing(&["a/", "b/"], &["x"], Some("t1")),
         ),
     ]);
-    let all = hipc(
+    let all = hippius(
         &server,
         &["photos", "--limit", "2", "--delimiter", "/", "--all"],
     )
@@ -672,7 +675,7 @@ fn all_puts_every_pages_folders_once_before_the_objects() {
         "",
         r#"{"Contents":[{"Key":"a"}],"CommonPrefixes":null,"IsTruncated":false}"#,
     )]);
-    let all = hipc(&none, &["photos", "--delimiter", "/", "--all"]).ok();
+    let all = hippius(&none, &["photos", "--delimiter", "/", "--all"]).ok();
     assert_eq!(all, json!([{"Key": "a"}]));
 }
 
@@ -780,7 +783,7 @@ fn common_prefixes_that_are_not_folders_are_internal() {
     ] {
         let body = format!(r#"{{"Contents":[],"CommonPrefixes":{prefixes}}}"#);
         let server = Server::start(vec![page("", &body)]);
-        let error = hipc(&server, &["photos", "--delimiter", "/"]).fails(1, "internal");
+        let error = hippius(&server, &["photos", "--delimiter", "/"]).fails(1, "internal");
         assert!(
             error["message"]
                 .as_str()
@@ -788,14 +791,14 @@ fn common_prefixes_that_are_not_folders_are_internal() {
                 .contains("`CommonPrefixes` is not a list of folders"),
             "{body}: {error}"
         );
-        hipc(&server, &["photos", "--delimiter", "/", "--all"]).fails(1, "internal");
+        hippius(&server, &["photos", "--delimiter", "/", "--all"]).fails(1, "internal");
     }
 }
 
 #[test]
 fn an_empty_delimiter_is_usage_before_any_request() {
     let server = Server::start(vec![]);
-    let error = hipc(&server, &["photos", "--delimiter", ""]).fails(2, "usage");
+    let error = hippius(&server, &["photos", "--delimiter", ""]).fails(2, "usage");
     assert!(
         error["message"]
             .as_str()
@@ -803,7 +806,7 @@ fn an_empty_delimiter_is_usage_before_any_request() {
             .contains("the text that separates the levels of a key"),
         "{error}"
     );
-    hipc(&server, &["photos", "--delimiter=", "--all"]).fails(2, "usage");
+    hippius(&server, &["photos", "--delimiter=", "--all"]).fails(2, "usage");
     assert!(server.requests().is_empty());
 }
 
@@ -820,7 +823,7 @@ fn a_dry_run_names_the_delimiter() {
         "--dry-run",
     ]);
     let argv: Vec<&str> = argv.iter().map(String::as_str).collect();
-    let doc = Hipc::tokenless(&Home::new(), &server)
+    let doc = Hippius::tokenless(&Home::new(), &server)
         .env("HIPPIUS_ACCOUNT", MEMBER)
         .run(&argv)
         .ok();

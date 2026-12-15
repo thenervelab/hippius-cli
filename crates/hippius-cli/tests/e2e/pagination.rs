@@ -4,7 +4,7 @@
 
 use serde_json::{Value, json};
 
-use crate::common::{Hipc, Home, MEMBER, Reply, Run, Server, route, route_each};
+use crate::common::{Hippius, Home, MEMBER, Reply, Run, Server, route, route_each};
 
 const ZONE: &str = "zab12cd34ef56";
 const VPC: &str = "11111111-1111-1111-1111-111111111111";
@@ -308,7 +308,7 @@ const PAGED_BY_NUMBER: &[(&[&str], &str)] = &[
 fn run(server: &Server, args: &[&str]) -> Run {
     let mut argv = vec!["--json"];
     argv.extend_from_slice(args);
-    Hipc::against(&Home::new(), server).run(&argv)
+    Hippius::against(&Home::new(), server).run(&argv)
 }
 
 /// A page with a `next` link, under `key`, as each route shapes its list.
@@ -342,12 +342,12 @@ fn every_list_read_whole_refuses_a_next_link() {
                 .contains("the API split a list into pages"),
             "{args:?}: {error}"
         );
-        // The hint names the route read, as `hipc api` takes it, so it runs as written.
+        // The hint names the route read, as `hippius api` takes it, so it runs as written.
         let hint = error["hint"].as_str().unwrap();
         assert_eq!(
             hint,
             format!(
-                "run `hipc api GET {}` to see the answer and its `next` link",
+                "run `hippius api GET {}` to see the answer and its `next` link",
                 path.strip_prefix("/api").unwrap()
             ),
             "{args:?}"
@@ -362,23 +362,23 @@ fn every_list_read_whole_refuses_a_next_link() {
     }
 }
 
-/// Runs the command in backticks in `hint`, word for word without the leading `hipc`,
+/// Runs the command in backticks in `hint`, word for word without the leading `hippius`,
 /// against `server`, and returns what it printed.
 fn run_hint(server: &Server, hint: &str) -> Value {
     let command = hint.split('`').nth(1).expect("a command in backticks");
     let argv: Vec<&str> = command.split_whitespace().collect();
-    assert_eq!(argv[0], "hipc", "{hint}");
-    Hipc::against(&Home::new(), server).run(&argv[1..]).ok()
+    assert_eq!(argv[0], "hippius", "{hint}");
+    Hippius::against(&Home::new(), server).run(&argv[1..]).ok()
 }
 
-/// Every `... list` in `hipc schema` that does not page is in exactly one of [`READ_WHOLE`],
+/// Every `... list` in `hippius schema` that does not page is in exactly one of [`READ_WHOLE`],
 /// [`FOLLOWED_WHOLE`], or [`NOT_READ_WHOLE`] with its reason, so a new list read whole cannot
 /// miss these tests.
 /// Only the `... list` commands: the schema does not say which commands print a list, so a
 /// list under another name, such as `drive plans`, is in [`READ_WHOLE`] by hand.
 #[test]
 fn every_list_that_does_not_page_is_audited() {
-    let schema = Hipc::new(&Home::new()).run(&["schema"]).ok();
+    let schema = Hippius::new(&Home::new()).run(&["schema"]).ok();
     for command in schema["commands"].as_array().unwrap() {
         let path: Vec<&str> = command["path"]
             .as_array()
@@ -508,7 +508,7 @@ fn a_list_inside_an_object_refuses_a_next_that_is_not_a_link() {
     run(&server, &["cdn", "zones", "list"]).fails(1, "internal");
 }
 
-/// `hipc account get` finds the selected account in the list of accounts: one on the page
+/// `hippius account get` finds the selected account in the list of accounts: one on the page
 /// read is the answer whatever comes after it, and one missing from a page with a `next`
 /// link is `internal`, not `not_a_member`, as it may be on a later page.
 #[test]
@@ -525,11 +525,11 @@ fn account_get_reads_the_page_and_refuses_a_miss_on_a_page_split() {
     };
     let get = |body: &str, account: &str| {
         let server = Server::start(vec![route("GET", "/api/accounts/", Reply::json(200, body))]);
-        let mut hipc = Hipc::against(&Home::new(), &server);
+        let mut hippius = Hippius::against(&Home::new(), &server);
         if account != "self" {
-            hipc = hipc.env("HIPPIUS_ACCOUNT", account);
+            hippius = hippius.env("HIPPIUS_ACCOUNT", account);
         }
-        hipc.run(&["--json", "account", "get"])
+        hippius.run(&["--json", "account", "get"])
     };
     // On the page read: the account itself, and the token's own account, marked `is_owner`.
     assert_eq!(
@@ -558,12 +558,12 @@ fn account_get_reads_the_page_and_refuses_a_miss_on_a_page_split() {
     );
     assert_eq!(
         error["hint"],
-        "run `hipc api GET /accounts/` to see the answer and its `next` link"
+        "run `hippius api GET /accounts/` to see the answer and its `next` link"
     );
     get(&accounts(false), missing).fails(1, "not_a_member");
 }
 
-/// `hipc account members update` reads the members to guard the grants it would drop: a
+/// `hippius account members update` reads the members to guard the grants it would drop: a
 /// member on the page read is guarded as on a whole list, and one missing from a page with a
 /// `next` link is `internal`, not `not_found`, with no PATCH.
 #[test]
@@ -593,7 +593,7 @@ fn members_update_reads_the_page_and_refuses_a_miss_on_a_page_split() {
             "vms=viewer",
             "--yes",
         ];
-        let run = Hipc::against(&Home::new(), &server).run(&argv);
+        let run = Hippius::against(&Home::new(), &server).run(&argv);
         let methods: Vec<String> = server.requests().into_iter().map(|r| r.method).collect();
         (run, methods)
     };
@@ -611,7 +611,7 @@ fn members_update_reads_the_page_and_refuses_a_miss_on_a_page_split() {
     );
     assert_eq!(
         error["hint"],
-        "run `hipc api GET /accounts/members/` to see the answer and its `next` link"
+        "run `hippius api GET /accounts/members/` to see the answer and its `next` link"
     );
     assert_eq!(methods, ["GET"]);
 }
@@ -622,7 +622,7 @@ fn members_update_reads_the_page_and_refuses_a_miss_on_a_page_split() {
 #[test]
 fn no_list_read_whole_takes_a_page_flag() {
     let page_flags = ["--limit", "--page-token", "--all"];
-    let schema = Hipc::new(&Home::new()).run(&["schema"]).ok();
+    let schema = Hippius::new(&Home::new()).run(&["schema"]).ok();
     let commands = schema["commands"]
         .as_array()
         .expect("the schema lists commands");
@@ -646,7 +646,7 @@ fn no_list_read_whole_takes_a_page_flag() {
     let home = Home::new();
     for flag in [&["--limit", "2"][..], &["--page-token", "2"], &["--all"]] {
         let argv = [&["--json"][..], READ_WHOLE[0].0, flag].concat();
-        let error = Hipc::new(&home).run(&argv).fails(2, "usage");
+        let error = Hippius::new(&home).run(&argv).fails(2, "usage");
         assert_eq!(
             error["message"],
             format!("unexpected argument `{}` found", flag[0]),
@@ -655,11 +655,11 @@ fn no_list_read_whole_takes_a_page_flag() {
     }
 }
 
-/// `hipc schema` names exactly the lists the server pages as paginated, each with the flags
+/// `hippius schema` names exactly the lists the server pages as paginated, each with the flags
 /// its server takes, so a flag added or dropped goes through this audit again.
 #[test]
 fn the_lists_that_page_are_the_ones_the_server_pages() {
-    let schema = Hipc::new(&Home::new()).run(&["schema"]).ok();
+    let schema = Hippius::new(&Home::new()).run(&["schema"]).ok();
     let paged: Vec<(String, Vec<String>)> = schema["commands"]
         .as_array()
         .unwrap()
@@ -681,7 +681,7 @@ fn the_lists_that_page_are_the_ones_the_server_pages() {
                 .collect();
             (path.join(" "), flags)
         })
-        // `hipc api` pages any route with `--all`, which this audit does not cover.
+        // `hippius api` pages any route with `--all`, which this audit does not cover.
         .filter(|(path, _)| path != "api")
         .collect();
     let expected: Vec<(String, Vec<String>)> = PAGED
@@ -951,7 +951,7 @@ fn a_page_token_of_zero_is_a_usage_error() {
         .chain([&["hub", "models", "list"][..]]);
     for args in lists {
         for token in ["0", "00"] {
-            let error = Hipc::new(&home)
+            let error = Hippius::new(&home)
                 .run(&with(&with(&["--json"], args), &["--page-token", token]))
                 .fails(2, "usage");
             assert!(

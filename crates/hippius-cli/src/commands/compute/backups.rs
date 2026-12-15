@@ -1,4 +1,4 @@
-//! `hipc compute backups`: a VM's backup policy, its backups, and a restore.
+//! `hippius compute backups`: a VM's backup policy, its backups, and a restore.
 
 use hippius::routes::EmptyBody;
 use hippius::routes::compute::{self, BackupExportView, Vm};
@@ -89,7 +89,7 @@ fn policy_update(ctx: &Context<'_>, client: &Client, args: &BackupPolicyUpdate) 
             phrase::count(u64::from(seconds), "second")
         ));
     let consequence = "stored backups are billed per GB-hour from the balance, at the price \
-                       `hipc compute backups options` shows";
+                       `hippius compute backups options` shows";
     let wanted = seconds.to_string();
     let catalog = intervals(&wanted);
     match send_from_catalog(ctx, client, Some(&catalog), &request, Some(consequence))? {
@@ -117,7 +117,7 @@ pub(super) fn intervals(wanted: &str) -> Catalog<'_> {
         },
         what: "a backup interval",
         wanted,
-        listed_by: "hipc compute backups options",
+        listed_by: "hippius compute backups options",
     }
 }
 
@@ -130,11 +130,11 @@ fn options() -> Request {
 /// VM's `name`, which only a read can give, and a dry run sends nothing.
 const NAME_PLACEHOLDER: &str = "<the VM's name>";
 
-/// `POST .../backups/restore/`. Swagger: "`confirm` must be the VM's `name`, exactly". `hipc` fills
-/// it from `GET /api/compute/vms/<vm_id>/` rather than taking a `--confirm-name` flag, which would
-/// be a second confirmation beside `--yes`. The read comes before the question, so the question
-/// names the VM whose disk is overwritten and the name the server checks is one the person saw (a
-/// read after the question would let a wrong id be confirmed under a name nobody read). With
+/// `POST .../backups/restore/`. Swagger: "`confirm` must be the VM's `name`, exactly". `hippius`
+/// fills it from `GET /api/compute/vms/<vm_id>/` rather than taking a `--confirm-name` flag, which
+/// would be a second confirmation beside `--yes`. The read comes before the question, so the
+/// question names the VM whose disk is overwritten and the name the server checks is one the person
+/// saw (a read after the question would let a wrong id be confirmed under a name nobody read). With
 /// `--yes` nobody sees the question, and the server's check is the only guard. The local refusals
 /// (an account the route cannot use, the token) run before that read. A failed read is the error,
 /// and nothing is written. A dry run sends neither: its document is the POST with the name as a
@@ -196,7 +196,7 @@ fn restore(ctx: &Context<'_>, client: &Client, args: &BackupRestore) -> Result<P
     )
 }
 
-/// What a backup policy delete leaves, for its question and `hipc api`'s.
+/// What a backup policy delete leaves, for its question and `hippius api`'s.
 pub(crate) const BACKUPS_KEPT: &str =
     "the backups already taken are kept 7 days, billed while kept, then deleted";
 
@@ -206,7 +206,7 @@ fn export_backup(ctx: &Context<'_>, client: &Client, args: &BackupExport) -> Res
     let request = Request::to(&compute::BACKUP_EXPORT, [vm_id, run_id])
         .json(&EmptyBody {})
         .changes_nothing()
-        .listed_by("hipc compute backups list")
+        .listed_by("hippius compute backups list")
         .about(format!(
             "export the encrypted artifacts of backup `{run_id}` for the VM `{vm_id}`"
         ));

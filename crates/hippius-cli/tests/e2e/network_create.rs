@@ -1,11 +1,11 @@
-//! `hipc network create`, the `POST /api/network/provision/` that sets up the account's
+//! `hippius network create`, the `POST /api/network/provision/` that sets up the account's
 //! private network, and the error every network command gives while it is not set up.
 
 use hippius::routes::network;
 use serde_json::{Value, json};
 
 use crate::common::{
-    BILLING, Hipc, Home, MEMBER, PROJECT, Reply, Server, draft, one_request_dry_run, route,
+    BILLING, Hippius, Home, MEMBER, PROJECT, Reply, Server, draft, one_request_dry_run, route,
     route_each, route_of,
 };
 use crate::network::{COMMANDS, SUMMARY};
@@ -15,11 +15,11 @@ const PROVISION: &str = "/api/network/provision/";
 /// The live answer of a network read before the network exists (2026-11-03).
 const NOT_SET_UP: &str = r#"{"detail":"You must call /api/network/provision/ first."}"#;
 
-/// The hint of a network that is not set up, for a run by [`Hipc::against`] `server` given
+/// The hint of a network that is not set up, for a run by [`Hippius::against`] `server` given
 /// `globals` (each followed by a space) before the origin it carries.
 fn create_hint(server: &Server, globals: &str) -> String {
     format!(
-        "run `hipc {globals}--api-url {} network create --yes` to create the account's \
+        "run `hippius {globals}--api-url {} network create --yes` to create the account's \
          private network",
         server.url()
     )
@@ -32,7 +32,7 @@ fn create_with_yes_sends_a_post_without_a_body_and_prints_the_summary() {
         [],
         Reply::json(200, SUMMARY),
     )]);
-    let doc = Hipc::against(&Home::new(), &server)
+    let doc = Hippius::against(&Home::new(), &server)
         .run(&["network", "create", "--yes"])
         .ok();
     assert_eq!(doc, serde_json::from_str::<Value>(SUMMARY).unwrap());
@@ -55,7 +55,7 @@ fn a_repeat_create_prints_the_existing_network() {
     )]);
     let home = Home::new();
     for (answer, peers) in [(SUMMARY, 2), (existing.as_str(), 5)] {
-        let doc = Hipc::against(&home, &server)
+        let doc = Hippius::against(&home, &server)
             .run(&["network", "create", "--yes"])
             .ok();
         assert_eq!(doc, serde_json::from_str::<Value>(answer).unwrap());
@@ -76,7 +76,7 @@ fn a_repeat_create_prints_the_existing_network() {
 fn create_without_yes_is_refused_and_sends_nothing() {
     let server = Server::start(vec![]);
     let home = Home::new();
-    let error = Hipc::against(&home, &server)
+    let error = Hippius::against(&home, &server)
         .run(&["network", "create"])
         .fails(2, "confirmation_required");
     assert_eq!(
@@ -85,7 +85,7 @@ fn create_without_yes_is_refused_and_sends_nothing() {
     );
     assert_eq!(error["hint"], "pass `--yes` to confirm");
     // `--no-input` never confirms either.
-    Hipc::against(&home, &server)
+    Hippius::against(&home, &server)
         .run(&["network", "create", "--no-input"])
         .fails(2, "confirmation_required");
     assert!(server.requests().is_empty());
@@ -101,7 +101,7 @@ fn a_membership_is_named_in_the_question_and_sent_as_the_header() {
         Reply::json(200, SUMMARY),
     )]);
     let home = Home::new();
-    let error = Hipc::against(&home, &server)
+    let error = Hippius::against(&home, &server)
         .run(&["--account", MEMBER, "network", "create"])
         .fails(2, "confirmation_required");
     assert_eq!(
@@ -112,7 +112,7 @@ fn a_membership_is_named_in_the_question_and_sent_as_the_header() {
         )
     );
     assert!(server.requests().is_empty());
-    Hipc::against(&home, &server)
+    Hippius::against(&home, &server)
         .run(&["--account", MEMBER, "network", "create", "--yes"])
         .ok();
     assert_eq!(
@@ -132,7 +132,7 @@ fn a_dry_run_needs_no_token_and_sends_nothing() {
             args.extend(["--account", account]);
         }
         args.extend(["network", "create"]);
-        let doc = Hipc::tokenless(&home, &server)
+        let doc = Hippius::tokenless(&home, &server)
             .env_remove("HIPPIUS_TOKEN")
             .run(&args)
             .dry_ok();
@@ -159,19 +159,19 @@ fn a_dry_run_needs_no_token_and_sends_nothing() {
 fn a_stored_project_is_refused_and_a_stored_billing_account_skipped() {
     let server = Server::start(vec![]);
     let home = Home::new();
-    Hipc::new(&home)
+    Hippius::new(&home)
         .run(&["account", "projects", "use", PROJECT])
         .ok();
     for extra in ["--yes", "--dry-run"] {
-        Hipc::against(&home, &server)
+        Hippius::against(&home, &server)
             .run(&["network", "create", extra])
             .fails(2, "project_scope_unsupported");
     }
     let home = Home::new();
-    Hipc::new(&home)
+    Hippius::new(&home)
         .run(&["account", "billing-accounts", "use", BILLING])
         .ok();
-    let doc = Hipc::against(&home, &server)
+    let doc = Hippius::against(&home, &server)
         .run(&["network", "create", "--dry-run"])
         .ok();
     assert!(!doc.to_string().contains(BILLING), "{doc}");
@@ -188,7 +188,7 @@ fn a_failed_create_says_what_may_have_happened() {
         [],
         Reply::json(502, r#"{"detail":"bad gateway"}"#),
     )]);
-    let error = Hipc::against(&home, &server)
+    let error = Hippius::against(&home, &server)
         .run(&["network", "create", "--yes"])
         .fails(1, "unavailable");
     assert_eq!(error["side_effects"], "partial");
@@ -198,7 +198,7 @@ fn a_failed_create_says_what_may_have_happened() {
         [],
         Reply::json(403, r#"{"detail":"suspended"}"#),
     )]);
-    let error = Hipc::against(&home, &suspended)
+    let error = Hippius::against(&home, &suspended)
         .run(&["network", "create", "--yes"])
         .fails(1, "permission");
     assert_eq!(error["side_effects"], "none");
@@ -233,7 +233,7 @@ fn every_command_on_a_network_not_set_up_names_the_create() {
         .collect();
     assert_eq!(mapped.len(), COMMANDS.len() - 1);
     for args in mapped {
-        let error = Hipc::against(&home, &server)
+        let error = Hippius::against(&home, &server)
             .run(args)
             .fails(1, "permission");
         let message = error["message"].as_str().unwrap();
@@ -253,7 +253,7 @@ fn every_command_on_a_network_not_set_up_names_the_create() {
         );
     }
     // The create is the fix the hint names, so its own refusal keeps the server's words.
-    let error = Hipc::against(&home, &server)
+    let error = Hippius::against(&home, &server)
         .run(&["network", "create", "--yes"])
         .fails(1, "permission");
     assert_eq!(
@@ -275,7 +275,7 @@ fn the_message_keeps_an_action_that_holds_the_servers_phrase() {
         Reply::json(403, NOT_SET_UP),
     )]);
     let name = "a: the API says b";
-    let error = Hipc::against(&Home::new(), &server)
+    let error = Hippius::against(&Home::new(), &server)
         .run(&["network", "peers", "update", "12", "--name", name, "--yes"])
         .fails(1, "permission");
     assert_eq!(
@@ -298,10 +298,10 @@ fn the_hint_carries_the_runs_account_and_profile() {
         Reply::json(403, NOT_SET_UP),
     )]);
     let home = Home::new();
-    let by_flag = Hipc::against(&home, &server)
+    let by_flag = Hippius::against(&home, &server)
         .run(&["--account", MEMBER, "network", "peers", "list"])
         .fails(1, "permission");
-    let by_variable = Hipc::against(&home, &server)
+    let by_variable = Hippius::against(&home, &server)
         .env("HIPPIUS_ACCOUNT", MEMBER)
         .run(&["network", "peers", "list"])
         .fails(1, "permission");
@@ -309,13 +309,13 @@ fn the_hint_carries_the_runs_account_and_profile() {
         assert_eq!(
             error["hint"],
             format!(
-                "run `hipc --api-url {} --account {MEMBER} network create --yes` to create the \
+                "run `hippius --api-url {} --account {MEMBER} network create --yes` to create the \
                  account's private network",
                 server.url()
             )
         );
     }
-    let error = Hipc::against(&home, &server)
+    let error = Hippius::against(&home, &server)
         .run(&["--profile", "work", "network", "peers", "list"])
         .fails(1, "permission");
     assert_eq!(error["hint"], create_hint(&server, "--profile work "));
@@ -323,13 +323,13 @@ fn the_hint_carries_the_runs_account_and_profile() {
     // names the bare command.
     let spaced = Home::new();
     spaced.write_config("[profiles.\"café\"]\n");
-    let error = Hipc::against(&spaced, &server)
+    let error = Hippius::against(&spaced, &server)
         .env("HIPPIUS_PROFILE", "café")
         .run(&["network", "peers", "list"])
         .fails(1, "permission");
     assert_eq!(
         error["hint"],
-        "run `hipc network create --yes` to create the account's private network"
+        "run `hippius network create --yes` to create the account's private network"
     );
     for request in server.requests() {
         assert_eq!(request.path(), "/api/network/peers/");
@@ -366,11 +366,11 @@ fn a_list_on_a_network_not_set_up_says_so_in_both_modes() {
         let server = Server::start(vec![route("GET", path, Reply::json(403, NOT_SET_UP))]);
         let message =
             format!("cannot {action}: the private network is not set up for this account");
-        let error = Hipc::against(&home, &server)
+        let error = Hippius::against(&home, &server)
             .run(args)
             .fails(1, "permission");
         assert_eq!(error["message"], message.as_str());
-        let run = Hipc::against(&home, &server).run(&[&["--output", "text"], args].concat());
+        let run = Hippius::against(&home, &server).run(&[&["--output", "text"], args].concat());
         assert_eq!(run.code(), Some(1));
         assert_eq!(run.stdout(), "");
         assert_eq!(
@@ -445,7 +445,7 @@ fn any_other_refusal_keeps_the_servers_words() {
             [],
             Reply::json(status, body),
         )]);
-        let error = Hipc::against(&home, &server)
+        let error = Hippius::against(&home, &server)
             .run(&["network", "peers", "list"])
             .fails(1, code);
         let message = error["message"].as_str().unwrap();
@@ -458,10 +458,10 @@ fn any_other_refusal_keeps_the_servers_words() {
     }
 }
 
-/// `hipc api` sends the same POST only when confirmed, and refuses a stored project on it,
+/// `hippius api` sends the same POST only when confirmed, and refuses a stored project on it,
 /// as on every write, while a stored billing account is left off it.
 #[test]
-fn hipc_api_confirms_the_provision_post_and_refuses_a_stored_project() {
+fn hippius_api_confirms_the_provision_post_and_refuses_a_stored_project() {
     let server = Server::start(vec![route_of(
         &network::PROVISION,
         [],
@@ -469,30 +469,30 @@ fn hipc_api_confirms_the_provision_post_and_refuses_a_stored_project() {
     )]);
     let home = Home::new();
     for path in ["/network/provision/", "/network/provision", PROVISION] {
-        Hipc::against(&home, &server)
+        Hippius::against(&home, &server)
             .run(&["api", "POST", path])
             .fails(2, "confirmation_required");
     }
     assert!(server.requests().is_empty());
-    let doc = Hipc::against(&home, &server)
+    let doc = Hippius::against(&home, &server)
         .run(&["api", "POST", "/network/provision/", "--yes"])
         .ok();
     assert_eq!(doc["status"], "active");
     assert_eq!(server.only_request().body, b"");
     let home = Home::new();
-    Hipc::new(&home)
+    Hippius::new(&home)
         .run(&["account", "projects", "use", PROJECT])
         .ok();
     for extra in ["--yes", "--dry-run"] {
-        Hipc::against(&home, &server)
+        Hippius::against(&home, &server)
             .run(&["api", "POST", "/network/provision/", extra])
             .fails(2, "project_scope_unsupported");
     }
     let home = Home::new();
-    Hipc::new(&home)
+    Hippius::new(&home)
         .run(&["account", "billing-accounts", "use", BILLING])
         .ok();
-    let doc = Hipc::against(&home, &server)
+    let doc = Hippius::against(&home, &server)
         .run(&["api", "POST", "/network/provision/", "--dry-run"])
         .ok();
     // The dry run names the header the write would carry, `null` for none.

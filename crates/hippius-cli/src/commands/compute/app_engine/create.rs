@@ -1,4 +1,4 @@
-//! `hipc compute app-engine apps create`: `POST validate/`, then `POST apps/`, then a wait.
+//! `hippius compute app-engine apps create`: `POST validate/`, then `POST apps/`, then a wait.
 //!
 //! The order (tenet 5): argv; the compose file; the secrets file, loaded and checked; the dry
 //! run, which sends nothing and shows a placeholder for each value; the token; `POST
@@ -8,11 +8,11 @@
 //! before money is spent and before any value leaves the machine.
 //!
 //! A secret value goes in the launch's body and nowhere else. The dry run holds placeholders,
-//! and `--debug` prints no body (it never does). Every decision hipc makes on an answer (the
+//! and `--debug` prints no body (it never does). Every decision hippius makes on an answer (the
 //! hash, the id, the status, the error code) reads the answer as it came; only what is printed
 //! is redacted ([`printable`]), so a short value such as `a` cannot change an id or a status.
 //! In what is printed, every value, in each spelling the DNS credential is redacted in, is
-//! redacted from free text, and the fields hipc checked by their shape (an id, a hash, a
+//! redacted from free text, and the fields hippius checked by their shape (an id, a hash, a
 //! status, a kebab code) are printed as they came. An error of the launch keeps only the
 //! fields of the server's body that say what to fix ([`kept_fields`]), and its message is
 //! built from those alone ([`sanitized`]). The server says it never repeats a value, so this
@@ -57,7 +57,7 @@ pub(super) fn owner_secrets_file_refusal(
              `{SECRETS_FLAG}`"
         ),
         format!(
-            "omit `{SECRETS_FLAG}` here, and push the secrets over RA-TLS with `hipc compute \
+            "omit `{SECRETS_FLAG}` here, and push the secrets over RA-TLS with `hippius compute \
              app-engine apps push-secrets {target} --compose-file <path> --owner-key-file <path> \
              --secrets-file <path> --yes`"
         ),
@@ -221,14 +221,14 @@ fn verify_launched_app(
         Slot::Value(_) | Slot::Other => {
             let why = format!(
                 "the API hashed other bytes than {}: the `compose_sha256` of its launch answer is \
-                 not `{}`, the SHA-256 hipc computed",
+                 not `{}`, the SHA-256 hippius computed",
                 compose.name, compose.sha256
             );
             return Err(sanitized(response.refused(&why), action, redactions)
                 .after_write(printable(&launched, redactions)));
         }
     }
-    // An answer without a `vm_id` names no app to follow or delete, whether or not hipc
+    // An answer without a `vm_id` names no app to follow or delete, whether or not hippius
     // waits, so both are internal, with the answer printed so what it holds is not lost.
     if app.vm_id.is_none() {
         return Err(Error::internal("the launch answer has no `vm_id`")
@@ -288,7 +288,7 @@ fn create_body<'a>(
 /// Refuses a launch or an update whose secrets are not the ones `source` names, as the
 /// answer read them (`secret_names`): a declared name with no value (which the server would
 /// refuse with `app-secret-missing`, after the question), or a value for a name it does not
-/// declare, which the console's launch drops without a word and hipc does not send. An answer
+/// declare, which the console's launch drops without a word and hippius does not send. An answer
 /// whose `secret_names` is missing, null, or not a list of strings is internal, since nothing
 /// could then be checked. A name is quoted only when it is declared: one that is not may be a
 /// value pasted in the wrong place.
@@ -366,7 +366,7 @@ fn checked_text(text: String, redactions: &[String]) -> Value {
 }
 
 /// The copy of an answer that is printed. Every decision reads the answer as it came; this
-/// copy is only shown. A top-level field hipc checked by its shape ([`shaped`]), and a name in
+/// copy is only shown. A top-level field hippius checked by its shape ([`shaped`]), and a name in
 /// the top-level `secret_names`, is printed as it came unless it may be a value sent
 /// ([`checked_text`]). Everything else is redacted as [`hippius::redact_value_all`] redacts
 /// it. With no secrets sent the answer is printed as it came.
@@ -448,8 +448,8 @@ fn is_token(text: &str) -> bool {
 /// stays only as an id that holds no value ([`hippius::holds_secret`]); and the message of any
 /// status outside 2xx (a redirect, whose target may hold anything, or a refusal) is built from
 /// those fields alone, never from the server's own text, so a field that was dropped cannot reach
-/// it. A failure with no status, or a 2xx hipc could not use, keeps a message of hipc's own, with
-/// every value redacted from it all the same.
+/// it. A failure with no status, or a 2xx hippius could not use, keeps a message of hippius's own,
+/// with every value redacted from it all the same.
 pub(in crate::commands::compute) fn sanitized(
     error: Error,
     action: &str,
@@ -625,7 +625,7 @@ mod tests {
         assert_eq!(kept_fields(json!([]), &secret), None);
     }
 
-    /// The printed copy keeps a top-level field hipc checked by its shape and redacts the rest,
+    /// The printed copy keeps a top-level field hippius checked by its shape and redacts the rest,
     /// a one-character value included; a key or a number is redacted only when it may be a
     /// value.
     #[test]

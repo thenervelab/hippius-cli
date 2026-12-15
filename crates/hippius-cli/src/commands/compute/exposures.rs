@@ -1,4 +1,4 @@
-//! `hipc compute exposures`: a VM port served on a hostname through the edge.
+//! `hippius compute exposures`: a VM port served on a hostname through the edge.
 
 use hippius::routes::compute;
 use hippius::{Error, Request, Result, phrase, view_of};
@@ -39,7 +39,7 @@ pub(super) fn exposures(ctx: &Context<'_>, command: &Exposures) -> Result<Printe
     }
 }
 
-/// `POST .../expose/` with `port`, and `mode` and `protocol` only when passed. `hipc` sends only
+/// `POST .../expose/` with `port`, and `mode` and `protocol` only when passed. `hippius` sends only
 /// the flags given rather than defaulting to the end-to-end `sni`, so with no `--mode` the server
 /// picks `http`, and the confirmation says the edge can read it.
 fn exposure_create(ctx: &Context<'_>, args: &ExposureCreate) -> Result<Printed> {
@@ -112,5 +112,5 @@ fn exposure_reach(mode: Option<ExposeMode>) -> &'static str {
     }
 }
 
-/// What an exposure delete gives up, for its question and `hipc api`'s.
+/// What an exposure delete gives up, for its question and `hippius api`'s.
 pub(crate) const EXPOSURE_DELETED: &str = "its hostname cannot be used again";

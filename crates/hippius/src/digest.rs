@@ -1,4 +1,4 @@
-//! The SHA-256 of bytes `hipc` sends, for a command that checks the server hashed the same
+//! The SHA-256 of bytes `hippius` sends, for a command that checks the server hashed the same
 //! bytes: an App Engine compose is measured into its VM by that hash, so a compose the server
 //! read differently would launch something other than the file the caller named.
 

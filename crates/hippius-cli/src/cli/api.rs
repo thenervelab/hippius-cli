@@ -1,4 +1,4 @@
-//! The grammar of `hipc api`.
+//! The grammar of `hippius api`.
 
 pub(crate) mod rules;
 
@@ -78,12 +78,12 @@ fn why(flag: RouteFlag) -> &'static str {
         RouteFlag::Public => {
             "A zone makes a private bucket readable by anyone, which is known only from the \
              answer, and a bucket policy can name any principal, so --yes alone sends nothing, \
-             as with hipc cdn zones create. A public namespace lets anyone pull its images and \
-             models without logging in, as with hipc hub namespace update --visibility public."
+             as with hippius cdn zones create. A public namespace lets anyone pull its images and \
+             models without logging in, as with hippius hub namespace update --visibility public."
         }
         RouteFlag::RemoveOthers => {
-            "hipc api does not read the list first, so without the flag it sends nothing. hipc \
-             compute firewall update, hipc cdn rules update, and hipc account members update \
+            "hippius api does not read the list first, so without the flag it sends nothing. hippius \
+             compute firewall update, hippius cdn rules update, and hippius account members update \
              read the list, and refuse only a write that removes an entry."
         }
     }
@@ -93,7 +93,7 @@ fn why(flag: RouteFlag) -> &'static str {
 fn flag_help(flag: RouteFlag) -> String {
     let mut routes = rules::needs(Voice::Help, flag);
     if rules::leaves_out(flag) {
-        routes.push("an operator route hipc guards the same way".to_owned());
+        routes.push("an operator route hippius guards the same way".to_owned());
     }
     format!(
         "{}; required for {}",

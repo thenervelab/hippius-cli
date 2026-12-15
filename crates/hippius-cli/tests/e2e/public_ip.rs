@@ -1,11 +1,11 @@
-//! `hipc compute public-ip` and `hipc compute firewall`: a VM's public IPv4 and the inbound
+//! `hippius compute public-ip` and `hippius compute firewall`: a VM's public IPv4 and the inbound
 //! rules on it.
 
 use hippius::routes::compute;
 use serde_json::{Value, json};
 
 use crate::common::{
-    Hipc, Home, MEMBER, Recorded, Reply, Run, Server, VM, draft, parsed, route_of,
+    Hippius, Home, MEMBER, Recorded, Reply, Run, Server, VM, draft, parsed, route_of,
 };
 
 /// The attach answer, shaped as swagger documents it.
@@ -25,10 +25,10 @@ const RULES: &str = concat!(
     r#""guest_inbound":{"state":"active","last_seen_at":null},"network_ready":false}"#
 );
 
-fn hipc(server: &Server, args: &[&str]) -> Run {
+fn hippius(server: &Server, args: &[&str]) -> Run {
     let mut argv = vec!["compute"];
     argv.extend(args);
-    Hipc::against(&Home::new(), server).run(&argv)
+    Hippius::against(&Home::new(), server).run(&argv)
 }
 
 /// `firewall update` with `contents` as the rules file, plus `extra` flags.
@@ -44,7 +44,7 @@ fn update(server: &Server, contents: &str, extra: &[&str]) -> Run {
         file.to_str().expect("the test home path is UTF-8"),
     ];
     argv.extend(extra);
-    Hipc::against(&home, server).run(&argv)
+    Hippius::against(&home, server).run(&argv)
 }
 
 #[test]
@@ -56,10 +56,10 @@ fn availability_sends_the_region_only_when_given() {
         Reply::json(200, body),
     )]);
     assert_eq!(
-        hipc(&server, &["public-ip", "availability"]).ok(),
+        hippius(&server, &["public-ip", "availability"]).ok(),
         parsed(body)
     );
-    hipc(&server, &["public-ip", "availability", "--region", "fr"]).ok();
+    hippius(&server, &["public-ip", "availability", "--region", "fr"]).ok();
     assert_eq!(
         server.targets(),
         [
@@ -68,7 +68,7 @@ fn availability_sends_the_region_only_when_given() {
         ]
     );
     for bad in ["", "F", "FRA", "F1", "F/", "é"] {
-        hipc(&server, &["public-ip", "availability", "--region", bad]).fails(2, "usage");
+        hippius(&server, &["public-ip", "availability", "--region", bad]).fails(2, "usage");
     }
     assert_eq!(server.requests().len(), 2);
     let failing = Server::start(vec![route_of(
@@ -76,7 +76,7 @@ fn availability_sends_the_region_only_when_given() {
         [],
         Reply::json(400, r#"{"error":"Malformed region"}"#),
     )]);
-    hipc(&failing, &["public-ip", "availability", "--region", "ZZ"]).fails(1, "validation");
+    hippius(&failing, &["public-ip", "availability", "--region", "ZZ"]).fails(1, "validation");
 }
 
 #[test]
@@ -87,13 +87,16 @@ fn get_prints_the_document_as_sent_and_a_missing_vm_is_not_found() {
         [&VM],
         Reply::json(200, none),
     )]);
-    assert_eq!(hipc(&server, &["public-ip", "get", VM]).ok(), parsed(none));
+    assert_eq!(
+        hippius(&server, &["public-ip", "get", VM]).ok(),
+        parsed(none)
+    );
     let missing = Server::start(vec![route_of(
         &compute::PUBLIC_IP,
         [&VM],
         Reply::not_found(),
     )]);
-    hipc(&missing, &["public-ip", "get", VM]).fails(1, "not_found");
+    hippius(&missing, &["public-ip", "get", VM]).fails(1, "not_found");
 }
 
 #[test]
@@ -103,13 +106,13 @@ fn create_needs_yes_and_sends_an_empty_post() {
         [&VM],
         Reply::json(201, ATTACHED),
     )]);
-    let error = hipc(&server, &["public-ip", "create", VM]).fails(2, "confirmation_required");
+    let error = hippius(&server, &["public-ip", "create", VM]).fails(2, "confirmation_required");
     assert_eq!(
         error["message"],
         format!("this would attach a public IPv4 to the VM `{VM}`, and `--yes` was not passed")
     );
     assert!(server.requests().is_empty());
-    let doc = hipc(&server, &["public-ip", "create", VM, "--yes"]).ok();
+    let doc = hippius(&server, &["public-ip", "create", VM, "--yes"]).ok();
     assert_eq!(doc, parsed(ATTACHED));
     let request = server.only_request();
     assert_eq!(request.method, "POST");
@@ -128,7 +131,7 @@ fn create_says_inbound_is_blocked_only_in_text_mode() {
     let text = |extra: &[&str]| {
         let mut argv = vec!["--output", "text", "compute", "public-ip", "create", VM];
         argv.extend(extra);
-        Hipc::against(&Home::new(), &server).run(&argv)
+        Hippius::against(&Home::new(), &server).run(&argv)
     };
     let run = text(&["--yes"]);
     assert_eq!(run.code(), Some(0), "{}", run.stderr());
@@ -136,7 +139,7 @@ fn create_says_inbound_is_blocked_only_in_text_mode() {
         run.stderr(),
         format!(
             "warning: all inbound traffic to the address is blocked until a firewall rule \
-             accepts it, which `hipc compute firewall update {VM} --rules-file <path>` adds\n"
+             accepts it, which `hippius compute firewall update {VM} --rules-file <path>` adds\n"
         )
     );
     assert!(run.stdout().contains("203.0.113.7"), "{}", run.stdout());
@@ -163,11 +166,11 @@ fn create_says_inbound_is_blocked_only_in_text_mode() {
         "--",
         "-vm1",
     ];
-    let run = Hipc::against(&Home::new(), &dashed).run(&argv);
+    let run = Hippius::against(&Home::new(), &dashed).run(&argv);
     assert_eq!(run.code(), Some(0), "{}", run.stderr());
     assert!(
         run.stderr()
-            .ends_with("`hipc compute firewall update --rules-file <path> -- -vm1` adds\n"),
+            .ends_with("`hippius compute firewall update --rules-file <path> -- -vm1` adds\n"),
         "{}",
         run.stderr()
     );
@@ -176,7 +179,7 @@ fn create_says_inbound_is_blocked_only_in_text_mode() {
     assert_eq!(dry.stderr(), "", "a dry run attaches nothing");
     assert_eq!(server.requests().len(), 2);
     // JSON mode prints no note: `ok` asserts an empty stderr.
-    hipc(&server, &["public-ip", "create", VM, "--yes"]).ok();
+    hippius(&server, &["public-ip", "create", VM, "--yes"]).ok();
 }
 
 #[test]
@@ -198,7 +201,7 @@ fn create_errors_map_to_their_codes() {
             [&VM],
             Reply::json(status, body),
         )]);
-        let error = hipc(&server, &["public-ip", "create", VM, "--yes"]).fails(1, code);
+        let error = hippius(&server, &["public-ip", "create", VM, "--yes"]).fails(1, code);
         assert_eq!(error["http_status"], status, "{body}");
         assert_eq!(error["details"], parsed(body));
         assert_eq!(error["retryable"], false, "{body}");
@@ -215,13 +218,13 @@ fn delete_needs_yes_and_names_the_vm_on_204() {
         [&VM],
         Reply::json(204, ""),
     )]);
-    let error = hipc(&server, &["public-ip", "delete", VM]).fails(2, "confirmation_required");
+    let error = hippius(&server, &["public-ip", "delete", VM]).fails(2, "confirmation_required");
     assert_eq!(
         error["message"],
         format!("this would detach the public IPv4 from the VM `{VM}`, and `--yes` was not passed")
     );
     assert!(server.requests().is_empty());
-    let doc = hipc(&server, &["public-ip", "delete", VM, "--yes"]).ok();
+    let doc = hippius(&server, &["public-ip", "delete", VM, "--yes"]).ok();
     assert_eq!(doc, json!({ "vm_id": VM, "public_ip": null }));
     assert_eq!(server.only_request().method, "DELETE");
     let with_body = Server::start(vec![route_of(
@@ -229,7 +232,7 @@ fn delete_needs_yes_and_names_the_vm_on_204() {
         [&VM],
         Reply::json(200, r#"{"vm_id":"x","public_ip":null,"note":"y"}"#),
     )]);
-    let doc = hipc(&with_body, &["public-ip", "delete", VM, "--yes"]).ok();
+    let doc = hippius(&with_body, &["public-ip", "delete", VM, "--yes"]).ok();
     assert_eq!(doc["note"], "y");
 }
 
@@ -245,7 +248,7 @@ fn delete_errors_map_to_their_codes() {
             [&VM],
             Reply::json(status, r#"{"error":"x"}"#),
         )]);
-        let error = hipc(&server, &["public-ip", "delete", VM, "--yes"]).fails(1, code);
+        let error = hippius(&server, &["public-ip", "delete", VM, "--yes"]).fails(1, code);
         assert_eq!(error["retryable"], false, "{status}");
         assert_eq!(error["side_effects"], effects, "{status}");
     }
@@ -259,11 +262,11 @@ fn usage_sends_the_range_only_when_given_and_refuses_an_unknown_one() {
         Reply::json(200, r#"{"range":"24h","step_s":300,"points":[]}"#),
     )]);
     assert_eq!(
-        hipc(&server, &["public-ip", "usage", VM]).ok()["step_s"],
+        hippius(&server, &["public-ip", "usage", VM]).ok()["step_s"],
         300
     );
     for range in ["1h", "24h", "7d", "30d"] {
-        hipc(&server, &["public-ip", "usage", VM, "--range", range]).ok();
+        hippius(&server, &["public-ip", "usage", VM, "--range", range]).ok();
     }
     let path = format!("/api/compute/vms/{VM}/public-ip/usage/");
     assert_eq!(
@@ -277,7 +280,7 @@ fn usage_sends_the_range_only_when_given_and_refuses_an_unknown_one() {
         ]
     );
     for bad in ["2h", "", "1H", "week"] {
-        hipc(&server, &["public-ip", "usage", VM, "--range", bad]).fails(2, "usage");
+        hippius(&server, &["public-ip", "usage", VM, "--range", bad]).fails(2, "usage");
     }
     assert_eq!(server.requests().len(), 5);
 }
@@ -295,7 +298,7 @@ fn a_vm_id_that_could_change_the_route_is_usage_without_a_request() {
             &["firewall", "get", id],
             &["firewall", "update", id, "--rules-file", "-", "--yes"],
         ] {
-            hipc(&server, args).fails(2, "usage");
+            hippius(&server, args).fails(2, "usage");
         }
     }
     assert!(server.requests().is_empty());
@@ -327,7 +330,7 @@ fn a_membership_sends_the_header_on_every_route() {
     let member = |args: &[&str]| {
         let mut argv = vec!["compute"];
         argv.extend(args);
-        Hipc::against(&home, &server)
+        Hippius::against(&home, &server)
             .env("HIPPIUS_ACCOUNT", MEMBER)
             .run(&argv)
     };
@@ -368,8 +371,11 @@ fn firewall_get_prints_the_rules_as_sent() {
         [&VM],
         Reply::json(200, RULES),
     )]);
-    assert_eq!(hipc(&server, &["firewall", "get", VM]).ok(), parsed(RULES));
-    let text = Hipc::against(&Home::new(), &server)
+    assert_eq!(
+        hippius(&server, &["firewall", "get", VM]).ok(),
+        parsed(RULES)
+    );
+    let text = Hippius::against(&Home::new(), &server)
         .run(&["--output", "text", "compute", "firewall", "get", VM]);
     assert_eq!(text.code(), Some(0), "{}", text.stderr());
     assert!(text.stdout().contains("r2"), "{}", text.stdout());
@@ -379,7 +385,7 @@ fn firewall_get_prints_the_rules_as_sent() {
         [&VM],
         Reply::not_found(),
     )]);
-    hipc(&missing, &["firewall", "get", VM]).fails(1, "not_found");
+    hippius(&missing, &["firewall", "get", VM]).fails(1, "not_found");
 }
 
 #[test]
@@ -429,7 +435,7 @@ fn firewall_update_sends_the_rules_unchanged_with_a_revision() {
 #[test]
 fn firewall_update_reads_the_rules_from_stdin() {
     let server = Server::start(firewall_routes());
-    Hipc::against(&Home::new(), &server)
+    Hippius::against(&Home::new(), &server)
         .stdin(br#"{"rules":[{"protocol":"tcp","ports":["443"]}]}"#)
         .run(&[
             "compute",
@@ -446,7 +452,7 @@ fn firewall_update_reads_the_rules_from_stdin() {
         puts(&server),
         [json!({"rules": [{"protocol": "tcp", "ports": ["443"]}], "base_revision": "r2"})]
     );
-    let refused = Hipc::against(&Home::new(), &server)
+    let refused = Hippius::against(&Home::new(), &server)
         .stdin(br#"{"rules":[{"protocol":"tcp","ports":["443"]}]}"#)
         .run(&[
             "compute",
@@ -610,7 +616,7 @@ fn a_changed_firewall_is_conflict_and_the_hint_names_firewall_get() {
     assert_eq!(
         error["hint"],
         format!(
-            "run `hipc compute firewall get {VM}`, edit the rules it prints, and pass its \
+            "run `hippius compute firewall get {VM}`, edit the rules it prints, and pass its \
              `revision` as `--base-revision`"
         )
     );
@@ -661,11 +667,11 @@ fn a_rules_file_that_is_not_a_rules_object_is_usage_without_a_request() {
         );
         assert_eq!(
             error["hint"],
-            "write the rules as `{\"rules\": [...]}`, the shape `hipc compute firewall get` \
+            "write the rules as `{\"rules\": [...]}`, the shape `hippius compute firewall get` \
              prints, or as a bare array"
         );
     }
-    Hipc::against(&Home::new(), &server)
+    Hippius::against(&Home::new(), &server)
         .run(&[
             "compute",
             "firewall",
@@ -761,7 +767,7 @@ fn more_than_fifty_rules_is_usage_without_a_request() {
 }
 
 /// `commands::compute::firewall::tests` holds every malformed rule, port, and source; this
-/// pins one of each through `hipc`: the place it names, the `usage`, and that nothing is sent.
+/// pins one of each through `hippius`: the place it names, the `usage`, and that nothing is sent.
 #[test]
 fn a_malformed_rule_refuses_the_whole_list_without_a_request() {
     let server = Server::start(vec![]);
@@ -809,7 +815,7 @@ fn the_edges_of_ports_and_sources_are_accepted() {
 fn update_stdin(server: &Server, rules: &str, extra: &[&str]) -> Run {
     let mut argv = vec!["compute", "firewall", "update", VM, "--rules-file", "-"];
     argv.extend(extra);
-    Hipc::against(&Home::new(), server)
+    Hippius::against(&Home::new(), server)
         .stdin(rules.as_bytes())
         .run(&argv)
 }
@@ -859,7 +865,7 @@ fn firewall_update_that_drops_a_rule_is_refused_without_remove_others() {
         assert_eq!(
             error["hint"],
             format!(
-                "run `hipc compute firewall update {VM} --rules-file - --yes --remove-others` \
+                "run `hippius compute firewall update {VM} --rules-file - --yes --remove-others` \
                  to remove {ssh}"
             )
         );
@@ -953,7 +959,7 @@ fn firewall_update_compares_rules_by_what_they_accept() {
         update_stdin(&server, narrower, &["--yes"]).fails(2, "remove_others_required");
         assert_eq!(server.only_request().method, "GET");
     }
-    // A server port or range `hipc` cannot read matches no port of a file, so leaving it out
+    // A server port or range `hippius` cannot read matches no port of a file, so leaving it out
     // is a removal: the guard fails safe. Such a range is kept as its text, its leading zero
     // too, where a range of two ports loses it.
     for port in ["http", "080-http"] {
@@ -973,7 +979,7 @@ fn firewall_update_compares_rules_by_what_they_accept() {
         let removed =
             format!(r#"{{"protocol":"tcp","ports":["{port}"],"source_cidrs":[],"enabled":true}}"#);
         let hint = format!(
-            "run `hipc compute firewall update {VM} --rules-file - --yes --remove-others` to \
+            "run `hippius compute firewall update {VM} --rules-file - --yes --remove-others` to \
              remove `{removed}`"
         );
         assert_eq!(error["hint"], hint);
@@ -1149,7 +1155,7 @@ fn firewall_update_whose_read_fails_sends_no_put() {
         assert_eq!(
             error["message"],
             format!(
-                "cannot get the firewall of the VM `{VM}`: the API answered with a shape `hipc` \
+                "cannot get the firewall of the VM `{VM}`: the API answered with a shape `hippius` \
                  does not read"
             ),
             "{answer}"
@@ -1175,7 +1181,7 @@ fn firewall_update_whose_read_fails_sends_no_put() {
 }
 
 /// `--remove-others` compares nothing, so its read takes only the `revision`: a server rule
-/// `hipc` does not read (an `icmp` rule with `ports: null`), or no `rules` at all, still lets
+/// `hippius` does not read (an `icmp` rule with `ports: null`), or no `rules` at all, still lets
 /// the list be replaced after the yes. A read with no `revision` is still refused, since the
 /// PUT needs it.
 #[test]
@@ -1221,7 +1227,7 @@ fn a_conflict_after_the_guards_read_says_to_run_the_command_again() {
     assert_eq!(
         error["hint"],
         format!(
-            "run `hipc compute firewall update {VM} --rules-file - --yes` again, which reads \
+            "run `hippius compute firewall update {VM} --rules-file - --yes` again, which reads \
              the rules again and checks the file against them"
         )
     );
@@ -1245,7 +1251,7 @@ fn a_conflict_with_remove_others_says_where_the_revision_comes_from() {
     assert_eq!(
         error["hint"],
         format!(
-            "run `hipc compute firewall update {VM} --rules-file - --yes --remove-others` again, \
+            "run `hippius compute firewall update {VM} --rules-file - --yes --remove-others` again, \
              which reads the revision of the rules again"
         )
     );
@@ -1259,7 +1265,7 @@ fn a_conflict_with_remove_others_says_where_the_revision_comes_from() {
     assert_eq!(
         error["hint"],
         format!(
-            "run `hipc compute firewall get {VM}`, edit the rules it prints, and pass its \
+            "run `hippius compute firewall get {VM}`, edit the rules it prints, and pass its \
              `revision` as `--base-revision`"
         )
     );

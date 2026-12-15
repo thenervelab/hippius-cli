@@ -1,10 +1,10 @@
-//! `hipc account list`, `get`, `notifications get`, and `use`.
+//! `hippius account list`, `get`, `notifications get`, and `use`.
 
 use hippius::routes::account;
 use serde_json::json;
 
 use crate::common::{
-    ACCOUNTS, Hipc, Home, MEMBER, OWN_ACCOUNT, PROJECT, Reply, Server, draft, route_of,
+    ACCOUNTS, Hippius, Home, MEMBER, OWN_ACCOUNT, PROJECT, Reply, Server, draft, route_of,
 };
 
 fn accounts_server() -> Server {
@@ -19,7 +19,7 @@ fn accounts_server() -> Server {
 fn list_is_an_envelope_and_never_sends_the_account_header() {
     let server = accounts_server();
     let home = Home::new();
-    let doc = Hipc::against(&home, &server)
+    let doc = Hippius::against(&home, &server)
         .run(&["account", "list", "--account", MEMBER])
         .ok();
     assert_eq!(doc["next_page_token"], serde_json::Value::Null);
@@ -43,7 +43,7 @@ fn a_server_field_named_like_the_envelope_does_not_replace_it() {
             r#"{"accounts":[{"id":"a"}],"items":"x","next_page_token":"9"}"#,
         ),
     )]);
-    let doc = Hipc::against(&Home::new(), &server)
+    let doc = Hippius::against(&Home::new(), &server)
         .run(&["account", "list"])
         .ok();
     assert_eq!(doc["items"], serde_json::json!([{"id": "a"}]));
@@ -58,7 +58,7 @@ fn an_unexpected_accounts_shape_is_internal() {
             [],
             Reply::json(200, body),
         )]);
-        Hipc::against(&Home::new(), &server)
+        Hippius::against(&Home::new(), &server)
             .run(&["account", "list"])
             .fails(1, "internal");
     }
@@ -68,9 +68,11 @@ fn an_unexpected_accounts_shape_is_internal() {
 fn get_picks_the_own_account_for_self_and_the_membership_by_id() {
     let server = accounts_server();
     let home = Home::new();
-    let own = Hipc::against(&home, &server).run(&["account", "get"]).ok();
+    let own = Hippius::against(&home, &server)
+        .run(&["account", "get"])
+        .ok();
     assert_eq!(own["id"], OWN_ACCOUNT);
-    let member = Hipc::against(&home, &server)
+    let member = Hippius::against(&home, &server)
         .env("HIPPIUS_ACCOUNT", MEMBER)
         .run(&["account", "get"])
         .ok();
@@ -80,7 +82,7 @@ fn get_picks_the_own_account_for_self_and_the_membership_by_id() {
 const OTHER_PROJECT: &str = "proj_99999999999999999999";
 const BILLING: &str = "bill_0a1b2c3d4e5f60718293";
 
-/// The four fields `hipc auth status` and `hipc account get` add, from `doc`.
+/// The four fields `hippius auth status` and `hippius account get` add, from `doc`.
 fn selected(doc: &serde_json::Value) -> serde_json::Value {
     json!({
         "project": doc["selected_project"],
@@ -90,7 +92,7 @@ fn selected(doc: &serde_json::Value) -> serde_json::Value {
     })
 }
 
-/// `hipc account get` and `hipc auth status` say which project and billing account the run
+/// `hippius account get` and `hippius auth status` say which project and billing account the run
 /// acts in, and where each was selected: nothing, the profile, a flag over the profile, a
 /// variable, and `default` from a flag, which picks the Default project over a stored one.
 #[test]
@@ -101,11 +103,11 @@ fn get_and_status_name_the_selected_project_and_billing_account_and_their_source
             route_of(&account::ACCOUNTS, [], Reply::json(200, ACCOUNTS)),
             route_of(&account::USER, [], Reply::json(200, crate::common::ME)),
         ]);
-        let mut hipc = Hipc::against(&home, &server);
+        let mut hippius = Hippius::against(&home, &server);
         for (name, value) in env {
-            hipc = hipc.env(name, value);
+            hippius = hippius.env(name, value);
         }
-        selected(&hipc.run(&[flags, command].concat()).ok())
+        selected(&hippius.run(&[flags, command].concat()).ok())
     };
     for command in [&["account", "get"][..], &["auth", "status"]] {
         home.write_config("");
@@ -161,7 +163,7 @@ fn get_and_status_name_the_selected_project_and_billing_account_and_their_source
 #[test]
 fn a_confirmation_names_the_selected_project_and_billing_account() {
     let home = Home::new();
-    let error = Hipc::new(&home)
+    let error = Hippius::new(&home)
         .env("HIPPIUS_TOKEN", "a-token")
         .run(&["--project", PROJECT, "s3", "buckets", "delete", "my-bucket"])
         .fails(2, "confirmation_required");
@@ -172,7 +174,7 @@ fn a_confirmation_names_the_selected_project_and_billing_account() {
              was not passed"
         )
     );
-    let error = Hipc::new(&home)
+    let error = Hippius::new(&home)
         .env("HIPPIUS_TOKEN", "a-token")
         .run(&[
             "--account",
@@ -199,7 +201,7 @@ fn a_confirmation_names_the_selected_project_and_billing_account() {
 #[test]
 fn get_of_an_account_the_token_cannot_reach_is_not_a_member() {
     let server = accounts_server();
-    let error = Hipc::against(&Home::new(), &server)
+    let error = Hippius::against(&Home::new(), &server)
         .run(&["account", "get", "--account", "acct_99999999999999999999"])
         .fails(1, "not_a_member");
     assert!(
@@ -226,7 +228,7 @@ fn get_of_self_is_the_account_marked_is_owner() {
         r#"{"accounts":[{"id":"acct_0123456789abcdef0123","is_owner":false},
             {"id":"acct_ffffffffffffffffffff","is_owner":true}]}"#,
     );
-    let own = Hipc::against(&Home::new(), &member_first)
+    let own = Hippius::against(&Home::new(), &member_first)
         .run(&["account", "get"])
         .ok();
     assert_eq!(own["id"], OWN_ACCOUNT);
@@ -237,7 +239,7 @@ fn get_of_self_is_the_account_marked_is_owner() {
         r#"{"accounts":[{"id":"acct_ffffffffffffffffffff","is_owner":true},
             {"id":"acct_0123456789abcdef0123","is_owner":true}]}"#,
     ] {
-        let error = Hipc::against(&Home::new(), &answer(body))
+        let error = Hippius::against(&Home::new(), &answer(body))
             .run(&["account", "get"])
             .fails(1, "internal");
         assert_eq!(
@@ -253,12 +255,14 @@ fn get_of_self_is_the_account_marked_is_owner() {
 fn use_stores_the_selection_and_self_clears_it() {
     let server = accounts_server();
     let home = Home::new();
-    let doc = Hipc::new(&home).run(&["account", "use", MEMBER]).ok();
+    let doc = Hippius::new(&home).run(&["account", "use", MEMBER]).ok();
     assert_eq!(doc, json!({"profile": "default", "account": MEMBER}));
     assert!(home.config_text().contains(MEMBER));
-    let shown = Hipc::against(&home, &server).run(&["account", "get"]).ok();
+    let shown = Hippius::against(&home, &server)
+        .run(&["account", "get"])
+        .ok();
     assert_eq!(shown["id"], MEMBER);
-    let doc = Hipc::new(&home).run(&["account", "use", "self"]).ok();
+    let doc = Hippius::new(&home).run(&["account", "use", "self"]).ok();
     assert_eq!(doc["account"], "self");
     assert!(!home.config_text().contains(MEMBER));
 }
@@ -274,7 +278,7 @@ fn use_rejects_anything_but_self_or_an_id_without_a_request() {
         "acct_0123456789ABCDEF0123",
         "user_1",
     ] {
-        Hipc::against(&home, &server)
+        Hippius::against(&home, &server)
             .run(&["account", "use", bad])
             .fails(2, "usage");
     }
@@ -285,7 +289,7 @@ fn use_rejects_anything_but_self_or_an_id_without_a_request() {
 #[test]
 fn use_dry_run_writes_nothing() {
     let home = Home::new();
-    let doc = Hipc::new(&home)
+    let doc = Hippius::new(&home)
         .run(&["account", "use", MEMBER, "--dry-run"])
         .ok();
     let fields: Vec<&str> = doc
@@ -308,7 +312,7 @@ fn a_bad_selected_account_is_usage_for_every_command_that_reads_it() {
         &["auth", "status"],
         &["account", "get"],
     ] {
-        Hipc::against(&Home::new(), &server)
+        Hippius::against(&Home::new(), &server)
             .env("HIPPIUS_ACCOUNT", "nope")
             .run(args)
             .fails(2, "usage");
@@ -319,14 +323,14 @@ fn a_bad_selected_account_is_usage_for_every_command_that_reads_it() {
 #[test]
 fn the_flag_beats_the_environment() {
     let server = accounts_server();
-    let doc = Hipc::against(&Home::new(), &server)
+    let doc = Hippius::against(&Home::new(), &server)
         .env("HIPPIUS_ACCOUNT", MEMBER)
         .run(&["account", "get", "--account", "self"])
         .ok();
     assert_eq!(doc["id"], OWN_ACCOUNT);
 }
 
-/// `hipc account notifications get` prints the signed-in user's `NotificationPreferences` as
+/// `hippius account notifications get` prints the signed-in user's `NotificationPreferences` as
 /// sent. The route is personal: a membership sends no header and is not refused.
 #[test]
 fn notifications_reads_the_users_own_settings_without_the_header() {
@@ -340,7 +344,7 @@ fn notifications_reads_the_users_own_settings_without_the_header() {
         Reply::json(200, settings),
     )]);
     for account in ["self", MEMBER] {
-        let doc = Hipc::against(&Home::new(), &server)
+        let doc = Hippius::against(&Home::new(), &server)
             .run(&["account", "notifications", "get", "--account", account])
             .ok();
         assert_eq!(
@@ -354,7 +358,7 @@ fn notifications_reads_the_users_own_settings_without_the_header() {
         assert_eq!(request.method, "GET");
         assert_eq!(request.header("x-hippius-account"), None);
     }
-    let doc = Hipc::against(&Home::new(), &server)
+    let doc = Hippius::against(&Home::new(), &server)
         .run(&["account", "notifications", "get", "--dry-run"])
         .ok();
     assert_eq!(
@@ -372,7 +376,7 @@ fn notifications_fails_like_any_read() {
         [],
         Reply::json(401, r#"{"detail":"Invalid token."}"#),
     )]);
-    let error = Hipc::against(&Home::new(), &server)
+    let error = Hippius::against(&Home::new(), &server)
         .run(&["account", "notifications", "get"])
         .fails(1, "auth");
     assert_eq!(
@@ -380,7 +384,7 @@ fn notifications_fails_like_any_read() {
         "cannot read the notification settings: the API says `Invalid token.`"
     );
     let empty = Server::start(vec![]);
-    Hipc::tokenless(&Home::new(), &empty)
+    Hippius::tokenless(&Home::new(), &empty)
         .run(&["account", "notifications", "get"])
         .fails(1, "auth");
     assert!(empty.requests().is_empty());
@@ -393,7 +397,7 @@ fn list_and_get_dry_run_describe_the_accounts_request() {
         &["account", "list", "--dry-run"][..],
         &["account", "get", "--dry-run"],
     ] {
-        let doc = Hipc::against(&Home::new(), &server).run(args).ok();
+        let doc = Hippius::against(&Home::new(), &server).run(args).ok();
         assert_eq!(
             draft(&doc)["url"],
             format!("{}/api/accounts/", server.url())

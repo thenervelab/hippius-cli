@@ -57,6 +57,11 @@ jobs:
       - run: cargo doc --workspace --no-deps --locked
         env:
           RUSTDOCFLAGS: -D warnings
+      # The binary has the library's name, so it is `doc = false` in its manifest and the
+      # command above skips it; named, it is documented and its links are checked too.
+      - run: cargo doc -p hippius-cli --bin hippius --no-deps --locked
+        env:
+          RUSTDOCFLAGS: -D warnings
 
   coverage:
     # The Linux test run: every test of the workspace, once, instrumented. Every line under
@@ -86,7 +91,7 @@ jobs:
       # `cargo llvm-cov report --json` lists every function with its execution count.
       #
       # Under umask 0002, Ubuntu's default for a user, not the runner's 0022: a directory a
-      # test creates without an explicit mode is then writable by the group, and hipc
+      # test creates without an explicit mode is then writable by the group, and hippius
       # refuses it (a file open to the group is refused under either umask), so a test that
       # relies on the runner's umask fails here. macOS runs the suite under 0022.
       - run: >-

@@ -88,7 +88,7 @@ pub(crate) struct DryRun {
     /// ([`DryRun::may_cancel_first`]).
     may_cancel_first: Option<Value>,
     /// Extra top-level metadata fields for a hybrid network-and-config flow such as
-    /// `hipc auth login --web`, boxed so `DryRun` stays compact inside [`Asked`].
+    /// `hippius auth login --web`, boxed so `DryRun` stays compact inside [`Asked`].
     extra: Option<Box<Map<String, Value>>>,
 }
 
@@ -104,7 +104,7 @@ impl DryRun {
     }
 
     /// Adds `extra` fields beside `requests`, such as the target profile, scopes, label, and
-    /// browser-opening decision of `hipc auth login --web`.
+    /// browser-opening decision of `hippius auth login --web`.
     pub(crate) fn with_fields(mut self, extra: Map<String, Value>) -> Self {
         self.extra = Some(Box::new(extra));
         self
@@ -247,7 +247,7 @@ pub(crate) struct Context<'a> {
     /// When the command asks before a write, as its schema row says: what decides whether a
     /// write needs a [`Confirmed`].
     asks: Confirmation,
-    /// The words of the command line after `hipc`, for a hint that repeats it with a flag.
+    /// The words of the command line after `hippius`, for a hint that repeats it with a flag.
     args: &'a [String],
     /// A request that is not a read got a 2xx, or failed after it may have reached the
     /// server, so the server may have changed. A failure after that, such as a stdout that
@@ -284,9 +284,9 @@ impl<'a> Context<'a> {
     }
 
     /// Prints a `note:` line on stderr in every output mode, even under `--quiet`: for the
-    /// verification URL and short user code of `hipc auth login --web`, without which a
+    /// verification URL and short user code of `hippius auth login --web`, without which a
     /// caller in JSON/pipe/CI/headless mode cannot complete sign-in, and for where a text-mode
-    /// `hipc sandbox forward` listens, without which a caller cannot learn the port it picked.
+    /// `hippius sandbox forward` listens, without which a caller cannot learn the port it picked.
     pub(crate) fn device_notice(text: &str) {
         output::note(&format!("note: {text}\n"));
     }
@@ -297,7 +297,7 @@ impl<'a> Context<'a> {
         self.aside("warning", text);
     }
 
-    /// The `hipc <words>` a note names as the next step, with the `--profile`, `--api-url`,
+    /// The `hippius <words>` a note names as the next step, with the `--profile`, `--api-url`,
     /// `--account`, `--project`, and `--billing` this run was given, by flag or by variable.
     /// Without them the next command would read another profile, origin, account, project, or
     /// billing account: a variable may have been set for this one command only, and repeating an
@@ -308,7 +308,7 @@ impl<'a> Context<'a> {
     /// as a flag is joined to its flag with `=`. `None` when a value holds a character that is
     /// not printable ASCII, which a note would show escaped and so not as it must be typed: a
     /// note then names no command rather than one that fails. A selector override that is not
-    /// a valid id is left off instead: a command that never reads it, such as `hipc auth
+    /// a valid id is left off instead: a command that never reads it, such as `hippius auth
     /// login`, does not refuse it, and the next command would exit 2 on it.
     ///
     /// `None` too when [`Context::overrides`] refuses them. A note follows a write that has
@@ -375,13 +375,13 @@ impl<'a> Context<'a> {
         }
     }
 
-    /// The words of the command line after `hipc`, as given: for an exit-2 hint that repeats
+    /// The words of the command line after `hippius`, as given: for an exit-2 hint that repeats
     /// the command with the flag it lacks ([`hippius::Error::reveal_required`]).
     pub(crate) fn args(&self) -> &[String] {
         self.args
     }
 
-    /// Whether `hipc` takes its reader to be a program ([`Terminal::reader_is_program`]), for a
+    /// Whether `hippius` takes its reader to be a program ([`Terminal::reader_is_program`]), for a
     /// default that follows the one `--output auto` picks.
     pub(crate) fn reader_is_program(&self) -> bool {
         self.terminal.reader_is_program()
@@ -395,7 +395,7 @@ impl<'a> Context<'a> {
 
     /// Whether a person at a terminal can answer a prompt ([`Terminal::can_prompt`]), for a
     /// command that asks for something other than a confirmation, such as the token
-    /// `hipc auth login` reads when it is not given a file.
+    /// `hippius auth login` reads when it is not given a file.
     pub(crate) fn can_prompt(&self) -> bool {
         self.terminal.can_prompt(self.mode, self.global.no_input)
     }
@@ -461,7 +461,7 @@ impl<'a> Context<'a> {
     /// for every command that may read the config file, whether or not it reads the profile,
     /// so the same value is not refused by one command and ignored by the next (tenet 4).
     /// The file is read only for a name that breaks the rules, so a command that never reads
-    /// it, such as `hipc compute seal status`, still runs with a valid name beside a config
+    /// it, such as `hippius compute seal status`, still runs with a valid name beside a config
     /// file it would refuse.
     ///
     /// # Errors
@@ -642,7 +642,7 @@ impl<'a> Context<'a> {
 
     /// The checks of [`Context::check_write`] for each of `writes`, each with the client that
     /// sends it, then one question for all of them: for a command that sends several writes
-    /// with several clients, such as `hipc auth logout`, which revokes each stored token with
+    /// with several clients, such as `hippius auth logout`, which revokes each stored token with
     /// itself. With no writes, the question alone, for a change the command then makes to a
     /// local file. The question names the scope of the first write that carries one. Not for
     /// a dry run, which [`Context::dry_run_each`] describes.
@@ -680,7 +680,7 @@ impl<'a> Context<'a> {
     }
 
     /// The [`Confirmed`] of a write [`Context::check_write`] checked that the command does not
-    /// ask about: its row asks only when a condition holds (`confirmation_when` in `hipc
+    /// ask about: its row asks only when a condition holds (`confirmation_when` in `hippius
     /// schema`), and the command found that it does not, such as a spend cap that is lowered.
     ///
     /// # Panics
@@ -984,11 +984,11 @@ fn may_have_written(is_read: bool, sent: &Result<Response>) -> bool {
         )
 }
 
-/// `hipc`, each global given in `globals` as `flag value`, then `words`, ready to paste into
+/// `hippius`, each global given in `globals` as `flag value`, then `words`, ready to paste into
 /// a POSIX shell; `None` when a value holds a character that is not printable ASCII (see
 /// [`Context::next_command`]).
 fn command_line(words: &str, globals: &[(&str, Option<Given>)]) -> Option<String> {
-    let mut command = "hipc".to_owned();
+    let mut command = "hippius".to_owned();
     for (flag, given) in globals {
         let Some(given) = given else { continue };
         let value = &given.value;
@@ -1118,7 +1118,7 @@ mod tests {
     #[should_panic(expected = "only a command whose schema row asks sometimes")]
     fn a_write_a_command_always_asks_about_cannot_go_unasked() {
         use clap::Parser as _;
-        let cli = crate::cli::Cli::try_parse_from(["hipc", "version"]).unwrap();
+        let cli = crate::cli::Cli::try_parse_from(["hippius", "version"]).unwrap();
         let terminal = Terminal::detect();
         let mode = terminal.resolve(&cli.global);
         let ctx = Context::new(&cli.global, &terminal, mode, &[], Confirmation::Always);
@@ -1155,12 +1155,12 @@ mod tests {
             })
         };
         for (value, line) in [
-            ("work", "hipc --profile work auth status"),
-            ("", "hipc --profile '' auth status"),
-            ("-work", "hipc --profile=-work auth status"),
-            ("my work", "hipc --profile 'my work' auth status"),
-            ("a;b", "hipc --profile 'a;b' auth status"),
-            ("it's", r"hipc --profile 'it'\''s' auth status"),
+            ("work", "hippius --profile work auth status"),
+            ("", "hippius --profile '' auth status"),
+            ("-work", "hippius --profile=-work auth status"),
+            ("my work", "hippius --profile 'my work' auth status"),
+            ("a;b", "hippius --profile 'a;b' auth status"),
+            ("it's", r"hippius --profile 'it'\''s' auth status"),
         ] {
             assert_eq!(
                 command_line("auth status", &[("--profile", given(value))]).as_deref(),
@@ -1177,7 +1177,7 @@ mod tests {
         }
         assert_eq!(
             command_line("auth status", &[("--profile", None)]).as_deref(),
-            Some("hipc auth status")
+            Some("hippius auth status")
         );
     }
 

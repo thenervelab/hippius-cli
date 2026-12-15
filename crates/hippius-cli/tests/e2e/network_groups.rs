@@ -1,11 +1,11 @@
-//! `hipc network groups update`: a group's peers set as a whole list, one `POST .../members/`
+//! `hippius network groups update`: a group's peers set as a whole list, one `POST .../members/`
 //! per change, after the group list and the topology are read; a list that leaves out a
 //! peer the group has needs `--remove-others`.
 
 use hippius::routes::network;
 use serde_json::{Value, json};
 
-use crate::common::{Hipc, Home, MEMBER, PROJECT, Reply, Server, route_each_of, route_of};
+use crate::common::{Hippius, Home, MEMBER, PROJECT, Reply, Server, route_each_of, route_of};
 
 /// The group list: the group `5`, `devs`, and the default group.
 const GROUPS: &str = r#"[{"id":1,"label":"default","is_default":true},{"id":5,"label":"devs"}]"#;
@@ -32,7 +32,7 @@ fn server(replies: Vec<Reply>) -> Server {
     ])
 }
 
-/// `hipc network groups update 5` with `extra`.
+/// `hippius network groups update 5` with `extra`.
 fn update(extra: &[&str]) -> Vec<String> {
     ["network", "groups", "update", "5"]
         .iter()
@@ -56,7 +56,7 @@ fn changes(server: &Server) -> Vec<Value> {
 
 fn run(home: &Home, server: &Server, args: &[String]) -> crate::common::Run {
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
-    Hipc::against(home, server).run(&args)
+    Hippius::against(home, server).run(&args)
 }
 
 /// A list that only adds sends one add per peer the group lacks, after the two reads, and
@@ -104,7 +104,7 @@ fn a_list_that_leaves_out_a_peer_needs_remove_others() {
     );
     assert_eq!(
         error["hint"],
-        "run `hipc network groups update 5 --peer 13 --yes --remove-others` to remove `12` \
+        "run `hippius network groups update 5 --peer 13 --yes --remove-others` to remove `12` \
          and `14`"
     );
     let error =
@@ -189,7 +189,7 @@ fn a_change_without_yes_is_refused_after_the_reads() {
 #[test]
 fn a_dry_run_lists_the_reads_and_a_placeholder_write() {
     let server = Server::start(vec![]);
-    let doc = Hipc::tokenless(&Home::new(), &server)
+    let doc = Hippius::tokenless(&Home::new(), &server)
         .env_remove("HIPPIUS_TOKEN")
         .run(&[
             "--dry-run",
@@ -252,7 +252,7 @@ fn a_missing_group_or_peer_is_not_found_before_any_write() {
     );
     assert_eq!(
         error["hint"],
-        "run `hipc network groups list` to see what exists"
+        "run `hippius network groups list` to see what exists"
     );
     assert_eq!(error["http_status"], Value::Null);
     assert_eq!(server.calls(), ["GET /api/network/groups/"]);
@@ -269,15 +269,15 @@ fn a_missing_group_or_peer_is_not_found_before_any_write() {
     );
     assert_eq!(
         error["hint"],
-        "run `hipc network peers list` to see what exists"
+        "run `hippius network peers list` to see what exists"
     );
     assert_eq!(changes(&server), Vec::<Value>::new());
 }
 
-/// A topology whose peer nodes `hipc` cannot read fails closed: `internal`, before any
+/// A topology whose peer nodes `hippius` cannot read fails closed: `internal`, before any
 /// write, rather than a group taken as empty.
 #[test]
-fn a_topology_hipc_cannot_read_is_internal_and_writes_nothing() {
+fn a_topology_hippius_cannot_read_is_internal_and_writes_nothing() {
     let server = Server::start(vec![
         route_of(&network::GROUPS, [], Reply::json(200, GROUPS)),
         route_of(
@@ -290,7 +290,7 @@ fn a_topology_hipc_cannot_read_is_internal_and_writes_nothing() {
         run(&Home::new(), &server, &update(&["--peer", "12", "--yes"])).fails(1, "internal");
     assert_eq!(
         error["message"],
-        "cannot read the network's topology: the API answered with a shape `hipc` does not read"
+        "cannot read the network's topology: the API answered with a shape `hippius` does not read"
     );
     assert_eq!(error["side_effects"], "none");
 }
@@ -421,14 +421,14 @@ fn a_membership_reaches_every_request_and_a_project_is_refused() {
         "14",
         "--yes",
     ];
-    Hipc::against(&home, &server).run(&args).ok();
+    Hippius::against(&home, &server).run(&args).ok();
     let requests = server.requests();
     assert_eq!(requests.len(), 4);
     for request in requests {
         assert_eq!(request.header("x-hippius-account"), Some(MEMBER));
     }
     let refused = Server::start(vec![]);
-    Hipc::against(&home, &refused)
+    Hippius::against(&home, &refused)
         .run(&[
             "--project",
             PROJECT,
@@ -448,17 +448,17 @@ fn a_membership_reaches_every_request_and_a_project_is_refused() {
 fn a_peer_is_required_and_numeric() {
     let server = Server::start(vec![]);
     let home = Home::new();
-    Hipc::against(&home, &server)
+    Hippius::against(&home, &server)
         .run(&["network", "groups", "update", "5", "--yes"])
         .fails(2, "usage");
-    let error = Hipc::against(&home, &server)
+    let error = Hippius::against(&home, &server)
         .run(&["network", "groups", "update", "5", "--peer", "a", "--yes"])
         .fails(2, "usage");
     assert!(
         error["message"]
             .as_str()
             .unwrap()
-            .contains("a peer id is a whole number, from `hipc network peers list`"),
+            .contains("a peer id is a whole number, from `hippius network peers list`"),
         "{error}"
     );
     assert!(server.requests().is_empty());

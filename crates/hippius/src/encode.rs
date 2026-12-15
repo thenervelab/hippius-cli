@@ -1,4 +1,4 @@
-//! Byte encodings `hipc` writes: lowercase hex, and percent-encoding as RFC 3986 defines it.
+//! Byte encodings `hippius` writes: lowercase hex, and percent-encoding as RFC 3986 defines it.
 
 use std::fmt::Write as _;
 

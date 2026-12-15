@@ -1,4 +1,4 @@
-//! The grammar of `hipc billing`.
+//! The grammar of `hippius billing`.
 
 use std::path::PathBuf;
 
@@ -13,14 +13,14 @@ use crate::units::{Decimal, ONE, Planck, Usd, usd};
 pub(crate) enum Billing {
     /// The account's balance (GET /api/billing/credits/balance/)
     #[command(after_help = examples(&[
-        "hipc billing balance",
+        "hippius billing balance",
     ]))]
     Balance,
     /// Every plan in one list: Drive, S3, Hub, and a legacy Stripe top-up plan
     ///
     /// The token's own account only.
     #[command(after_help = examples(&[
-        "hipc billing subscriptions",
+        "hippius billing subscriptions",
     ]))]
     Subscriptions,
     /// The transaction history, and one transaction read by its id
@@ -28,13 +28,13 @@ pub(crate) enum Billing {
     /// The routes are the token's own account's: a membership is refused.
     #[command(subcommand)]
     #[command(after_help = examples(&[
-        "hipc billing transactions list",
-        "hipc billing transactions get 3f1c2b9e-8a1d-4c55-9a51-2f0d6c1e7b42",
+        "hippius billing transactions list",
+        "hippius billing transactions get 3f1c2b9e-8a1d-4c55-9a51-2f0d6c1e7b42",
     ]))]
     Transactions(Transactions),
     /// The legacy Stripe top-up plan, if there is one
     #[command(after_help = examples(&[
-        "hipc billing stripe",
+        "hippius billing stripe",
     ]))]
     Stripe,
     /// What compute burns per hour, and how long the balance lasts at that rate
@@ -45,7 +45,7 @@ pub(crate) enum Billing {
     /// output keeps the base units. charge_cap is printed as sent. Drive and S3 plans are not
     /// in it.
     #[command(after_help = examples(&[
-        "hipc billing summary",
+        "hippius billing summary",
     ]))]
     Summary,
     /// Every closed UTC hour of compute usage in one month, with its priced lines
@@ -54,8 +54,8 @@ pub(crate) enum Billing {
     /// in credits (1 credit = $1) and says so in a note; the JSON output keeps the base units.
     /// Each hour's status says whether it was charged.
     #[command(after_help = examples(&[
-        "hipc billing usage",
-        "hipc billing usage --month 2026-09",
+        "hippius billing usage",
+        "hippius billing usage --month 2026-09",
     ]))]
     Usage {
         /// The month, as YYYY-MM in UTC
@@ -67,24 +67,24 @@ pub(crate) enum Billing {
     /// List the invoices and credit notes, and download one as a PDF
     #[command(subcommand)]
     #[command(after_help = examples(&[
-        "hipc billing invoices list",
-        "hipc billing invoices get 42 --output-file invoice-42.pdf",
+        "hippius billing invoices list",
+        "hippius billing invoices get 42 --output-file invoice-42.pdf",
     ]))]
     Invoices(Invoices),
     /// The balance auto-reload setting, the card it charges, and the attempts it made
     #[command(subcommand)]
     #[command(after_help = examples(&[
-        "hipc billing auto-reload get",
-        "hipc billing auto-reload history",
-        "hipc billing auto-reload update --enabled false",
-        "hipc billing auto-reload card-setup",
+        "hippius billing auto-reload get",
+        "hippius billing auto-reload history",
+        "hippius billing auto-reload update --enabled false",
+        "hippius billing auto-reload card-setup",
     ]))]
     AutoReload(AutoReload),
     /// The billing profile: the company name, address, tax id, and email invoices carry
     #[command(subcommand)]
     #[command(after_help = examples(&[
-        "hipc billing profile get",
-        "hipc billing profile update --company-name Acme --country GB",
+        "hippius billing profile get",
+        "hippius billing profile update --company-name Acme --country GB",
     ]))]
     Profile(BillingProfile),
     /// The hAlpha price and the account's hAlpha: what a hAlpha top-up would buy
@@ -98,7 +98,7 @@ pub(crate) enum Billing {
     /// profile) is refused, and so is a project or a billing account from a flag or a variable;
     /// one stored in the profile is skipped.
     #[command(after_help = examples(&[
-        "hipc billing native-quote",
+        "hippius billing native-quote",
     ]))]
     NativeQuote,
     /// Pay with the Bittensor gamma of subnet 75: link a hotkey, read its deposit, and burn its
@@ -107,32 +107,32 @@ pub(crate) enum Billing {
     /// Gamma is subnet 75's prepaid credit on Bittensor, minted by burning its alpha; one gamma
     /// is worth one US dollar. A conversion burns gamma from a deposit you hold and adds the
     /// same amount in USD to the balance. The deposit must name the Hippius spender, which
-    /// hipc billing gamma get prints, and its hotkey must be linked to the account first. The
+    /// hippius billing gamma get prints, and its hotkey must be linked to the account first. The
     /// routes act on the signed-in user's own account: a membership (from a flag, a variable,
     /// or the profile) is refused, and so is a project or a billing account from a flag or a
     /// variable. Every route answers 404 while the server has gamma payments off.
     #[command(subcommand)]
     #[command(after_help = examples(&[
-        "hipc billing gamma get",
-        "hipc billing gamma hotkeys create --hotkey-file hotkey.txt",
-        "hipc billing gamma conversions create --hotkey 5FHneW46xGXgs5mUiveU4sbTyGBzmstUspZC92UhjJM694ty --amount 10 --yes",
-        "hipc billing gamma conversions get 6f0b2c1e-7b4d-4e8a-9c01-5d6e7f8a5f60",
+        "hippius billing gamma get",
+        "hippius billing gamma hotkeys create --hotkey-file hotkey.txt",
+        "hippius billing gamma conversions create --hotkey 5FHneW46xGXgs5mUiveU4sbTyGBzmstUspZC92UhjJM694ty --amount 10 --yes",
+        "hippius billing gamma conversions get 6f0b2c1e-7b4d-4e8a-9c01-5d6e7f8a5f60",
     ]))]
     Gamma(Gamma),
     /// Top up the balance by card, Bitcoin, hAlpha, or x402 USDC; needs --yes
     ///
     /// A card or Bitcoin top-up takes --amount in US dollars and prints its checkout_url.
-    /// Nothing is paid until a person pays there; then the balance grows by the amount. hipc
-    /// does not wait for the payment: hipc billing balance shows it, and hipc billing
+    /// Nothing is paid until a person pays there; then the balance grows by the amount. hippius
+    /// does not wait for the payment: hippius billing balance shows it, and hippius billing
     /// top-up-status reads a card top-up by the transaction_id it printed. A member tops up
-    /// only a billing account, from --billing, HIPPIUS_BILLING, or hipc account
+    /// only a billing account, from --billing, HIPPIUS_BILLING, or hippius account
     /// billing-accounts use; without one a membership is refused with
     /// account_scope_unsupported.
     ///
     /// An x402 USDC top-up (--method x402) takes --amount from 1 to 10000 USD against POST
     /// /api/billing/x402/topup/?amount=<USD> on the signed-in user's own account. Without
-    /// --payment-signature-file, hipc returns the decoded EIP-3009 payment challenge and
-    /// next_step with exit 0; with --payment-signature-file, hipc sends PAYMENT-SIGNATURE (or
+    /// --payment-signature-file, hippius returns the decoded EIP-3009 payment challenge and
+    /// next_step with exit 0; with --payment-signature-file, hippius sends PAYMENT-SIGNATURE (or
     /// X-PAYMENT when --x402-v1 is set) and prints the settled top-up receipt.
     ///
     /// A hAlpha top-up takes --alpha, the hAlpha to spend, and converts it into credits on
@@ -158,27 +158,27 @@ pub(crate) enum Billing {
     /// and so is a project from anywhere or a billing account from a flag or a variable; a
     /// billing account stored in the profile is skipped. TAO top-ups stay in the console.
     #[command(after_help = examples(&[
-        "hipc billing top-up --amount 5 --method card --yes",
-        "hipc billing top-up --amount 1 --method x402 --yes",
-        "hipc billing top-up --amount 1 --method x402 --payment-signature-file x402-payment.txt --yes",
-        "hipc billing top-up --method halpha --alpha 1.5 --yes",
+        "hippius billing top-up --amount 5 --method card --yes",
+        "hippius billing top-up --amount 1 --method x402 --yes",
+        "hippius billing top-up --amount 1 --method x402 --payment-signature-file x402-payment.txt --yes",
+        "hippius billing top-up --method halpha --alpha 1.5 --yes",
     ]))]
     TopUp(TopUp),
-    /// Whether a card top-up was paid, by the transaction_id hipc billing top-up printed
+    /// Whether a card top-up was paid, by the transaction_id hippius billing top-up printed
     ///
     /// GET /api/billing/stripe/checkout-status/?transaction_id=<id>. status is pending,
     /// processing, paid, or failed; minted says whether the credits reached the balance, and
     /// value is the US dollars charged. The route reads only a top-up of the billing account
     /// the request acts on, and answers not_found for any other, so run it with the --billing
     /// the top-up had. A member reads only a billing account's top-ups, from --billing,
-    /// HIPPIUS_BILLING, or hipc account billing-accounts use; without one a membership is
+    /// HIPPIUS_BILLING, or hippius account billing-accounts use; without one a membership is
     /// refused with account_scope_unsupported. Bitcoin, x402, and hAlpha top-ups have no status
-    /// here: hipc billing transactions list shows them.
+    /// here: hippius billing transactions list shows them.
     #[command(after_help = examples(&[
-        "hipc billing top-up-status 3f1c2b9e-8a1d-4c55-9a51-2f0d6c1e7b42",
+        "hippius billing top-up-status 3f1c2b9e-8a1d-4c55-9a51-2f0d6c1e7b42",
     ]))]
     TopUpStatus {
-        /// The top-up's transaction_id, as hipc billing top-up --method card printed it
+        /// The top-up's transaction_id, as hippius billing top-up --method card printed it
         #[arg(value_parser = transaction_id)]
         transaction_id: String,
     },
@@ -189,7 +189,7 @@ pub(crate) enum Billing {
     /// sandboxes, DNS zones, and EU CDN, public exposure_gate unlock state, and welcome_bonus
     /// balance. Sends X-Hippius-Account when a membership is selected.
     #[command(after_help = examples(&[
-        "hipc billing free-tier",
+        "hippius billing free-tier",
     ]))]
     FreeTier,
     /// The all-inclusive Hippius Pro plan: status, subscribe, or cancel
@@ -199,9 +199,9 @@ pub(crate) enum Billing {
     /// when a membership is selected.
     #[command(subcommand)]
     #[command(after_help = examples(&[
-        "hipc billing pro status",
-        "hipc billing pro subscribe --yes",
-        "hipc billing pro cancel --yes",
+        "hippius billing pro status",
+        "hippius billing pro subscribe --yes",
+        "hippius billing pro cancel --yes",
     ]))]
     Pro(Pro),
 }
@@ -210,18 +210,18 @@ pub(crate) enum Billing {
 pub(crate) enum Transactions {
     /// The transaction history, newest first, one page at a time
     #[command(after_help = examples(&[
-        "hipc billing transactions list",
-        "hipc billing transactions list --limit 20",
-        "hipc billing transactions list --search stripe",
-        "hipc billing transactions list --all",
+        "hippius billing transactions list",
+        "hippius billing transactions list --limit 20",
+        "hippius billing transactions list --search stripe",
+        "hippius billing transactions list --all",
     ]))]
     List(TransactionList),
     /// One transaction: its amount, credits, status, and when it completed
     #[command(after_help = examples(&[
-        "hipc billing transactions get 3f1c2b9e-8a1d-4c55-9a51-2f0d6c1e7b42",
+        "hippius billing transactions get 3f1c2b9e-8a1d-4c55-9a51-2f0d6c1e7b42",
     ]))]
     Get {
-        /// The transaction id, from hipc billing transactions list
+        /// The transaction id, from hippius billing transactions list
         #[arg(value_parser = transaction_id)]
         transaction_id: String,
     },
@@ -243,7 +243,7 @@ pub(crate) enum AutoReload {
     /// On or off, its threshold, target, and monthly cap in USD (1 credit = $1), and its state.
     /// available is false, and nothing else is sent, while the feature is off on the server.
     #[command(after_help = examples(&[
-        "hipc billing auto-reload get",
+        "hippius billing auto-reload get",
     ]))]
     Get,
     /// The auto-reload attempts, newest first, with their status, credits, and invoice
@@ -251,8 +251,8 @@ pub(crate) enum AutoReload {
     /// The route has no pages: it sends the newest --limit attempts and nothing says whether
     /// older ones exist. Amounts are credits (1 credit = $1).
     #[command(after_help = examples(&[
-        "hipc billing auto-reload history",
-        "hipc billing auto-reload history --limit 10",
+        "hippius billing auto-reload history",
+        "hippius billing auto-reload history --limit 10",
     ]))]
     History {
         /// How many attempts to read, 1 to 100, the most the route sends
@@ -264,33 +264,33 @@ pub(crate) enum AutoReload {
     /// threshold, the target, or the monthly cap, or cannot read the setting in force
     ///
     /// Auto-reload charges the saved card whenever the balance falls below the threshold, back
-    /// up to the target. The route replaces the whole setting, so hipc reads it first and sends
+    /// up to the target. The route replaces the whole setting, so hippius reads it first and sends
     /// it back with only the flags given changed. The read and the write are separate requests,
     /// since the route takes no version, so a change saved by someone else in between is
     /// written over. Turning auto-reload off, or lowering an amount while it is armed, needs no
     /// --yes. A save while it is on checks the balance at once, which may charge the card now,
     /// so an update that leaves it on is confirmed in every state but armed. A field the
     /// setting does not hold, such as the threshold of a setting never saved, must be given.
-    /// A member acts only in a billing account, from --billing, HIPPIUS_BILLING, or hipc account
+    /// A member acts only in a billing account, from --billing, HIPPIUS_BILLING, or hippius account
     /// billing-accounts use.
     #[command(after_help = examples(&[
-        "hipc billing auto-reload update --threshold 20 --target 100",
-        "hipc billing auto-reload update --enabled true --threshold 20 --target 100 --yes",
-        "hipc billing auto-reload update --enabled false",
+        "hippius billing auto-reload update --threshold 20 --target 100",
+        "hippius billing auto-reload update --enabled true --threshold 20 --target 100 --yes",
+        "hippius billing auto-reload update --enabled false",
     ]))]
     Update(AutoReloadUpdate),
     /// Start saving the card auto-reload charges, and print its checkout URL
     ///
     /// A Stripe checkout in setup mode: nothing is charged, and the card is saved once a person
-    /// completes it at checkout_url. hipc does not wait for it; next_step names hipc billing
+    /// completes it at checkout_url. hippius does not wait for it; next_step names hippius billing
     /// auto-reload get, which shows the card.
     #[command(after_help = examples(&[
-        "hipc billing auto-reload card-setup",
+        "hippius billing auto-reload card-setup",
     ]))]
     CardSetup,
 }
 
-/// `hipc billing auto-reload update`: the fields of the setting to change; the others are kept.
+/// `hippius billing auto-reload update`: the fields of the setting to change; the others are kept.
 #[derive(Debug, Args)]
 #[command(group(
     clap::ArgGroup::new("change")
@@ -336,7 +336,7 @@ fn reload_cap(value: &str) -> Result<ReloadCap, String> {
 pub(crate) enum BillingProfile {
     /// The billing profile; every field is empty when none was saved
     #[command(after_help = examples(&[
-        "hipc billing profile get",
+        "hippius billing profile get",
     ]))]
     Get,
     /// Change the fields given of the billing profile; the others are kept; needs --yes when
@@ -345,19 +345,19 @@ pub(crate) enum BillingProfile {
     /// Only the flags given are sent, and the server keeps every field left out. An empty
     /// value, such as --address-line2 "", clears a field. Invoices issued after the update
     /// carry it. A member acts only in a billing account, from --billing, HIPPIUS_BILLING, or
-    /// hipc account billing-accounts use.
+    /// hippius account billing-accounts use.
     ///
     /// With --billing-email, the profile is read first: invoices go to that address, so the
     /// update needs --yes unless the profile already holds that exact email. A profile that is
     /// not found, or holds no email, counts as a change.
     #[command(after_help = examples(&[
-        "hipc billing profile update --company-name Acme --country GB",
-        "hipc billing profile update --billing-email invoices@example.com --yes",
+        "hippius billing profile update --company-name Acme --country GB",
+        "hippius billing profile update --billing-email invoices@example.com --yes",
     ]))]
     Update(Box<ProfileUpdate>),
 }
 
-/// `hipc billing profile update`: the fields to change, named as the route names them.
+/// `hippius billing profile update`: the fields to change, named as the route names them.
 #[derive(Debug, Args)]
 #[command(group(
     clap::ArgGroup::new("change")
@@ -437,9 +437,9 @@ pub(crate) struct TopUp {
     /// Private file holding the base64-encoded signed x402 EIP-3009 payment payload, or - for
     /// stdin
     ///
-    /// Only with --method x402. Without it, hipc fetches the 402 payment challenge and prints the
-    /// decoded challenge parameters and next_step; with it, hipc submits PAYMENT-SIGNATURE (or
-    /// X-PAYMENT when --x402-v1 is passed) to settle the payment.
+    /// Only with --method x402. Without it, hippius fetches the 402 payment challenge and prints
+    /// the decoded challenge parameters and next_step; with it, hippius submits PAYMENT-SIGNATURE
+    /// (or X-PAYMENT when --x402-v1 is passed) to settle the payment.
     #[arg(long, value_name = "PATH")]
     pub(crate) payment_signature_file: Option<PathBuf>,
     /// Send X-PAYMENT (x402 v1) instead of PAYMENT-SIGNATURE (x402 v2)
@@ -552,7 +552,7 @@ pub(crate) enum Pro {
     /// GET /api/billing/pro/. Reports whether Pro is active, the current billing period, and the
     /// bundled storage, Hub, DNS, Drive, and compute allowances.
     #[command(after_help = examples(&[
-        "hipc billing pro status",
+        "hippius billing pro status",
     ]))]
     Status,
     /// Subscribe the account to the Hippius Pro plan; spends money, and needs --yes
@@ -560,8 +560,8 @@ pub(crate) enum Pro {
     /// POST /api/billing/pro/subscribe/. Paid from the credit balance by default, or pass
     /// --pay-from card when the server offers a Stripe checkout.
     #[command(after_help = examples(&[
-        "hipc billing pro subscribe --yes",
-        "hipc billing pro subscribe --pay-from credits --yes",
+        "hippius billing pro subscribe --yes",
+        "hippius billing pro subscribe --pay-from credits --yes",
     ]))]
     Subscribe {
         /// How the subscription is paid when specified: credits or card
@@ -573,7 +573,7 @@ pub(crate) enum Pro {
     /// POST /api/billing/pro/cancel/. The plan remains active until the end of the current paid
     /// billing cycle, and nothing is refunded.
     #[command(after_help = examples(&[
-        "hipc billing pro cancel --yes",
+        "hippius billing pro cancel --yes",
     ]))]
     Cancel,
 }
@@ -582,8 +582,8 @@ pub(crate) enum Pro {
 pub(crate) enum Invoices {
     /// The invoices and credit notes, newest first, one page at a time
     #[command(after_help = examples(&[
-        "hipc billing invoices list",
-        "hipc billing invoices list --all",
+        "hippius billing invoices list",
+        "hippius billing invoices list --all",
     ]))]
     List(ListArgs),
     /// Download one invoice as a PDF, to a new file
@@ -591,10 +591,10 @@ pub(crate) enum Invoices {
     /// The PDF goes only to the file --output-file names, created with mode 0600; an existing
     /// file is never overwritten. stdout is a JSON document that names the file.
     #[command(after_help = examples(&[
-        "hipc billing invoices get 42 --output-file invoice-42.pdf",
+        "hippius billing invoices get 42 --output-file invoice-42.pdf",
     ]))]
     Get {
-        /// The invoice id, from hipc billing invoices list
+        /// The invoice id, from hippius billing invoices list
         #[arg(value_parser = number(INVOICE_ID))]
         invoice_id: u64,
         /// The file to create; it must not exist yet
@@ -639,32 +639,32 @@ pub(crate) enum Gamma {
     /// as the deposit's daily spend cap limits it now. Amounts are gamma with 9 decimals, as
     /// strings.
     #[command(after_help = examples(&[
-        "hipc billing gamma get",
+        "hippius billing gamma get",
     ]))]
     Get,
     /// Link a hotkey to the account, or unlink one
     #[command(subcommand)]
     #[command(after_help = examples(&[
-        "hipc billing gamma hotkeys create --hotkey-file hotkey.txt",
-        "hipc billing gamma hotkeys delete 5FHneW46xGXgs5mUiveU4sbTyGBzmstUspZC92UhjJM694ty --yes",
+        "hippius billing gamma hotkeys create --hotkey-file hotkey.txt",
+        "hippius billing gamma hotkeys delete 5FHneW46xGXgs5mUiveU4sbTyGBzmstUspZC92UhjJM694ty --yes",
     ]))]
     Hotkeys(GammaHotkeys),
     /// Burn gamma for credits, and follow the conversions
     #[command(subcommand)]
     #[command(after_help = examples(&[
-        "hipc billing gamma conversions create --hotkey 5FHneW46xGXgs5mUiveU4sbTyGBzmstUspZC92UhjJM694ty --amount 10 --yes",
-        "hipc billing gamma conversions list",
-        "hipc billing gamma conversions get 6f0b2c1e-7b4d-4e8a-9c01-5d6e7f8a5f60",
+        "hippius billing gamma conversions create --hotkey 5FHneW46xGXgs5mUiveU4sbTyGBzmstUspZC92UhjJM694ty --amount 10 --yes",
+        "hippius billing gamma conversions list",
+        "hippius billing gamma conversions get 6f0b2c1e-7b4d-4e8a-9c01-5d6e7f8a5f60",
     ]))]
     Conversions(GammaConversions),
 }
 
 #[derive(Debug, Subcommand)]
 pub(crate) enum GammaHotkeys {
-    /// Link the hotkey whose words --hotkey-file holds: hipc signs the server's challenge with
+    /// Link the hotkey whose words --hotkey-file holds: hippius signs the server's challenge with
     /// it, and the words go nowhere else
     ///
-    /// The hotkey is the SS58 address the words make. hipc asks POST
+    /// The hotkey is the SS58 address the words make. hippius asks POST
     /// /api/billing/gamma/hotkeys/challenge/ for a challenge, checks that its message is a
     /// link of that hotkey, signs it with the hotkey's sr25519 key, and sends the signature to
     /// POST /api/billing/gamma/hotkeys/. A challenge is spent by its first answer, even a
@@ -673,7 +673,7 @@ pub(crate) enum GammaHotkeys {
     /// no bits for the group or others. A file of - reads the words from stdin. A dry run reads the
     /// words too, to name the hotkey.
     #[command(after_help = examples(&[
-        "hipc billing gamma hotkeys create --hotkey-file hotkey.txt",
+        "hippius billing gamma hotkeys create --hotkey-file hotkey.txt",
     ]))]
     Create {
         /// The file that holds the hotkey's BIP-39 words, or - for stdin
@@ -685,10 +685,10 @@ pub(crate) enum GammaHotkeys {
     /// A conversion from it then needs it linked again, which takes its words. Its gamma stays
     /// in its deposit on the chain.
     #[command(after_help = examples(&[
-        "hipc billing gamma hotkeys delete 5FHneW46xGXgs5mUiveU4sbTyGBzmstUspZC92UhjJM694ty --yes",
+        "hippius billing gamma hotkeys delete 5FHneW46xGXgs5mUiveU4sbTyGBzmstUspZC92UhjJM694ty --yes",
     ]))]
     Delete {
-        /// The hotkey's SS58 address, as hipc billing gamma get lists it
+        /// The hotkey's SS58 address, as hippius billing gamma get lists it
         #[arg(value_parser = hotkey)]
         hotkey: String,
     },
@@ -701,16 +701,16 @@ pub(crate) enum GammaConversions {
     ///
     /// POST /api/billing/gamma/conversions/ answers 202 with the conversion pending: the API
     /// then signs the spend on chain and credits the balance once a finalized block holds it.
-    /// hipc does not wait: hipc billing gamma conversions get <id> shows it, spent once it is
+    /// hippius does not wait: hippius billing gamma conversions get <id> shows it, spent once it is
     /// credited, skipped or failed when nothing was spent or credited. Burned gamma cannot be
     /// refunded. The API refuses a hotkey not linked to the account, a deposit that does not
     /// name its spender or cannot spend the amount now, a chain price too far from its own,
     /// a daily limit reached, and a second conversion while one is in flight.
     #[command(after_help = examples(&[
-        "hipc billing gamma conversions create --hotkey 5FHneW46xGXgs5mUiveU4sbTyGBzmstUspZC92UhjJM694ty --amount 10 --yes",
+        "hippius billing gamma conversions create --hotkey 5FHneW46xGXgs5mUiveU4sbTyGBzmstUspZC92UhjJM694ty --amount 10 --yes",
     ]))]
     Create {
-        /// The linked hotkey whose deposit pays, as hipc billing gamma get lists it
+        /// The linked hotkey whose deposit pays, as hippius billing gamma get lists it
         #[arg(long, value_name = "SS58", value_parser = hotkey)]
         hotkey: String,
         /// The gamma to burn, at least 0.1 and at most 9 decimals; credited 1:1 in USD
@@ -719,17 +719,17 @@ pub(crate) enum GammaConversions {
     },
     /// The account's conversions, newest first, one page at a time
     #[command(after_help = examples(&[
-        "hipc billing gamma conversions list",
-        "hipc billing gamma conversions list --limit 20",
-        "hipc billing gamma conversions list --all",
+        "hippius billing gamma conversions list",
+        "hippius billing gamma conversions list --limit 20",
+        "hippius billing gamma conversions list --all",
     ]))]
     List(ListArgs),
     /// One conversion: its status, its on-chain reference, and the transaction that credited it
     #[command(after_help = examples(&[
-        "hipc billing gamma conversions get 6f0b2c1e-7b4d-4e8a-9c01-5d6e7f8a5f60",
+        "hippius billing gamma conversions get 6f0b2c1e-7b4d-4e8a-9c01-5d6e7f8a5f60",
     ]))]
     Get {
-        /// The conversion id, from the answer of hipc billing gamma conversions create or list
+        /// The conversion id, from the answer of hippius billing gamma conversions create or list
         #[arg(value_parser = conversion_id)]
         conversion_id: String,
     },
@@ -771,7 +771,7 @@ fn gamma_amount(text: &str) -> Result<String, String> {
 /// answers its `transaction_id`. It goes into the URL path or the query.
 fn transaction_id(text: &str) -> Result<String, String> {
     idempotency_key(text).map_err(|_| {
-        "a transaction id is a UUID such as `3f1c2b9e-8a1d-4c55-9a51-2f0d6c1e7b42`, as hipc \
+        "a transaction id is a UUID such as `3f1c2b9e-8a1d-4c55-9a51-2f0d6c1e7b42`, as hippius \
          billing transactions list and a card top-up print it"
             .to_owned()
     })
@@ -791,7 +791,7 @@ fn transaction_search(value: &str) -> Result<String, String> {
 /// A conversion id: a UUID, as the API answers it, which goes into the URL path.
 pub(crate) fn conversion_id(text: &str) -> Result<String, String> {
     idempotency_key(text).map_err(|_| {
-        "a conversion id is a UUID such as `6f0b2c1e-7b4d-4e8a-9c01-5d6e7f8a5f60`, as hipc billing \
+        "a conversion id is a UUID such as `6f0b2c1e-7b4d-4e8a-9c01-5d6e7f8a5f60`, as hippius billing \
          gamma conversions create prints it"
             .to_owned()
     })
@@ -802,14 +802,14 @@ mod tests {
     use super::*;
 
     /// Each top-up flag that only one kind of top-up takes says which, in its help, since the
-    /// run refuses it with the other kinds and `hipc schema` lists no rule for it.
+    /// run refuses it with the other kinds and `hippius schema` lists no rule for it.
     #[test]
     fn each_top_up_flag_names_the_methods_that_take_it() {
         let root = <crate::cli::Cli as clap::CommandFactory>::command();
         let top_up = root
             .find_subcommand("billing")
             .and_then(|billing| billing.find_subcommand("top-up"))
-            .expect("hipc billing top-up is a command");
+            .expect("hippius billing top-up is a command");
         let help = |id: &str| {
             top_up
                 .get_arguments()
@@ -931,7 +931,7 @@ mod tests {
             super::transaction_id("42"),
             Err(
                 "a transaction id is a UUID such as `3f1c2b9e-8a1d-4c55-9a51-2f0d6c1e7b42`, as \
-                 hipc billing transactions list and a card top-up print it"
+                 hippius billing transactions list and a card top-up print it"
                     .to_owned()
             )
         );

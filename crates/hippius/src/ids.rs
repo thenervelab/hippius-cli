@@ -1,4 +1,4 @@
-//! Random ids `hipc` makes for a request: a version-4 UUID, as a cluster operation's request id
+//! Random ids `hippius` makes for a request: a version-4 UUID, as a cluster operation's request id
 //! and as an idempotency key.
 
 use crate::error::{Error, Result};

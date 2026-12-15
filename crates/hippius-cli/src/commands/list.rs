@@ -1,7 +1,7 @@
 //! The one page loop (`TENETS.md` tenet 6): one page of a paginated list, or every page with
 //! `--all`, read the way the route's row says the server pages it
-//! ([`hippius::routes::Paging`]), and the reads of `hipc s3 tokens list` and `hipc api --all`,
-//! which follow pages through it too.
+//! ([`hippius::routes::Paging`]), and the reads of `hippius s3 tokens list` and
+//! `hippius api --all`, which follow pages through it too.
 
 use std::collections::HashSet;
 
@@ -623,7 +623,7 @@ struct Pages {
 }
 
 impl Pages {
-    /// A list whose first page is `first`: a page number, a cursor, or a URL for `hipc api`.
+    /// A list whose first page is `first`: a page number, a cursor, or a URL for `hippius api`.
     fn starting_at(first: &str) -> Self {
         Self {
             seen: HashSet::from([first.to_owned()]),
@@ -659,7 +659,7 @@ impl Pages {
             )));
         }
         if !self.seen.insert(next.to_owned()) {
-            // A URL (`hipc api`'s next link) shows no query values (tenet 9); a page number or
+            // A URL (`hippius api`'s next link) shows no query values (tenet 9); a page number or
             // an opaque cursor is data, quoted whole, since cutting it at a `?` or `#` would
             // name another token.
             let shown = if next.contains("://") {

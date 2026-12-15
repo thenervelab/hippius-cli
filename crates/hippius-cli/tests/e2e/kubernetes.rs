@@ -1,12 +1,12 @@
-//! `hipc compute kubernetes`: the cluster reads, delete, backups, node pools, operations, and
+//! `hippius compute kubernetes`: the cluster reads, delete, backups, node pools, operations, and
 //! node removal, none of which takes the cluster key.
 
 use hippius::routes::kubernetes;
 use serde_json::{Value, json};
 
 use crate::common::{
-    Hipc, Home, MEMBER, PROJECT, Recorded, Reply, Route, Run, Server, draft, one_request_dry_run,
-    parsed, route, route_of,
+    Hippius, Home, MEMBER, PROJECT, Recorded, Reply, Route, Run, Server, draft,
+    one_request_dry_run, parsed, route, route_of,
 };
 
 /// The signature of the presigned snapshot link in [`backups`].
@@ -281,8 +281,8 @@ fn argv<'a>(args: &[&'a str]) -> Vec<&'a str> {
     argv
 }
 
-fn hipc(server: &Server, args: &[&str]) -> Run {
-    Hipc::against(&Home::new(), server).run(&argv(args))
+fn hippius(server: &Server, args: &[&str]) -> Run {
+    Hippius::against(&Home::new(), server).run(&argv(args))
 }
 
 fn message(error: &Value) -> &str {
@@ -310,7 +310,7 @@ fn every_command_sends_its_requests_and_prints_the_answer() {
     ];
     let mut requests = Vec::new();
     for ((args, read, method, suffix, body), document) in EVERY_COMMAND.iter().zip(printed) {
-        assert_eq!(hipc(&server, args).ok(), document, "{args:?}");
+        assert_eq!(hippius(&server, args).ok(), document, "{args:?}");
         if let Some(read) = read {
             requests.push((args, "GET", *read, None));
         }
@@ -366,7 +366,7 @@ fn every_list_in_text_mode_is_a_table() {
     ] {
         let mut text = vec!["--output", "text"];
         text.extend(argv(args));
-        let run = Hipc::against(&Home::new(), &server).run(&text);
+        let run = Hippius::against(&Home::new(), &server).run(&text);
         assert_eq!(run.code(), Some(0), "{}", run.stderr());
         let lines: Vec<&str> = run.stdout().lines().collect();
         assert_eq!(lines.len(), 2, "{args:?}: {}", run.stdout());
@@ -388,14 +388,14 @@ fn a_list_with_a_next_page_is_internal_and_a_last_page_keeps_its_fields() {
         route_of(&kubernetes::OPERATIONS, [&7], Reply::json(200, next)),
         route_of(&kubernetes::CLUSTER_EVENTS, [&7], Reply::json(200, next)),
     ]);
-    hipc(&server, &["clusters", "list"]).fails(1, "internal");
-    hipc(&server, &["operations", "list", "7"]).fails(1, "internal");
-    hipc(&server, &["clusters", "events", "7"]).fails(1, "internal");
+    hippius(&server, &["clusters", "list"]).fails(1, "internal");
+    hippius(&server, &["operations", "list", "7"]).fails(1, "internal");
+    hippius(&server, &["clusters", "events", "7"]).fails(1, "internal");
     let kept = json!({ "count": 1, "items": [{ "id": 3 }], "next_page_token": null });
-    assert_eq!(hipc(&server, &["node-pools", "list", "7"]).ok(), kept);
-    assert_eq!(hipc(&server, &["clusters", "refusals"]).ok(), kept);
+    assert_eq!(hippius(&server, &["node-pools", "list", "7"]).ok(), kept);
+    assert_eq!(hippius(&server, &["clusters", "refusals"]).ok(), kept);
     // The read before a resume refuses a short list too, and sends no resume.
-    hipc(&server, &["operations", "resume", "7", "12", "--yes"]).fails(1, "internal");
+    hippius(&server, &["operations", "resume", "7", "12", "--yes"]).fails(1, "internal");
     assert_eq!(
         server.requests().len(),
         6,
@@ -411,8 +411,8 @@ fn empty_events_and_refusals_are_envelopes() {
         route_of(&kubernetes::CLUSTER_EVENTS, [&7], Reply::json(200, "[]")),
     ]);
     let empty = json!({ "items": [], "next_page_token": null });
-    assert_eq!(hipc(&server, &["clusters", "events", "7"]).ok(), empty);
-    assert_eq!(hipc(&server, &["clusters", "refusals"]).ok(), empty);
+    assert_eq!(hippius(&server, &["clusters", "events", "7"]).ok(), empty);
+    assert_eq!(hippius(&server, &["clusters", "refusals"]).ok(), empty);
 }
 
 #[test]
@@ -429,7 +429,7 @@ fn reads_map_their_errors_and_name_the_list() {
         route_of(&kubernetes::NODE_POOLS, [&7], Reply::not_found()),
         route_of(&kubernetes::OPERATIONS, [&7], Reply::not_found()),
     ]);
-    let error = hipc(&server, &["clusters", "list"]).fails(1, "unavailable");
+    let error = hippius(&server, &["clusters", "list"]).fails(1, "unavailable");
     assert_eq!(error["retryable"], true);
     for args in [
         &["clusters", "get", "7"][..],
@@ -441,10 +441,10 @@ fn reads_map_their_errors_and_name_the_list() {
         &["clusters", "delete", "7", "--yes"],
         &["operations", "cancel", "7", "12", "--yes"],
     ] {
-        let error = hipc(&server, args).fails(1, "not_found");
+        let error = hippius(&server, args).fails(1, "not_found");
         assert_eq!(error["side_effects"], "none", "{args:?}");
         assert_eq!(
-            error["hint"], "run `hipc compute kubernetes clusters list` to see what exists",
+            error["hint"], "run `hippius compute kubernetes clusters list` to see what exists",
             "{args:?}"
         );
     }
@@ -477,17 +477,19 @@ fn writes_map_their_errors_and_name_the_list() {
             Reply::not_found(),
         ),
     ]);
-    let error = hipc(&server, &["clusters", "delete", "7", "--yes"]).fails(1, "conflict");
+    let error = hippius(&server, &["clusters", "delete", "7", "--yes"]).fails(1, "conflict");
     assert_eq!(error["side_effects"], "none");
-    let error = hipc(&server, &["operations", "cancel", "7", "12", "--yes"]).fails(1, "not_found");
+    let error =
+        hippius(&server, &["operations", "cancel", "7", "12", "--yes"]).fails(1, "not_found");
     assert_eq!(
         error["hint"],
-        "run `hipc compute kubernetes operations list 7` to see what exists"
+        "run `hippius compute kubernetes operations list 7` to see what exists"
     );
-    let error = hipc(&server, &["nodes", "delete", "7", "work-1", "--yes"]).fails(1, "not_found");
+    let error =
+        hippius(&server, &["nodes", "delete", "7", "work-1", "--yes"]).fails(1, "not_found");
     assert_eq!(
         error["hint"],
-        "run `hipc compute kubernetes node-pools list 7` to see what exists"
+        "run `hippius compute kubernetes node-pools list 7` to see what exists"
     );
 }
 
@@ -504,14 +506,14 @@ fn an_operation_the_list_does_not_hold_is_not_found() {
         ),
     )]);
     for verb in ["cancel", "resume"] {
-        let error = hipc(&server, &["operations", verb, "7", "12"]).fails(1, "not_found");
+        let error = hippius(&server, &["operations", verb, "7", "12"]).fails(1, "not_found");
         assert_eq!(
             error["message"],
             "the Kubernetes cluster `7` has no operation `12`"
         );
         assert_eq!(
             error["hint"],
-            "run `hipc compute kubernetes operations list 7` to see what exists"
+            "run `hippius compute kubernetes operations list 7` to see what exists"
         );
     }
     assert_eq!(
@@ -541,10 +543,10 @@ fn an_account_code_on_a_403_passes_through() {
             Reply::json(403, grant),
         ),
     ]);
-    let error = hipc(&server, &["clusters", "delete", "7", "--yes"]).fails(1, "owner_only");
+    let error = hippius(&server, &["clusters", "delete", "7", "--yes"]).fails(1, "owner_only");
     assert_eq!(error["http_status"], 403);
     assert_eq!(error["side_effects"], "none");
-    hipc(&server, &["operations", "cancel", "7", "12", "--yes"]).fails(1, "insufficient_grant");
+    hippius(&server, &["operations", "cancel", "7", "12", "--yes"]).fails(1, "insufficient_grant");
 }
 
 /// A resume the server refuses for any other reason comes back as sent, its body in
@@ -564,7 +566,8 @@ fn a_refused_resume_surfaces_the_server_answer() {
             Reply::json(400, refused),
         ),
     ]);
-    let error = hipc(&server, &["operations", "resume", "7", "12", "--yes"]).fails(1, "validation");
+    let error =
+        hippius(&server, &["operations", "resume", "7", "12", "--yes"]).fails(1, "validation");
     assert_eq!(error["details"], parsed(refused));
     assert_eq!(error["side_effects"], "none");
     assert!(
@@ -609,7 +612,7 @@ fn a_resume_of_a_local_data_block_is_refused_before_the_question() {
         for extra in [&[][..], &["--yes"]] {
             let mut args = vec!["operations", "resume", "7", "12"];
             args.extend(extra);
-            let error = hipc(&server, &args).fails(1, "conflict");
+            let error = hippius(&server, &args).fails(1, "conflict");
             assert_eq!(
                 error["message"],
                 "the operation `12` of the Kubernetes cluster `7` is blocked because data on \
@@ -618,13 +621,13 @@ fn a_resume_of_a_local_data_block_is_refused_before_the_question() {
             );
             assert_eq!(
                 error["hint"],
-                "accept the data loss in the console, or run `hipc compute kubernetes \
+                "accept the data loss in the console, or run `hippius compute kubernetes \
                  operations cancel 7 12`"
             );
             assert_eq!(error["side_effects"], "none");
         }
         assert!(server.calls().iter().all(|r| r.starts_with("GET ")));
-        hipc(&server, &["operations", "cancel", "7", "12", "--yes"]).ok();
+        hippius(&server, &["operations", "cancel", "7", "12", "--yes"]).ok();
         assert_eq!(server.requests().len(), 4);
     }
 }
@@ -647,14 +650,14 @@ fn a_queued_operation_is_not_blocked_on_data_loss() {
                 answer(200, &operation("running")),
             ),
         ]);
-        let error =
-            hipc(&server, &["operations", "resume", "7", "12"]).fails(2, "confirmation_required");
+        let error = hippius(&server, &["operations", "resume", "7", "12"])
+            .fails(2, "confirmation_required");
         assert!(
             message(&error)
                 .starts_with("this would resume the `queued` `remove_node` operation `12`"),
             "{op}: {error}"
         );
-        hipc(&server, &["operations", "resume", "7", "12", "--yes"]).ok();
+        hippius(&server, &["operations", "resume", "7", "12", "--yes"]).ok();
         assert_eq!(
             server.calls(),
             [
@@ -692,7 +695,7 @@ fn the_question_names_the_state_of_the_operation() {
             ),
         ]);
         let error =
-            hipc(&server, &["operations", verb, "7", "12"]).fails(2, "confirmation_required");
+            hippius(&server, &["operations", verb, "7", "12"]).fails(2, "confirmation_required");
         assert!(
             message(&error).starts_with(&format!(
                 "this would {verb} the `{state}` `remove_node` operation `12` of the Kubernetes \
@@ -700,7 +703,7 @@ fn the_question_names_the_state_of_the_operation() {
             )),
             "{verb} {state}: {error}"
         );
-        hipc(&server, &["operations", verb, "7", "12", "--yes"]).ok();
+        hippius(&server, &["operations", verb, "7", "12", "--yes"]).ok();
         assert_eq!(
             server.calls(),
             [
@@ -758,7 +761,7 @@ fn a_state_the_verb_cannot_act_on_is_a_conflict_before_the_question() {
         for extra in [&[][..], &["--yes"]] {
             let mut args = vec!["operations", verb, "7", "12"];
             args.extend(extra);
-            let error = hipc(&server, &args).fails(1, "conflict");
+            let error = hippius(&server, &args).fails(1, "conflict");
             assert_eq!(
                 error["message"],
                 format!(
@@ -793,7 +796,7 @@ fn a_state_the_verb_cannot_act_on_is_a_conflict_before_the_question() {
                 answer(200, &operation("cancelled")),
             ),
         ]);
-        hipc(&server, &["operations", "cancel", "7", "12", "--yes"]).ok();
+        hippius(&server, &["operations", "cancel", "7", "12", "--yes"]).ok();
         assert_eq!(
             server.calls(),
             [
@@ -834,7 +837,7 @@ fn a_write_without_yes_writes_nothing_and_says_what_it_would_do() {
         ),
     ];
     for (args, action) in cases {
-        let error = hipc(&server, args).fails(2, "confirmation_required");
+        let error = hippius(&server, args).fails(2, "confirmation_required");
         assert_eq!(
             error["message"],
             format!("this would {action}, and `--yes` was not passed"),
@@ -845,7 +848,7 @@ fn a_write_without_yes_writes_nothing_and_says_what_it_would_do() {
             "{args:?}"
         );
         // Without a token, the token is checked before the read and the question.
-        Hipc::tokenless(&Home::new(), &server)
+        Hippius::tokenless(&Home::new(), &server)
             .run(&argv(args))
             .fails(1, "auth");
     }
@@ -865,8 +868,8 @@ fn a_write_without_yes_writes_nothing_and_says_what_it_would_do() {
 pub(crate) const LEFT_AFTER_DELETE: &str = "if the cluster was created with backups on, the \
      server keeps each of its backup buckets that holds etcd snapshots or Velero backups in \
      the account's S3, billed until it is deleted: their names start with `hippius-k8s-7-` and \
-     end in `-etcd` or `-velero`; find them with `hipc s3 buckets list`, empty each with an S3 \
-     client, and run `hipc s3 buckets delete` with its name and `--yes`";
+     end in `-etcd` or `-velero`; find them with `hippius s3 buckets list`, empty each with an S3 \
+     client, and run `hippius s3 buckets delete` with its name and `--yes`";
 
 /// In text mode a cluster delete notes the backup buckets it leaves, once the delete is
 /// accepted; JSON mode writes no note, and a refused delete leaves nothing to note.
@@ -876,15 +879,15 @@ fn a_cluster_delete_notes_the_backup_buckets_it_leaves_in_text_mode() {
     let delete = ["clusters", "delete", "7", "--yes"];
     let mut text = vec!["--output", "text"];
     text.extend(argv(&delete));
-    let run = Hipc::against(&Home::new(), &server).run(&text);
+    let run = Hippius::against(&Home::new(), &server).run(&text);
     assert_eq!(run.code(), Some(0), "{}", run.stderr());
     assert_eq!(run.stderr(), format!("note: {LEFT_AFTER_DELETE}\n"));
     let mut quiet = vec!["--quiet"];
     quiet.extend(&text);
-    let run = Hipc::against(&Home::new(), &server).run(&quiet);
+    let run = Hippius::against(&Home::new(), &server).run(&quiet);
     assert_eq!(run.code(), Some(0), "{}", run.stderr());
     assert_eq!(run.stderr(), "");
-    let run = hipc(&server, &delete);
+    let run = hippius(&server, &delete);
     assert_eq!(run.ok(), cluster("decommissioning"));
     assert_eq!(run.stderr(), "");
     assert_eq!(
@@ -903,7 +906,7 @@ fn a_cluster_delete_notes_the_backup_buckets_it_leaves_in_text_mode() {
             Reply::json(409, r#"{"error":"already decommissioning"}"#),
         ),
     ]);
-    let run = Hipc::against(&Home::new(), &refused).run(&text);
+    let run = Hippius::against(&Home::new(), &refused).run(&text);
     assert_eq!(run.code(), Some(1));
     assert!(!run.stderr().contains("note:"), "{}", run.stderr());
 }
@@ -916,7 +919,7 @@ fn a_cluster_without_a_name_is_named_by_its_id() {
         [&7],
         answer(200, &json!({ "id": 7 })),
     )]);
-    let error = hipc(&server, &["clusters", "delete", "7"]).fails(2, "confirmation_required");
+    let error = hippius(&server, &["clusters", "delete", "7"]).fails(2, "confirmation_required");
     assert!(
         message(&error).starts_with("this would delete the Kubernetes cluster `7`: every VM"),
         "{error}"
@@ -945,7 +948,7 @@ fn a_dry_run_lists_the_exact_requests_and_sends_nothing() {
         if let Some(read) = read {
             expected["requests"] = json!([describe("GET", read, Value::Null), own]);
         }
-        assert_eq!(hipc(&server, &args).dry_ok(), expected, "{args:?}");
+        assert_eq!(hippius(&server, &args).dry_ok(), expected, "{args:?}");
     }
     assert!(server.requests().is_empty());
 }
@@ -968,7 +971,7 @@ fn node_pool_create_sends_exactly_the_labels_and_taints() {
             "large",
         ];
         args.extend(extra);
-        hipc(&server, &args)
+        hippius(&server, &args)
     };
     create(&["--label", "a=b", "--taint", "t:NoSchedule"]).ok();
     create(&[
@@ -1032,7 +1035,7 @@ fn node_pool_create_sends_exactly_the_labels_and_taints() {
         );
     }
     // A required flag left out.
-    hipc(&server, &["node-pools", "create", "7", "--name", "gpu"]).fails(2, "usage");
+    hippius(&server, &["node-pools", "create", "7", "--name", "gpu"]).fails(2, "usage");
     assert_eq!(server.requests().len(), before);
 }
 
@@ -1063,17 +1066,17 @@ fn a_bad_id_or_node_name_is_usage_with_zero_requests() {
             &["operations", "resume", "7", id, "--yes"],
             &["nodes", "delete", id, "work-1", "--yes"],
         ] {
-            hipc(&server, args).fails(2, "usage");
+            hippius(&server, args).fails(2, "usage");
         }
     }
-    let error = hipc(&server, &["operations", "cancel", "7", "x", "--yes"]).fails(2, "usage");
+    let error = hippius(&server, &["operations", "cancel", "7", "x", "--yes"]).fails(2, "usage");
     assert!(
-        message(&error).contains("from `hipc compute kubernetes operations list`"),
+        message(&error).contains("from `hippius compute kubernetes operations list`"),
         "{error}"
     );
-    let error = hipc(&server, &["clusters", "get", "x"]).fails(2, "usage");
+    let error = hippius(&server, &["clusters", "get", "x"]).fails(2, "usage");
     assert!(
-        message(&error).contains("from `hipc compute kubernetes clusters list`"),
+        message(&error).contains("from `hippius compute kubernetes clusters list`"),
         "{error}"
     );
     let long = "n".repeat(65);
@@ -1093,14 +1096,14 @@ fn a_bad_id_or_node_name_is_usage_with_zero_requests() {
             &["nodes", "delete", "7", name, "--yes"][..],
             &["nodes", "delete", "7", name, "--dry-run"],
         ] {
-            let error = hipc(&server, args).fails(2, "usage");
+            let error = hippius(&server, args).fails(2, "usage");
             assert!(
                 message(&error).contains("a node name is"),
                 "{name}: {error}"
             );
         }
     }
-    hipc(
+    hippius(
         &server,
         &["nodes", "delete", "7", &"n".repeat(64), "--dry-run"],
     )
@@ -1115,7 +1118,7 @@ fn a_membership_and_a_project_go_on_every_route() {
     let server = Server::start(every_route());
     let home = Home::new();
     for (args, ..) in EVERY_COMMAND {
-        Hipc::against(&home, &server)
+        Hippius::against(&home, &server)
             .env("HIPPIUS_ACCOUNT", MEMBER)
             .env("HIPPIUS_PROJECT", PROJECT)
             .run(&argv(args))
@@ -1137,7 +1140,7 @@ fn a_membership_and_a_project_go_on_every_route() {
             request.target
         );
     }
-    let dry = Hipc::against(&home, &server)
+    let dry = Hippius::against(&home, &server)
         .run(&argv(&[
             "clusters",
             "delete",
@@ -1151,7 +1154,7 @@ fn a_membership_and_a_project_go_on_every_route() {
         .ok();
     assert_eq!(draft(&dry)["account_header"], MEMBER);
     assert_eq!(draft(&dry)["project_header"], PROJECT);
-    let error = Hipc::against(&home, &server)
+    let error = Hippius::against(&home, &server)
         .env("HIPPIUS_ACCOUNT", MEMBER)
         .run(&argv(&["nodes", "delete", "7", "work-3a5bf1ed"]))
         .fails(2, "confirmation_required");
@@ -1173,16 +1176,16 @@ fn backups_need_reveal_and_print_the_links_on_stdout_only() {
         [&7],
         answer(200, &backups()),
     )]);
-    let error = hipc(&server, &["backups", "list", "7"]).fails(2, "reveal_required");
+    let error = hippius(&server, &["backups", "list", "7"]).fails(2, "reveal_required");
     assert!(error["hint"].as_str().expect("a hint").contains("--reveal"));
-    Hipc::tokenless(&Home::new(), &server)
+    Hippius::tokenless(&Home::new(), &server)
         .run(&argv(&["backups", "list", "7"]))
         .fails(2, "reveal_required");
-    let dry = hipc(&server, &["backups", "list", "7", "--dry-run"]).ok();
+    let dry = hippius(&server, &["backups", "list", "7", "--dry-run"]).ok();
     assert_eq!(draft(&dry)["method"], "GET");
     assert!(server.requests().is_empty());
     for mode in ["json", "text"] {
-        let run = Hipc::against(&Home::new(), &server).run(&[
+        let run = Hippius::against(&Home::new(), &server).run(&[
             "--output",
             mode,
             "--debug",
@@ -1205,14 +1208,14 @@ fn backups_need_reveal_and_print_the_links_on_stdout_only() {
             )
         );
     }
-    let run = hipc(&server, &["backups", "list", "7", "--reveal"]);
+    let run = hippius(&server, &["backups", "list", "7", "--reveal"]);
     assert_eq!(run.ok(), backups_envelope());
     assert_eq!(run.stderr(), "");
 }
 
-/// `hipc api` needs `--reveal` on the backups route too, before anything is sent.
+/// `hippius api` needs `--reveal` on the backups route too, before anything is sent.
 #[test]
-fn hipc_api_needs_reveal_on_the_backups_route() {
+fn hippius_api_needs_reveal_on_the_backups_route() {
     let server = Server::start(vec![route_of(
         &kubernetes::BACKUPS,
         [&7],
@@ -1221,7 +1224,7 @@ fn hipc_api_needs_reveal_on_the_backups_route() {
     let api = |extra: &[&str]| {
         let mut args = vec!["api", "GET", "/kubernetes/clusters/7/backups/"];
         args.extend(extra);
-        Hipc::against(&Home::new(), &server).run(&args)
+        Hippius::against(&Home::new(), &server).run(&args)
     };
     api(&[]).fails(2, "reveal_required");
     assert!(server.requests().is_empty());

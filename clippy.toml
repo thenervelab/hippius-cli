@@ -16,7 +16,7 @@ avoid-breaking-exported-api = false
 
 # Product and protocol names that doc_markdown should not ask to backtick. ".." keeps
 # clippy's defaults (GitHub, WebAssembly, ...).
-doc-valid-idents = ["..", "Hippius", "hipc", "hippius"]
+doc-valid-idents = ["..", "Hippius", "hippius", "hippius"]
 
 # serde_json's `preserve_order` makes `Map::remove` a `swap_remove`, which moves the last
 # field into the gap and so reorders the server's fields. `shift_remove` keeps the order.

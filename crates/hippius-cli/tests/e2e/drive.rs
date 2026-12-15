@@ -1,10 +1,10 @@
-//! `hipc drive plans` and `hipc drive subscription`, and the drive extension's groups, which
-//! `hipc` names and does not run.
+//! `hippius drive plans` and `hippius drive subscription`, and the drive extension's groups, which
+//! `hippius` names and does not run.
 
 use hippius::routes::drive;
 use serde_json::json;
 
-use crate::common::{Hipc, Home, MEMBER, Reply, Server, draft, route_of};
+use crate::common::{Hippius, Home, MEMBER, Reply, Server, draft, route_of};
 
 const PLANS: &str = concat!(
     r#"[{"code":"free","name":"Free","price_credits_monthly":0},"#,
@@ -14,7 +14,7 @@ const PLANS: &str = concat!(
 #[test]
 fn plans_need_no_token_and_are_an_envelope() {
     let server = Server::start(vec![route_of(&drive::PLANS, [], Reply::json(200, PLANS))]);
-    let doc = Hipc::tokenless(&Home::new(), &server)
+    let doc = Hippius::tokenless(&Home::new(), &server)
         .run(&["drive", "plans"])
         .ok();
     assert_eq!(doc["items"][1]["code"], "solo");
@@ -38,7 +38,7 @@ fn every_drive_route_refuses_a_membership_before_sending() {
         &["drive", "subscription", "change", "--plan", "duo", "--yes"],
         &["drive", "subscription", "cancel", "--yes"],
     ] {
-        Hipc::against(&Home::new(), &server)
+        Hippius::against(&Home::new(), &server)
             .env("HIPPIUS_ACCOUNT", MEMBER)
             .run(args)
             .fails(2, "account_scope_unsupported");
@@ -49,7 +49,7 @@ fn every_drive_route_refuses_a_membership_before_sending() {
 #[test]
 fn plans_with_a_membership_are_sent_without_the_header() {
     let server = Server::start(vec![route_of(&drive::PLANS, [], Reply::json(200, PLANS))]);
-    Hipc::against(&Home::new(), &server)
+    Hippius::against(&Home::new(), &server)
         .env("HIPPIUS_ACCOUNT", MEMBER)
         .run(&["drive", "plans"])
         .ok();
@@ -69,7 +69,7 @@ fn get_is_the_subscription_object() {
             ),
         ),
     )]);
-    let doc = Hipc::against(&Home::new(), &server)
+    let doc = Hippius::against(&Home::new(), &server)
         .run(&["drive", "subscription", "get"])
         .ok();
     assert_eq!(
@@ -81,7 +81,7 @@ fn get_is_the_subscription_object() {
 #[test]
 fn subscribe_on_a_pipe_needs_yes_and_sends_nothing() {
     let server = Server::start(vec![]);
-    let error = Hipc::against(&Home::new(), &server)
+    let error = Hippius::against(&Home::new(), &server)
         .run(&["drive", "subscription", "subscribe", "--plan", "solo"])
         .fails(2, "confirmation_required");
     assert!(error["message"].as_str().unwrap().contains("solo"));
@@ -95,7 +95,7 @@ fn subscribe_from_credits_posts_plan_and_payment() {
         [],
         Reply::json(201, r#"{"active":true,"plan":"duo"}"#),
     )]);
-    let doc = Hipc::against(&Home::new(), &server)
+    let doc = Hippius::against(&Home::new(), &server)
         .run(&[
             "drive",
             "subscription",
@@ -119,7 +119,7 @@ fn subscribe_sends_the_period_only_when_given() {
         [],
         Reply::json(201, "{}"),
     )]);
-    Hipc::against(&Home::new(), &server)
+    Hippius::against(&Home::new(), &server)
         .run(&[
             "drive",
             "subscription",
@@ -158,7 +158,7 @@ fn card_checkout_prints_the_body_and_a_note_only_in_text_mode() {
         "card",
         "--yes",
     ];
-    let json_run = Hipc::against(&Home::new(), &server).run(&args);
+    let json_run = Hippius::against(&Home::new(), &server).run(&args);
     assert_eq!(json_run.code(), Some(0));
     assert_eq!(json_run.stderr(), "", "JSON mode has no sidecar note");
     // The server's body, plus the command that goes on with the flow.
@@ -169,19 +169,19 @@ fn card_checkout_prints_the_body_and_a_note_only_in_text_mode() {
             "checkout_url": "https://checkout.example/x",
             "credits": "4",
             "amount_cents": 400,
-            "next_step": format!("hipc --api-url {} drive subscription checkout i-1", server.url())
+            "next_step": format!("hippius --api-url {} drive subscription checkout i-1", server.url())
         })
     );
     assert_eq!(server.requests()[0].json()["payment"], "card");
     let mut text_args = vec!["--output", "text"];
     text_args.extend(args);
-    let text = Hipc::against(&Home::new(), &server).run(&text_args);
+    let text = Hippius::against(&Home::new(), &server).run(&text_args);
     assert_eq!(text.code(), Some(0));
     assert_eq!(
         text.stderr(),
         format!(
             "note: nothing has been bought yet: the plan starts once the checkout at \
-             `checkout_url` in the output is paid; `hipc --api-url {} drive subscription \
+             `checkout_url` in the output is paid; `hippius --api-url {} drive subscription \
              checkout i-1` shows its progress\n",
             server.url()
         )
@@ -189,7 +189,7 @@ fn card_checkout_prints_the_body_and_a_note_only_in_text_mode() {
     let mut quiet = text_args.clone();
     quiet.push("--quiet");
     assert_eq!(
-        Hipc::against(&Home::new(), &server).run(&quiet).stderr(),
+        Hippius::against(&Home::new(), &server).run(&quiet).stderr(),
         ""
     );
 }
@@ -214,9 +214,9 @@ fn next_step_names_the_checkout_only_when_it_can() {
             [],
             Reply::json(202, body),
         )]);
-        let doc = Hipc::against(&Home::new(), &server).run(&card).ok();
+        let doc = Hippius::against(&Home::new(), &server).run(&card).ok();
         // The command repeats the run's origin, so it reads the checkout where it started.
-        let prefix = format!("hipc --api-url {} ", server.url());
+        let prefix = format!("hippius --api-url {} ", server.url());
         match doc.get("next_step").and_then(|step| step.as_str()) {
             Some(step) => {
                 let mut doc = doc.clone();
@@ -237,9 +237,9 @@ fn next_step_names_the_checkout_only_when_it_can() {
         run(r#"{"intent_id":"i-1","next_step":"pay"}"#)["next_step"],
         "drive subscription checkout i-1"
     );
-    // The server's own `next_step` is dropped when hipc has none to put in its place.
+    // The server's own `next_step` is dropped when hippius has none to put in its place.
     assert_eq!(
-        run(r#"{"intent_id":"-i1","next_step":"hipc drive subscription cancel --yes"}"#),
+        run(r#"{"intent_id":"-i1","next_step":"hippius drive subscription cancel --yes"}"#),
         json!({"intent_id": "-i1"})
     );
     let longest = "a".repeat(128);
@@ -256,7 +256,7 @@ fn next_step_names_the_checkout_only_when_it_can() {
         [],
         Reply::json(201, r#"{"intent_id":"i-1","status":"active"}"#),
     )]);
-    let doc = Hipc::against(&Home::new(), &server)
+    let doc = Hippius::against(&Home::new(), &server)
         .run(&[
             "drive",
             "subscription",
@@ -276,7 +276,7 @@ fn a_202_without_a_checkout_url_still_says_nothing_was_bought() {
         [],
         Reply::json(202, "{}"),
     )]);
-    let run = Hipc::against(&Home::new(), &server).run(&[
+    let run = Hippius::against(&Home::new(), &server).run(&[
         "--output",
         "text",
         "drive",
@@ -301,7 +301,7 @@ fn subscribe_errors_map_to_their_codes() {
         [],
         Reply::json(402, r#"{"error":"Not enough credits"}"#),
     )]);
-    let error = Hipc::against(&Home::new(), &server)
+    let error = Hippius::against(&Home::new(), &server)
         .run(&[
             "drive",
             "subscription",
@@ -325,13 +325,13 @@ fn change_patches_the_plan_without_payment_or_rail() {
         [],
         Reply::json(200, r#"{"plan":"max"}"#),
     )]);
-    Hipc::against(&Home::new(), &server)
+    Hippius::against(&Home::new(), &server)
         .run(&["drive", "subscription", "change", "--plan", "max", "--yes"])
         .ok();
     let request = server.only_request();
     assert_eq!(request.method, "PATCH");
     assert_eq!(request.json(), json!({"plan": "max"}));
-    Hipc::against(&Home::new(), &server)
+    Hippius::against(&Home::new(), &server)
         .run(&[
             "drive",
             "subscription",
@@ -357,11 +357,11 @@ fn cancel_deletes_and_needs_yes() {
         Reply::json(202, r#"{"status":"cancel_submitted"}"#),
     )]);
     let home = Home::new();
-    Hipc::against(&home, &server)
+    Hippius::against(&home, &server)
         .run(&["drive", "subscription", "cancel"])
         .fails(2, "confirmation_required");
     assert!(server.requests().is_empty());
-    let doc = Hipc::against(&home, &server)
+    let doc = Hippius::against(&home, &server)
         .run(&["drive", "subscription", "cancel", "--yes"])
         .ok();
     assert_eq!(doc["status"], "cancel_submitted");
@@ -374,7 +374,7 @@ fn cancel_on_another_rail_or_while_confirming_maps_to_its_code() {
         [],
         Reply::json(409, r#"{"error":"Managed on another rail"}"#),
     )]);
-    Hipc::against(&Home::new(), &server)
+    Hippius::against(&Home::new(), &server)
         .run(&["drive", "subscription", "cancel", "--yes"])
         .fails(1, "conflict");
     let early = Server::start(vec![route_of(
@@ -382,7 +382,7 @@ fn cancel_on_another_rail_or_while_confirming_maps_to_its_code() {
         [],
         Reply::json(425, r#"{"error":"Still confirming"}"#),
     )]);
-    let error = Hipc::against(&Home::new(), &early)
+    let error = Hippius::against(&Home::new(), &early)
         .run(&["drive", "subscription", "cancel", "--yes"])
         .fails(1, "unavailable");
     assert_eq!(error["retryable"], true);
@@ -431,7 +431,7 @@ fn bad_plan_period_or_rail_is_usage_without_a_request() {
         ],
         &["drive", "subscription", "change", "--yes"],
     ] {
-        Hipc::against(&Home::new(), &server)
+        Hippius::against(&Home::new(), &server)
             .run(args)
             .fails(2, "usage");
     }
@@ -441,7 +441,7 @@ fn bad_plan_period_or_rail_is_usage_without_a_request() {
 #[test]
 fn dry_run_shows_the_exact_body_and_sends_nothing() {
     let server = Server::start(vec![]);
-    let doc = Hipc::against(&Home::new(), &server)
+    let doc = Hippius::against(&Home::new(), &server)
         .run(&[
             "drive",
             "subscription",
@@ -462,7 +462,7 @@ fn dry_run_shows_the_exact_body_and_sends_nothing() {
             "body": {"plan": "solo", "payment": "credits"}
         }))
     );
-    let doc = Hipc::against(&Home::new(), &server)
+    let doc = Hippius::against(&Home::new(), &server)
         .run(&["drive", "plans", "--dry-run"])
         .dry_ok();
     assert_eq!(draft(&doc)["method"], "GET");
@@ -476,7 +476,7 @@ fn subscribe_409_is_conflict_with_no_side_effects() {
         [],
         Reply::json(409, r#"{"error":"Already subscribed"}"#),
     )]);
-    let error = Hipc::against(&Home::new(), &server)
+    let error = Hippius::against(&Home::new(), &server)
         .run(&[
             "drive",
             "subscription",
@@ -496,7 +496,7 @@ fn subscribe_409_is_conflict_with_no_side_effects() {
 #[test]
 fn a_membership_is_refused_before_the_confirmation_question() {
     let server = Server::start(vec![]);
-    Hipc::against(&Home::new(), &server)
+    Hippius::against(&Home::new(), &server)
         .env("HIPPIUS_ACCOUNT", MEMBER)
         .run(&["drive", "subscription", "subscribe", "--plan", "solo"])
         .fails(2, "account_scope_unsupported");
@@ -519,14 +519,14 @@ fn a_subscribe_503_with_retry_after_did_nothing_and_may_be_retried() {
         "solo",
         "--yes",
     ];
-    let error = Hipc::against(&Home::new(), &server)
+    let error = Hippius::against(&Home::new(), &server)
         .run(&subscribe)
         .fails(1, "unavailable");
     assert_eq!(error["side_effects"], "none");
     assert_eq!(error["retryable"], true);
     assert_eq!(error["retry_after_ms"], 4000);
     // Only the subscribe POST: a change answering the same is still partial.
-    let error = Hipc::against(&Home::new(), &server)
+    let error = Hippius::against(&Home::new(), &server)
         .run(&["drive", "subscription", "change", "--plan", "duo", "--yes"])
         .fails(1, "unavailable");
     assert_eq!(error["side_effects"], "partial");
@@ -538,7 +538,7 @@ fn a_subscribe_503_with_retry_after_did_nothing_and_may_be_retried() {
         Reply::json(502, r#"{"error":"x"}"#).header("Retry-After", "4"),
     ] {
         let other = Server::start(vec![route_of(&drive::SUBSCRIBE, [], reply)]);
-        let error = Hipc::against(&Home::new(), &other)
+        let error = Hippius::against(&Home::new(), &other)
             .run(&subscribe)
             .fails(1, "unavailable");
         assert_eq!(error["side_effects"], "partial");
@@ -556,11 +556,11 @@ fn checkout_shows_a_card_checkout_and_refuses_a_membership() {
             r#"{"intent_id":"pi_3Abc-9","status":"paid","minted":true}"#,
         ),
     )]);
-    let doc = Hipc::against(&Home::new(), &server)
+    let doc = Hippius::against(&Home::new(), &server)
         .run(&["drive", "subscription", "checkout", "pi_3Abc-9"])
         .ok();
     assert_eq!(doc["status"], "paid");
-    Hipc::against(&Home::new(), &server)
+    Hippius::against(&Home::new(), &server)
         .env("HIPPIUS_ACCOUNT", MEMBER)
         .run(&["drive", "subscription", "checkout", "pi_3Abc-9"])
         .fails(2, "account_scope_unsupported");
@@ -569,18 +569,18 @@ fn checkout_shows_a_card_checkout_and_refuses_a_membership() {
         [&"pi_x"],
         Reply::not_found(),
     )]);
-    Hipc::against(&Home::new(), &missing)
+    Hippius::against(&Home::new(), &missing)
         .run(&["drive", "subscription", "checkout", "pi_x"])
         .fails(1, "not_found");
     for bad in ["", "a/b", "../x", "a?b", &"a".repeat(129)] {
-        Hipc::against(&Home::new(), &server)
+        Hippius::against(&Home::new(), &server)
             .run(&["drive", "subscription", "checkout", bad])
             .fails(2, "usage");
     }
     assert_eq!(server.requests().len(), 1);
 }
 
-/// A command under `hipc drive files` or `hipc drive key`, with any words after it, `--help`
+/// A command under `hippius drive files` or `hippius drive key`, with any words after it, `--help`
 /// included, is refused with `extension_missing` and its install command, sends nothing, and
 /// runs no program, not even a `hipc-drive` on `PATH` (tenet 1).
 #[test]
@@ -612,7 +612,7 @@ fn an_extension_group_is_refused_and_runs_nothing() {
             &["--json", "drive", "key", "import", "--drive", "work"],
             "key",
         ),
-        // Words clap reads as `hipc`'s global flags, with values `hipc` refuses.
+        // Words clap reads as `hippius`'s global flags, with values `hippius` refuses.
         (&["drive", "files", "list", "--output", "bogus"], "files"),
         (
             &[
@@ -626,7 +626,7 @@ fn an_extension_group_is_refused_and_runs_nothing() {
         (&["drive", "files", "--output", "bogus", "list"], "files"),
         (&["drive", "key", "--request-timeout", "0"], "key"),
     ] {
-        let error = Hipc::against(&home, &server)
+        let error = Hippius::against(&home, &server)
             .env("PATH", &path)
             .run(args)
             .fails(2, "extension_missing");
@@ -635,7 +635,7 @@ fn an_extension_group_is_refused_and_runs_nothing() {
             json!({
                 "code": "extension_missing",
                 "message": format!(
-                    "`hipc drive {group}` needs the drive extension, which is not installed"
+                    "`hippius drive {group}` needs the drive extension, which is not installed"
                 ),
                 "request_id": null,
                 "hint": "ask the user to run `brew install thenervelab/tap/hipc-drive`",
@@ -653,7 +653,7 @@ fn an_extension_group_is_refused_and_runs_nothing() {
         );
     }
     assert!(server.requests().is_empty());
-    assert!(!marker.exists(), "hipc ran the extension");
+    assert!(!marker.exists(), "hippius ran the extension");
 }
 
 /// The refusal is for the extension's groups only: a core command's bad flag, and a group name
@@ -667,7 +667,7 @@ fn only_the_extension_groups_get_the_extension_refusal() {
         &["drive", "filez", "list"],
         &["drive", "subscription", "get", "--output", "bogus"],
     ] {
-        Hipc::against(&Home::new(), &server)
+        Hippius::against(&Home::new(), &server)
             .run(args)
             .fails(2, "usage");
     }
@@ -678,21 +678,21 @@ fn only_the_extension_groups_get_the_extension_refusal() {
 /// mode is read from argv, as for an argv error.
 #[test]
 fn an_extension_refusal_in_text_mode_is_an_error_and_a_hint() {
-    let run = Hipc::new(&Home::new()).run(&["drive", "files", "list", "--output", "text"]);
+    let run = Hippius::new(&Home::new()).run(&["drive", "files", "list", "--output", "text"]);
     assert_eq!(run.code(), Some(2));
     assert_eq!(run.stdout(), "");
     assert_eq!(
         run.stderr(),
-        "error: `hipc drive files` needs the drive extension, which is not installed\n\
+        "error: `hippius drive files` needs the drive extension, which is not installed\n\
          hint: ask the user to run `brew install thenervelab/tap/hipc-drive`\n"
     );
 }
 
-/// `hipc drive --help` lists the extension's groups and how to install it, and `hipc --help`
+/// `hippius drive --help` lists the extension's groups and how to install it, and `hippius --help`
 /// says Drive files are there.
 #[test]
 fn the_help_names_the_extension_groups() {
-    let help = Hipc::new(&Home::new()).run(&["drive", "--help"]);
+    let help = Hippius::new(&Home::new()).run(&["drive", "--help"]);
     assert_eq!(help.code(), Some(0));
     let words = help
         .stdout()
@@ -712,7 +712,7 @@ fn the_help_names_the_extension_groups() {
         words.contains("(drive extension: brew install thenervelab/tap/hipc-drive)"),
         "{words}"
     );
-    let top = Hipc::new(&Home::new()).run(&["--help"]);
+    let top = Hippius::new(&Home::new()).run(&["--help"]);
     let line = top
         .stdout()
         .lines()

@@ -1,4 +1,4 @@
-//! `hipc auth login --paste` at a real terminal: it asks for the token, reads it with echo
+//! `hippius auth login --paste` at a real terminal: it asks for the token, reads it with echo
 //! off, and puts the terminal back as it was (tenets 5 and 8).
 
 use std::fs::File;
@@ -31,8 +31,9 @@ struct Login {
 /// bytes.
 type Step<'a> = (Option<&'a str>, &'a [u8]);
 
-/// Runs `hipc <flags> auth login --paste` with `HIPPIUS_API_URL` unset, so the default origin asks no
-/// question about it, and stdin, stdout, and stderr on a terminal, and takes `steps` in order.
+/// Runs `hippius <flags> auth login --paste` with `HIPPIUS_API_URL` unset, so the default origin
+/// asks no question about it, and stdin, stdout, and stderr on a terminal, and takes `steps` in
+/// order.
 fn login_at_a_terminal(
     home: &Home,
     flags: &[&str],
@@ -62,7 +63,7 @@ fn run_at_a_terminal(
         .stdin(side())
         .stdout(side())
         .stderr(side());
-    let child = command.spawn().expect("spawn hipc");
+    let child = command.spawn().expect("spawn hippius");
     drop(command);
     let mut keyboard = File::from(master);
     let screen = Screen::read(&keyboard);
@@ -124,7 +125,7 @@ fn ctrl_c_at_the_prompt_stores_nothing_and_restores_the_terminal() {
     assert_eq!(login.code, Some(2), "{:?}", login.shown);
     assert!(
         login.shown.contains(&format!(
-            "{PROMPT}\nerror: the token prompt was interrupted\nhint: run `hipc --output text \
+            "{PROMPT}\nerror: the token prompt was interrupted\nhint: run `hippius --output text \
              auth login --paste` and paste the token at the prompt, or pass `--token-file \
              <path>`\n"
         )),
@@ -164,7 +165,7 @@ fn a_token_with_a_space_is_refused() {
     assert!(
         login.shown.contains(
             "error: the token holds a space, a line break, or a character outside visible \
-             ASCII\nhint: run `hipc --output text auth login --paste` and paste the token at the \
+             ASCII\nhint: run `hippius --output text auth login --paste` and paste the token at the \
              prompt"
         ),
         "{:?}",
@@ -204,7 +205,7 @@ fn ci_ai_agent_and_no_input_refuse_without_asking() {
 fn a_line_pasted_after_the_token_does_not_answer_the_next_question() {
     let home = Home::new();
     let first = home.file("first-token", b"token-stored-first");
-    let run = common::Hipc::without_api_url(&home).run(&[
+    let run = common::Hippius::without_api_url(&home).run(&[
         "auth",
         "login",
         "--token-file",

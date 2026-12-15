@@ -1,4 +1,4 @@
-//! `hipc billing invoices get <invoice_id> --output-file <path>`: the invoice PDF goes to a new
+//! `hippius billing invoices get <invoice_id> --output-file <path>`: the invoice PDF goes to a new
 //! file the caller names, of mode 0600, and never to stdout.
 
 use std::os::unix::fs::PermissionsExt as _;
@@ -8,7 +8,7 @@ use std::process::{Command, Output, Stdio};
 use hippius::routes::billing;
 use serde_json::json;
 
-use crate::common::{self, Hipc, Home, MEMBER, Reply, Server, command, draft, route_of};
+use crate::common::{self, Hippius, Home, MEMBER, Reply, Server, command, draft, route_of};
 
 const PDF_PATH: &str = "/api/billing/invoices/12/pdf/";
 
@@ -25,7 +25,7 @@ fn pdf_server() -> Server {
 }
 
 fn get(home: &Home, server: &Server, output: &Path) -> crate::common::Run {
-    Hipc::against(home, server).run(&[
+    Hippius::against(home, server).run(&[
         "billing",
         "invoices",
         "get",
@@ -60,7 +60,7 @@ fn text_mode_prints_the_document_and_never_the_pdf() {
     let server = pdf_server();
     let home = Home::new();
     let output = home.path().join("invoice.pdf");
-    let run = Hipc::against(&home, &server).run(&[
+    let run = Hippius::against(&home, &server).run(&[
         "--output",
         "text",
         "billing",
@@ -94,7 +94,9 @@ fn an_existing_file_a_symlink_or_stdout_is_refused_before_anything_is_sent() {
             if dry_run {
                 args.insert(0, "--dry-run");
             }
-            let error = Hipc::against(&home, &server).run(&args).fails(2, "usage");
+            let error = Hippius::against(&home, &server)
+                .run(&args)
+                .fails(2, "usage");
             assert!(
                 error["message"].as_str().unwrap().contains(says),
                 "{path}: {error}"
@@ -126,7 +128,7 @@ fn a_dangling_symlink_with_a_trailing_slash_is_refused_and_its_target_is_not_cre
         "/".to_owned(),
         ".".to_owned(),
     ] {
-        let error = Hipc::against(&home, &server)
+        let error = Hippius::against(&home, &server)
             .run(&["billing", "invoices", "get", "12", "--output-file", &path])
             .fails(2, "usage");
         assert!(
@@ -174,7 +176,7 @@ fn a_dangling_symlink_made_during_the_download_is_refused_and_its_target_is_not_
 fn the_path_is_checked_before_the_token() {
     let home = Home::new();
     let existing = home.file("kept.pdf", b"kept");
-    Hipc::new(&home)
+    Hippius::new(&home)
         .run(&[
             "billing",
             "invoices",
@@ -204,7 +206,7 @@ fn an_id_that_is_not_a_number_and_a_missing_flag_are_usage() {
         &["billing", "invoices", "get", "-1", "--output-file", output],
         &["billing", "invoices", "get", "12"],
     ] {
-        Hipc::against(&home, &server).run(args).fails(2, "usage");
+        Hippius::against(&home, &server).run(args).fails(2, "usage");
     }
     assert!(server.requests().is_empty());
 }
@@ -226,7 +228,7 @@ fn a_failed_download_leaves_no_file() {
         if code == "not_found" {
             assert_eq!(
                 error["hint"],
-                "run `hipc billing invoices list` to see what exists"
+                "run `hippius billing invoices list` to see what exists"
             );
         }
         assert!(!output.exists(), "{code}");
@@ -300,12 +302,12 @@ fn a_directory_that_cannot_be_written_is_usage_and_leaves_no_file() {
     assert_eq!(server.requests().len(), 1);
 }
 
-/// Runs `hipc billing invoices get 12 --output-file <output>` against `server` from a shell
+/// Runs `hippius billing invoices get 12 --output-file <output>` against `server` from a shell
 /// that runs `setup` first, with the environment [`command`] gives every test.
 fn get_under_sh(home: &Home, server: &Server, setup: &str, output: &Path) -> Output {
-    let hipc = command(home);
+    let hippius = command(home);
     let mut shell = Command::new("/bin/sh");
-    for (name, value) in hipc.get_envs() {
+    for (name, value) in hippius.get_envs() {
         match value {
             Some(value) => shell.env(name, value),
             None => shell.env_remove(name),
@@ -316,7 +318,7 @@ fn get_under_sh(home: &Home, server: &Server, setup: &str, output: &Path) -> Out
         .env("HIPPIUS_TOKEN", crate::common::TOKEN)
         .env("HIPPIUS_TOKEN_ORIGIN", server.url())
         .args(["-c", &format!("{setup}; exec \"$0\" \"$@\"")])
-        .arg(hipc.get_program())
+        .arg(hippius.get_program())
         .args(["billing", "invoices", "get", "12", "--output-file"])
         .arg(output)
         .stdout(Stdio::piped())
@@ -339,11 +341,11 @@ fn the_file_is_0600_under_a_strict_umask() {
 
 /// A write that fails removes the file it created, so a retry finds the path free.
 ///
-/// The shell limits the size of any file hipc writes and ignores the signal the limit
+/// The shell limits the size of any file hippius writes and ignores the signal the limit
 /// sends, so a write past it fails with `EFBIG`; stdout and stderr are pipes, which the
 /// limit does not cover. The limit is 2048 blocks: 1 MiB where `ulimit -f` counts 512-byte
 /// blocks (POSIX), 2 MiB where it counts 1 KiB ones (bash). The PDF is 3 MiB, past both,
-/// and the coverage profile an instrumented hipc writes at exit (about 100 KiB) fits.
+/// and the coverage profile an instrumented hippius writes at exit (about 100 KiB) fits.
 #[test]
 fn a_write_that_fails_removes_the_file() {
     let mut pdf = PDF.to_vec();
@@ -375,7 +377,7 @@ fn a_membership_sends_the_account_header() {
     let server = pdf_server();
     let home = Home::new();
     let output = home.path().join("invoice.pdf");
-    Hipc::against(&home, &server)
+    Hippius::against(&home, &server)
         .env("HIPPIUS_ACCOUNT", MEMBER)
         .run(&[
             "billing",
@@ -397,7 +399,7 @@ fn dry_run_describes_the_get_and_writes_nothing() {
     let server = pdf_server();
     let home = Home::new();
     let output = home.path().join("invoice.pdf");
-    let doc = Hipc::against(&home, &server)
+    let doc = Hippius::against(&home, &server)
         .run(&[
             "--dry-run",
             "billing",
@@ -419,7 +421,7 @@ fn debug_prints_two_lines_and_never_the_pdf() {
     let server = pdf_server();
     let home = Home::new();
     let output = home.path().join("invoice.pdf");
-    let run = Hipc::against(&home, &server).run(&[
+    let run = Hippius::against(&home, &server).run(&[
         "--debug",
         "billing",
         "invoices",

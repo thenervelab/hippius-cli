@@ -4,7 +4,7 @@ name: Scheduled
 # locked crates: cargo-deny reads the lockfile and builds nothing, so it costs seconds. The
 # build against the newest compatible dependencies builds and tests the whole workspace, so
 # it runs only by hand (workflow_dispatch). There is no nightly
-# toolchain job: hipc pins its toolchain in rust-toolchain.toml, and a bump is its own PR.
+# toolchain job: hippius pins its toolchain in rust-toolchain.toml, and a bump is its own PR.
 on:
   schedule:
     - cron: '0 5 * * 1'

@@ -46,10 +46,10 @@ function validatePositiveInt(val, fieldName) {
   return val;
 }
 
-export class HipcError extends Error {
+export class HippiusError extends Error {
   constructor(shape, exitCode, partialResult = null) {
     super(`[${shape.code}] ${shape.message}`);
-    this.name = "HipcError";
+    this.name = "HippiusError";
     this.code = shape.code;
     this.exitCode = exitCode;
     this.hint = shape.hint;
@@ -77,7 +77,7 @@ function parsePartialStdout(stdout) {
   }
 }
 
-function parseHipcError(stderr, exitCode, stdout = "") {
+function parseHippiusError(stderr, exitCode, stdout = "") {
   const partialResult = parsePartialStdout(stdout);
   const lines = stderr.split(/\r?\n/).reverse();
   for (const line of lines) {
@@ -89,10 +89,10 @@ function parseHipcError(stderr, exitCode, stdout = "") {
       const parsed = JSON.parse(trimmed);
       if (isRecord(parsed) && isRecord(parsed.error)) {
         const err = parsed.error;
-        return new HipcError(
+        return new HippiusError(
           {
             code: typeof err.code === "string" ? err.code : "internal",
-            message: typeof err.message === "string" ? err.message : "hipc command failed",
+            message: typeof err.message === "string" ? err.message : "hippius command failed",
             hint: typeof err.hint === "string" ? err.hint : null,
             http_status: typeof err.http_status === "number" ? err.http_status : null,
             retryable: Boolean(err.retryable),
@@ -107,10 +107,10 @@ function parseHipcError(stderr, exitCode, stdout = "") {
       // Ignore non-JSON stderr line
     }
   }
-  return new HipcError(
+  return new HippiusError(
     {
       code: "internal",
-      message: stderr.trim() || `hipc exited with status ${String(exitCode)}`,
+      message: stderr.trim() || `hippius exited with status ${String(exitCode)}`,
       hint: null,
       http_status: null,
       retryable: false,
@@ -151,13 +151,13 @@ function releasePrivateDir(dir) {
   }
 }
 
-// Runs `hipc sandbox create` or `exec` with the sandbox variables `sandboxEnv`, which go in a
-// mode-0600 `--env-file` in a new private directory, removed once `hipc` ended or a
+// Runs `hippius sandbox create` or `exec` with the sandbox variables `sandboxEnv`, which go in a
+// mode-0600 `--env-file` in a new private directory, removed once `hippius` ended or a
 // signal ends this process, and never on argv.
-async function runHipcWithEnvFile(options, args, sandboxEnv) {
+async function runHippiusWithEnvFile(options, args, sandboxEnv) {
   const entries = Object.entries(sandboxEnv ?? {}).map(([key, value]) => [key, String(value)]);
   if (entries.length === 0) {
-    return await runHipc(options, args);
+    return await runHippius(options, args);
   }
   // `mkdtemp` makes the directory with mode 0700.
   const privateDir = await mkdtemp(path.join(tmpdir(), "hippius-sandbox-"));
@@ -166,15 +166,15 @@ async function runHipcWithEnvFile(options, args, sandboxEnv) {
     const file = path.join(privateDir, "env.json");
     await writeFile(file, JSON.stringify(Object.fromEntries(entries)), { flag: "wx", mode: 0o600 });
     // After `sandbox create` or `sandbox exec`, before any `--`.
-    return await runHipc(options, [...args.slice(0, 2), `--env-file=${file}`, ...args.slice(2)]);
+    return await runHippius(options, [...args.slice(0, 2), `--env-file=${file}`, ...args.slice(2)]);
   } finally {
     await rm(privateDir, { recursive: true, force: true });
     releasePrivateDir(privateDir);
   }
 }
 
-async function runHipc(options, args, extraEnv = undefined) {
-  const bin = options.hipcBin ?? "hipc";
+async function runHippius(options, args, extraEnv = undefined) {
+  const bin = options.hippiusBin ?? "hippius";
   const argv = ["--output", "json", "--no-input"];
   if (options.apiUrl) {
     argv.push(`--api-url=${options.apiUrl}`);
@@ -195,7 +195,7 @@ async function runHipc(options, args, extraEnv = undefined) {
 
   const env = { ...process.env };
   if (options.token !== undefined) {
-    // Never pass tokens on argv where `ps` exposes them (hipc Tenet 8), and always bind
+    // Never pass tokens on argv where `ps` exposes them (hippius Tenet 8), and always bind
     // HIPPIUS_TOKEN_ORIGIN explicitly so an inherited HIPPIUS_API_URL/HIPPIUS_TOKEN_ORIGIN cannot
     // redirect the programmatic token to another host.
     env.HIPPIUS_TOKEN = options.token;
@@ -213,7 +213,7 @@ async function runHipc(options, args, extraEnv = undefined) {
       (error, stdout, stderr) => {
         if (error) {
           const code = typeof error.code === "number" ? error.code : 1;
-          reject(parseHipcError(stderr, code, stdout));
+          reject(parseHippiusError(stderr, code, stdout));
           return;
         }
         const trimmed = stdout.trim();
@@ -225,10 +225,10 @@ async function runHipc(options, args, extraEnv = undefined) {
           resolve(JSON.parse(trimmed));
         } catch (parseErr) {
           reject(
-            new HipcError(
+            new HippiusError(
               {
                 code: "internal",
-                message: `failed to parse hipc JSON output: ${String(parseErr)}`,
+                message: `failed to parse hippius JSON output: ${String(parseErr)}`,
                 hint: null,
                 http_status: null,
                 retryable: false,
@@ -323,7 +323,7 @@ export class Sandbox {
     try {
       await this.delete();
     } catch (err) {
-      if (!(err instanceof HipcError) || err.code !== "not_found") {
+      if (!(err instanceof HippiusError) || err.code !== "not_found") {
         throw err;
       }
     }
@@ -362,13 +362,13 @@ export class Sandbox {
     } else if (options.waitTimeout !== undefined) {
       args.push("--wait-timeout", String(options.waitTimeout));
     }
-    const raw = await runHipcWithEnvFile(options, args, options.env);
+    const raw = await runHippiusWithEnvFile(options, args, options.env);
     return new Sandbox(raw, options);
   }
 
   static async get(sandboxId, options = {}) {
     const validId = validateSandboxId(sandboxId);
-    const raw = await runHipc(options, ["sandbox", "get", "--", validId]);
+    const raw = await runHippius(options, ["sandbox", "get", "--", validId]);
     return new Sandbox(raw, options);
   }
 
@@ -380,7 +380,7 @@ export class Sandbox {
     if (options.limit !== undefined) {
       args.push("--limit", String(options.limit));
     }
-    const raw = await runHipc(options, args);
+    const raw = await runHippius(options, args);
     const items = isRecord(raw) && Array.isArray(raw.items) ? raw.items : [];
     return items
       .filter((item) => isRecord(item) && typeof item.sandbox_id === "string")
@@ -400,7 +400,7 @@ export class Sandbox {
     if (options.expectedMeasurement) {
       args.push(`--expected-measurement=${options.expectedMeasurement}`);
     }
-    return await runHipc({ hipcBin: options.hipcBin }, args);
+    return await runHippius({ hippiusBin: options.hippiusBin }, args);
   }
 
   #workloadFlags() {
@@ -415,7 +415,7 @@ export class Sandbox {
   }
 
   async refresh() {
-    const raw = await runHipc(this.#options, ["sandbox", "get", "--", this.sandboxId]);
+    const raw = await runHippius(this.#options, ["sandbox", "get", "--", this.sandboxId]);
     if (isRecord(raw)) {
       this.#doc = { ...raw, sandbox_id: this.sandboxId };
     }
@@ -440,11 +440,11 @@ export class Sandbox {
     }
     args.push("--", ...argvParts);
     try {
-      return await runHipcWithEnvFile(this.#options, args, options.env);
+      return await runHippiusWithEnvFile(this.#options, args, options.env);
     } catch (err) {
       if (
         options.check === false &&
-        err instanceof HipcError &&
+        err instanceof HippiusError &&
         isRecord(err.details) &&
         typeof err.details.stdout === "string"
       ) {
@@ -471,11 +471,11 @@ export class Sandbox {
       args.push("--shell");
     }
     args.push("--", ...argvParts);
-    return await runHipcWithEnvFile(this.#options, args, options.env);
+    return await runHippiusWithEnvFile(this.#options, args, options.env);
   }
 
   async jobs() {
-    const raw = await runHipc(this.#options, [
+    const raw = await runHippius(this.#options, [
       "sandbox",
       "jobs",
       "list",
@@ -492,7 +492,7 @@ export class Sandbox {
 
   async getJob(jobId) {
     const validJobId = validateJobId(jobId);
-    return await runHipc(this.#options, [
+    return await runHippius(this.#options, [
       "sandbox",
       "jobs",
       "get",
@@ -513,12 +513,12 @@ export class Sandbox {
       args.push("--stderr");
     }
     args.push("--", this.sandboxId, validJobId);
-    return await runHipc(this.#options, args);
+    return await runHippius(this.#options, args);
   }
 
   async killJob(jobId) {
     const validJobId = validateJobId(jobId);
-    const raw = await runHipc(this.#options, [
+    const raw = await runHippius(this.#options, [
       "sandbox",
       "jobs",
       "kill",
@@ -543,7 +543,7 @@ export class Sandbox {
       args.push("--mode", mode);
     }
     args.push("--", localPath, `${this.sandboxId}:${remotePath}`);
-    return await runHipc(this.#options, args);
+    return await runHippius(this.#options, args);
   }
 
   async download(remotePath, localPath) {
@@ -553,7 +553,7 @@ export class Sandbox {
     if (typeof localPath !== "string" || !localPath) {
       throw new TypeError("localPath must be a non-empty string");
     }
-    return await runHipc(this.#options, [
+    return await runHippius(this.#options, [
       "sandbox",
       "cp",
       ...this.#workloadFlags(),
@@ -564,7 +564,7 @@ export class Sandbox {
   }
 
   async listFiles(path = "/workspace") {
-    const raw = await runHipc(this.#options, [
+    const raw = await runHippius(this.#options, [
       "sandbox",
       "ls",
       ...this.#workloadFlags(),
@@ -576,7 +576,7 @@ export class Sandbox {
   }
 
   async removeFile(path) {
-    const raw = await runHipc(this.#options, [
+    const raw = await runHippius(this.#options, [
       "sandbox",
       "rm",
       "--yes",
@@ -589,7 +589,7 @@ export class Sandbox {
   }
 
   async extend(ttlSeconds) {
-    const raw = await runHipc(this.#options, [
+    const raw = await runHippius(this.#options, [
       "sandbox",
       "extend",
       "--ttl",
@@ -610,7 +610,7 @@ export class Sandbox {
       args.push(`--idempotency-key=${idempotencyKey}`);
     }
     args.push("--", this.sandboxId);
-    const raw = await runHipc(this.#options, args);
+    const raw = await runHippius(this.#options, args);
     if (isRecord(raw)) {
       this.#doc = { ...this.#doc, ...raw, sandbox_id: this.sandboxId };
     }
@@ -628,7 +628,7 @@ export class Sandbox {
       args.push("--wait-timeout", String(options.waitTimeout));
     }
     args.push("--", this.sandboxId);
-    const raw = await runHipc(this.#options, args);
+    const raw = await runHippius(this.#options, args);
     if (isRecord(raw)) {
       this.#doc = { ...this.#doc, ...raw, sandbox_id: this.sandboxId };
     }
@@ -682,7 +682,7 @@ export class Sandbox {
       options.sealPassphrase !== undefined
         ? { HIPPIUS_SEAL_PASSPHRASE: String(options.sealPassphrase) }
         : undefined;
-    const raw = await runHipc(this.#options, args, extraEnv);
+    const raw = await runHippius(this.#options, args, extraEnv);
     const record = isRecord(raw) ? raw : {};
     const result = {
       sandbox_id: typeof record.sandbox_id === "string" ? record.sandbox_id : this.sandboxId,
@@ -709,7 +709,7 @@ export class Sandbox {
       args.push(`--idempotency-key=${idempotencyKey}`);
     }
     args.push("--", this.sandboxId);
-    const raw = await runHipc(this.#options, args);
+    const raw = await runHippius(this.#options, args);
     if (isRecord(raw)) {
       this.#doc = { ...this.#doc, ...raw, sandbox_id: this.sandboxId };
       return raw;

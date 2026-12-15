@@ -50,8 +50,8 @@ fn the_same_binary_packs_to_the_same_bytes() {
         return;
     }
     let dir = TempDir::new();
-    let binary = dir.path().join("hipc");
-    std::fs::write(&binary, b"#!/bin/sh\necho hipc\n").expect("write a stand-in binary");
+    let binary = dir.path().join("hippius");
+    std::fs::write(&binary, b"#!/bin/sh\necho hippius\n").expect("write a stand-in binary");
     let first = dir.path().join("first.tar.gz");
     let out = package(&binary, &first, Some(EPOCH));
     assert!(
@@ -76,7 +76,7 @@ fn the_same_binary_packs_to_the_same_bytes() {
     assert_ne!(bytes(&first), bytes(&third));
 }
 
-/// The members are `hipc` and the two license files at the top of the archive, in that
+/// The members are `hippius` and the two license files at the top of the archive, in that
 /// order, owned by 0:0, with modes 0755 and 0644 and the commit's time.
 #[test]
 fn the_members_are_fixed_in_name_order_owner_mode_and_time() {
@@ -86,7 +86,7 @@ fn the_members_are_fixed_in_name_order_owner_mode_and_time() {
     let dir = TempDir::new();
     let binary = dir.path().join("built");
     std::fs::write(&binary, b"binary").expect("write a stand-in binary");
-    let tarball = dir.path().join("hipc.tar.gz");
+    let tarball = dir.path().join("hippius.tar.gz");
     assert!(package(&binary, &tarball, Some(EPOCH)).status.success());
     let gnutar = if Command::new("gtar").arg("--version").output().is_ok() {
         "gtar"
@@ -113,11 +113,11 @@ fn the_members_are_fixed_in_name_order_owner_mode_and_time() {
     let names: Vec<&str> = rows.iter().map(|row| row[5]).collect();
     assert_eq!(
         names,
-        ["hipc", "LICENSE-MIT", "LICENSE-APACHE"],
+        ["hippius", "LICENSE-MIT", "LICENSE-APACHE"],
         "{listing}"
     );
     for row in &rows {
-        let mode = if row[5] == "hipc" {
+        let mode = if row[5] == "hippius" {
             "-rwxr-xr-x"
         } else {
             "-rw-r--r--"
@@ -140,11 +140,11 @@ fn the_members_are_fixed_in_name_order_owner_mode_and_time() {
 #[test]
 fn bad_input_is_refused() {
     let dir = TempDir::new();
-    let tarball = dir.path().join("hipc.tar.gz");
+    let tarball = dir.path().join("hippius.tar.gz");
     let out = package(&dir.path().join("missing"), &tarball, Some(EPOCH));
     assert_eq!(out.status.code(), Some(1));
     assert!(String::from_utf8_lossy(&out.stderr).contains("package: no binary at "));
-    let binary = dir.path().join("hipc");
+    let binary = dir.path().join("hippius");
     std::fs::write(&binary, b"binary").expect("write a stand-in binary");
     let out = package(&binary, &tarball, Some("yesterday"));
     assert_eq!(out.status.code(), Some(1));

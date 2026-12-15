@@ -71,7 +71,7 @@ pub(super) const CACHE_RULES: RuleList = RuleList {
     update: &cdn::RULES_UPDATE,
     what: "cache rules",
     noun: "cache rule",
-    get_command: "hipc cdn rules get",
+    get_command: "hippius cdn rules get",
     rules: Rules::Cache,
 };
 
@@ -82,7 +82,7 @@ pub(super) const CUSTOM_RULES: RuleList = RuleList {
     update: &cdn::WAF_RULES_UPDATE,
     what: "WAF custom rules",
     noun: "WAF custom rule",
-    get_command: "hipc cdn waf rules get",
+    get_command: "hippius cdn waf rules get",
     rules: Rules::Waf {
         keys: &["id", "description", "enabled", "expression", "action"],
         required: &["expression", "action"],
@@ -96,7 +96,7 @@ pub(super) const RATE_LIMITS: RuleList = RuleList {
     update: &cdn::WAF_RATE_LIMITS_UPDATE,
     what: "WAF rate limits",
     noun: "WAF rate limit",
-    get_command: "hipc cdn waf rate-limits get",
+    get_command: "hippius cdn waf rate-limits get",
     rules: Rules::Waf {
         keys: &[
             "id",
@@ -240,7 +240,7 @@ pub(super) fn update_rules(
     // the version. A read without a whole `version` is unreadable rather than a PUT without
     // the precondition. The docs give `0` before the first publish; whether such a zone answers
     // `0` or null is unverified, and a null would make every update `internal`, leaving
-    // `hipc api PUT ... --remove-others`, which sends no `If-Match`.
+    // `hippius api PUT ... --remove-others`, which sends no `If-Match`.
     let current = |answer: Value| {
         let entries = list.entries(&answer);
         let found = if list.versioned() {

@@ -1,4 +1,4 @@
-//! `hipc support tickets`: open a ticket, list the token's own tickets, read one, reply, list
+//! `hippius support tickets`: open a ticket, list the token's own tickets, read one, reply, list
 //! its messages, attach a file to one, and close it.
 //!
 //! Every route is under `/api/support/tickets/`, which acts as the signed-in user whatever
@@ -6,7 +6,7 @@
 //! a person, so it needs `--yes`; a reply to an open ticket does not. A close ends the
 //! support team's work on the ticket, as a cancel does, so it needs `--yes` too. The message
 //! of a create or a reply is read from `--body-file`, never from argv. An attachment is
-//! confirmed as a new ticket is ([`attach`]). The chat handoff stays on `hipc api`.
+//! confirmed as a new ticket is ([`attach`]). The chat handoff stays on `hippius api`.
 
 mod attach;
 
@@ -32,7 +32,7 @@ pub(crate) fn run(ctx: &Context<'_>, command: &Support) -> Result<Printed> {
         Tickets::List(args) => list_tickets(ctx, args),
         Tickets::Get { ticket_id } => {
             let request = Request::to(&support::TICKET, [ticket_id])
-                .listed_by("hipc support tickets list")
+                .listed_by("hippius support tickets list")
                 .about(format!("get the ticket `{ticket_id}`"));
             print_body(ctx, &ctx.load_authed_client()?, &request, Gate::Open)
         }
@@ -68,7 +68,7 @@ pub(crate) fn run(ctx: &Context<'_>, command: &Support) -> Result<Printed> {
                     body: &text,
                     client_msg_id: id.as_str(),
                 })
-                .listed_by("hipc support tickets list")
+                .listed_by("hippius support tickets list")
                 .about(format!("reply to the ticket `{ticket_id}`"));
             print_body(ctx, &client, &request, Gate::Open)
                 .map_err(|error| reply_failed(ctx, error, *ticket_id, &id, body))
@@ -79,7 +79,7 @@ pub(crate) fn run(ctx: &Context<'_>, command: &Support) -> Result<Printed> {
             // list reads both. A message body is the user's or the support team's own text,
             // which text mode escapes like every string from the server.
             let request = Request::to(&support::MESSAGES, [ticket_id])
-                .listed_by("hipc support tickets list")
+                .listed_by("hippius support tickets list")
                 .about(format!("list the messages of the ticket `{ticket_id}`"));
             list::run(ctx, &ctx.load_authed_client()?, &request, list)
         }
@@ -87,7 +87,7 @@ pub(crate) fn run(ctx: &Context<'_>, command: &Support) -> Result<Printed> {
     }
 }
 
-/// `hipc support tickets update --status closed`: reads the ticket, so the question names
+/// `hippius support tickets update --status closed`: reads the ticket, so the question names
 /// its subject (the tenet 5 exception for a read that names the target), then sends a
 /// `PATCH` with the one field given, as the console's close does. The read goes out after
 /// the close's refusals and the token check, and a ticket it shows closed already is
@@ -96,13 +96,13 @@ pub(crate) fn run(ctx: &Context<'_>, command: &Support) -> Result<Printed> {
 fn close(ctx: &Context<'_>, ticket_id: u64, status: TicketUpdateStatus) -> Result<Printed> {
     let client = ctx.load_authed_client()?;
     let read = Request::to(&support::TICKET, [&ticket_id])
-        .listed_by("hipc support tickets list")
+        .listed_by("hippius support tickets list")
         .about(format!("get the ticket `{ticket_id}`"));
     let draft = Request::to(&support::TICKET_UPDATE, [&ticket_id])
         .json(&support::TicketUpdateBody {
             status: status.code(),
         })
-        .listed_by("hipc support tickets list")
+        .listed_by("hippius support tickets list")
         .about(format!("close the ticket `{ticket_id}`"));
     let decide = || {
         let ticket: support::Ticket = view_of(&ctx.send(&client, &read)?.document()?);
@@ -182,7 +182,7 @@ fn reply_failed(
         return error;
     }
     let list = format!(
-        "run `hipc support tickets messages list {ticket_id}` to see whether the reply was posted"
+        "run `hippius support tickets messages list {ticket_id}` to see whether the reply was posted"
     );
     if error.http_status().is_some_and(|status| status < 500) {
         return error.with_hint(list);
@@ -281,8 +281,9 @@ impl Secret {
 /// Each text is scanned, then all of them joined in the order given, so a secret split from
 /// one text into the next is found. It guards against an accident, such as a pasted config
 /// file or a log, not against text written to hide a secret: one encoded another way, or
-/// reordered, is not found. `hipc api` applies this check to the support routes ([`crate::commands::api`]);
-/// a ticket or a reply of `hipc support` is scanned in every order ([`secret_in_any_order`]).
+/// reordered, is not found. `hippius api` applies this check to the support routes
+/// ([`crate::commands::api`]); a ticket or a reply of `hippius support` is scanned in every
+/// order ([`secret_in_any_order`]).
 pub(crate) fn secret_in(
     ctx: &Context<'_>,
     config: &hippius::ConfigFile,

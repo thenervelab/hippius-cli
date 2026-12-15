@@ -1,4 +1,4 @@
-//! `hipc support tickets`: list and get, create with `--yes`, reply without it, list a
+//! `hippius support tickets`: list and get, create with `--yes`, reply without it, list a
 //! ticket's messages, and close one with `--yes`. The message comes from `--body-file`, and a
 //! blank one is refused before anything is sent. The ticket routes act as the signed-in user,
 //! so no selector header is sent.
@@ -7,7 +7,7 @@ use hippius::routes::support;
 use serde_json::{Value, json};
 
 use crate::common::{
-    BILLING, Hipc, Home, MEMBER, PROJECT, Reply, Route, Server, TOKEN, draft, route, route_of,
+    BILLING, Hippius, Home, MEMBER, PROJECT, Reply, Route, Server, TOKEN, draft, route, route_of,
 };
 
 /// One ticket, in the shape of swagger's `TicketDetail`.
@@ -72,7 +72,7 @@ fn list_prints_one_page_with_its_token_and_sends_the_status_only_when_given() {
         ),
     ]);
     let home = Home::new();
-    let doc = Hipc::against(&home, &server)
+    let doc = Hippius::against(&home, &server)
         .run(&[
             "support", "tickets", "list", "--status", "open", "--limit", "1",
         ])
@@ -85,7 +85,7 @@ fn list_prints_one_page_with_its_token_and_sends_the_status_only_when_given() {
             "next_page_token": "2",
         })
     );
-    let doc = Hipc::against(&home, &server)
+    let doc = Hippius::against(&home, &server)
         .run(&["support", "tickets", "list"])
         .ok();
     assert_eq!(doc["items"][0]["id"], 6);
@@ -107,7 +107,7 @@ fn list_all_follows_every_page_and_a_bare_array_is_one_page() {
         ),
     ]);
     let home = Home::new();
-    let doc = Hipc::against(&home, &server)
+    let doc = Hippius::against(&home, &server)
         .run(&["support", "tickets", "list", "--limit", "1", "--all"])
         .ok();
     assert_eq!(
@@ -121,7 +121,7 @@ fn list_all_follows_every_page_and_a_bare_array_is_one_page() {
         [],
         Reply::json(200, r#"[{"id":7}]"#),
     )]);
-    let doc = Hipc::against(&home, &bare)
+    let doc = Hippius::against(&home, &bare)
         .run(&["support", "tickets", "list"])
         .ok();
     assert_eq!(doc, json!({"items": [{"id": 7}], "next_page_token": null}));
@@ -133,7 +133,7 @@ fn every_status_and_priority_is_sent_as_swagger_spells_it() {
     let home = Home::new();
     let file = body_file(&home, TEXT);
     for status in ["open", "pending", "resolved", "closed"] {
-        let doc = Hipc::new(&home)
+        let doc = Hippius::new(&home)
             .run(&[
                 "--dry-run",
                 "support",
@@ -152,7 +152,7 @@ fn every_status_and_priority_is_sent_as_swagger_spells_it() {
         );
     }
     for priority in ["low", "normal", "high", "urgent"] {
-        let doc = Hipc::new(&home)
+        let doc = Hippius::new(&home)
             .run(&[
                 "--dry-run",
                 "support",
@@ -177,14 +177,14 @@ fn list_refuses_a_status_and_a_page_token_the_api_does_not_have() {
         ["support", "tickets", "list", "--status", "waiting"],
         ["support", "tickets", "list", "--page-token", "x"],
     ] {
-        Hipc::new(&home).run(&args).fails(2, "usage");
+        Hippius::new(&home).run(&args).fails(2, "usage");
     }
 }
 
-/// The URL a dry run of `hipc support tickets list` with `flags` would read.
+/// The URL a dry run of `hippius support tickets list` with `flags` would read.
 fn list_url(home: &Home, flags: &[&str]) -> String {
     let args = [&["--dry-run", "support", "tickets", "list"], flags].concat();
-    let doc = Hipc::new(home).run(&args).ok();
+    let doc = Hippius::new(home).run(&args).ok();
     let url = draft(&doc)["url"]
         .as_str()
         .expect("a dry run shows the URL");
@@ -273,14 +273,14 @@ fn list_keeps_every_filter_on_each_page() {
         "--limit",
         "1",
     ];
-    let doc = Hipc::against(&home, &server)
+    let doc = Hippius::against(&home, &server)
         .run(&[&flags[..], &["--all"]].concat())
         .ok();
     assert_eq!(
         doc,
         json!([{"id": 7, "subject": "VM will not boot"}, {"id": 6, "subject": "Refund"}])
     );
-    let doc = Hipc::against(&home, &server)
+    let doc = Hippius::against(&home, &server)
         .run(&[&flags[..], &["--page-token", "2"]].concat())
         .ok();
     assert_eq!(doc["items"], json!([{"id": 6, "subject": "Refund"}]));
@@ -349,7 +349,9 @@ fn list_refuses_a_filter_the_api_does_not_have_and_sends_nothing() {
     ];
     for (flags, says) in refused {
         let args = [&["support", "tickets", "list"], *flags].concat();
-        let error = Hipc::against(&home, &server).run(&args).fails(2, "usage");
+        let error = Hippius::against(&home, &server)
+            .run(&args)
+            .fails(2, "usage");
         let message = error["message"].as_str().unwrap();
         assert!(message.contains(says), "{flags:?}: {message}");
     }
@@ -363,18 +365,18 @@ fn get_prints_the_ticket_and_a_missing_one_names_the_list() {
         route_of(&support::TICKET, [&8], Reply::not_found()),
     ]);
     let home = Home::new();
-    let doc = Hipc::against(&home, &server)
+    let doc = Hippius::against(&home, &server)
         .run(&["support", "tickets", "get", "7"])
         .ok();
     assert_eq!(doc, serde_json::from_str::<Value>(TICKET).unwrap());
-    let error = Hipc::against(&home, &server)
+    let error = Hippius::against(&home, &server)
         .run(&["support", "tickets", "get", "8"])
         .fails(1, "not_found");
     assert_eq!(
         error["hint"],
-        "run `hipc support tickets list` to see what exists"
+        "run `hippius support tickets list` to see what exists"
     );
-    let error = Hipc::new(&home)
+    let error = Hippius::new(&home)
         .run(&["support", "tickets", "get", "../7"])
         .fails(2, "usage");
     assert!(
@@ -391,7 +393,7 @@ fn create_with_yes_sends_the_subject_the_message_as_written_and_the_priority_giv
     let server = Server::start(vec![ticket_route(Reply::json(201, TICKET))]);
     let home = Home::new();
     let file = body_file(&home, TEXT);
-    let doc = Hipc::against(&home, &server)
+    let doc = Hippius::against(&home, &server)
         .run(&[
             "support",
             "tickets",
@@ -415,7 +417,7 @@ fn create_with_yes_sends_the_subject_the_message_as_written_and_the_priority_giv
 #[test]
 fn create_reads_the_message_from_stdin_and_sends_no_priority_unless_given() {
     let server = Server::start(vec![ticket_route(Reply::json(201, TICKET))]);
-    Hipc::against(&Home::new(), &server)
+    Hippius::against(&Home::new(), &server)
         .stdin(TEXT.as_bytes())
         .run(&[
             "support",
@@ -450,7 +452,7 @@ fn create_without_yes_is_refused_and_sends_nothing() {
         "--body-file",
         &file,
     ];
-    let error = Hipc::against(&home, &server)
+    let error = Hippius::against(&home, &server)
         .run(&args)
         .fails(2, "confirmation_required");
     assert_eq!(error["hint"], "pass `--yes` to confirm");
@@ -461,7 +463,9 @@ fn create_without_yes_is_refused_and_sends_nothing() {
             .contains("open the support ticket `Refund`"),
         "{error}"
     );
-    Hipc::tokenless(&home, &server).run(&args).fails(1, "auth");
+    Hippius::tokenless(&home, &server)
+        .run(&args)
+        .fails(1, "auth");
     assert!(server.requests().is_empty());
 }
 
@@ -471,8 +475,8 @@ fn create_and_reply_dry_runs_show_the_body_and_send_nothing() {
     let server = Server::start(vec![]);
     let home = Home::new();
     let file = body_file(&home, TEXT);
-    let hipc = || Hipc::tokenless(&home, &server);
-    let doc = hipc()
+    let hippius = || Hippius::tokenless(&home, &server);
+    let doc = hippius()
         .run(&[
             "--dry-run",
             "support",
@@ -498,7 +502,7 @@ fn create_and_reply_dry_runs_show_the_body_and_send_nothing() {
     assert_eq!(requests.len(), 1);
     assert_eq!(requests[0]["url"], draft(&doc)["url"]);
     assert_eq!(requests[0]["body"], draft(&doc)["body"]);
-    let doc = hipc()
+    let doc = hippius()
         .run(&[
             "--dry-run",
             "support",
@@ -546,7 +550,7 @@ fn a_create_or_reply_answered_502_or_503_is_partial() {
             ][..],
             &["support", "tickets", "reply", "7", "--body-file", &file],
         ] {
-            let error = Hipc::against(&home, &server)
+            let error = Hippius::against(&home, &server)
                 .run(args)
                 .fails(1, "unavailable");
             assert_eq!(error["side_effects"], "partial", "{args:?}");
@@ -564,9 +568,9 @@ fn reply_needs_no_yes_and_sends_the_body_with_a_new_client_msg_id_each_run() {
     let home = Home::new();
     let file = body_file(&home, TEXT);
     let args = ["support", "tickets", "reply", "7", "--body-file", &file];
-    let doc = Hipc::against(&home, &server).run(&args).ok();
+    let doc = Hippius::against(&home, &server).run(&args).ok();
     assert_eq!(doc, serde_json::from_str::<Value>(MESSAGE).unwrap());
-    Hipc::against(&home, &server).run(&args).ok();
+    Hippius::against(&home, &server).run(&args).ok();
     let sent: Vec<Value> = server
         .requests()
         .iter()
@@ -583,7 +587,7 @@ fn reply_needs_no_yes_and_sends_the_body_with_a_new_client_msg_id_each_run() {
     assert_ne!(ids[0], ids[1]);
 }
 
-/// `id` is a lowercase version-4 UUID, as `hipc` makes one.
+/// `id` is a lowercase version-4 UUID, as `hippius` makes one.
 fn assert_uuid(id: &str) {
     let groups: Vec<&str> = id.split('-').collect();
     let lengths: Vec<usize> = groups.iter().map(|group| group.len()).collect();
@@ -650,7 +654,7 @@ fn a_ticket_text_that_holds_a_token_is_usage_and_sends_nothing() {
                 "--yes",
             ],
         ] {
-            let run = Hipc::against(&home, &server).run(&args);
+            let run = Hippius::against(&home, &server).run(&args);
             let error = run.fails(2, "usage");
             assert_eq!(
                 error["message"],
@@ -665,7 +669,7 @@ fn a_ticket_text_that_holds_a_token_is_usage_and_sends_nothing() {
     // answers before the ticket text is read.
     let file = body_file(&home, TEXT);
     let subject = format!("token {TOKEN}");
-    let error = Hipc::against(&home, &server)
+    let error = Hippius::against(&home, &server)
         .run(&[
             "support",
             "tickets",
@@ -685,7 +689,7 @@ fn a_ticket_text_that_holds_a_token_is_usage_and_sends_nothing() {
     assert!(server.requests().is_empty());
     // An empty stored token matches no text.
     home.write_config("[profiles.other]\ntoken = \"\"\n");
-    Hipc::against(&home, &server)
+    Hippius::against(&home, &server)
         .run(&["support", "tickets", "reply", "7", "--body-file", &file])
         .ok();
 }
@@ -705,7 +709,7 @@ fn a_ticket_text_with_a_split_token_or_an_access_key_is_refused() {
     ));
     let reply = |text: &str| {
         let file = body_file(&home, text);
-        Hipc::against(&home, &server).run(&[
+        Hippius::against(&home, &server).run(&[
             "support",
             "tickets",
             "reply",
@@ -757,7 +761,7 @@ fn a_ticket_text_with_a_split_token_or_an_access_key_is_refused() {
     }
     // Half the token in the subject, half in the message.
     let file = body_file(&home, "56789abcdef");
-    let error = Hipc::against(&home, &server)
+    let error = Hippius::against(&home, &server)
         .run(&[
             "support",
             "tickets",
@@ -810,7 +814,7 @@ fn an_access_key_in_the_subject_is_refused() {
         ),
     ] {
         let file = body_file(&home, message);
-        let error = Hipc::against(&home, &server)
+        let error = Hippius::against(&home, &server)
             .run(&[
                 "support",
                 "tickets",
@@ -837,12 +841,12 @@ fn a_reply_to_a_missing_ticket_names_the_list() {
     )]);
     let home = Home::new();
     let file = body_file(&home, TEXT);
-    let error = Hipc::against(&home, &server)
+    let error = Hippius::against(&home, &server)
         .run(&["support", "tickets", "reply", "8", "--body-file", &file])
         .fails(1, "not_found");
     assert_eq!(
         error["hint"],
-        "run `hipc support tickets list` to see what exists"
+        "run `hippius support tickets list` to see what exists"
     );
     assert_eq!(error["side_effects"], "none");
 }
@@ -860,7 +864,9 @@ fn a_blank_message_is_usage_and_sends_nothing() {
             vec!["support", "tickets", "reply", "7"],
         ] {
             let args = [command, vec!["--body-file", &file, "--yes"]].concat();
-            let error = Hipc::tokenless(&home, &server).run(&args).fails(2, "usage");
+            let error = Hippius::tokenless(&home, &server)
+                .run(&args)
+                .fails(2, "usage");
             assert_eq!(
                 error["message"],
                 format!("the message from `{file}` is blank")
@@ -871,7 +877,7 @@ fn a_blank_message_is_usage_and_sends_nothing() {
             );
         }
     }
-    let error = Hipc::against(&home, &server)
+    let error = Hippius::against(&home, &server)
         .run(&["support", "tickets", "reply", "7", "--body-file", "-"])
         .fails(2, "usage");
     assert_eq!(error["message"], "the message from stdin is blank");
@@ -890,7 +896,7 @@ fn a_message_that_cannot_be_read_is_usage_and_sends_nothing() {
         (binary, "is not UTF-8 text"),
         (large, "is larger than 1048576 bytes"),
     ] {
-        let error = Hipc::against(&home, &server)
+        let error = Hippius::against(&home, &server)
             .run(&[
                 "support",
                 "tickets",
@@ -910,7 +916,7 @@ fn a_message_that_cannot_be_read_is_usage_and_sends_nothing() {
     // Exactly at the limit is read and sent.
     let full = Server::start(vec![message_route(Reply::json(201, MESSAGE))]);
     let at_limit = home.file("full.txt", &vec![b'a'; LIMIT]);
-    Hipc::against(&home, &full)
+    Hippius::against(&home, &full)
         .run(&[
             "support",
             "tickets",
@@ -933,7 +939,7 @@ fn a_subject_outside_one_line_of_255_characters_is_usage() {
     let file = body_file(&home, TEXT);
     let long = "a".repeat(256);
     for subject in ["", "   ", long.as_str(), "two\nlines"] {
-        let error = Hipc::new(&home)
+        let error = Hippius::new(&home)
             .run(&[
                 "support",
                 "tickets",
@@ -959,7 +965,7 @@ fn a_subject_outside_one_line_of_255_characters_is_usage() {
     }
     let server = Server::start(vec![ticket_route(Reply::json(201, TICKET))]);
     let widest = "é".repeat(255);
-    Hipc::against(&home, &server)
+    Hippius::against(&home, &server)
         .run(&[
             "support",
             "tickets",
@@ -975,11 +981,11 @@ fn a_subject_outside_one_line_of_255_characters_is_usage() {
 }
 
 /// The staff update of a ticket (`PUT` of one ticket) is not among the routes that act as the
-/// signed-in user, so `hipc api` refuses it with a membership and sends nothing, with or
+/// signed-in user, so `hippius api` refuses it with a membership and sends nothing, with or
 /// without the trailing `/`. The customer's close (`PATCH`) is, as the console sends it, so
 /// it goes out without the account header.
 #[test]
-fn a_membership_refuses_the_staff_ticket_update_through_hipc_api_but_sends_the_close() {
+fn a_membership_refuses_the_staff_ticket_update_through_hippius_api_but_sends_the_close() {
     let server = Server::start(vec![route_of(
         &support::TICKET_UPDATE,
         [&7],
@@ -989,7 +995,7 @@ fn a_membership_refuses_the_staff_ticket_update_through_hipc_api_but_sends_the_c
     let input = home.file("update.json", br#"{"status":"closed"}"#);
     let input = input.to_str().unwrap();
     for path in ["/api/support/tickets/7/", "/support/tickets/7"] {
-        let error = Hipc::against(&home, &server)
+        let error = Hippius::against(&home, &server)
             .env("HIPPIUS_ACCOUNT", MEMBER)
             .run(&["api", "PUT", path, "--body-file", input, "--yes"])
             .fails(2, "account_scope_unsupported");
@@ -999,7 +1005,7 @@ fn a_membership_refuses_the_staff_ticket_update_through_hipc_api_but_sends_the_c
         );
     }
     assert!(server.requests().is_empty());
-    Hipc::against(&home, &server)
+    Hippius::against(&home, &server)
         .env("HIPPIUS_ACCOUNT", MEMBER)
         .run(&[
             "api",
@@ -1016,10 +1022,10 @@ fn a_membership_refuses_the_staff_ticket_update_through_hipc_api_but_sends_the_c
 }
 
 /// The `PATCH` of one ticket takes the staff fields too (swagger's `TicketUpdate`), and the
-/// server is the guard on which of them a customer may change, so `hipc api` sends the body
+/// server is the guard on which of them a customer may change, so `hippius api` sends the body
 /// the caller wrote, or none, with or without a membership, and never the account header.
 #[test]
-fn hipc_api_sends_a_ticket_patch_with_the_body_given() {
+fn hippius_api_sends_a_ticket_patch_with_the_body_given() {
     let server = Server::start(vec![route_of(
         &support::TICKET_UPDATE,
         [&7],
@@ -1035,25 +1041,26 @@ fn hipc_api_sends_a_ticket_patch_with_the_body_given() {
     for (i, body) in bodies.iter().enumerate() {
         let input = home.file(&format!("body{i}.json"), body.as_bytes());
         for member in [true, false] {
-            let hipc = Hipc::against(&home, &server);
-            let hipc = if member {
-                hipc.env("HIPPIUS_ACCOUNT", MEMBER)
+            let hippius = Hippius::against(&home, &server);
+            let hippius = if member {
+                hippius.env("HIPPIUS_ACCOUNT", MEMBER)
             } else {
-                hipc
+                hippius
             };
-            hipc.run(&[
-                "api",
-                "PATCH",
-                "/support/tickets/7/",
-                "--body-file",
-                input.to_str().unwrap(),
-                "--yes",
-            ])
-            .ok();
+            hippius
+                .run(&[
+                    "api",
+                    "PATCH",
+                    "/support/tickets/7/",
+                    "--body-file",
+                    input.to_str().unwrap(),
+                    "--yes",
+                ])
+                .ok();
             sent.push(serde_json::from_str::<Value>(body).unwrap());
         }
     }
-    Hipc::against(&home, &server)
+    Hippius::against(&home, &server)
         .env("HIPPIUS_ACCOUNT", MEMBER)
         .run(&["api", "PATCH", "/support/tickets/7/", "--yes"])
         .ok();
@@ -1113,7 +1120,7 @@ fn a_selection_sends_every_ticket_command_without_a_selector_header() {
     ];
     for (flag, value) in selections {
         for args in commands {
-            Hipc::against(&home, &server)
+            Hippius::against(&home, &server)
                 .run(&[&[flag, value], args].concat())
                 .ok();
         }
@@ -1157,7 +1164,7 @@ fn messages_list_prints_one_page_with_its_token_and_all_follows_every_page() {
         ),
     ]);
     let home = Home::new();
-    let doc = Hipc::against(&home, &server)
+    let doc = Hippius::against(&home, &server)
         .run(&[
             "support", "tickets", "messages", "list", "7", "--limit", "1",
         ])
@@ -1166,7 +1173,7 @@ fn messages_list_prints_one_page_with_its_token_and_all_follows_every_page() {
         doc,
         json!({"count": 2, "items": [{"id": 3, "body": "still down"}], "next_page_token": "2"})
     );
-    let doc = Hipc::against(&home, &server)
+    let doc = Hippius::against(&home, &server)
         .run(&[
             "support",
             "tickets",
@@ -1181,7 +1188,7 @@ fn messages_list_prints_one_page_with_its_token_and_all_follows_every_page() {
         .ok();
     assert_eq!(doc["items"], json!([{"id": 4, "body": "fixed"}]));
     assert_eq!(doc["next_page_token"], Value::Null);
-    let doc = Hipc::against(&home, &server)
+    let doc = Hippius::against(&home, &server)
         .run(&[
             "support", "tickets", "messages", "list", "7", "--limit", "1", "--all",
         ])
@@ -1200,7 +1207,7 @@ fn messages_list_reads_a_bare_array_as_one_page() {
         "/api/support/tickets/7/messages/?page_size=100",
         Reply::json(200, &format!("[{MESSAGE}]")),
     )]);
-    let doc = Hipc::against(&Home::new(), &server)
+    let doc = Hippius::against(&Home::new(), &server)
         .run(&["support", "tickets", "messages", "list", "7"])
         .ok();
     assert_eq!(
@@ -1217,15 +1224,15 @@ fn messages_list_of_a_missing_ticket_names_the_list_and_a_bad_id_is_usage() {
         Reply::not_found(),
     )]);
     let home = Home::new();
-    let error = Hipc::against(&home, &server)
+    let error = Hippius::against(&home, &server)
         .run(&["support", "tickets", "messages", "list", "8"])
         .fails(1, "not_found");
     assert_eq!(
         error["hint"],
-        "run `hipc support tickets list` to see what exists"
+        "run `hippius support tickets list` to see what exists"
     );
     for id in ["../7", "-1", "x"] {
-        let error = Hipc::new(&home)
+        let error = Hippius::new(&home)
             .run(&["support", "tickets", "messages", "list", "--", id])
             .fails(2, "usage");
         assert!(
@@ -1251,7 +1258,7 @@ fn messages_list_of_a_missing_ticket_names_the_list_and_a_bad_id_is_usage() {
             "support", "tickets", "messages", "list", "7", "--limit", "0",
         ],
     ] {
-        Hipc::new(&home).run(args).fails(2, "usage");
+        Hippius::new(&home).run(args).fails(2, "usage");
     }
 }
 
@@ -1264,7 +1271,7 @@ fn messages_list_in_text_escapes_the_control_characters_of_a_body() {
         "/api/support/tickets/7/messages/?page_size=100",
         Reply::json(200, r#"[{"id":3,"body":"see \u001b]0;owned\u0007 here"}]"#),
     )]);
-    let run = Hipc::against(&Home::new(), &server).run(&[
+    let run = Hippius::against(&Home::new(), &server).run(&[
         "--output", "text", "support", "tickets", "messages", "list", "7",
     ]);
     assert_eq!(run.code(), Some(0), "{}", run.stderr());
@@ -1303,7 +1310,7 @@ fn read_then_patch() -> Vec<(String, String)> {
 #[test]
 fn update_with_yes_reads_the_ticket_then_closes_it_sending_only_the_status() {
     let server = Server::start(close_routes(TICKET));
-    let doc = Hipc::against(&Home::new(), &server)
+    let doc = Hippius::against(&Home::new(), &server)
         .run(&[
             "support", "tickets", "update", "7", "--status", "closed", "--yes",
         ])
@@ -1321,7 +1328,7 @@ fn a_resolved_or_pending_ticket_is_still_closed() {
         let ticket = TICKET.replace(r#""status":"open""#, &format!(r#""status":"{status}""#));
         assert_ne!(ticket, TICKET);
         let server = Server::start(close_routes(&ticket));
-        let doc = Hipc::against(&Home::new(), &server)
+        let doc = Hippius::against(&Home::new(), &server)
             .run(&[
                 "support", "tickets", "update", "7", "--status", "closed", "--yes",
             ])
@@ -1340,7 +1347,7 @@ fn update_without_yes_names_the_subject_and_a_dry_run_lists_the_read_then_the_pa
     let server = Server::start(close_routes(TICKET));
     let home = Home::new();
     let args = ["support", "tickets", "update", "7", "--status", "closed"];
-    let error = Hipc::against(&home, &server)
+    let error = Hippius::against(&home, &server)
         .run(&args)
         .fails(2, "confirmation_required");
     assert_eq!(error["hint"], "pass `--yes` to confirm");
@@ -1350,7 +1357,7 @@ fn update_without_yes_names_the_subject_and_a_dry_run_lists_the_read_then_the_pa
     );
     assert_eq!(sent(&server), read_then_patch()[..1]);
     let dry = Server::start(vec![]);
-    let doc = Hipc::tokenless(&home, &dry)
+    let doc = Hippius::tokenless(&home, &dry)
         .run(&[&["--dry-run"], &args[..]].concat())
         .ok();
     assert_eq!(draft(&doc)["method"], "PATCH");
@@ -1394,7 +1401,7 @@ fn the_question_quotes_the_subject_and_names_the_id_alone_without_one() {
     ];
     for (ticket, message) in cases {
         let server = Server::start(close_routes(&ticket));
-        let error = Hipc::against(&Home::new(), &server)
+        let error = Hippius::against(&Home::new(), &server)
             .run(&["support", "tickets", "update", "7", "--status", "closed"])
             .fails(2, "confirmation_required");
         assert_eq!(error["message"], message);
@@ -1412,7 +1419,7 @@ fn a_close_of_a_closed_ticket_is_a_conflict_and_sends_no_patch() {
         if yes {
             args.push("--yes");
         }
-        let error = Hipc::against(&Home::new(), &server)
+        let error = Hippius::against(&Home::new(), &server)
             .run(&args)
             .fails(1, "conflict");
         assert_eq!(error["message"], "the ticket `7` is already closed");
@@ -1427,16 +1434,16 @@ fn a_close_of_a_closed_ticket_is_a_conflict_and_sends_no_patch() {
 fn update_takes_only_the_closed_status_and_a_whole_number_id() {
     let home = Home::new();
     for status in ["open", "pending", "resolved", "Closed", ""] {
-        Hipc::new(&home)
+        Hippius::new(&home)
             .run(&[
                 "support", "tickets", "update", "7", "--status", status, "--yes",
             ])
             .fails(2, "usage");
     }
-    Hipc::new(&home)
+    Hippius::new(&home)
         .run(&["support", "tickets", "update", "7", "--yes"])
         .fails(2, "usage");
-    let error = Hipc::new(&home)
+    let error = Hippius::new(&home)
         .run(&[
             "support", "tickets", "update", "7/", "--status", "closed", "--yes",
         ])
@@ -1456,14 +1463,14 @@ fn a_close_of_a_missing_ticket_names_the_list_and_changed_nothing() {
         route_of(&support::TICKET, [&8], Reply::not_found()),
         route_of(&support::TICKET_UPDATE, [&8], Reply::json(200, CLOSED)),
     ]);
-    let error = Hipc::against(&Home::new(), &server)
+    let error = Hippius::against(&Home::new(), &server)
         .run(&[
             "support", "tickets", "update", "8", "--status", "closed", "--yes",
         ])
         .fails(1, "not_found");
     assert_eq!(
         error["hint"],
-        "run `hipc support tickets list` to see what exists"
+        "run `hippius support tickets list` to see what exists"
     );
     assert_eq!(error["side_effects"], "none");
     // The read found nothing, so the `PATCH` is never sent.
@@ -1508,7 +1515,7 @@ fn create_sends_the_category_and_the_resource_only_when_given() {
         "--resource-id",
         "vm 1",
     ];
-    Hipc::against(&home, &server)
+    Hippius::against(&home, &server)
         .run(&create(&[&all[..], &["--yes"]].concat()))
         .ok();
     let expected = json!({
@@ -1519,12 +1526,12 @@ fn create_sends_the_category_and_the_resource_only_when_given() {
         "resource_id": "vm 1",
     });
     assert_eq!(server.only_request().json(), expected);
-    let doc = Hipc::tokenless(&home, &server)
+    let doc = Hippius::tokenless(&home, &server)
         .run(&[&["--dry-run"], &create(&all)[..]].concat())
         .ok();
     assert_eq!(draft(&doc)["body"], expected);
     for (flag, field, _) in FIELD_FLAGS {
-        let doc = Hipc::new(&home)
+        let doc = Hippius::new(&home)
             .run(&[&["--dry-run"], &create(&[flag, "x"])[..]].concat())
             .ok();
         assert_eq!(
@@ -1548,7 +1555,7 @@ fn the_category_and_resource_flags_take_one_line_up_to_swaggers_length() {
         let what = flag.trim_start_matches("--").replace('-', " ");
         let long = "a".repeat(max + 1);
         for value in ["", "  ", long.as_str(), "two\nlines"] {
-            let error = Hipc::against(&home, &server)
+            let error = Hippius::against(&home, &server)
                 .run(&[
                     "support",
                     "tickets",
@@ -1573,7 +1580,7 @@ fn the_category_and_resource_flags_take_one_line_up_to_swaggers_length() {
             );
         }
         let widest = "é".repeat(max);
-        Hipc::against(&home, &server)
+        Hippius::against(&home, &server)
             .run(&[
                 "support",
                 "tickets",
@@ -1634,7 +1641,9 @@ fn a_category_or_resource_that_holds_a_token_or_an_access_key_is_refused() {
                     ],
                 ]
                 .concat();
-                let error = Hipc::against(&home, &server).run(&args).fails(2, "usage");
+                let error = Hippius::against(&home, &server)
+                    .run(&args)
+                    .fails(2, "usage");
                 assert_eq!(
                     error["message"],
                     format!(
@@ -1648,7 +1657,7 @@ fn a_category_or_resource_that_holds_a_token_or_an_access_key_is_refused() {
             }
         }
     }
-    let error = Hipc::against(&home, &server)
+    let error = Hippius::against(&home, &server)
         .run(&[
             "support",
             "tickets",
@@ -1686,11 +1695,11 @@ fn a_reply_with_client_msg_id_sends_that_id() {
         "--client-msg-id",
         id,
     ];
-    let doc = Hipc::tokenless(&home, &server)
+    let doc = Hippius::tokenless(&home, &server)
         .run(&[&["--dry-run"], &args[..]].concat())
         .ok();
     assert_eq!(draft(&doc)["body"]["client_msg_id"], id);
-    Hipc::against(&home, &server).run(&args).ok();
+    Hippius::against(&home, &server).run(&args).ok();
     assert_eq!(
         server.only_request().json(),
         json!({ "body": TEXT, "client_msg_id": id })
@@ -1712,7 +1721,7 @@ fn a_client_msg_id_that_is_not_a_uuid_is_usage() {
         "3f2c9a1e7b4d4e8a9c015d6e7f8a9b0c",
         "3f2c9a1e-7b4d-4e8a-9c01-5d6e7f8a9b0g",
     ] {
-        let error = Hipc::against(&home, &server)
+        let error = Hippius::against(&home, &server)
             .run(&[
                 "support",
                 "tickets",
@@ -1746,7 +1755,7 @@ fn a_reply_that_may_have_been_posted_names_its_client_msg_id_for_a_retry() {
     let home = Home::new();
     let file = body_file(&home, TEXT);
     let args = vec!["support", "tickets", "reply", "7", "--body-file", &file];
-    let error = Hipc::against(&home, &server)
+    let error = Hippius::against(&home, &server)
         .run(&args)
         .fails(1, "unavailable");
     assert_eq!(error["side_effects"], "partial");
@@ -1759,19 +1768,19 @@ fn a_reply_that_may_have_been_posted_names_its_client_msg_id_for_a_retry() {
     let retry = [&args[..], &["--client-msg-id", &id]].concat();
     let hint = |args: &[&str]| {
         format!(
-            "run `hipc support tickets messages list 7` to see whether the reply was posted; to \
-             send it again with the same client_msg_id, run `hipc {}`",
+            "run `hippius support tickets messages list 7` to see whether the reply was posted; to \
+             send it again with the same client_msg_id, run `hippius {}`",
             args.join(" ")
         )
     };
     assert_eq!(error["hint"], hint(&retry));
 
-    let again = Hipc::against(&home, &server)
+    let again = Hippius::against(&home, &server)
         .run(&retry)
         .fails(1, "unavailable");
     assert_eq!(again["hint"], hint(&retry));
     let posted = Server::start(vec![message_route(Reply::json(201, MESSAGE))]);
-    Hipc::against(&home, &posted).run(&retry).ok();
+    Hippius::against(&home, &posted).run(&retry).ok();
     for request in [&server.requests()[1], &posted.only_request()] {
         assert_eq!(request.json(), json!({ "body": TEXT, "client_msg_id": id }));
     }
@@ -1782,12 +1791,12 @@ fn a_reply_that_may_have_been_posted_names_its_client_msg_id_for_a_retry() {
         [&7],
         Reply::not_found(),
     )]);
-    let error = Hipc::against(&home, &missing)
+    let error = Hippius::against(&home, &missing)
         .run(&args)
         .fails(1, "not_found");
     assert_eq!(
         error["hint"],
-        "run `hipc support tickets list` to see what exists"
+        "run `hippius support tickets list` to see what exists"
     );
 }
 
@@ -1855,7 +1864,9 @@ fn a_secret_split_between_texts_in_any_order_is_refused() {
             } else {
                 [&args[..], &["--yes"]].concat()
             };
-            let error = Hipc::against(&home, &server).run(&args).fails(2, "usage");
+            let error = Hippius::against(&home, &server)
+                .run(&args)
+                .fails(2, "usage");
             assert_eq!(
                 error["message"],
                 format!(
@@ -1886,7 +1897,7 @@ fn the_cut_in_a_long_message_joins_no_secret() {
     let tail = format!("{last} {}", "c".repeat(4096 - last.len() - 1));
     let message = format!("{head} {} {tail}", "b".repeat(1000));
     let file = body_file(&home, &message);
-    Hipc::against(&home, &server)
+    Hippius::against(&home, &server)
         .run(&[
             "support",
             "tickets",
@@ -1902,7 +1913,7 @@ fn the_cut_in_a_long_message_joins_no_secret() {
         .ok();
     assert_eq!(server.only_request().json()["description"], message);
     let file = body_file(&home, &format!("{first} {last}"));
-    Hipc::against(&home, &server)
+    Hippius::against(&home, &server)
         .run(&[
             "support",
             "tickets",
@@ -1929,7 +1940,7 @@ fn the_retry_hint_quotes_the_command_and_is_given_only_when_the_reply_may_not_be
     let file = dir.join("message.txt");
     std::fs::write(&file, TEXT).unwrap();
     let file = file.to_str().unwrap();
-    let list = "run `hipc support tickets messages list 7` to see whether the reply was posted";
+    let list = "run `hippius support tickets messages list 7` to see whether the reply was posted";
     let failing = |reply: Reply| Server::start(vec![message_route(reply)]);
     let sent_id = |server: &Server| {
         server.only_request().json()["client_msg_id"]
@@ -1939,7 +1950,7 @@ fn the_retry_hint_quotes_the_command_and_is_given_only_when_the_reply_may_not_be
     };
 
     let server = failing(Reply::json(502, r#"{"error":"x"}"#));
-    let error = Hipc::against(&home, &server)
+    let error = Hippius::against(&home, &server)
         .run(&[
             "--output",
             "json",
@@ -1956,14 +1967,14 @@ fn the_retry_hint_quotes_the_command_and_is_given_only_when_the_reply_may_not_be
     assert_eq!(
         error["hint"],
         format!(
-            "{list}; to send it again with the same client_msg_id, run `hipc --output json \
+            "{list}; to send it again with the same client_msg_id, run `hippius --output json \
              support tickets reply --body-file '{file}' --client-msg-id {id} -- 7`"
         )
     );
 
     // A 500 may not have posted the reply either, so it gets the command to send it again.
     let server = failing(Reply::json(500, r#"{"error":"x"}"#));
-    let error = Hipc::against(&home, &server)
+    let error = Hippius::against(&home, &server)
         .run(&["support", "tickets", "reply", "7", "--body-file", file])
         .fails(1, "internal");
     assert_eq!(error["side_effects"], "partial");
@@ -1971,13 +1982,13 @@ fn the_retry_hint_quotes_the_command_and_is_given_only_when_the_reply_may_not_be
     assert_eq!(
         error["hint"],
         format!(
-            "{list}; to send it again with the same client_msg_id, run `hipc support tickets \
+            "{list}; to send it again with the same client_msg_id, run `hippius support tickets \
              reply 7 --body-file '{file}' --client-msg-id {id}`"
         )
     );
 
     let server = failing(Reply::never());
-    let error = Hipc::against(&home, &server)
+    let error = Hippius::against(&home, &server)
         .stdin(TEXT.as_bytes())
         .run(&[
             "support",
@@ -1996,14 +2007,14 @@ fn the_retry_hint_quotes_the_command_and_is_given_only_when_the_reply_may_not_be
     assert_eq!(
         error["hint"],
         format!(
-            "{list}; to send it again with the same client_msg_id, run `hipc support tickets \
+            "{list}; to send it again with the same client_msg_id, run `hippius support tickets \
              reply 7 --body-file - --request-timeout 1 --client-msg-id {id}`, with the message \
              on stdin again"
         )
     );
 
     let server = failing(Reply::json(201, "not json"));
-    let error = Hipc::against(&home, &server)
+    let error = Hippius::against(&home, &server)
         .run(&["support", "tickets", "reply", "7", "--body-file", file])
         .fails(1, "internal");
     assert_eq!(error["side_effects"], "partial");

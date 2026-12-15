@@ -1,4 +1,4 @@
-//! A pseudo-terminal for the tests that run `hipc` where a person sits: the side `hipc` sees
+//! A pseudo-terminal for the tests that run `hippius` where a person sits: the side `hippius` sees
 //! as its terminal, and a screen the test reads while it types.
 
 use std::fs::{File, OpenOptions};
@@ -16,7 +16,7 @@ use rustix::pty::{OpenptFlags, grantpt, openpt, ptsname, unlockpt};
 /// loaded host.
 const SHOW_DEADLINE: Duration = Duration::from_secs(30);
 
-/// A pseudo-terminal: the side the test types into and reads from, and the side `hipc` sees
+/// A pseudo-terminal: the side the test types into and reads from, and the side `hippius` sees
 /// as its terminal.
 pub(crate) fn pty() -> (OwnedFd, File) {
     let master = openpt(OpenptFlags::RDWR | OpenptFlags::NOCTTY).expect("open a pty");
@@ -36,7 +36,7 @@ pub(crate) fn pty() -> (OwnedFd, File) {
 /// The test keeps its own terminal-side handle open until the screen is read: macOS drops
 /// what is buffered on the terminal once the last terminal-side handle closes, so a command
 /// that exits at once (`version`) could leave an empty screen. With the handle open, a read
-/// never ends on its own, so the reader polls and stops once [`Screen::close`] says `hipc`
+/// never ends on its own, so the reader polls and stops once [`Screen::close`] says `hippius`
 /// has exited and nothing more arrives.
 pub(crate) struct Screen {
     shown: Arc<Mutex<Vec<u8>>>,
@@ -61,7 +61,7 @@ impl Screen {
                     tv_nsec: 50_000_000,
                 };
                 loop {
-                    // Load the flag before polling: if it was already set, all of `hipc`'s
+                    // Load the flag before polling: if it was already set, all of `hippius`'s
                     // output is buffered, so a poll that times out means the screen is
                     // drained.
                     let done = exited.load(Ordering::Acquire);
@@ -99,7 +99,7 @@ impl Screen {
     }
 
     /// Waits until `shows` holds for the screen, failing the test after a deadline, or
-    /// returns false at once when `exited` says `hipc` ended first.
+    /// returns false at once when `exited` says `hippius` ended first.
     pub(crate) fn wait_until(
         &self,
         what: &str,
@@ -121,11 +121,11 @@ impl Screen {
         true
     }
 
-    /// Everything the screen showed, line breaks as `\n`, once `hipc` has exited. It is
+    /// Everything the screen showed, line breaks as `\n`, once `hippius` has exited. It is
     /// the run's output, so it gets the secret check every run's output gets.
     pub(crate) fn close(self) -> String {
         // Release pairs with the reader's Acquire, so a reader that sees `true` polls after
-        // `hipc`'s exit was reaped.
+        // `hippius`'s exit was reaped.
         self.exited.store(true, Ordering::Release);
         let Self { shown, reader, .. } = self;
         reader.join().expect("the screen reader does not panic");

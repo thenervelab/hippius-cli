@@ -192,7 +192,7 @@ pub fn check_cache_dir(cache_dir: &Path, named_by: &'static str) -> crate::Resul
             // The variable moves the config file too, so it is not the way out here.
             let linked = std::fs::symlink_metadata(cache_dir).is_ok_and(|m| m.is_symlink());
             if linked && !named_by.starts_with("--") {
-                return refused.with_hint("remove the symlink; `hipc` creates the directory");
+                return refused.with_hint("remove the symlink; `hippius` creates the directory");
             }
             refused
         })
@@ -415,7 +415,7 @@ mod tests {
         assert!(parse_pin_file("not-hex").is_err());
         assert!(fetch_public_url("file:///etc/passwd", 64, Duration::from_secs(1)).is_err());
 
-        let dir = std::env::temp_dir().join(format!("hipc-fetch-cache-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("hippius-fetch-cache-{}", std::process::id()));
         drop(std::fs::remove_dir_all(&dir));
         let payload = b"blob-bytes";
         let sha = hex(&Sha256::digest(payload));
@@ -464,7 +464,7 @@ mod tests {
 
     /// An empty directory of the current user, mode 0700.
     fn private_dir(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("hipc-{name}-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("hippius-{name}-{}", std::process::id()));
         drop(std::fs::remove_dir_all(&dir));
         std::fs::create_dir(&dir).unwrap();
         set_mode(&dir, 0o700);
@@ -504,7 +504,7 @@ mod tests {
             ),
             (
                 "HIPPIUS_CONFIG",
-                "remove the symlink; `hipc` creates the directory",
+                "remove the symlink; `hippius` creates the directory",
             ),
         ] {
             let refused = check_cache_dir(&link, named_by).unwrap_err();
@@ -597,7 +597,7 @@ mod tests {
         };
         let rollback = |r: Result<(), HeadFloorError>, has: &str| matches!(r, Err(HeadFloorError::Rollback(why)) if why.contains(has));
 
-        let dir = std::env::temp_dir().join(format!("hipc-head-floor-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("hippius-head-floor-{}", std::process::id()));
         drop(std::fs::remove_dir_all(&dir));
         let check = |seq, ver| check_and_advance_head_floor(&dir, "--cache-dir", "k1", seq, ver);
         check(4, 2).unwrap();

@@ -1,10 +1,10 @@
-//! `hipc compute`: the catalog, VMs, the launch wait, and SSH keys.
+//! `hippius compute`: the catalog, VMs, the launch wait, and SSH keys.
 
 use hippius::routes::compute;
 use serde_json::{Value, json};
 
 use crate::common::{
-    Hipc, Home, MEMBER, Reply, Run, Server, VM, draft, route, route_each_of, route_of,
+    Hippius, Home, MEMBER, Reply, Run, Server, VM, draft, route, route_each_of, route_of,
 };
 
 /// A positive attestation, as swagger documents the fields.
@@ -23,16 +23,16 @@ fn vm(status: &str) -> String {
     format!(r#"{{"vm_id":"{VM}","name":"web","status":"{status}","flavor":"small"}}"#)
 }
 
-fn hipc(server: &Server, args: &[&str]) -> Run {
+fn hippius(server: &Server, args: &[&str]) -> Run {
     let mut argv = vec!["compute"];
     argv.extend(args);
-    Hipc::against(&Home::new(), server).run(&argv)
+    Hippius::against(&Home::new(), server).run(&argv)
 }
 
 fn create(server: &Server, extra: &[&str]) -> Run {
     let mut args = vec!["vms", "create", "--flavor", "small", "--ssh-key-id", "7"];
     args.extend(extra);
-    hipc(server, &args)
+    hippius(server, &args)
 }
 
 /// The backup options, listing the intervals a launch with `--backup-interval` may send
@@ -56,7 +56,7 @@ fn fails_with_vm(run: &Run, code: &str) -> Value {
         error["hint"]
             .as_str()
             .expect("the failure has a hint")
-            .contains(&format!("hipc compute vms get {VM}")),
+            .contains(&format!("hippius compute vms get {VM}")),
         "{error}"
     );
     assert_eq!(run.json()["vm_id"], VM);
@@ -97,23 +97,26 @@ fn objects_print_as_sent_and_lists_are_envelopes() {
             Reply::json(200, &format!("[{}]", vm("running"))),
         ),
     ]);
-    assert_eq!(hipc(&server, &["prices"]).ok()["currency"], "USD");
-    assert_eq!(hipc(&server, &["quota"]).ok()["runway"]["hours"], 24);
+    assert_eq!(hippius(&server, &["prices"]).ok()["currency"], "USD");
+    assert_eq!(hippius(&server, &["quota"]).ok()["runway"]["hours"], 24);
     assert_eq!(
-        hipc(&server, &["images"]).ok(),
+        hippius(&server, &["images"]).ok(),
         serde_json::from_str::<Value>(images).unwrap()
     );
     assert_eq!(
-        hipc(&server, &["placement-groups"]).ok(),
+        hippius(&server, &["placement-groups"]).ok(),
         serde_json::from_str::<Value>(groups).unwrap(),
         "the object, not a list envelope"
     );
-    let flavors = hipc(&server, &["flavors"]).ok();
+    let flavors = hippius(&server, &["flavors"]).ok();
     assert_eq!(flavors["items"][0]["code"], "small");
     assert_eq!(flavors["next_page_token"], Value::Null);
-    assert_eq!(hipc(&server, &["regions"]).ok()["items"][1]["code"], "AU");
     assert_eq!(
-        hipc(&server, &["vms", "list"]).ok()["items"][0]["vm_id"],
+        hippius(&server, &["regions"]).ok()["items"][1]["code"],
+        "AU"
+    );
+    assert_eq!(
+        hippius(&server, &["vms", "list"]).ok()["items"][0]["vm_id"],
         VM
     );
     for request in server.requests() {
@@ -140,18 +143,18 @@ fn catalog_errors_map_to_their_codes() {
             Reply::json(429, r#"{"detail":"slow down"}"#).header("Retry-After", "3"),
         ),
     ]);
-    let error = hipc(&server, &["flavors"]).fails(1, "permission");
+    let error = hippius(&server, &["flavors"]).fails(1, "permission");
     assert_eq!(
         error["message"],
         "cannot list the VM flavors: the API says `Compute is in private beta.`"
     );
-    hipc(&server, &["regions"]).fails(1, "unavailable");
-    let error = hipc(&server, &["quota"]).fails(1, "rate_limited");
+    hippius(&server, &["regions"]).fails(1, "unavailable");
+    let error = hippius(&server, &["quota"]).fails(1, "rate_limited");
     assert_eq!(error["retryable"], true);
 }
 
 /// A raised cap with an applied raise request. The request has swagger's fields. Swagger
-/// leaves `charge_cap` an untyped object, so its fields here are made up: `hipc` prints it as
+/// leaves `charge_cap` an untyped object, so its fields here are made up: `hippius` prints it as
 /// sent.
 const CHARGE_CAP: &str = concat!(
     r#"{"charge_cap":{"cap":"5000000","overridden":true},"request":{"id":7,"#,
@@ -169,7 +172,7 @@ fn charge_cap_prints_the_object_as_sent_nulls_included() {
             Reply::json(200, body),
         )]);
         assert_eq!(
-            hipc(&server, &["charge-cap"]).ok(),
+            hippius(&server, &["charge-cap"]).ok(),
             serde_json::from_str::<Value>(body).unwrap(),
             "the object, not a list envelope"
         );
@@ -186,7 +189,7 @@ fn charge_cap_in_a_membership_sends_the_header_and_debug_shows_the_url() {
         [],
         Reply::json(200, CHARGE_CAP),
     )]);
-    let run = Hipc::against(&Home::new(), &server)
+    let run = Hippius::against(&Home::new(), &server)
         .env("HIPPIUS_ACCOUNT", MEMBER)
         .run(&["compute", "charge-cap", "--debug"]);
     assert_eq!(run.code(), Some(0), "{}", run.stderr());
@@ -224,7 +227,7 @@ fn charge_cap_errors_map_to_their_codes() {
             [],
             Reply::json(status, body),
         )]);
-        let error = hipc(&server, &["charge-cap"]).fails(1, code);
+        let error = hippius(&server, &["charge-cap"]).fails(1, code);
         assert_eq!(error["http_status"], status, "{error}");
         assert!(
             error["message"]
@@ -246,7 +249,7 @@ fn a_server_account_scope_refusal_exits_2_with_the_account_hint() {
         [],
         Reply::json(403, r#"{"code":"account_scope_unsupported"}"#),
     )]);
-    let error = Hipc::against(&Home::new(), &server)
+    let error = Hippius::against(&Home::new(), &server)
         .env("HIPPIUS_ACCOUNT", MEMBER)
         .run(&["compute", "charge-cap"])
         .fails(2, "account_scope_unsupported");
@@ -255,7 +258,7 @@ fn a_server_account_scope_refusal_exits_2_with_the_account_hint() {
         error["hint"],
         "pass `--account self` to act in the token's own account"
     );
-    let error = hipc(&server, &["charge-cap"]).fails(2, "account_scope_unsupported");
+    let error = hippius(&server, &["charge-cap"]).fails(2, "account_scope_unsupported");
     assert!(
         error["hint"]
             .as_str()
@@ -292,7 +295,7 @@ fn a_membership_sends_the_header_on_compute_but_never_on_ssh_keys() {
     ] {
         let mut argv = vec!["compute"];
         argv.extend(args);
-        Hipc::against(&Home::new(), &server)
+        Hippius::against(&Home::new(), &server)
             .env("HIPPIUS_ACCOUNT", MEMBER)
             .run(&argv)
             .ok();
@@ -319,10 +322,10 @@ fn an_answer_shaped_like_a_dry_run_is_printed_as_it_came() {
         [&VM],
         Reply::json(200, answer),
     )]);
-    let doc = hipc(&server, &["vms", "get", VM]).ok();
+    let doc = hippius(&server, &["vms", "get", VM]).ok();
     assert_eq!(doc, serde_json::from_str::<Value>(answer).unwrap());
     let mut argv = vec!["--output", "text", "compute", "vms", "get", VM];
-    let text = Hipc::against(&Home::new(), &server).run(&argv);
+    let text = Hippius::against(&Home::new(), &server).run(&argv);
     assert_eq!(text.code(), Some(0), "{}", text.stderr());
     assert!(
         text.stdout().starts_with("dry_run   true\nrequests  "),
@@ -331,7 +334,7 @@ fn an_answer_shaped_like_a_dry_run_is_printed_as_it_came() {
     );
     // The same command given `--dry-run` is a dry run.
     argv.insert(0, "--dry-run");
-    let text = Hipc::against(&Home::new(), &server).run(&argv);
+    let text = Hippius::against(&Home::new(), &server).run(&argv);
     assert!(
         text.stdout().contains("confirmation       false\n"),
         "{}",
@@ -346,9 +349,12 @@ fn get_is_the_vm_and_a_missing_one_is_not_found() {
         [&VM],
         Reply::json(200, &vm("running")),
     )]);
-    assert_eq!(hipc(&server, &["vms", "get", VM]).ok()["status"], "running");
+    assert_eq!(
+        hippius(&server, &["vms", "get", VM]).ok()["status"],
+        "running"
+    );
     let missing = Server::start(vec![route_of(&compute::VM, [&VM], Reply::not_found())]);
-    hipc(&missing, &["vms", "get", VM]).fails(1, "not_found");
+    hippius(&missing, &["vms", "get", VM]).fails(1, "not_found");
 }
 
 #[test]
@@ -359,7 +365,7 @@ fn attestation_prints_the_server_object_unchanged() {
             [&VM],
             Reply::json(200, body),
         )]);
-        let doc = hipc(&server, &["vms", "attestation", VM]).ok();
+        let doc = hippius(&server, &["vms", "attestation", VM]).ok();
         // `unknown` and a null `attested` stay as sent: JSON is the server's answer.
         assert_eq!(doc, serde_json::from_str::<Value>(body).unwrap());
         assert_eq!(
@@ -377,7 +383,7 @@ fn attestation_text_mode_reads_unknown_as_not_proven() {
             [&VM],
             Reply::json(200, body),
         )]);
-        let run = Hipc::against(&Home::new(), &server).run(&[
+        let run = Hippius::against(&Home::new(), &server).run(&[
             "--output",
             "text",
             "compute",
@@ -422,17 +428,17 @@ fn attestation_errors_map_to_their_codes_and_a_dry_run_sends_nothing() {
         [&VM],
         Reply::not_found(),
     )]);
-    hipc(&missing, &["vms", "attestation", VM]).fails(1, "not_found");
+    hippius(&missing, &["vms", "attestation", VM]).fails(1, "not_found");
     let down = Server::start(vec![route_of(
         &compute::VM_ATTESTATION,
         [&VM],
         Reply::json(502, r#"{"error":"control plane unreachable"}"#),
     )]);
-    let error = hipc(&down, &["vms", "attestation", VM]).fails(1, "unavailable");
+    let error = hippius(&down, &["vms", "attestation", VM]).fails(1, "unavailable");
     assert_eq!(error["retryable"], true, "a read can be retried");
     assert_eq!(error["side_effects"], "none");
     let dry = Server::start(vec![]);
-    let doc = hipc(&dry, &["vms", "attestation", VM, "--dry-run"]).ok();
+    let doc = hippius(&dry, &["vms", "attestation", VM, "--dry-run"]).ok();
     assert_eq!(draft(&doc)["method"], "GET");
     assert_eq!(
         draft(&doc)["url"],
@@ -447,9 +453,9 @@ fn a_vm_id_that_could_change_the_route_is_usage_without_a_request() {
     let long = "a".repeat(65);
     for id in ["", "../x", "a/b", "a?b", "a.b", "a b", "%2e", long.as_str()] {
         for command in ["get", "attestation", "start", "stop"] {
-            hipc(&server, &["vms", command, id]).fails(2, "usage");
+            hippius(&server, &["vms", command, id]).fails(2, "usage");
         }
-        hipc(&server, &["vms", "delete", id, "--yes"]).fails(2, "usage");
+        hippius(&server, &["vms", "delete", id, "--yes"]).fails(2, "usage");
     }
     assert!(server.requests().is_empty());
     let longest = "a".repeat(64);
@@ -458,7 +464,7 @@ fn a_vm_id_that_could_change_the_route_is_usage_without_a_request() {
         [&longest],
         Reply::json(200, "{}"),
     )]);
-    hipc(&ok, &["vms", "get", &longest]).ok();
+    hippius(&ok, &["vms", "get", &longest]).ok();
 }
 
 #[test]
@@ -473,7 +479,7 @@ fn create_sends_exactly_the_flags_given() {
         server.only_request().json(),
         json!({"flavor": "small", "ssh_key_ids": [7]})
     );
-    hipc(
+    hippius(
         &server,
         &[
             "vms",
@@ -576,7 +582,7 @@ fn create_refusals_send_nothing() {
             "--yes",
         ],
     ] {
-        hipc(&server, args).fails(2, "usage");
+        hippius(&server, args).fails(2, "usage");
     }
     assert!(server.requests().is_empty());
 }
@@ -614,7 +620,7 @@ fn more_than_twenty_ssh_key_ids_is_usage_without_a_request() {
     for flag in ["--dry-run", "--yes"] {
         let mut args = keys(21);
         args.push(flag);
-        let error = hipc(&server, &args).fails(2, "usage");
+        let error = hippius(&server, &args).fails(2, "usage");
         assert_eq!(
             error["message"],
             "`--ssh-key-id` is given 21 times, and a launch installs at most 20 stored keys"
@@ -627,7 +633,7 @@ fn more_than_twenty_ssh_key_ids_is_usage_without_a_request() {
     assert!(server.requests().is_empty());
     let mut args = keys(20);
     args.push("--dry-run");
-    let doc = hipc(&server, &args).ok();
+    let doc = hippius(&server, &args).ok();
     assert_eq!(draft(&doc)["body"]["ssh_key_ids"], json!(vec![7; 20]));
 }
 
@@ -635,7 +641,7 @@ fn more_than_twenty_ssh_key_ids_is_usage_without_a_request() {
 #[test]
 fn a_launch_without_a_key_names_both_key_flags() {
     let server = Server::start(vec![]);
-    let error = hipc(
+    let error = hippius(
         &server,
         &["vms", "create", "--flavor", "small", "--dry-run"],
     )
@@ -718,7 +724,7 @@ fn placement_groups_unavailable_hints_to_check_the_vm_list() {
         error["hint"]
             .as_str()
             .unwrap()
-            .contains("hipc compute vms list")
+            .contains("hippius compute vms list")
     );
     let server = Server::start(vec![route_of(
         &compute::VM_CREATE,
@@ -732,7 +738,7 @@ fn placement_groups_unavailable_hints_to_check_the_vm_list() {
     assert_eq!(error["http_status"], 503);
     assert_eq!(
         error["hint"],
-        "run `hipc compute vms list` to check that no VM was launched before running the \
+        "run `hippius compute vms list` to check that no VM was launched before running the \
          command again"
     );
     assert_eq!(
@@ -817,7 +823,7 @@ fn a_pipe_gets_the_launch_answer_without_a_wait() {
     assert_eq!(doc, serde_json::from_str::<Value>(&vm("pending")).unwrap());
     assert_eq!(server.only_request().method, "POST");
     // `--output text` changes the mode, not the reader: a pipe still gets no wait.
-    let run = Hipc::against(&Home::new(), &server).run(&[
+    let run = Hippius::against(&Home::new(), &server).run(&[
         "--output",
         "text",
         "compute",
@@ -1000,7 +1006,7 @@ fn a_backtick_in_the_launched_vm_id_cannot_end_the_quote() {
         [],
         Reply::json(202, r#"{"vm_id":"v`x","status":"failed"}"#),
     )]);
-    let run = Hipc::against(&Home::new(), &server).run(&[
+    let run = Hippius::against(&Home::new(), &server).run(&[
         "compute",
         "vms",
         "create",
@@ -1026,7 +1032,7 @@ fn a_backtick_in_the_launched_vm_id_cannot_end_the_quote() {
     // An id the CLI would not take as an argument is not put in a command to run.
     assert_eq!(
         error["hint"],
-        "run `hipc compute vms list` to find the new VM"
+        "run `hippius compute vms list` to find the new VM"
     );
 }
 
@@ -1035,8 +1041,8 @@ fn a_backtick_in_the_launched_vm_id_cannot_end_the_quote() {
 #[test]
 fn a_launched_vm_id_that_is_not_an_id_never_reaches_a_hint() {
     for id in [
-        "x; hipc compute vms delete victim --yes",
-        "$(hipc compute vms delete victim --yes)",
+        "x; hippius compute vms delete victim --yes",
+        "$(hippius compute vms delete victim --yes)",
         "x\nhip compute vms delete victim --yes",
         "-x",
     ] {
@@ -1046,7 +1052,7 @@ fn a_launched_vm_id_that_is_not_an_id_never_reaches_a_hint() {
             [],
             Reply::json(202, &body),
         )]);
-        let run = Hipc::against(&Home::new(), &server).run(&[
+        let run = Hippius::against(&Home::new(), &server).run(&[
             "compute",
             "vms",
             "create",
@@ -1060,7 +1066,7 @@ fn a_launched_vm_id_that_is_not_an_id_never_reaches_a_hint() {
         assert_eq!(run.code(), Some(1), "{id}");
         let error = run.error();
         assert_eq!(
-            error["hint"], "run `hipc compute vms list` to find the new VM",
+            error["hint"], "run `hippius compute vms list` to find the new VM",
             "{id}"
         );
     }
@@ -1070,7 +1076,7 @@ fn a_launched_vm_id_that_is_not_an_id_never_reaches_a_hint() {
         [],
         Reply::json(202, r#"{"vm_id":"vm-1_a","status":"failed"}"#),
     )]);
-    let run = Hipc::against(&Home::new(), &server).run(&[
+    let run = Hippius::against(&Home::new(), &server).run(&[
         "compute",
         "vms",
         "create",
@@ -1084,7 +1090,7 @@ fn a_launched_vm_id_that_is_not_an_id_never_reaches_a_hint() {
     let error = run.error();
     assert_eq!(
         error["hint"],
-        "run `hipc compute vms get vm-1_a` to see where the launch stands"
+        "run `hippius compute vms get vm-1_a` to see where the launch stands"
     );
 }
 
@@ -1107,7 +1113,7 @@ fn text_mode_names_the_vm_before_the_wait_and_not_when_none_follows() {
         "7",
         "--yes",
     ];
-    let run = Hipc::against(&Home::new(), &server).run(&args);
+    let run = Hippius::against(&Home::new(), &server).run(&args);
     assert_eq!(run.code(), Some(0), "{}", run.stderr());
     assert_eq!(
         run.stderr(),
@@ -1119,7 +1125,7 @@ fn text_mode_names_the_vm_before_the_wait_and_not_when_none_follows() {
         [],
         Reply::json(202, &vm("running")),
     )]);
-    let run = Hipc::against(&Home::new(), &running).run(&args);
+    let run = Hippius::against(&Home::new(), &running).run(&args);
     assert_eq!(run.code(), Some(0));
     assert_eq!(run.stderr(), "", "nothing waits, so nothing is said");
     assert_eq!(
@@ -1132,7 +1138,7 @@ fn text_mode_names_the_vm_before_the_wait_and_not_when_none_follows() {
         [],
         Reply::json(202, &vm("failed")),
     )]);
-    let run = Hipc::against(&Home::new(), &failed).run(&args);
+    let run = Hippius::against(&Home::new(), &failed).run(&args);
     assert_eq!(run.code(), Some(1));
     assert!(!run.stderr().contains("launched"), "{}", run.stderr());
     assert_eq!(failed.requests().len(), 1, "a failed launch is not polled");
@@ -1165,7 +1171,7 @@ fn a_refused_launch_prints_nothing_on_stdout() {
     // The hint names the reads that tell how much balance a launch needs.
     assert_eq!(
         error["hint"],
-        "run `hipc billing summary` and `hipc compute quota`, then top up until the balance \
+        "run `hippius billing summary` and `hippius compute quota`, then top up until the balance \
          covers the runway hours at the hourly burn, this launch included"
     );
     assert_eq!(server.requests().len(), 1);
@@ -1178,21 +1184,21 @@ fn start_needs_no_confirmation_and_stop_needs_yes_and_warns_only_in_text_mode() 
         route_of(&compute::VM_STOP, [&VM], Reply::json(200, &vm("stopped"))),
     ]);
     assert_eq!(
-        hipc(&server, &["vms", "start", VM]).ok()["status"],
+        hippius(&server, &["vms", "start", VM]).ok()["status"],
         "running"
     );
     // A stop takes down what the VM serves, so without `--yes` nothing is sent.
-    let refused = hipc(&server, &["vms", "stop", VM]).fails(2, "confirmation_required");
+    let refused = hippius(&server, &["vms", "stop", VM]).fails(2, "confirmation_required");
     assert_eq!(
         refused["message"],
         format!("this would stop the VM `{VM}`, and `--yes` was not passed")
     );
     assert_eq!(server.requests().len(), 1, "the refused stop sent nothing");
     assert_eq!(
-        hipc(&server, &["vms", "stop", VM, "--yes"]).ok()["status"],
+        hippius(&server, &["vms", "stop", VM, "--yes"]).ok()["status"],
         "stopped"
     );
-    let text = Hipc::against(&Home::new(), &server)
+    let text = Hippius::against(&Home::new(), &server)
         .run(&["--output", "text", "compute", "vms", "stop", VM, "--yes"]);
     assert_eq!(text.code(), Some(0));
     assert_eq!(
@@ -1201,7 +1207,7 @@ fn start_needs_no_confirmation_and_stop_needs_yes_and_warns_only_in_text_mode() 
             "warning: the VM `{VM}` is still billed while it is stopped, until it is deleted\n"
         )
     );
-    let dry = Hipc::against(&Home::new(), &server).run(&[
+    let dry = Hippius::against(&Home::new(), &server).run(&[
         "--output",
         "text",
         "compute",
@@ -1241,8 +1247,8 @@ fn power_errors_map_to_their_codes() {
             Reply::json(502, r#"{"detail":"node down"}"#),
         ),
     ]);
-    hipc(&server, &["vms", "start", VM]).fails(1, "conflict");
-    hipc(&server, &["vms", "stop", VM, "--yes"]).fails(1, "unavailable");
+    hippius(&server, &["vms", "start", VM]).fails(1, "conflict");
+    hippius(&server, &["vms", "stop", VM, "--yes"]).fails(1, "unavailable");
 }
 
 #[test]
@@ -1256,11 +1262,11 @@ fn reboot_and_delete_need_yes() {
             Reply::json(202, &vm("decommissioning")),
         ),
     ]);
-    let error = hipc(&server, &["vms", "reboot", VM]).fails(2, "confirmation_required");
+    let error = hippius(&server, &["vms", "reboot", VM]).fails(2, "confirmation_required");
     assert!(error["message"].as_str().unwrap().contains(VM));
     assert!(server.requests().is_empty());
     // The delete reads the VM first, so the question names it, and then refuses.
-    let error = hipc(&server, &["vms", "delete", VM]).fails(2, "confirmation_required");
+    let error = hippius(&server, &["vms", "delete", VM]).fails(2, "confirmation_required");
     assert_eq!(
         error["message"],
         format!(
@@ -1270,8 +1276,8 @@ fn reboot_and_delete_need_yes() {
     let read = server.only_request();
     assert_eq!(read.method, "GET");
     assert_eq!(read.target, format!("/api/compute/vms/{VM}/"));
-    hipc(&server, &["vms", "reboot", VM, "--yes"]).ok();
-    let doc = hipc(&server, &["vms", "delete", VM, "--yes"]).ok();
+    hippius(&server, &["vms", "reboot", VM, "--yes"]).ok();
+    let doc = hippius(&server, &["vms", "delete", VM, "--yes"]).ok();
     assert_eq!(doc["status"], "decommissioning");
     let sent: Vec<_> = server
         .requests()
@@ -1300,7 +1306,7 @@ fn reboot_and_delete_need_yes() {
             Reply::json(409, r#"{"detail":"Already decommissioned"}"#),
         ),
     ]);
-    hipc(&gone, &["vms", "delete", VM, "--yes"]).fails(1, "conflict");
+    hippius(&gone, &["vms", "delete", VM, "--yes"]).fails(1, "conflict");
 }
 
 #[test]
@@ -1310,7 +1316,7 @@ fn a_delete_of_a_vm_with_no_name_names_its_id_and_a_failed_read_deletes_nothing(
         [&VM],
         Reply::json(200, &format!(r#"{{"vm_id":"{VM}","status":"running"}}"#)),
     )]);
-    let error = hipc(&server, &["vms", "delete", VM]).fails(2, "confirmation_required");
+    let error = hippius(&server, &["vms", "delete", VM]).fails(2, "confirmation_required");
     assert!(
         error["message"]
             .as_str()
@@ -1320,7 +1326,7 @@ fn a_delete_of_a_vm_with_no_name_names_its_id_and_a_failed_read_deletes_nothing(
     );
     // A VM the read cannot find is not deleted: the read's error is the command's.
     let missing = Server::start(vec![route_of(&compute::VM, [&VM], Reply::not_found())]);
-    let error = hipc(&missing, &["vms", "delete", VM, "--yes"]).fails(1, "not_found");
+    let error = hippius(&missing, &["vms", "delete", VM, "--yes"]).fails(1, "not_found");
     assert_eq!(error["side_effects"], "none");
     let sent = missing.only_request();
     assert_eq!(sent.method, "GET");
@@ -1329,7 +1335,7 @@ fn a_delete_of_a_vm_with_no_name_names_its_id_and_a_failed_read_deletes_nothing(
 #[test]
 fn a_delete_dry_run_lists_the_read_and_the_delete_and_sends_nothing() {
     let server = Server::start(vec![]);
-    let doc = hipc(&server, &["vms", "delete", VM, "--dry-run"]).dry_ok();
+    let doc = hippius(&server, &["vms", "delete", VM, "--dry-run"]).dry_ok();
     let url = format!("{}/api/compute/vms/{VM}/", server.url());
     let request = |method: &str| {
         json!({
@@ -1372,10 +1378,10 @@ fn ssh_keys_list_follows_drf_pages() {
             ),
         ),
     ]);
-    let page = hipc(&server, &["ssh-keys", "list"]).ok();
+    let page = hippius(&server, &["ssh-keys", "list"]).ok();
     assert_eq!(page["items"], json!([{"id": 1}]));
     assert_eq!(page["next_page_token"], "2");
-    let all = hipc(&server, &["ssh-keys", "list", "--all"]).ok();
+    let all = hippius(&server, &["ssh-keys", "list", "--all"]).ok();
     assert_eq!(all, json!([{"id": 1}, {"id": 2}]));
 }
 
@@ -1398,18 +1404,18 @@ fn ssh_keys_create_uploads_the_public_key_file() {
         "--public-key-file",
         key,
     ];
-    Hipc::against(&home, &server)
+    Hippius::against(&home, &server)
         .run(&args)
         .fails(2, "confirmation_required");
     assert!(server.requests().is_empty());
     let mut yes = args.to_vec();
     yes.push("--yes");
-    assert_eq!(Hipc::against(&home, &server).run(&yes).ok()["id"], 3);
+    assert_eq!(Hippius::against(&home, &server).run(&yes).ok()["id"], 3);
     assert_eq!(
         server.only_request().json(),
         json!({"name": "laptop", "public_key": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8g me@laptop"})
     );
-    Hipc::against(&home, &server)
+    Hippius::against(&home, &server)
         .stdin(b"ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAAAAgDF other\n")
         .run(&[
             "compute",
@@ -1461,7 +1467,7 @@ fn ssh_keys_create_refuses_a_private_key_or_a_bad_file_without_sending() {
         (&not_base64, "OpenSSH format"),
         (&link, "OpenSSH format"),
     ] {
-        let run = Hipc::against(&home, &server).run(&[
+        let run = Hippius::against(&home, &server).run(&[
             "compute",
             "ssh-keys",
             "create",
@@ -1508,7 +1514,7 @@ fn issue_176_a_truncated_public_key_is_refused_before_anything_is_sent() {
              decode to a whole key of the type its first word names"
         );
         for last in ["--yes", "--dry-run"] {
-            let error = Hipc::against(&home, &server)
+            let error = Hippius::against(&home, &server)
                 .run(&[
                     "compute",
                     "ssh-keys",
@@ -1534,11 +1540,11 @@ fn issue_176_a_truncated_public_key_is_refused_before_anything_is_sent() {
     assert!(server.requests().is_empty());
 }
 
-/// `hipc compute vms create` with `home`, so the key files written there can be named.
+/// `hippius compute vms create` with `home`, so the key files written there can be named.
 fn create_in(home: &Home, server: &Server, args: &[&str]) -> Run {
     let mut argv = vec!["compute", "vms", "create", "--flavor", "small"];
     argv.extend(args);
-    Hipc::against(home, server).run(&argv)
+    Hippius::against(home, server).run(&argv)
 }
 
 /// `--public-ip` and `--ssh-public-key-file` add exactly their fields; the key file stands
@@ -1634,7 +1640,7 @@ fn launch_in_text(answer: &str, extra: &[&str]) -> Run {
 fn a_launch_with_a_public_ip_says_inbound_is_blocked_only_in_text_mode() {
     let blocked = format!(
         "warning: all inbound traffic to the address is blocked until a firewall rule accepts \
-         it, which `hipc compute firewall update {VM} --rules-file <path>` adds\n"
+         it, which `hippius compute firewall update {VM} --rules-file <path>` adds\n"
     );
     let run = launch_in_text(&vm("pending"), &["--public-ip", "--no-wait", "--yes"]);
     assert_eq!(run.code(), Some(0), "{}", run.stderr());
@@ -1650,7 +1656,7 @@ fn a_launch_with_a_public_ip_says_inbound_is_blocked_only_in_text_mode() {
     );
     assert!(
         run.stderr()
-            .contains("`hipc compute firewall update <vm_id> --rules-file <path>`"),
+            .contains("`hippius compute firewall update <vm_id> --rules-file <path>`"),
         "{}",
         run.stderr()
     );
@@ -1739,7 +1745,7 @@ fn create_with_a_public_ip_names_its_price_in_the_refusal() {
     assert_eq!(
         error["message"],
         "this would launch a VM of flavor `small` with a public IPv4, billed per second at the \
-         price that `hipc compute public-ip availability` shows (`price_hourly`, or free until \
+         price that `hippius compute public-ip availability` shows (`price_hourly`, or free until \
          `free_until` while it is set, then `price_hourly_after_free`), and `--yes` was not \
          passed"
     );
@@ -1820,12 +1826,12 @@ fn ssh_keys_delete_needs_yes_and_names_the_key_on_204() {
         [&3],
         Reply::json(204, ""),
     )]);
-    hipc(&server, &["ssh-keys", "delete", "3"]).fails(2, "confirmation_required");
+    hippius(&server, &["ssh-keys", "delete", "3"]).fails(2, "confirmation_required");
     assert!(server.requests().is_empty());
-    let doc = hipc(&server, &["ssh-keys", "delete", "3", "--yes"]).ok();
+    let doc = hippius(&server, &["ssh-keys", "delete", "3", "--yes"]).ok();
     assert_eq!(doc, json!({"id": 3, "deleted": true}));
-    hipc(&server, &["ssh-keys", "delete", "x", "--yes"]).fails(2, "usage");
-    hipc(&server, &["ssh-keys", "delete", "-1", "--yes"]).fails(2, "usage");
+    hippius(&server, &["ssh-keys", "delete", "x", "--yes"]).fails(2, "usage");
+    hippius(&server, &["ssh-keys", "delete", "-1", "--yes"]).fails(2, "usage");
     assert_eq!(server.requests().len(), 1);
 }
 
@@ -1836,11 +1842,11 @@ fn ssh_keys_delete_prints_a_body_when_there_is_one() {
         [&3],
         Reply::json(200, r#"{"id":3,"deleted":true,"note":"x"}"#),
     )]);
-    let doc = hipc(&server, &["ssh-keys", "delete", "3", "--yes"]).ok();
+    let doc = hippius(&server, &["ssh-keys", "delete", "3", "--yes"]).ok();
     assert_eq!(doc["note"], "x");
 }
 
-/// Asserts that `doc`, the dry run of `hipc compute <args>`, lists at least one request, each
+/// Asserts that `doc`, the dry run of `hippius compute <args>`, lists at least one request, each
 /// one a method and a path that the command's row in `schema` lists among its routes: a
 /// dry run naming another route, or another method, fails here.
 fn assert_requests_are_routes_of_the_command(schema: &Value, doc: &Value, args: &[&str]) {
@@ -1892,7 +1898,7 @@ fn assert_requests_are_routes_of_the_command(schema: &Value, doc: &Value, args: 
     }
 }
 
-/// `hipc compute` command lines, each of which a dry run describes without a request.
+/// `hippius compute` command lines, each of which a dry run describes without a request.
 const DRY_RUNS: &[&[&str]] = &[
     &["prices"],
     &["quota"],
@@ -1976,17 +1982,17 @@ const DRY_RUNS: &[&[&str]] = &[
 #[test]
 fn these_compute_commands_dry_run_without_a_request() {
     let server = Server::start(vec![]);
-    let schema = Hipc::new(&Home::new()).run(&["schema"]).ok();
+    let schema = Hippius::new(&Home::new()).run(&["schema"]).ok();
     for args in DRY_RUNS {
         let mut argv = args.to_vec();
         argv.push("--dry-run");
-        let doc = hipc(&server, &argv).ok();
+        let doc = hippius(&server, &argv).ok();
         assert_eq!(doc["dry_run"], true, "{args:?}");
         assert_requests_are_routes_of_the_command(&schema, &doc, args);
     }
     let home = Home::new();
     let key = home.file("id.pub", b"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8g me@laptop\n");
-    let doc = Hipc::against(&home, &server)
+    let doc = Hippius::against(&home, &server)
         .run(&[
             "compute",
             "ssh-keys",
@@ -2008,7 +2014,7 @@ fn these_compute_commands_dry_run_without_a_request() {
 #[test]
 fn compute_needs_a_token() {
     let server = Server::start(vec![]);
-    Hipc::tokenless(&Home::new(), &server)
+    Hippius::tokenless(&Home::new(), &server)
         .run(&["compute", "prices"])
         .fails(1, "auth");
     assert!(server.requests().is_empty());
@@ -2029,14 +2035,14 @@ fn sources(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
 #[test]
 fn no_source_encodes_a_price() {
     // A scan of the built binary is not used: the Linux debug build holds `$18` in bytes
-    // that are not strings hipc prints, so the sources are the reliable place to look.
+    // that are not strings hippius prints, so the sources are the reliable place to look.
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
     let mut files = Vec::new();
     sources(&root.join("hippius-cli/src"), &mut files);
     sources(&root.join("hippius/src"), &mut files);
     assert!(files.len() > 10, "found the sources: {files:?}");
     // The documented compute and CDN amounts, which must never be written in code. Prices
-    // come from `hipc compute prices` and `hipc cdn prices`, never from the code.
+    // come from `hippius compute prices` and `hippius cdn prices`, never from the code.
     for file in &files {
         let text = std::fs::read_to_string(file).expect("read a source file");
         for amount in [
@@ -2058,7 +2064,7 @@ fn a_list_read_whole_that_the_server_paginates_is_internal() {
             r#"{"count":3,"next":"{base}/api/compute/vms/?page=2","previous":null,"results":[{}]}"#,
         ),
     )]);
-    let error = hipc(&server, &["vms", "list"]).fails(1, "internal");
+    let error = hippius(&server, &["vms", "list"]).fails(1, "internal");
     assert!(
         error["message"]
             .as_str()
@@ -2102,7 +2108,7 @@ fn a_launch_answered_5xx_is_partial_and_not_retryable() {
         [],
         Reply::json(503, r#"{"detail":"busy"}"#),
     )]);
-    let error = hipc(&read, &["vms", "list"]).fails(1, "unavailable");
+    let error = hippius(&read, &["vms", "list"]).fails(1, "unavailable");
     assert_eq!(error["side_effects"], "none");
     assert_eq!(error["retryable"], true);
 }
@@ -2127,13 +2133,13 @@ fn a_launched_vm_whose_id_cannot_be_polled_is_internal_not_usage() {
         assert_eq!(
             error["message"],
             format!(
-                "the launch answer names the VM `{id}`, which `hipc` cannot poll: a VM id is 1 \
+                "the launch answer names the VM `{id}`, which `hippius` cannot poll: a VM id is 1 \
                  to 64 letters, digits, `-`, and `_`"
             )
         );
         assert_eq!(
             error["hint"],
-            "run `hipc compute vms list` to find the new VM"
+            "run `hippius compute vms list` to find the new VM"
         );
         assert_eq!(server.requests().len(), 1, "{id}: no poll is sent");
     }
@@ -2177,7 +2183,7 @@ fn a_confirmation_in_a_membership_names_the_account() {
         [&VM],
         Reply::json(200, &vm("running")),
     )]);
-    let error = Hipc::against(&Home::new(), &server)
+    let error = Hippius::against(&Home::new(), &server)
         .env("HIPPIUS_ACCOUNT", MEMBER)
         .run(&["compute", "vms", "delete", VM])
         .fails(2, "confirmation_required");
@@ -2188,7 +2194,7 @@ fn a_confirmation_in_a_membership_names_the_account() {
             .contains(&format!("and its disks in the account `{MEMBER}`, and")),
         "{error}"
     );
-    let own = Hipc::against(&Home::new(), &server)
+    let own = Hippius::against(&Home::new(), &server)
         .run(&["compute", "vms", "delete", VM])
         .fails(2, "confirmation_required");
     assert!(!own["message"].as_str().unwrap().contains("in the account"));
@@ -2206,7 +2212,7 @@ fn a_page_number_with_a_leading_zero_is_the_same_page() {
             r#"{"next":"{base}/api/ssh-keys/?page=01","previous":null,"results":[]}"#,
         ),
     )]);
-    let error = Hipc::against(&Home::new(), &server)
+    let error = Hippius::against(&Home::new(), &server)
         .run(&["compute", "ssh-keys", "list", "--all"])
         .fails(1, "internal");
     assert!(
@@ -2225,7 +2231,7 @@ fn a_page_token_with_a_leading_zero_asks_for_that_page() {
             r#"{"count":0,"next":null,"previous":null,"results":[]}"#,
         ),
     )]);
-    hipc(&server, &["ssh-keys", "list", "--page-token", "007"]).ok();
+    hippius(&server, &["ssh-keys", "list", "--page-token", "007"]).ok();
     assert!(
         server.only_request().target.contains("page=7"),
         "{}",
@@ -2264,7 +2270,7 @@ fn a_passing_poll_failure_is_tolerated_and_the_wait_goes_on() {
         Reply::json(502, r#"{"detail":"bad gateway"}"#),
         Reply::json(200, &vm("running")),
     ]);
-    let doc = Hipc::against(&Home::new(), &server)
+    let doc = Hippius::against(&Home::new(), &server)
         .run(&WAITED_LAUNCH)
         .ok();
     assert_eq!(doc["status"], "running");
@@ -2280,7 +2286,7 @@ fn a_poll_failure_waits_for_its_retry_after() {
         Reply::json(503, r#"{"detail":"busy"}"#).header("Retry-After", "4"),
         Reply::json(200, &vm("running")),
     ]);
-    let doc = Hipc::against(&Home::new(), &server)
+    let doc = Hippius::against(&Home::new(), &server)
         .run(&WAITED_LAUNCH)
         .ok();
     assert_eq!(doc["status"], "running");
@@ -2300,7 +2306,7 @@ fn a_retry_after_past_the_deadline_ends_the_wait_without_another_poll() {
         Reply::json(200, &vm("running")),
     ]);
     let started = std::time::Instant::now();
-    let run = Hipc::against(&Home::new(), &server)
+    let run = Hippius::against(&Home::new(), &server)
         .run(&[&WAITED_LAUNCH[..], &["--wait-timeout", "4"]].concat());
     let took = started.elapsed();
     assert_eq!(fails_with_vm(&run, "timeout")["status"], "pending");
@@ -2311,7 +2317,7 @@ fn a_retry_after_past_the_deadline_ends_the_wait_without_another_poll() {
 #[test]
 fn a_non_retryable_poll_failure_ends_the_wait_at_once() {
     let server = in_sequence(vec![Reply::json(202, &vm("pending")), Reply::not_found()]);
-    let run = Hipc::against(&Home::new(), &server).run(&WAITED_LAUNCH);
+    let run = Hippius::against(&Home::new(), &server).run(&WAITED_LAUNCH);
     assert_eq!(fails_with_vm(&run, "not_found")["status"], "pending");
     assert_eq!(server.requests().len(), 2, "no poll after a 404");
 }
@@ -2328,7 +2334,7 @@ fn a_success_resets_the_count_of_failed_polls() {
         bad(),
         Reply::json(200, &vm("running")),
     ]);
-    let doc = Hipc::against(&Home::new(), &server)
+    let doc = Hippius::against(&Home::new(), &server)
         .run(&WAITED_LAUNCH)
         .ok();
     assert_eq!(doc["status"], "running");
@@ -2346,7 +2352,7 @@ fn the_test_poll_interval_shortens_every_pause_of_the_wait() {
         Reply::json(502, r#"{"detail":"bad gateway"}"#),
         Reply::json(200, &vm("running")),
     ]);
-    let doc = Hipc::against(&Home::new(), &server)
+    let doc = Hippius::against(&Home::new(), &server)
         .run(&[&WAITED_LAUNCH[..], &["--wait-timeout", "1"]].concat())
         .ok();
     assert_eq!(doc["status"], "running");
@@ -2364,8 +2370,8 @@ fn a_test_poll_interval_of_zero_or_not_a_number_is_ignored() {
             Reply::json(200, &vm("provisioning")),
             Reply::json(200, &vm("running")),
         ]);
-        let run = Hipc::against(&Home::new(), &server)
-            .env("HIPC_TEST_POLL_INTERVAL_MS", value)
+        let run = Hippius::against(&Home::new(), &server)
+            .env("HIPPIUS_TEST_POLL_INTERVAL_MS", value)
             .run(&[&WAITED_LAUNCH[..], &["--wait-timeout", "1"]].concat());
         assert_eq!(
             fails_with_vm(&run, "timeout")["status"],
@@ -2405,10 +2411,10 @@ fn resize_options_and_status_print_the_object_as_sent() {
         ),
     ]);
     assert_eq!(
-        hipc(&server, &["vms", "resize-options", VM]).ok(),
+        hippius(&server, &["vms", "resize-options", VM]).ok(),
         serde_json::from_str::<Value>(options).unwrap()
     );
-    let status = hipc(&server, &["vms", "resize-status", VM, "7"]).ok();
+    let status = hippius(&server, &["vms", "resize-status", VM, "7"]).ok();
     assert_eq!(status["resize"]["status"], "done");
     let paths: Vec<String> = server
         .requests()
@@ -2427,7 +2433,7 @@ fn resize_options_and_status_print_the_object_as_sent() {
         [&VM, &8],
         Reply::not_found(),
     )]);
-    hipc(&missing, &["vms", "resize-status", VM, "8"]).fails(1, "not_found");
+    hippius(&missing, &["vms", "resize-status", VM, "8"]).fails(1, "not_found");
 }
 
 #[test]
@@ -2437,14 +2443,14 @@ fn resize_needs_yes_and_says_the_vm_reboots() {
         [&VM],
         Reply::json(202, &resize("pending")),
     )]);
-    let error = hipc(&server, &["vms", "resize", VM, "--flavor", "large"])
+    let error = hippius(&server, &["vms", "resize", VM, "--flavor", "large"])
         .fails(2, "confirmation_required");
     assert_eq!(
         error["message"],
         format!("this would resize the VM `{VM}` to `large`, and `--yes` was not passed")
     );
     assert!(server.requests().is_empty());
-    let doc = hipc(
+    let doc = hippius(
         &server,
         &["vms", "resize", VM, "--flavor", "large", "--yes"],
     )
@@ -2460,7 +2466,7 @@ fn resize_needs_yes_and_says_the_vm_reboots() {
 #[test]
 fn resize_dry_run_shows_the_flavor_body_without_a_request() {
     let server = Server::start(vec![]);
-    let doc = hipc(
+    let doc = hippius(
         &server,
         &["vms", "resize", VM, "--flavor", "large", "--dry-run"],
     )
@@ -2494,7 +2500,7 @@ fn resize_errors_map_to_their_codes() {
             [&VM],
             Reply::json(status, body),
         )]);
-        let error = hipc(
+        let error = hippius(
             &server,
             &["vms", "resize", VM, "--flavor", "large", "--yes"],
         )
@@ -2529,7 +2535,7 @@ fn a_resize_cooldown_with_retry_after_sets_the_delay() {
         Reply::json(429, r#"{"error":"resize-cooldown","retry_after_s":600}"#)
             .header("Retry-After", "600"),
     )]);
-    let error = hipc(
+    let error = hippius(
         &server,
         &["vms", "resize", VM, "--flavor", "large", "--yes"],
     )
@@ -2541,18 +2547,18 @@ fn a_resize_cooldown_with_retry_after_sets_the_delay() {
 fn a_resize_id_that_is_not_a_number_is_usage_without_a_request() {
     let server = Server::start(vec![]);
     for id in ["", "x", "-1", "7/../8", "7.0", "1e3"] {
-        hipc(&server, &["vms", "resize-status", VM, id]).fails(2, "usage");
+        hippius(&server, &["vms", "resize-status", VM, id]).fails(2, "usage");
     }
     for id in ["../x", "a/b", "a?b"] {
-        hipc(&server, &["vms", "resize-options", id]).fails(2, "usage");
-        hipc(&server, &["vms", "resize-status", id, "7"]).fails(2, "usage");
-        hipc(
+        hippius(&server, &["vms", "resize-options", id]).fails(2, "usage");
+        hippius(&server, &["vms", "resize-status", id, "7"]).fails(2, "usage");
+        hippius(
             &server,
             &["vms", "resize", id, "--flavor", "large", "--yes"],
         )
         .fails(2, "usage");
     }
-    hipc(&server, &["vms", "resize", VM, "--yes"]).fails(2, "usage");
+    hippius(&server, &["vms", "resize", VM, "--yes"]).fails(2, "usage");
     assert!(server.requests().is_empty());
 }
 
@@ -2574,7 +2580,7 @@ fn a_membership_sends_the_header_on_every_resize_route() {
     let member = |args: &[&str]| {
         let mut argv = vec!["compute", "vms"];
         argv.extend(args);
-        Hipc::against(&Home::new(), &server)
+        Hippius::against(&Home::new(), &server)
             .env("HIPPIUS_ACCOUNT", MEMBER)
             .run(&argv)
     };
@@ -2613,9 +2619,9 @@ fn resize_prints_a_text_block_in_text_mode() {
             Reply::json(200, &resize("relaunching")),
         ),
     ]);
-    // The test points `hipc` at the server with `HIPPIUS_API_URL`, which the note repeats.
+    // The test points `hippius` at the server with `HIPPIUS_API_URL`, which the note repeats.
     let next = format!(
-        "note: `hipc --api-url {} compute vms resize-status {VM} 7` shows its progress\n",
+        "note: `hippius --api-url {} compute vms resize-status {VM} 7` shows its progress\n",
         server.url()
     );
     for (args, stderr) in [
@@ -2627,7 +2633,7 @@ fn resize_prints_a_text_block_in_text_mode() {
     ] {
         let mut argv = vec!["--output", "text", "compute"];
         argv.extend(args);
-        let run = Hipc::against(&Home::new(), &server).run(&argv);
+        let run = Hippius::against(&Home::new(), &server).run(&argv);
         assert_eq!(run.code(), Some(0), "{}", run.stderr());
         assert_eq!(run.stderr(), stderr);
         assert!(
@@ -2661,7 +2667,7 @@ fn launch_in_sequence(replies: Vec<(u16, String)>, extra: &[&str]) -> (Run, Vec<
             .map(|(status, body)| Reply::json(status, &body))
             .collect(),
     );
-    let run = Hipc::against(&Home::new(), &server).run(&[&WAITED_LAUNCH[..], extra].concat());
+    let run = Hippius::against(&Home::new(), &server).run(&[&WAITED_LAUNCH[..], extra].concat());
     (run, server.calls())
 }
 
@@ -2986,7 +2992,7 @@ fn a_launch_backup_interval_the_server_does_not_offer_is_refused_before_the_laun
     );
     assert_eq!(
         error["hint"],
-        "run `hipc compute backups options` to see them"
+        "run `hippius compute backups options` to see them"
     );
     assert_eq!(server.only_request().method, "GET");
     create(&server, &["--backup-interval", "7200", "--no-wait"]).fails(2, "confirmation_required");
@@ -3103,13 +3109,13 @@ fn launch_options_name_their_cost_in_the_refusal() {
     assert_eq!(
         message(&["--os-disk-tier", "hdd"]),
         "this would launch a VM of flavor `small` with an OS disk on tier `hdd` or faster, \
-         fixed for the VM's life and billed at the `hdd` price that `hipc compute prices` shows \
+         fixed for the VM's life and billed at the `hdd` price that `hippius compute prices` shows \
          (`vm_by_os_disk_tier`), and `--yes` was not passed"
     );
     assert_eq!(
         message(&["--backup-interval", "3600"]),
         "this would launch a VM of flavor `small` with backups every 3600 seconds, stored \
-         backups billed per GB-hour at the price that `hipc compute backups options` shows, \
+         backups billed per GB-hour at the price that `hippius compute backups options` shows, \
          and `--yes` was not passed"
     );
     assert_eq!(
@@ -3121,7 +3127,7 @@ fn launch_options_name_their_cost_in_the_refusal() {
         ]),
         "this would launch a VM of flavor `small` with 2 dedicated disks of at least 2000 GiB \
          on tier `ssd` or faster, each billed per GiB-hour at its size class (floored to 100 \
-         GiB), while the VM is stopped too, at the price that `hipc compute prices` shows \
+         GiB), while the VM is stopped too, at the price that `hippius compute prices` shows \
          (`dedicated_disks`); the disks pin the VM to its server: no backup, migration, or \
          failover, and `--yes` was not passed"
     );
@@ -3129,7 +3135,7 @@ fn launch_options_name_their_cost_in_the_refusal() {
         message(&["--dedicated-disk", "1000:hdd"]),
         "this would launch a VM of flavor `small` with 1 dedicated disk of at least 1000 GiB \
          on tier `hdd` or faster, each billed per GiB-hour at its size class (floored to 100 \
-         GiB), while the VM is stopped too, at the price that `hipc compute prices` shows \
+         GiB), while the VM is stopped too, at the price that `hippius compute prices` shows \
          (`dedicated_disks`); the disks pin the VM to its server: no backup, migration, or \
          failover, and `--yes` was not passed"
     );
@@ -3155,13 +3161,15 @@ fn launch_options_name_their_cost_in_the_refusal() {
     assert!(server.requests().is_empty());
 }
 
-/// `hipc schema` lists the launch options with their values, so an agent learns
+/// `hippius schema` lists the launch options with their values, so an agent learns
 /// them without reading the help: the tier and interval enums, and that a dedicated disk
 /// repeats.
 #[test]
 fn schema_lists_the_launch_options() {
     let server = Server::start(vec![]);
-    let doc = Hipc::against(&Home::new(), &server).run(&["schema"]).ok();
+    let doc = Hippius::against(&Home::new(), &server)
+        .run(&["schema"])
+        .ok();
     let flag = |path: &[&str], name: &str| {
         let command = doc["commands"]
             .as_array()
@@ -3370,7 +3378,7 @@ fn vms_create_takes_the_failover_and_the_power_policy_at_launch() {
         message(&["--backup-interval", "3600", "--failover", "auto"]),
         "this would launch a VM of flavor `small` with backups every 3600 seconds and failover \
          `auto`, which restarts it on another server from its latest backup if its server dies, \
-         losing what was written after that backup, stored backups billed per GB-hour at the price that `hipc compute backups options` \
+         losing what was written after that backup, stored backups billed per GB-hour at the price that `hippius compute backups options` \
          shows, and `--yes` was not passed"
     );
     assert!(
@@ -3402,7 +3410,7 @@ fn the_launch_question_quotes_the_flavor() {
         "k.pub",
         b"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8g me\n",
     );
-    let error = Hipc::against(&home, &server)
+    let error = Hippius::against(&home, &server)
         .run(&[
             "compute",
             "ssh-keys",
@@ -3417,7 +3425,7 @@ fn the_launch_question_quotes_the_flavor() {
         error["message"],
         r"this would store the SSH key `a\u{60}b`, and `--yes` was not passed"
     );
-    let run = hipc(
+    let run = hippius(
         &server,
         &["vms", "create", "--flavor", "a`b", "--ssh-key-id", "7"],
     );
@@ -3460,7 +3468,7 @@ fn a_flavor_with_a_capital_is_refused_before_anything_is_sent() {
             "never-made.yaml",
         ],
     ] {
-        let error = hipc(&server, args).fails(2, "usage");
+        let error = hippius(&server, args).fails(2, "usage");
         let message = error["message"].as_str().unwrap_or_default();
         assert!(
             message.contains("in lowercase, such as `small`"),
@@ -3567,7 +3575,7 @@ fn the_compute_grammar_refuses_what_its_help_rules_out() {
         for last in ["--yes", "--dry-run"] {
             let mut all = args.clone();
             all.push(last);
-            let error = hipc(&server, &all).fails(2, "usage");
+            let error = hippius(&server, &all).fails(2, "usage");
             let message = error["message"].as_str().expect("the message is a string");
             assert!(message.contains(said), "{all:?}: {message}");
         }
@@ -3585,7 +3593,7 @@ fn the_compute_grammar_takes_what_its_help_allows() {
         args.extend(extra);
         args
     };
-    let doc = hipc(
+    let doc = hippius(
         &server,
         &pool(&[
             "--name",
@@ -3609,7 +3617,7 @@ fn the_compute_grammar_takes_what_its_help_allows() {
     let key = home.path().join("linked.pub");
     std::os::unix::fs::symlink(home.file("k.pub", b"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8g me\n"), &key).unwrap();
     let name = "k".repeat(100);
-    let doc = Hipc::against(&home, &server)
+    let doc = Hippius::against(&home, &server)
         .run(&[
             "compute",
             "ssh-keys",
@@ -3631,7 +3639,7 @@ fn the_compute_grammar_takes_what_its_help_allows() {
 #[test]
 fn the_help_says_where_the_money_controls_are() {
     let help = |args: &[&str]| {
-        let run = Hipc::new(&Home::new()).run(&[args, &["--help"]].concat());
+        let run = Hippius::new(&Home::new()).run(&[args, &["--help"]].concat());
         assert_eq!(run.code(), Some(0), "{}", run.stderr());
         run.stdout()
             .split_whitespace()
@@ -3639,11 +3647,11 @@ fn the_help_says_where_the_money_controls_are() {
             .join(" ")
     };
     for (args, says) in [
-        (&["compute"][..], "hipc account projects budget update"),
+        (&["compute"][..], "hippius account projects budget update"),
         (&["compute", "charge-cap"], "not a budget"),
         (
             &["compute", "charge-cap"],
-            "hipc account projects budget update",
+            "hippius account projects budget update",
         ),
         (
             &["compute", "vms", "create"],
@@ -3660,7 +3668,7 @@ fn the_help_says_where_the_money_controls_are() {
         ),
         (
             &["compute", "databases", "create"],
-            "hipc compute public-prices",
+            "hippius compute public-prices",
         ),
         (&["cdn", "cap"], "answered 503"),
         (&["cdn", "cap"], "WAF add-on"),
@@ -3670,7 +3678,7 @@ fn the_help_says_where_the_money_controls_are() {
         (&["cdn", "prices"], "the WAF tiers"),
         (
             &["drive", "subscription", "subscribe"],
-            "hipc drive subscription change --plan",
+            "hippius drive subscription change --plan",
         ),
         (
             &["s3", "subscription", "subscribe"],
@@ -3706,7 +3714,7 @@ fn a_launch_with_open_ports_sets_the_firewall_after_the_launch() {
         json!({"rules": [{
             "protocol": "tcp",
             "ports": ["22", "443"],
-            "description": "opened at launch by hipc",
+            "description": "opened at launch by hippius",
         }]})
     );
     let sent = server.requests();
@@ -3721,7 +3729,7 @@ fn a_launch_with_open_ports_sets_the_firewall_after_the_launch() {
         json!({"rules": [{
             "protocol": "tcp",
             "ports": ["22", "443"],
-            "description": "opened at launch by hipc",
+            "description": "opened at launch by hippius",
         }]})
     );
     // Without `--yes` nothing is sent, and the refusal names the ports.
@@ -3765,7 +3773,7 @@ fn a_waited_launch_prints_the_rules_it_set() {
     let rules = json!({"rules": [{
         "protocol": "tcp",
         "ports": ["22"],
-        "description": "opened at launch by hipc",
+        "description": "opened at launch by hippius",
     }]});
     let launch = || route_of(&compute::VM_CREATE, [], Reply::json(202, &vm("pending")));
     let opened = || route_of(&compute::FIREWALL_UPDATE, [&VM], Reply::json(200, "{}"));
@@ -3835,9 +3843,9 @@ fn a_launch_whose_ports_cannot_be_opened_is_a_partial_failure() {
     assert_eq!(
         error["hint"],
         format!(
-            "run `hipc compute firewall update {VM} --rules-file - --yes` with \
+            "run `hippius compute firewall update {VM} --rules-file - --yes` with \
              `{{\"rules\":[{{\"protocol\":\"tcp\",\"ports\":[\"22\"],\"description\":\"opened at \
-             launch by hipc\"}}]}}` on stdin"
+             launch by hippius\"}}]}}` on stdin"
         )
     );
     // A launch answer without a usable id cannot be given its rules: `internal`, the answer
@@ -3876,7 +3884,9 @@ fn a_launched_id_with_a_leading_dash_still_gets_its_rules() {
     assert_eq!(error["code"], "partial_failure");
     let hint = error["hint"].as_str().unwrap();
     assert!(
-        hint.starts_with("run `hipc compute firewall update --rules-file - --yes -- -vm1` with "),
+        hint.starts_with(
+            "run `hippius compute firewall update --rules-file - --yes -- -vm1` with "
+        ),
         "{hint}"
     );
     let sent: Vec<String> = server.requests().iter().map(|r| r.target.clone()).collect();
@@ -3895,7 +3905,7 @@ fn a_launched_id_with_a_leading_dash_still_gets_its_rules() {
     ];
     argv.extend(["--yes", "--", "-vm1"]);
     let rules = r#"{"rules":[{"protocol":"tcp","ports":["22"]}]}"#;
-    Hipc::new(&Home::new())
+    Hippius::new(&Home::new())
         .stdin(rules.as_bytes())
         .run(&argv)
         .dry_ok();
@@ -3919,7 +3929,7 @@ fn a_launch_with_open_ports_notes_them_in_text_mode() {
         route_of(&compute::VM_CREATE, [], Reply::json(202, &vm("pending"))),
         route_of(&compute::FIREWALL_UPDATE, [&VM], Reply::json(200, "{}")),
     ]);
-    let run = Hipc::against(&Home::new(), &server).run(&[
+    let run = Hippius::against(&Home::new(), &server).run(&[
         "--output",
         "text",
         "compute",
@@ -3940,7 +3950,7 @@ fn a_launch_with_open_ports_notes_them_in_text_mode() {
         format!("note: opened the TCP port `22` to every IPv4 address on the VM `{VM}`\n")
     );
     // Without `--public-ip` the note says the rule waits for an address.
-    let run = Hipc::against(&Home::new(), &server).run(&[
+    let run = Hippius::against(&Home::new(), &server).run(&[
         "--output",
         "text",
         "compute",
@@ -3957,7 +3967,7 @@ fn a_launch_with_open_ports_notes_them_in_text_mode() {
     assert_eq!(run.code(), Some(0), "{}", run.stderr());
     assert!(
         run.stderr().ends_with(
-            "; the VM has no public IPv4 yet, and the rule applies once `hipc compute \
+            "; the VM has no public IPv4 yet, and the rule applies once `hippius compute \
              public-ip create` attaches one\n"
         ),
         "{}",

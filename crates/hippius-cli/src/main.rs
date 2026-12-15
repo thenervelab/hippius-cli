@@ -1,4 +1,4 @@
-//! The `hipc` command: the Hippius console control plane, for agents and people.
+//! The `hippius` command: the Hippius console control plane, for agents and people.
 
 // Every other rustdoc lint, broken links included, still applies to the grammar, and these two
 // to the rest of the crate.

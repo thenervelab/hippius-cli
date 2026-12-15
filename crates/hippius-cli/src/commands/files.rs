@@ -1,6 +1,6 @@
-//! New private files that `hipc` writes for the caller: the invoice PDF of `hipc billing
-//! invoices get`, the kubeconfig of `hipc compute kubernetes clusters kubeconfig`, the fixed
-//! compose of `hipc compute app-engine fix`, the credential files of `hipc compute databases
+//! New private files that `hippius` writes for the caller: the invoice PDF of `hippius billing
+//! invoices get`, the kubeconfig of `hippius compute kubernetes clusters kubeconfig`, the fixed
+//! compose of `hippius compute app-engine fix`, the credential files of `hippius compute databases
 //! create` and `restore --credentials-dir`, and the one-time secret `--secret-file` names on
 //! the S3 token and Hub key, namespace, and robot commands that issue one ([`save_secret`]).
 //!
@@ -100,7 +100,8 @@ pub(crate) fn private_dir(metadata: &Metadata) -> Result<(), Unsafe> {
 
 /// Why the directory `(owner, group, mode)` is unsafe to create a file in for the user `(euid,
 /// egid)`, or `None`: the user (or root) must own it, and no other user may write it. Two kinds of
-/// directory others can write pass too, since no file hipc writes there can be swapped or removed:
+/// directory others can write pass too, since no file hippius writes there can be swapped or
+/// removed:
 ///
 /// - a sticky one, such as `/tmp`: there only a file's owner may rename or delete it (POSIX
 ///   `rename`, `unlink`), and the exclusive create refuses a file someone made first;
@@ -139,7 +140,7 @@ pub(crate) fn private_dir_refusal(dir: &Path, metadata: &Metadata) -> Result<(),
 /// path free: in a directory that passed the check, no one else can have put another file at
 /// the name. The directory is then synced, so the name lasts too, as far as its file system
 /// allows. A process killed
-/// during the write (hipc installs no signal handler) leaves the part already written.
+/// during the write (hippius installs no signal handler) leaves the part already written.
 pub(crate) fn write_new(path: &Path, bytes: &[u8]) -> Result<(), NewFileError> {
     let name = phrase::quote(path.display());
     let create = |why: String| NewFileError::Create(format!("cannot create {name}: {why}"));
@@ -179,7 +180,7 @@ pub(crate) fn write_new(path: &Path, bytes: &[u8]) -> Result<(), NewFileError> {
     // again restores `0600`. The file's bytes are synced, then its name, which lives in the
     // directory (POSIX `fsync`:
     // https://pubs.opengroup.org/onlinepubs/9799919799/functions/fsync.html), so a file that holds
-    // a key that exists nowhere else lasts once hipc names it.
+    // a key that exists nowhere else lasts once hippius names it.
     file.set_permissions(Permissions::from_mode(0o600))
         .and_then(|()| file.write_all(bytes))
         .and_then(|()| file.sync_all())
@@ -201,7 +202,7 @@ pub(crate) fn write_new(path: &Path, bytes: &[u8]) -> Result<(), NewFileError> {
 /// file at `path` ([`write_new`]), and returns the document with each top-level field
 /// `is_secret` names replaced by `<field>_file`, the path, and whether a file was written. The
 /// file holds the secret's text alone, with no newline, which `docker login --password-stdin`
-/// and `hipc s3 configure --secret-key-file` read as it is.
+/// and `hippius s3 configure --secret-key-file` read as it is.
 ///
 /// An answer with no secret writes nothing and is returned as it is (a Hub namespace create
 /// whose namespace exists already issues none). The path was checked at parse time.
@@ -242,7 +243,7 @@ pub(crate) fn save_secret(
     if holds_secret(rest.as_value(), is_secret) {
         return Err(refused(
             format!(
-                "the answer holds a secret `hipc` cannot move to {name}, so no file was written"
+                "the answer holds a secret `hippius` cannot move to {name}, so no file was written"
             ),
             answer,
         ));

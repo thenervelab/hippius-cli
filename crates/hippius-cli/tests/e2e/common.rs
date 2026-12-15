@@ -1,5 +1,5 @@
 //! Shared helpers: a scripted local HTTP server that records every request, a private
-//! temporary home, and a builder that runs the `hipc` binary against both.
+//! temporary home, and a builder that runs the `hippius` binary against both.
 
 use std::ffi::OsString;
 use std::io::{BufRead as _, BufReader, Read as _, Write as _};
@@ -95,17 +95,17 @@ pub(crate) const OTHER_KEY: &str = r#"{
 /// The signed-in user, as `GET /api/users/me/` answers in swagger's `User` shape.
 pub(crate) const ME: &str = r#"{"id":7,"username":"ana","email":"ana@example.com"}"#;
 
-/// The hint of a Hub command run by [`Hipc::against`] `server` before the account has a Hub
+/// The hint of a Hub command run by [`Hippius::against`] `server` before the account has a Hub
 /// project: the create, with the origin the run was given in `HIPPIUS_API_URL`.
 pub(crate) fn hub_provision_hint(server: &Server) -> String {
     format!(
-        "run `hipc --api-url {} hub namespace create <namespace> --reveal --yes` to create the \
+        "run `hippius --api-url {} hub namespace create <namespace> --reveal --yes` to create the \
          account's Hub namespace",
         server.url()
     )
 }
 
-/// The two reads of `hipc auth status`: the token check and the signed-in user.
+/// The two reads of `hippius auth status`: the token check and the signed-in user.
 pub(crate) fn status_routes() -> Vec<Route> {
     vec![
         route("GET", "/api/accounts/", Reply::json(200, ACCOUNTS)),
@@ -197,7 +197,7 @@ pub(crate) struct Reply {
     /// Hold the connection open without answering until the client gives up.
     never: bool,
     /// Run on the server thread after the request is read and before the answer is sent,
-    /// so a test can change the world between what `hipc` checked first and what it does
+    /// so a test can change the world between what `hippius` checked first and what it does
     /// with the answer.
     before: Option<Hook>,
     /// Written as it is instead of an answer, before the connection is held as [`Reply::never`]
@@ -306,7 +306,7 @@ pub(crate) fn route(method: &'static str, path: &str, reply: Reply) -> Route {
     route_each(method, path, vec![reply])
 }
 
-/// A route of `hipc`'s own table, with `values` in its placeholders, that answers every
+/// A route of `hippius`'s own table, with `values` in its placeholders, that answers every
 /// request with `reply`: the test server serves the path the command builds from the same
 /// constant.
 pub(crate) fn route_of<const N: usize>(
@@ -317,7 +317,7 @@ pub(crate) fn route_of<const N: usize>(
     self::route(route.method().as_str(), &route.path(values), reply)
 }
 
-/// [`route_each`] for a route of `hipc`'s own table, with `values` in its placeholders, as
+/// [`route_each`] for a route of `hippius`'s own table, with `values` in its placeholders, as
 /// [`route_of`] is for [`route`].
 pub(crate) fn route_each_of<const N: usize>(
     route: &hippius::routes::Route<N>,
@@ -355,9 +355,9 @@ pub(crate) fn any_request(reply: Reply) -> Route {
 /// Every request is checked when the server drops: it matched a route, it carries one
 /// `User-Agent: hipc/<version>` and at most one `Authorization` and one of each selector header,
 /// and no [`CLUSTER_SECRETS`] key appears in its target, its headers, or its body.
-/// An unmatched request still gets a 404, so `hipc` finishes and the test fails on the
+/// An unmatched request still gets a 404, so `hippius` finishes and the test fails on the
 /// check; a test that wants a 404 scripts it with [`Reply::not_found`], which pins the
-/// path it expects. A run from [`Hipc::against`] also checks each request it sent against
+/// path it expects. A run from [`Hippius::against`] also checks each request it sent against
 /// the settings it ran with ([`Expected`]).
 pub(crate) struct Server {
     url: String,
@@ -600,7 +600,7 @@ impl Home {
         let temp_base =
             std::fs::canonicalize(std::env::temp_dir()).expect("system temp_dir exists");
         let path = temp_base.join(format!(
-            "hipc-e2e-{}-{}-{random:016x}",
+            "hippius-e2e-{}-{}-{random:016x}",
             std::process::id(),
             NEXT.fetch_add(1, Ordering::Relaxed)
         ));
@@ -675,14 +675,14 @@ fn reopen(dir: &Path) {
     }
 }
 
-/// A `hipc` invocation with the clean environment of [`command`], stdin empty, and stdout
+/// A `hippius` invocation with the clean environment of [`command`], stdin empty, and stdout
 /// and stderr piped.
-pub(crate) struct Hipc {
+pub(crate) struct Hippius {
     command: Command,
     stdin: Option<Vec<u8>>,
-    /// Where stdout goes instead of a pipe ([`Hipc::stdout_to`]).
+    /// Where stdout goes instead of a pipe ([`Hippius::stdout_to`]).
     stdout: Option<std::fs::File>,
-    /// The server [`Hipc::against`] named, whose requests from this run are checked.
+    /// The server [`Hippius::against`] named, whose requests from this run are checked.
     server: Option<Watched>,
 }
 
@@ -692,14 +692,14 @@ struct Watched {
     requests: Arc<Mutex<Vec<Recorded>>>,
 }
 
-/// The closed loopback origin the environment points `hipc` at when a test names no server,
+/// The closed loopback origin the environment points `hippius` at when a test names no server,
 /// so a test that forgets its server fails with `unavailable` and never reaches
 /// `api.hippius.com` ([`crate::dead_port::no_server`]).
 pub(crate) use crate::dead_port::no_server;
 
 /// The proxy variables of the developer's shell, which a test must not inherit: a test of an
 /// https origin would go through that proxy, and `NO_PROXY` could exempt the default origin
-/// from the stand-in proxy of [`Hipc::without_api_url`].
+/// from the stand-in proxy of [`Hippius::without_api_url`].
 pub(crate) const PROXY_VARIABLES: [&str; 8] = [
     "ALL_PROXY",
     "all_proxy",
@@ -711,16 +711,18 @@ pub(crate) const PROXY_VARIABLES: [&str; 8] = [
     "no_proxy",
 ];
 
-/// The `hipc` binary with stdin empty and the clean environment every test starts from: no `CI` or
+/// The `hippius` binary with stdin empty and the clean environment every test starts from: no `CI`
+/// or
 /// `AI_AGENT`, no `HIPPIUS_*`, AWS file, or proxy variables from the parent, `HOME` set to the test
 /// home, and `HIPPIUS_API_URL` and `HIPPIUS_TOKEN_ORIGIN` set to [`no_server()`], and every wait
-/// polling each [`POLL_MS`] milliseconds. A test that runs `hipc` some other way than [`Hipc`] (a
-/// terminal, a closed stdout) starts here too, and ends with [`finished`] or [`finish`].
+/// polling each [`POLL_MS`] milliseconds. A test that runs `hippius` some other way than
+/// [`Hippius`] (a terminal, a closed stdout) starts here too, and ends with [`finished`] or
+/// [`finish`].
 pub(crate) fn command(home: &Home) -> Command {
-    command_at(Path::new(env!("CARGO_BIN_EXE_hipc")), home)
+    command_at(Path::new(env!("CARGO_BIN_EXE_hippius")), home)
 }
 
-/// [`command`] for the `hipc` at `program`, such as a link to the built one in a directory
+/// [`command`] for the `hippius` at `program`, such as a link to the built one in a directory
 /// laid out as an install is.
 pub(crate) fn command_at(program: &Path, home: &Home) -> Command {
     let mut command = Command::new(program);
@@ -734,10 +736,10 @@ pub(crate) fn command_at(program: &Path, home: &Home) -> Command {
         "HIPPIUS_BILLING",
         "HIPPIUS_PROFILE",
         "HIPPIUS_CONFIG",
-        // `hipc s3 configure` writes these files instead of the ones under `HOME`.
+        // `hippius s3 configure` writes these files instead of the ones under `HOME`.
         "AWS_CONFIG_FILE",
         "AWS_SHARED_CREDENTIALS_FILE",
-        // Headless and SSH variables read by `hipc auth login --web`.
+        // Headless and SSH variables read by `hippius auth login --web`.
         "SSH_CONNECTION",
         "SSH_CLIENT",
         "SSH_TTY",
@@ -755,23 +757,23 @@ pub(crate) fn command_at(program: &Path, home: &Home) -> Command {
         .env("HOME", home.path())
         .env("HIPPIUS_API_URL", no_server())
         .env("HIPPIUS_TOKEN_ORIGIN", no_server())
-        .env("HIPC_TEST_POLL_INTERVAL_MS", POLL_MS.to_string())
+        .env("HIPPIUS_TEST_POLL_INTERVAL_MS", POLL_MS.to_string())
         .stdin(Stdio::null());
     command
 }
 
 /// The pause between two reads of every wait (a VM or App Engine launch, the hAlpha follow)
-/// in a test run, in place of the real 2 or 3 seconds: the debug build `hipc` reads it from
-/// `HIPC_TEST_POLL_INTERVAL_MS`. Short enough that a waited launch costs no real time, long
+/// in a test run, in place of the real 2 or 3 seconds: the debug build `hippius` reads it from
+/// `HIPPIUS_TEST_POLL_INTERVAL_MS`. Short enough that a waited launch costs no real time, long
 /// enough that a wait until `--wait-timeout` sends tens of reads, not thousands.
 pub(crate) const POLL_MS: u64 = 50;
 
-impl Hipc {
+impl Hippius {
     pub(crate) fn new(home: &Home) -> Self {
-        Self::at(Path::new(env!("CARGO_BIN_EXE_hipc")), home)
+        Self::at(Path::new(env!("CARGO_BIN_EXE_hippius")), home)
     }
 
-    /// [`Hipc::new`] for the `hipc` at `program` ([`command_at`]).
+    /// [`Hippius::new`] for the `hippius` at `program` ([`command_at`]).
     pub(crate) fn at(program: &Path, home: &Home) -> Self {
         Self {
             command: command_at(program, home),
@@ -781,9 +783,9 @@ impl Hipc {
         }
     }
 
-    /// Points `hipc` at a test server with no token, as a person who never logged in runs
+    /// Points `hippius` at a test server with no token, as a person who never logged in runs
     /// it, or one whose token is stored in the config. Each request the run sends there is
-    /// checked against the settings it runs with ([`Expected`]), as with [`Hipc::against`].
+    /// checked against the settings it runs with ([`Expected`]), as with [`Hippius::against`].
     pub(crate) fn tokenless(home: &Home, server: &Server) -> Self {
         Self::new(home)
             .env("HIPPIUS_API_URL", server.url())
@@ -801,7 +803,7 @@ impl Hipc {
         self
     }
 
-    /// [`Hipc::new`] with `HIPPIUS_API_URL` unset, so the origin comes from `--api-url`, the
+    /// [`Hippius::new`] with `HIPPIUS_API_URL` unset, so the origin comes from `--api-url`, the
     /// profile, or the default `https://api.hippius.com`: for a test of that choice. The
     /// command must send nothing to the default origin (a login, a dry run, a refusal), name
     /// a local server through the flag or the profile, or go through a local proxy that
@@ -814,7 +816,7 @@ impl Hipc {
     ///
     /// A server named that way gets only its own checks when it is dropped (a route for
     /// each request, and the fixed headers), not the per-run [`Expected`] check of
-    /// [`Hipc::against`]: nothing compares the token and the account header of each request
+    /// [`Hippius::against`]: nothing compares the token and the account header of each request
     /// with the settings of the run.
     pub(crate) fn without_api_url(home: &Home) -> Self {
         Self::new(home)
@@ -822,14 +824,14 @@ impl Hipc {
             .env("ALL_PROXY", no_server())
     }
 
-    /// Points `hipc` at a test server, with the test token in `HIPPIUS_TOKEN`, bound to the
+    /// Points `hippius` at a test server, with the test token in `HIPPIUS_TOKEN`, bound to the
     /// server's origin by `HIPPIUS_TOKEN_ORIGIN`. Each request the run sends there is checked
     /// against the settings it runs with ([`Expected`]).
     pub(crate) fn against(home: &Home, server: &Server) -> Self {
         Self::tokenless(home, server).with_env_token(server.url(), TOKEN)
     }
 
-    /// `token` in `HIPPIUS_TOKEN`, bound to `origin` by `HIPPIUS_TOKEN_ORIGIN`, so `hipc`
+    /// `token` in `HIPPIUS_TOKEN`, bound to `origin` by `HIPPIUS_TOKEN_ORIGIN`, so `hippius`
     /// sends it to a test server off the default origin.
     pub(crate) fn with_env_token(self, origin: &str, token: &str) -> Self {
         self.env("HIPPIUS_TOKEN", token)
@@ -853,7 +855,7 @@ impl Hipc {
         self
     }
 
-    /// Runs `hipc` in `dir`, where the relative file names of its arguments resolve.
+    /// Runs `hippius` in `dir`, where the relative file names of its arguments resolve.
     pub(crate) fn current_dir(mut self, dir: &Path) -> Self {
         self.command.current_dir(dir);
         self
@@ -896,7 +898,7 @@ impl Hipc {
         if self.stdin.is_some() {
             self.command.stdin(Stdio::piped());
         }
-        let child = self.command.spawn().expect("spawn hipc");
+        let child = self.command.spawn().expect("spawn hippius");
         let run = Run(check_output(finish(child, self.stdin.take(), args)));
         if let Some((server, sent_before, expected)) = expected {
             for request in &snapshot(&server.requests)[sent_before..] {
@@ -908,7 +910,7 @@ impl Hipc {
     }
 
     /// The settings this run resolves, from the same config file, flags, and variables
-    /// `hipc` reads, through the same library calls.
+    /// `hippius` reads, through the same library calls.
     fn expected(&self, args: &[&str]) -> Expected {
         let given = |flag: &'static str, variable: &'static str| -> Option<Option<Given>> {
             if let Some(value) = flag_value(args, flag) {
@@ -919,7 +921,7 @@ impl Hipc {
             let source = Source::Variable(variable);
             Some(value.map(|value| Given { value, source }))
         };
-        // Every `?` is a refusal `hipc` makes before it sends anything.
+        // Every `?` is a refusal `hippius` makes before it sends anything.
         let resolved = || {
             let overrides = Overrides {
                 profile: given("--profile", "HIPPIUS_PROFILE")?,
@@ -966,8 +968,8 @@ impl Hipc {
         Expected(resolved(), auth_mode)
     }
 
-    /// The variable `name` as this run sets it, an empty one as unset, as in `hipc`; or the
-    /// value that is not UTF-8, which `hipc` refuses.
+    /// The variable `name` as this run sets it, an empty one as unset, as in `hippius`; or the
+    /// value that is not UTF-8, which `hippius` refuses.
     fn var(&self, name: &str) -> Result<Option<String>, OsString> {
         let Some((_, Some(value))) = self.command.get_envs().find(|(n, _)| *n == name) else {
             return Ok(None);
@@ -995,23 +997,23 @@ fn flag_value(args: &[&str], flag: &str) -> Option<String> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum AuthMode {
     Standard,
-    /// The browser sign-in of `hipc auth login`: never sends `Authorization`, even when `HIPPIUS_TOKEN` or a
-    /// stored token exists.
+    /// The browser sign-in of `hippius auth login`: never sends `Authorization`, even when
+    /// `HIPPIUS_TOKEN` or a stored token exists.
     Unauthenticated,
-    /// `hipc auth logout`: sends the profile's stored token to its bound `token_origin`, never
+    /// `hippius auth logout`: sends the profile's stored token to its bound `token_origin`, never
     /// `HIPPIUS_TOKEN`.
     StoredProfileOnly,
 }
 
-/// The public routes `hipc` reads with no token, even one that is configured
+/// The public routes `hippius` reads with no token, even one that is configured
 /// (`Context::load_public_client`).
 const NO_TOKEN_PATHS: [&str; 2] = ["/api/compute/public-prices/", "/api/dns/prices/"];
 
 /// What each request of one run must carry: the run's settings and the client the library
-/// builds from them, or `None` when they do not resolve and `hipc` refuses before sending.
+/// builds from them, or `None` when they do not resolve and `hippius` refuses before sending.
 struct Expected(Option<Resolved>, AuthMode);
 
-/// One run's inputs as `hipc` reads them, and what they resolve to.
+/// One run's inputs as `hippius` reads them, and what they resolve to.
 struct Resolved {
     file: ConfigFile,
     overrides: Overrides,
@@ -1085,13 +1087,14 @@ impl Expected {
                 _ => assert_eq!(authorization, None, "{what} carries a token"),
             },
         }
-        // This pins the wiring: `hipc` sends, once, each header the library computes for the
+        // This pins the wiring: `hippius` sends, once, each header the library computes for the
         // run's selection and this path. It cannot catch a wrong classification, since the
         // expected value comes from the same header functions; the hand-written tables in
         // the library's `every_plan_route_family_gets_the_header_its_class_gives` and
         // `every_route_family_takes_the_selectors_its_class_gives` tests pin each route
         // family to its class.
-        let method = Method::parse(&request.method).expect("the server records methods hipc sends");
+        let method =
+            Method::parse(&request.method).expect("the server records methods hippius sends");
         let sent = Request::new(method, request.target.clone());
         // The dry-run document names the three headers the library gives the request; a
         // header the request goes out without is present and `null`, never missing.
@@ -1121,7 +1124,7 @@ impl Expected {
 }
 
 /// The client identity of the run's inputs with the token in `authorization` instead. A
-/// token override always wins, so this resolves through the same library calls as `hipc`.
+/// token override always wins, so this resolves through the same library calls as `hippius`.
 fn identity(resolved: &Resolved, authorization: &str) -> String {
     identity_at(&resolved.settings.api_url, resolved, authorization)
 }
@@ -1142,7 +1145,7 @@ fn identity_at(origin: &str, resolved: &Resolved, authorization: &str) -> String
         account: given.account.clone(),
         project: given.project.clone(),
         billing: given.billing.clone(),
-        token: Some(Token::new(token, &Source::Argument).expect("a token `hipc` sent is valid")),
+        token: Some(Token::new(token, &Source::Argument).expect("a token `hippius` sent is valid")),
         // Bound to the origin the token went to, so a stored token sent there resolves too.
         token_origin: Some(Given {
             value: origin.to_owned(),
@@ -1158,7 +1161,7 @@ fn identity_at(origin: &str, resolved: &Resolved, authorization: &str) -> String
         .identity()
 }
 
-/// The checks [`Hipc::run`] makes of every run's output, for a test that runs `hipc` some
+/// The checks [`Hippius::run`] makes of every run's output, for a test that runs `hippius` some
 /// other way: no test secret on stdout or stderr, and stderr in one voice (tenet 15).
 pub(crate) fn check_output(output: Output) -> Output {
     let run = Run(output);
@@ -1183,7 +1186,7 @@ pub(crate) fn assert_no_secret_in(text: &str) {
     assert_no_phrase(text, "the output");
 }
 
-/// The result of one `hipc` run.
+/// The result of one `hippius` run.
 pub(crate) struct Run(Output);
 
 impl Run {
@@ -1215,7 +1218,7 @@ impl Run {
         self.json()
     }
 
-    /// Exit 0, only `note: ` lines on stderr (such as `hipc auth login --web`'s browser
+    /// Exit 0, only `note: ` lines on stderr (such as `hippius auth login --web`'s browser
     /// verification URL and code), and a JSON document on stdout.
     pub(crate) fn ok_with_notes(&self) -> Value {
         assert_eq!(self.code(), Some(0), "stderr: {}", self.stderr());
@@ -1254,7 +1257,7 @@ impl Run {
     }
 
     /// Like [`Run::fails`], after `note: ` lines printed before the failure (such as
-    /// `hipc auth login --web`'s verification URL and code before polling fails).
+    /// `hippius auth login --web`'s verification URL and code before polling fails).
     pub(crate) fn fails_with_notes(&self, exit: i32, code: &str) -> Value {
         assert_eq!(self.code(), Some(exit), "stderr: {}", self.stderr());
         let stdout = self.stdout();
@@ -1341,9 +1344,9 @@ impl Run {
             return;
         }
         // A command line without its subcommand prints that command's help after a blank
-        // line; only the lines before it are hipc's own.
+        // line; only the lines before it are hippius's own.
         let own = match stderr.split_once("\n\n") {
-            Some((own, help)) if self.code() == Some(2) && help.contains("Usage: hipc") => own,
+            Some((own, help)) if self.code() == Some(2) && help.contains("Usage: hippius") => own,
             _ => stderr.as_ref(),
         };
         let lines: Vec<&str> = own.lines().collect();
@@ -1437,7 +1440,7 @@ pub(crate) fn assert_voice(text: &str) {
     );
 }
 
-/// The stderr checker refuses a text-mode exit 2 without a hint, and still checks hipc's
+/// The stderr checker refuses a text-mode exit 2 without a hint, and still checks hippius's
 /// own lines when help follows them.
 #[test]
 fn the_stderr_checker_refuses_an_exit_2_without_a_hint() {
@@ -1452,9 +1455,12 @@ fn the_stderr_checker_refuses_an_exit_2_without_a_hint() {
     };
     for (code, bad) in [
         (2, "error: no such flag\n"),
-        (2, "Error: Bad.\nUsage: hipc\nplain line\n"),
-        (2, "Error: Bad.\nhint: run `hipc --help`\n\nUsage: hipc\n"),
-        (2, "error: no such flag\n\nUsage: hipc\n"),
+        (2, "Error: Bad.\nUsage: hippius\nplain line\n"),
+        (
+            2,
+            "Error: Bad.\nhint: run `hippius --help`\n\nUsage: hippius\n",
+        ),
+        (2, "error: no such flag\n\nUsage: hippius\n"),
         (1, "plain line\n"),
     ] {
         let checked = std::panic::catch_unwind(|| run(code, bad).assert_one_voice());
@@ -1462,7 +1468,7 @@ fn the_stderr_checker_refuses_an_exit_2_without_a_hint() {
     }
     run(
         2,
-        "error: a subcommand is required\nhint: run `hipc --help`\n\nList things\n\nUsage: hipc\n",
+        "error: a subcommand is required\nhint: run `hippius --help`\n\nList things\n\nUsage: hippius\n",
     )
     .assert_one_voice();
     run(1, "error: cannot get the VM `v`: the API answered 500\n").assert_one_voice();
@@ -1559,7 +1565,7 @@ fn the_run_check_refuses_a_header_the_settings_do_not_give() {
     let home = Home::new();
     let api = "http://127.0.0.1:1";
     let other = "http://127.0.0.1:2";
-    let hipc = || Hipc::new(&home).env("HIPPIUS_API_URL", api);
+    let hippius = || Hippius::new(&home).env("HIPPIUS_API_URL", api);
     let token = format!("Token {TOKEN}");
     let fails = |expected: &Expected, url: &str, request: Recorded| {
         let checked = catch_unwind(AssertUnwindSafe(|| expected.check(url, &request)));
@@ -1567,7 +1573,7 @@ fn the_run_check_refuses_a_header_the_settings_do_not_give() {
     };
     let scoped = |headers: &[(&str, &str)]| recorded("/api/compute/vms/", headers);
 
-    let member = hipc().with_env_token(api, TOKEN).expected(&[
+    let member = hippius().with_env_token(api, TOKEN).expected(&[
         "--account",
         MEMBER,
         "compute",
@@ -1616,11 +1622,11 @@ fn the_run_check_refuses_a_header_the_settings_do_not_give() {
     fails(&member, other, scoped(&[("authorization", &token)]));
     fails(&member, other, scoped(&[("x-hippius-account", MEMBER)]));
 
-    let without_token = hipc().expected(&[]);
+    let without_token = hippius().expected(&[]);
     without_token.check(api, &scoped(&[]));
     fails(&without_token, api, scoped(&[("authorization", &token)]));
 
-    let unresolved = hipc().expected(&["--account=nobody", "compute", "vms", "list"]);
+    let unresolved = hippius().expected(&["--account=nobody", "compute", "vms", "list"]);
     assert!(unresolved.0.is_none(), "`nobody` is not an account id");
     fails(&unresolved, api, scoped(&[]));
 }
@@ -1632,7 +1638,7 @@ fn a_server_refuses_an_unscripted_request_when_it_drops() {
     use std::panic::{AssertUnwindSafe, catch_unwind};
 
     let server = Server::start(vec![]);
-    Hipc::against(&Home::new(), &server)
+    Hippius::against(&Home::new(), &server)
         .run(&["api", "GET", "/compute/vms/"])
         .fails(1, "not_found");
     let payload = catch_unwind(AssertUnwindSafe(|| drop(server)))
@@ -1647,7 +1653,7 @@ fn a_server_refuses_an_unscripted_request_when_it_drops() {
 
     let failed = catch_unwind(|| {
         let server = Server::start(vec![]);
-        Hipc::against(&Home::new(), &server)
+        Hippius::against(&Home::new(), &server)
             .run(&["api", "GET", "/compute/vms/"])
             .fails(1, "not_found");
         panic!("the test's own failure");
@@ -1670,7 +1676,7 @@ pub(crate) fn one_request_dry_run(mut request: Value) -> Value {
 
 /// The dry run `doc` without `confirmation` and `confirmation_when`, for a test of the
 /// requests it lists: the examples test checks those two fields of every command's dry run
-/// against `hipc schema`.
+/// against `hippius schema`.
 pub(crate) fn requests_part(mut doc: Value) -> Value {
     if let Value::Object(fields) = &mut doc {
         fields.shift_remove("confirmation");

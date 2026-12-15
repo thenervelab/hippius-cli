@@ -4,7 +4,7 @@
 //! Enforces:
 //! - Blank-disk re-initialization (`share_c_version == None`) is permitted only on a VM's very
 //!   first grant (`!initialized && confirmed_stamp == 0`) or after an explicit one-shot
-//!   `hipc compute seal approve-reinit <vm_id> --yes`.
+//!   `hippius compute seal approve-reinit <vm_id> --yes`.
 //! - At most [`MAX_UNCONFIRMED_RELEASES`] (`8`) releases without a confirmed M2 volume stamp, so a
 //!   hostile relay dropping `/v1/guardian/stamp/confirm` cannot freeze `confirmed_stamp` forever.
 //! - Fresh random 32-byte single-use `stamp_token` per M2 release (storing only its SHA-256 hash),
@@ -124,7 +124,7 @@ pub fn default_state_path(home: Option<PathBuf>) -> Result<PathBuf> {
         Some(home) => Ok(home.join(".config").join("hippius").join("seal_state.json")),
         None => Err(Error::usage(
             "`HOME` is not set, so the seal anti-rollback state has no default path",
-            "set `HOME` to a private home directory before running `hipc compute seal`",
+            "set `HOME` to a private home directory before running `hippius compute seal`",
         )),
     }
 }
@@ -361,7 +361,7 @@ impl SealStateFile {
                     parsed.version,
                     path.display()
                 ),
-                "upgrade `hipc` to read this seal state version",
+                "upgrade `hippius` to read this seal state version",
             ));
         }
         Ok(parsed)
@@ -714,7 +714,7 @@ mod tests {
     #[test]
     fn anti_rollback_reinit_unconfirmed_cap_and_stamp_cas_enforced() {
         assert!(default_state_path(None).is_err());
-        let dir = std::env::temp_dir().join(format!("hipc-seal-state-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("hippius-seal-state-{}", std::process::id()));
         drop(std::fs::remove_dir_all(&dir));
         let state_path = default_state_path(Some(dir.clone())).unwrap();
         assert_eq!(

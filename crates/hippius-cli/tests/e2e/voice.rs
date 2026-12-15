@@ -1,7 +1,7 @@
 //! Tenet 15, "Phrasing": a representative message of each kind, checked against the rules
 //! a program can check.
 
-use crate::common::{Hipc, Home, Reply, Run, Server, assert_voice, route};
+use crate::common::{Hippius, Home, Reply, Run, Server, assert_voice, route};
 
 /// Checks the `message` and the `hint` of a JSON error.
 fn assert_error_voice(error: &serde_json::Value) {
@@ -21,27 +21,27 @@ fn each_kind_of_error_follows_the_phrasing_rules() {
     )]);
     let errors = [
         // usage: a malformed flag value.
-        Hipc::against(&home, &server)
+        Hippius::against(&home, &server)
             .run(&["--account", "nope", "account", "get"])
             .fails(2, "usage"),
         // confirmation_required: a write without `--yes` on a pipe.
-        Hipc::against(&home, &server)
+        Hippius::against(&home, &server)
             .run(&["s3", "buckets", "create", "photos"])
             .fails(2, "confirmation_required"),
         // reveal_required: a one-time secret without `--reveal`.
-        Hipc::against(&home, &server)
+        Hippius::against(&home, &server)
             .run(&["s3", "tokens", "create", "--kind", "master", "--yes"])
             .fails(2, "reveal_required"),
         // auth: no token at all.
-        Hipc::tokenless(&home, &server)
+        Hippius::tokenless(&home, &server)
             .run(&["compute", "quota"])
             .fails(1, "auth"),
         // internal: an answer that is not JSON.
-        Hipc::against(&home, &server)
+        Hippius::against(&home, &server)
             .run(&["compute", "quota"])
             .fails(1, "internal"),
         // account_scope_unsupported: a membership on a personal-only route.
-        Hipc::against(&home, &server)
+        Hippius::against(&home, &server)
             .run(&[
                 "--account",
                 crate::common::MEMBER,
@@ -85,10 +85,10 @@ fn notes_and_warnings_follow_the_phrasing_rules_and_carry_their_label() {
             ),
         ),
     ]);
-    let stop = Hipc::against(&home, &server)
+    let stop = Hippius::against(&home, &server)
         .run(&["--output", "text", "compute", "vms", "stop", "vm1", "--yes"]);
     assert_voice(&only_line(&stop, "warning: "));
-    let checkout = Hipc::against(&home, &server).run(&[
+    let checkout = Hippius::against(&home, &server).run(&[
         "--output",
         "text",
         "--yes",
@@ -107,7 +107,7 @@ fn notes_and_warnings_follow_the_phrasing_rules_and_carry_their_label() {
 /// prints its `error:` and `hint:` lines (tenet 2).
 #[test]
 fn quiet_still_prints_the_error_and_the_hint_of_a_failure() {
-    let run = Hipc::new(&Home::new()).run(&["--quiet", "--output", "text", "auth", "logout"]);
+    let run = Hippius::new(&Home::new()).run(&["--quiet", "--output", "text", "auth", "logout"]);
     assert_eq!(run.code(), Some(2));
     assert_eq!(run.stdout(), "");
     assert_eq!(
@@ -115,14 +115,14 @@ fn quiet_still_prints_the_error_and_the_hint_of_a_failure() {
         "error: this would remove the stored token from the profile `default`, and `--yes` \
          was not passed\nhint: pass `--yes` to confirm\n"
     );
-    let run = Hipc::new(&Home::new()).run(&[
+    let run = Hippius::new(&Home::new()).run(&[
         "--quiet", "--output", "text", "compute", "vms", "get", "a/b",
     ]);
     assert_eq!(run.code(), Some(2));
     assert_eq!(
         run.stderr(),
         "error: invalid value `a/b` for `<VM_ID>`: a VM id is 1 to 64 letters, digits, `-`, \
-         and `_`\nhint: run `hipc compute vms get --help`\n"
+         and `_`\nhint: run `hippius compute vms get --help`\n"
     );
 }
 
@@ -153,7 +153,7 @@ fn the_voice_checker_refuses_what_tenet_15_forbids() {
         "the API's `next` link `x` has no page number",
         "write the rules as `{\"rules\": [...]}`",
         "`--account` is `nope`",
-        "run `hipc api POST '/a b/' --reveal`",
+        "run `hippius api POST '/a b/' --reveal`",
         "invalid value `0` for `--limit <LIMIT>`: 0 is not in `1..=500`",
     ] {
         assert_voice(good);

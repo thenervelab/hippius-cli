@@ -1,9 +1,9 @@
 //! Runs a command of a group an extension serves: its program, found by
-//! [`super::lookup::find`], replaces `hipc` (contract v1, amendments A, B, F and H).
+//! [`super::lookup::find`], replaces `hippius` (contract v1, amendments A, B, F and H).
 //!
-//! `hipc` reads its own global flags anywhere before `--`, its config, and the profile's
+//! `hippius` reads its own global flags anywhere before `--`, its config, and the profile's
 //! extension token, refuses what the extension must not run with, and then `exec`s the
-//! program, so the extension's exit code, signals and terminal are its own. `hipc` prints
+//! program, so the extension's exit code, signals and terminal are its own. `hippius` prints
 //! nothing on that path; any output after it is the extension's.
 
 use std::ffi::OsString;
@@ -18,17 +18,17 @@ use crate::cli::{Cli, Global};
 use crate::context::{self, Context};
 use crate::output::{Mode, Terminal};
 
-/// The extension contract `hipc` speaks, which `HIPC_CONTRACT` names.
+/// The extension contract `hippius` speaks, which `HIPC_CONTRACT` names.
 pub(crate) const CONTRACT: u64 = 1;
 
-/// The global flags of `hipc` that take no value. `--json` counts as `--output json`.
+/// The global flags of `hippius` that take no value. `--json` counts as `--output json`.
 const SWITCHES: [&str; 6] = ["json", "yes", "no-input", "dry-run", "debug", "quiet"];
 
 /// The one origin a token handed to an extension belongs to (tenet 8).
 const TOKEN_ORIGIN: &str = "https://api.hippius.com";
 
 /// The hint of a refusal about the extension's token: the user stores a new one.
-const LOGIN_HINT: &str = "ask the user to run `hipc auth login --extension drive --paste`";
+const LOGIN_HINT: &str = "ask the user to run `hippius auth login --extension drive --paste`";
 
 /// Runs `group` of `extension` with the words of `args`, the whole command line, by
 /// replacing this process with `program`. It returns only when it does not: with the
@@ -77,7 +77,7 @@ fn command(
     Ok(command)
 }
 
-/// The words of `args`, the whole command line, split into `hipc`'s global flags with their
+/// The words of `args`, the whole command line, split into `hippius`'s global flags with their
 /// values, and the words after the first `depth` command words (`drive files`), which are the
 /// extension's. A global flag is taken anywhere before `--` (tenet 2 reserves the names under
 /// an extension's group), and, as clap does, a value that starts with `-` is not taken.
@@ -119,14 +119,14 @@ pub(crate) fn split(args: &[OsString], depth: usize) -> (Vec<OsString>, Vec<OsSt
     (globals, words)
 }
 
-/// The global flags `globals` give, read by the same parser as any `hipc` command.
+/// The global flags `globals` give, read by the same parser as any `hippius` command.
 ///
 /// # Errors
 ///
-/// `usage` for a flag whose value `hipc` does not take, naming the flag and never the value,
+/// `usage` for a flag whose value `hippius` does not take, naming the flag and never the value,
 /// which may be a word of the extension's that was meant for it.
 fn parse_globals(globals: &[OsString]) -> Result<Global> {
-    let argv = ["hipc".into(), "version".into()]
+    let argv = ["hippius".into(), "version".into()]
         .into_iter()
         .chain(globals.iter().cloned());
     Cli::try_parse_from::<_, OsString>(argv)
@@ -137,8 +137,10 @@ fn parse_globals(globals: &[OsString]) -> Result<Global> {
                 .map(|flag| format!("`{flag}`"));
             let flag = flag.as_deref().unwrap_or("a global flag");
             Error::usage(
-                format!("{flag} is a global flag of hipc, and its value here is not one it takes"),
-                "see `hipc --help` for the global flags, which mean the same under an \
+                format!(
+                    "{flag} is a global flag of hippius, and its value here is not one it takes"
+                ),
+                "see `hippius --help` for the global flags, which mean the same under an \
                  extension's group; pass the extension's own option under another name",
             )
         })
@@ -146,7 +148,7 @@ fn parse_globals(globals: &[OsString]) -> Result<Global> {
 
 /// The extension's argv after its program name: the group, the words, and the global flags
 /// that apply to it once each, before a `--` so the extension reads them as flags (contract
-/// v1, amendment B). `--output` is resolved, so the extension prints what `hipc` would.
+/// v1, amendment B). `--output` is resolved, so the extension prints what `hippius` would.
 pub(crate) fn child_args(
     group: &str,
     mut words: Vec<OsString>,
@@ -209,14 +211,14 @@ fn check_profile_name(profile: &str, extension: &Extension) -> Result<()> {
              name does not",
             extension.name
         ),
-        "pass `--profile <NAME>` with such a name, after `hipc auth login --profile <NAME>`",
+        "pass `--profile <NAME>` with such a name, after `hippius auth login --profile <NAME>`",
     ))
 }
 
 /// Refuses an account, project, or billing account other than the token's own, by flag,
 /// variable, or the profile (tenet 12): an extension acts only in the token's own account.
 fn check_scope(settings: &Settings, extension: &Extension, group: &str) -> Result<()> {
-    let command = ["hipc"]
+    let command = ["hippius"]
         .iter()
         .chain(extension.parent)
         .chain([&group])
@@ -252,7 +254,7 @@ pub(super) fn hands_a_token(
         && matches!(handed_token(config, settings, extension), Ok(Some(_)))
 }
 
-/// The token `hipc` hands the extension, or `None` when the profile holds none for it: the
+/// The token `hippius` hands the extension, or `None` when the profile holds none for it: the
 /// extension then runs without one, and a command of it that needs one says so (contract v1,
 /// amendment A). Never the profile's own token, and only when both the token and this run
 /// are for the default origin, the one the extension's token belongs to (tenet 8).
@@ -275,7 +277,7 @@ fn handed_token(
         return Err(Error::new(
             Failure::Auth,
             format!(
-                "the {} token of the profile was stored for another origin than `{}`, so hipc \
+                "the {} token of the profile was stored for another origin than `{}`, so hippius \
                  does not hand it over",
                 extension.name, TOKEN_ORIGIN
             ),
@@ -290,7 +292,7 @@ fn handed_token(
         return Err(Error::new(
             Failure::Auth,
             format!(
-                "this run targets `{}`, set by {}, and hipc hands the {} token over only when it \
+                "this run targets `{}`, set by {}, and hippius hands the {} token over only when it \
                  targets `{}`",
                 settings.api_url, settings.api_url_source, extension.name, TOKEN_ORIGIN
             ),
@@ -329,12 +331,12 @@ fn exec(command: &mut Command, program: &Path) -> Error {
     ))
 }
 
-/// No release of `hipc` for another system runs an extension: [`super::lookup::find`]
+/// No release of `hippius` for another system runs an extension: [`super::lookup::find`]
 /// refuses one there, and this keeps the refusal should a program reach here.
 #[cfg(not(unix))]
 fn exec(_: &mut Command, _: &Path) -> Error {
     Error::usage(
-        "hipc runs extensions only on Linux and macOS",
+        "hippius runs extensions only on Linux and macOS",
         "run the extension's program on its own",
     )
 }
@@ -344,7 +346,7 @@ mod tests {
     use super::*;
 
     fn words(line: &str) -> Vec<OsString> {
-        std::iter::once("hipc")
+        std::iter::once("hippius")
             .chain(line.split(' '))
             .map(OsString::from)
             .collect()
@@ -394,7 +396,7 @@ mod tests {
         use std::os::unix::ffi::OsStringExt as _;
         let odd = OsString::from_vec(vec![b'-', b'-', 0xff]);
         let args = [
-            OsString::from("hipc"),
+            OsString::from("hippius"),
             "drive".into(),
             "key".into(),
             odd.clone(),
@@ -404,9 +406,9 @@ mod tests {
         assert_eq!(rest, [odd]);
     }
 
-    /// The flags are read as `hipc` reads them, and a bad value names the flag only.
+    /// The flags are read as `hippius` reads them, and a bad value names the flag only.
     #[test]
-    fn the_global_flags_are_parsed_as_hipc_parses_them() {
+    fn the_global_flags_are_parsed_as_hippius_parses_them() {
         let global = parse_globals(&[
             "--json".into(),
             "--profile=work".into(),
@@ -427,7 +429,7 @@ mod tests {
             assert_eq!(
                 error.message(),
                 format!(
-                    "`{flag}` is a global flag of hipc, and its value here is not one it takes"
+                    "`{flag}` is a global flag of hippius, and its value here is not one it takes"
                 )
             );
         }
@@ -437,7 +439,7 @@ mod tests {
             parse_globals(&["--json".into(), "--output".into(), "text".into()]).unwrap_err();
         assert_eq!(
             error.message(),
-            "`--json` is a global flag of hipc, and its value here is not one it takes"
+            "`--json` is a global flag of hippius, and its value here is not one it takes"
         );
     }
 
@@ -492,7 +494,7 @@ mod tests {
         }
     }
 
-    /// The switches and value options here are every global flag of `hipc`, so none can
+    /// The switches and value options here are every global flag of `hippius`, so none can
     /// reach the extension as a word.
     #[test]
     fn every_global_flag_is_known() {

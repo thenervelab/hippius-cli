@@ -1,12 +1,12 @@
 //! Tenet 15, "The server's words are quoted, not adopted": an error from an answer is
-//! hipc's sentence about what it was doing, then the server's text in backticks, with a hint
+//! hippius's sentence about what it was doing, then the server's text in backticks, with a hint
 //! per code where the fix is known.
 
 use serde_json::Value;
 
-use crate::common::{Hipc, Home, MEMBER, Reply, Server, no_server, route};
+use crate::common::{Hippius, Home, MEMBER, Reply, Server, no_server, route};
 
-/// `hipc compute vms get vm1` against a server that answers `status` with `body`: a failure
+/// `hippius compute vms get vm1` against a server that answers `status` with `body`: a failure
 /// with exit 1 and `code`, and its error object.
 fn get_vm(status: u16, body: &str, extra: &[&str], code: &str) -> Value {
     let server = Server::start(vec![route(
@@ -16,7 +16,7 @@ fn get_vm(status: u16, body: &str, extra: &[&str], code: &str) -> Value {
     )]);
     let mut args = extra.to_vec();
     args.extend(["compute", "vms", "get", "vm1"]);
-    Hipc::against(&Home::new(), &server)
+    Hippius::against(&Home::new(), &server)
         .run(&args)
         .fails(1, code)
 }
@@ -32,7 +32,7 @@ fn the_message_names_the_operation_and_quotes_the_server_unchanged() {
     // A 404 on an id names the command that lists the ids.
     assert_eq!(
         error["hint"],
-        "run `hipc compute vms list` to see what exists"
+        "run `hippius compute vms list` to see what exists"
     );
     let bare = get_vm(404, "", &[], "not_found");
     assert_eq!(
@@ -42,7 +42,7 @@ fn the_message_names_the_operation_and_quotes_the_server_unchanged() {
 }
 
 /// A backtick in the server's text is escaped, so the text cannot close the literal early
-/// and have the rest read as hipc's own words.
+/// and have the rest read as hippius's own words.
 #[test]
 fn a_backtick_in_the_server_text_cannot_end_the_quote() {
     let error = get_vm(
@@ -70,7 +70,7 @@ fn the_json_message_is_the_text_after_error() {
         Reply::json(404, body),
     )]);
     let args = ["compute", "vms", "get", "vm1"];
-    let error = Hipc::against(&Home::new(), &server)
+    let error = Hippius::against(&Home::new(), &server)
         .run(&args)
         .fails(1, "not_found");
     let message = error["message"].as_str().unwrap();
@@ -86,7 +86,7 @@ fn the_json_message_is_the_text_after_error() {
         "No `vm` \u{1b}]52;c;aGVsbG8=\u{7} here\nhint: x"
     );
     let text =
-        Hipc::against(&Home::new(), &server).run(&[&["--output", "text"][..], &args].concat());
+        Hippius::against(&Home::new(), &server).run(&[&["--output", "text"][..], &args].concat());
     let first = text.stderr().lines().next().unwrap();
     assert_eq!(first, format!("error: {message}"));
 }
@@ -95,7 +95,7 @@ fn the_json_message_is_the_text_after_error() {
 /// confirmation prompt is one line on a terminal: a carriage return in it would redraw the
 /// line, so the person confirms one thing and the request carries another. The name is
 /// escaped in the refusal's message in both modes, and no raw control character reaches
-/// stderr; `hipc compute kubernetes clusters delete` reads the cluster first and names it.
+/// stderr; `hippius compute kubernetes clusters delete` reads the cluster first and names it.
 #[test]
 fn a_control_character_in_a_server_name_cannot_redraw_the_question() {
     let server = Server::start(vec![route(
@@ -107,7 +107,7 @@ fn a_control_character_in_a_server_name_cannot_redraw_the_question() {
         ),
     )]);
     let args = ["compute", "kubernetes", "clusters", "delete", "7"];
-    let error = Hipc::against(&Home::new(), &server)
+    let error = Hippius::against(&Home::new(), &server)
         .run(&args)
         .fails(2, "confirmation_required");
     let message = error["message"].as_str().unwrap();
@@ -119,7 +119,7 @@ fn a_control_character_in_a_server_name_cannot_redraw_the_question() {
         "{message}"
     );
     let text =
-        Hipc::against(&Home::new(), &server).run(&[&["--output", "text"][..], &args].concat());
+        Hippius::against(&Home::new(), &server).run(&[&["--output", "text"][..], &args].concat());
     let stderr = text.stderr();
     assert!(
         !stderr.chars().any(|c| c.is_control() && c != '\n'),
@@ -166,7 +166,7 @@ fn each_code_gets_the_hint_its_fix_is_known_by() {
             "not_a_member",
             &["--account", MEMBER],
             r#"{"code":"not_a_member"}"#,
-            Some("run `hipc account list` to see the accounts the token can act in"),
+            Some("run `hippius account list` to see the accounts the token can act in"),
         ),
         (
             429,
@@ -217,9 +217,9 @@ fn each_code_gets_the_hint_its_fix_is_known_by() {
 /// text goes to `details`.
 #[test]
 fn a_refused_connection_names_the_host_and_keeps_the_library_text_in_details() {
-    // `Hipc::new` aims at `no_server()`, a loopback port that refuses connections.
+    // `Hippius::new` aims at `no_server()`, a loopback port that refuses connections.
     let host = no_server().strip_prefix("http://").unwrap();
-    let run = Hipc::new(&Home::new())
+    let run = Hippius::new(&Home::new())
         .env("HIPPIUS_TOKEN", "tok_abcdefghijklmnop")
         .run(&["compute", "vms", "get", "vm1"]);
     let error = run.fails(1, "unavailable");

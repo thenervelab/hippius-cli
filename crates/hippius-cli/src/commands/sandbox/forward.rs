@@ -1,4 +1,5 @@
-//! `hipc sandbox forward`: authenticated local loopback port forwarding (`127.0.0.1:<local_port>`
+//! `hippius sandbox forward`: authenticated local loopback port forwarding
+//! (`127.0.0.1:<local_port>`
 //! -> `127.0.0.1:<remote_port>` inside the attested SEV-SNP guest VM over end-to-end TLS 1.3 mTLS,
 //! exposing zero public ports).
 //!
@@ -281,7 +282,7 @@ pub(super) fn resolve_ports(args: &SandboxForward) -> Result<(u16, u16)> {
     match (args.local_port, args.remote_port) {
         (Some(local), Some(remote)) => Ok((local, remote)),
         _ => Err(Error::usage(
-            "`hipc sandbox forward` requires `<LOCAL_PORT>:<REMOTE_PORT>` or both `--local-port \
+            "`hippius sandbox forward` requires `<LOCAL_PORT>:<REMOTE_PORT>` or both `--local-port \
              <PORT>` and `--remote-port <PORT>`",
             "pass `8080:8000` or `--local-port 8080 --remote-port 8000`",
         )),
@@ -420,13 +421,13 @@ fn relay_connections(
                 403,
                 "Forbidden",
                 "the Host of this request is not a loopback name; pass `--allow-host <host>` to \
-                 `hipc sandbox forward` to relay it",
+                 `hippius sandbox forward` to relay it",
             ),
             Ok((bytes, true)) if requests_upgrade(&bytes) => write_http_error(
                 &mut sock,
                 501,
                 "Not Implemented",
-                "hipc sandbox forward carries one request and one response per connection, and \
+                "hippius sandbox forward carries one request and one response per connection, and \
                  cannot switch protocols (Upgrade)",
             ),
             Ok((bytes, is_http)) if !bytes.is_empty() => {
@@ -850,7 +851,7 @@ mod tests {
     fn the_listening_document_is_one_flushed_line_and_a_lost_stdout_is_internal() {
         use clap::Parser as _;
 
-        let cli = crate::cli::Cli::try_parse_from(["hipc", "version"]).unwrap();
+        let cli = crate::cli::Cli::try_parse_from(["hippius", "version"]).unwrap();
         let terminal = output::Terminal::detect();
         let ctx = Context::new(
             &cli.global,

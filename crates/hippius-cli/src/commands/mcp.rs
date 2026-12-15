@@ -1,6 +1,6 @@
-//! `hipc mcp`: native Model Context Protocol (JSON-RPC 2.0) stdio server exposing curated
+//! `hippius mcp`: native Model Context Protocol (JSON-RPC 2.0) stdio server exposing curated
 //! single-account Hippius tools alongside `hippius_cli_search` and `hippius_cli_run` over the full
-//! `hipc schema` command table.
+//! `hippius schema` command table.
 
 mod content;
 mod dispatch;
@@ -30,7 +30,7 @@ const INVALID_REQUEST: i32 = -32600;
 const METHOD_NOT_FOUND: i32 = -32601;
 const INVALID_PARAMS: i32 = -32602;
 
-/// Entrypoint for `hipc mcp [--read-only]`.
+/// Entrypoint for `hippius mcp [--read-only]`.
 pub(crate) fn run(ctx: &Context<'_>, args: McpArgs) -> Result<Printed> {
     if ctx.dry_run() {
         return Ok(Printed::Document(local_dry_run(
@@ -504,7 +504,7 @@ mod tests {
     fn args_without_env_values_stay_as_given_and_a_missing_temp_dir_is_an_error() {
         let words =
             |words: &[&str]| -> Vec<String> { words.iter().map(ToString::to_string).collect() };
-        let base = std::path::Path::new("/nonexistent/hipc");
+        let base = std::path::Path::new("/nonexistent/hippius");
         let exec = words(&["sandbox", "exec"]);
         for args in [
             words(&["sbx_1", "--", "env", "--env", "A=1"]),
@@ -1097,7 +1097,7 @@ mod tests {
         clippy::too_many_lines,
         reason = "exercises all 17 MCP tools, safety gates, argument validators, and error formatters"
     )]
-    fn all_seventeen_tools_and_safety_gates_build_exact_validated_hipc_invocations() {
+    fn all_seventeen_tools_and_safety_gates_build_exact_validated_hippius_invocations() {
         let schema_doc = spec::schema(&[]).unwrap();
         let cfg = default_cfg(false);
         let ro_cfg = default_cfg(true);
@@ -1225,7 +1225,7 @@ mod tests {
             "--bucket-id=0f8fad5b-d9cb-469f-a165-70867728950e".to_owned(),
             "--all".to_owned(),
         ]));
-        // Unconfirmed write refused BEFORE spawning `hipc`!
+        // Unconfirmed write refused BEFORE spawning `hippius`!
         let (unconf, calls) = call_with_mock(
             &cfg,
             &schema_doc,
@@ -2024,7 +2024,7 @@ mod tests {
         assert_eq!(spawn_err["result"]["isError"], true);
 
         // Secret-bearing fallback stdout redaction: if `--secret-file` fails after minting and
-        // child `hipc` prints the minted secret JSON on stdout, MCP redacts `partial_result`.
+        // child `hippius` prints the minted secret JSON on stdout, MCP redacts `partial_result`.
         let (secret_redacted, _) = call_with_mock(
             &cfg,
             &schema_doc,

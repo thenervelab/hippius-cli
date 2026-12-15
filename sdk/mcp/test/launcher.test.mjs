@@ -1,18 +1,31 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 
 import {
   isTurnedOn,
-  MIN_HIPC_VERSION,
+  MIN_CLI_VERSION,
+  PINNED_CLI_VERSION,
+  PINNED_TARBALL_SHA256,
+  bootstrapCli,
   compareSemver,
-  findInstalledHipc,
+  findInstalledCli,
   parseSemver,
   parseSha256Sums,
-  probeHipcBinary,
+  probeCliBinary,
   resolvePlatformTarget,
   runMcp,
   signalToExitCode,
@@ -20,14 +33,152 @@ import {
 } from "../lib/launcher.mjs";
 
 test("parseSemver, compareSemver, and signalToExitCode handle versions and POSIX signals", () => {
-  assert.deepEqual(parseSemver("hipc 0.28.0"), [0, 28, 0]);
+  assert.deepEqual(parseSemver("hippius 0.28.0"), [0, 28, 0]);
   assert.deepEqual(parseSemver("v0.28.1"), [0, 28, 1]);
+  assert.equal(parseSemver("hipc 0.28.0"), null, "the old binary prefix is not accepted");
   assert.equal(parseSemver("0.28.0-rc1"), null);
-  assert.equal(compareSemver("0.28.0", MIN_HIPC_VERSION), 0);
+  assert.equal(compareSemver("0.28.0", MIN_CLI_VERSION), 0);
   assert.equal(compareSemver("0.27.1", "0.28.0"), -1);
   assert.equal(compareSemver("0.29.0", "0.28.0"), 1);
   assert.equal(signalToExitCode("SIGINT"), 130);
   assert.equal(signalToExitCode("SIGTERM"), 143);
+});
+
+test("findInstalledCli ignores hipc and skips the IPFS-era hippius 0.2.x on PATH", () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), "hippius-mcp-path-"));
+  chmodSync(dir, 0o700);
+  // Newer than any real install, so a `hippius` on the test machine cannot match.
+  const minVersion = "999.0.0";
+  try {
+    const [oldDir, sdkDir, cliDir] = ["hipc", "sdk", "cli"].map((n) => path.join(dir, n));
+    for (const d of [oldDir, sdkDir, cliDir]) mkdirSync(d, { mode: 0o700 });
+    writeFileSync(path.join(oldDir, "hipc"), "#!/bin/sh\necho 'hipc 999.0.0'\n", { mode: 0o700 });
+    writeFileSync(path.join(oldDir, "hippius"), "#!/bin/sh\necho 'hipc 999.0.0'\n", { mode: 0o700 });
+    writeFileSync(path.join(sdkDir, "hippius"), "#!/bin/sh\necho 'hippius 0.2.77'\n", { mode: 0o700 });
+    const PATH = [oldDir, sdkDir].join(path.delimiter);
+    assert.equal(findInstalledCli({ env: { PATH }, homeDir: dir, minVersion }), null);
+    assert.equal(
+      findInstalledCli({ env: { PATH, HIPC_BIN: path.join(oldDir, "hipc") }, homeDir: dir, minVersion }),
+      null,
+      "HIPC_BIN is not read"
+    );
+
+    const cli = path.join(cliDir, "hippius");
+    writeFileSync(cli, "#!/bin/sh\necho 'hippius 999.0.0'\n", { mode: 0o700 });
+    const found = findInstalledCli({
+      env: { PATH: [PATH, cliDir].join(path.delimiter) },
+      homeDir: dir,
+      minVersion,
+    });
+    assert.equal(found?.version, "999.0.0");
+    assert.equal(found?.path, realpathSync(cli));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+/** A `download` stand-in that serves `files` by URL basename and records what was asked for. */
+function fakeDownload(files) {
+  const urls = [];
+  const download = async (url, dest) => {
+    urls.push(url);
+    const body = files[path.posix.basename(url)];
+    if (body === undefined) throw new Error(`HTTP 404 fetching ${url}`);
+    writeFileSync(dest, body);
+    return url;
+  };
+  return { download, urls };
+}
+
+test("bootstrapCli fails closed while no release or no digest is pinned", async () => {
+  const homeDir = mkdtempSync(path.join(os.tmpdir(), "hippius-mcp-unpinned-"));
+  const { download, urls } = fakeDownload({});
+  const target = resolvePlatformTarget();
+  const skip = { HIPPIUS_INSTALL_SKIP_SIGNATURE: "1" };
+  try {
+    for (const env of [{}, skip]) {
+      await assert.rejects(
+        bootstrapCli({ env, homeDir, download, pinnedVersion: null, pinnedShas: {} }),
+        /no release to download.*uvx --from hippius hipc mcp.*HIPPIUS_BIN/
+      );
+    }
+    for (const pinnedShas of [{}, { [target]: "" }, { [target]: "abc123" }]) {
+      for (const env of [{}, skip, { HIPPIUS_MCP_CLI_VERSION: "v1.2.3" }]) {
+        await assert.rejects(
+          bootstrapCli({ env, homeDir, download, pinnedVersion: "1.2.3", pinnedShas }),
+          /refusing to download hippius v1\.2\.3: this launcher has no pinned SHA-256 digest.*pip install -U hippius/
+        );
+      }
+    }
+    assert.deepEqual(urls, [], "nothing is downloaded");
+    assert.equal(existsSync(path.join(homeDir, ".cache")), false, "nothing is written");
+  } finally {
+    rmSync(homeDir, { recursive: true, force: true });
+  }
+});
+
+test("bootstrapCli installs hippius only when the tarball matches the pinned digest", async () => {
+  const homeDir = mkdtempSync(path.join(os.tmpdir(), "hippius-mcp-pinned-"));
+  const target = resolvePlatformTarget();
+  const tarballName = `hippius-${target}.tar.gz`;
+  try {
+    writeFileSync(path.join(homeDir, "hippius"), "#!/bin/sh\necho 'hippius 1.2.3'\n", { mode: 0o700 });
+    execFileSync("tar", ["-czf", path.join(homeDir, tarballName), "-C", homeDir, "hippius"]);
+    const tarball = readFileSync(path.join(homeDir, tarballName));
+    const digest = createHash("sha256").update(tarball).digest("hex");
+    const { download, urls } = fakeDownload({
+      SHA256SUMS: `${digest}  ${tarballName}\n`,
+      [tarballName]: tarball,
+    });
+    const opts = {
+      // Keeps the test off the machine's own cosign; the pinned digest still applies.
+      env: { HIPPIUS_INSTALL_SKIP_SIGNATURE: "1" },
+      homeDir,
+      download,
+      pinnedVersion: "1.2.3",
+    };
+    const cached = path.join(homeDir, ".cache", "hippius", "bin", "hippius");
+
+    await assert.rejects(
+      bootstrapCli({ ...opts, pinnedShas: { [target]: "0".repeat(64) } }),
+      /does not match compiled-in pinned digest/
+    );
+    assert.equal(existsSync(cached), false);
+
+    const got = await bootstrapCli({ ...opts, pinnedShas: { [target]: digest } });
+    rmSync(got.cleanupDir, { recursive: true, force: true });
+    assert.equal(got.version, "1.2.3");
+    assert.ok(existsSync(cached));
+    assert.equal(
+      urls.at(-1),
+      `https://github.com/thenervelab/hippius-cli/releases/download/v1.2.3/${tarballName}`
+    );
+  } finally {
+    rmSync(homeDir, { recursive: true, force: true });
+  }
+});
+
+test("release pin is either absent or complete, and server.json agrees with it", () => {
+  const server = JSON.parse(readFileSync(new URL("../server.json", import.meta.url), "utf8"));
+  const pypi = server.packages.find((p) => p.registryType === "pypi");
+  const command = pypi.runtimeArguments.at(-2).value;
+  if (PINNED_CLI_VERSION === null) {
+    assert.deepEqual(PINNED_TARBALL_SHA256, {});
+    // The only wheel server.json can name today installs `hipc`.
+    assert.deepEqual([pypi.version, command], ["0.28.0", "hipc"]);
+    return;
+  }
+  const targets = [
+    ["darwin", "arm64"],
+    ["darwin", "x64"],
+    ["linux", "x64"],
+    ["linux", "arm64"],
+  ].map(([platform, arch]) => resolvePlatformTarget(platform, arch));
+  assert.deepEqual(Object.keys(PINNED_TARBALL_SHA256).sort(), targets.sort());
+  for (const digest of Object.values(PINNED_TARBALL_SHA256)) assert.match(digest, /^[0-9a-f]{64}$/);
+  assert.equal(compareSemver(MIN_CLI_VERSION, "0.28.0"), 1, "0.28.0 only ships hipc");
+  assert.ok(compareSemver(PINNED_CLI_VERSION, MIN_CLI_VERSION) >= 0);
+  assert.deepEqual([pypi.version, command], [PINNED_CLI_VERSION, "hippius"]);
 });
 
 test("isTurnedOn reads the install switches as install.sh does", () => {
@@ -51,12 +202,12 @@ test("parseSha256Sums and verifySha256File enforce strict digests and safe filen
   const dir = mkdtempSync(path.join(os.tmpdir(), "hippius-mcp-test-"));
   chmodSync(dir, 0o700);
   try {
-    const file = path.join(dir, "hipc-x86_64-unknown-linux-musl.tar.gz");
-    writeFileSync(file, "hipc-test-payload");
-    const hex = createHash("sha256").update("hipc-test-payload").digest("hex");
+    const file = path.join(dir, "hippius-x86_64-unknown-linux-musl.tar.gz");
+    writeFileSync(file, "hippius-test-payload");
+    const hex = createHash("sha256").update("hippius-test-payload").digest("hex");
 
-    const map = parseSha256Sums(`${hex}  hipc-x86_64-unknown-linux-musl.tar.gz\n`);
-    assert.equal(map.get("hipc-x86_64-unknown-linux-musl.tar.gz"), hex);
+    const map = parseSha256Sums(`${hex}  hippius-x86_64-unknown-linux-musl.tar.gz\n`);
+    assert.equal(map.get("hippius-x86_64-unknown-linux-musl.tar.gz"), hex);
     verifySha256File(file, hex);
 
     assert.throws(() => verifySha256File(file, "0".repeat(64)), /SHA-256 mismatch/);
@@ -66,29 +217,29 @@ test("parseSha256Sums and verifySha256File enforce strict digests and safe filen
   }
 });
 
-test("probeHipcBinary stages private copy, rejects writable files/dirs, and cleans up", () => {
+test("probeCliBinary stages private copy, rejects writable files/dirs, and cleans up", () => {
   const dir = mkdtempSync(path.join(os.tmpdir(), "hippius-mcp-bin-"));
   chmodSync(dir, 0o700);
   try {
-    const oldBin = path.join(dir, "hipc-old");
-    writeFileSync(oldBin, "#!/bin/sh\necho 'hipc 0.27.1'\n", { mode: 0o700 });
-    assert.equal(probeHipcBinary(oldBin, "0.28.0"), null);
+    const oldBin = path.join(dir, "hippius-old");
+    writeFileSync(oldBin, "#!/bin/sh\necho 'hippius 0.27.1'\n", { mode: 0o700 });
+    assert.equal(probeCliBinary(oldBin, "0.28.0"), null);
 
-    const okBin = path.join(dir, "hipc");
+    const okBin = path.join(dir, "hippius");
     writeFileSync(
       okBin,
-      '#!/bin/sh\nif [ "$1" = "--version" ]; then echo "hipc 0.28.0"; exit 0; fi\nif [ "$1" = "mcp" ]; then exit 0; fi\nexit 1\n',
+      '#!/bin/sh\nif [ "$1" = "--version" ]; then echo "hippius 0.28.0"; exit 0; fi\nif [ "$1" = "mcp" ]; then exit 0; fi\nexit 1\n',
       { mode: 0o700 }
     );
-    const probed = probeHipcBinary(okBin, "0.28.0", { stageCopy: true });
+    const probed = probeCliBinary(okBin, "0.28.0", { stageCopy: true });
     assert.ok(probed);
     assert.equal(probed.version, "0.28.0");
     assert.notEqual(probed.path, okBin);
     assert.ok(probed.cleanupDir && existsSync(probed.path));
     rmSync(probed.cleanupDir, { recursive: true, force: true });
 
-    const found = findInstalledHipc({
-      env: { HIPC_BIN: okBin },
+    const found = findInstalledCli({
+      env: { HIPPIUS_BIN: okBin },
       homeDir: dir,
       minVersion: "0.28.0",
     });
@@ -96,58 +247,58 @@ test("probeHipcBinary stages private copy, rejects writable files/dirs, and clea
 
     assert.throws(
       () =>
-        findInstalledHipc({
-          env: { HIPC_BIN: oldBin },
+        findInstalledCli({
+          env: { HIPPIUS_BIN: oldBin },
           homeDir: dir,
           minVersion: "0.28.0",
         }),
-      /HIPC_BIN/
+      /HIPPIUS_BIN/
     );
 
     chmodSync(okBin, 0o777);
-    assert.throws(() => probeHipcBinary(okBin, "0.28.0"), /world-writable/);
+    assert.throws(() => probeCliBinary(okBin, "0.28.0"), /world-writable/);
     chmodSync(okBin, 0o700);
     chmodSync(dir, 0o777);
-    assert.throws(() => probeHipcBinary(okBin, "0.28.0"), /directory/);
+    assert.throws(() => probeCliBinary(okBin, "0.28.0"), /directory/);
   } finally {
     chmodSync(dir, 0o700);
     rmSync(dir, { recursive: true, force: true });
   }
 });
 
-test("runMcp delegates to staged private copy of HIPC_BIN mcp and cleans up staging dir", async () => {
+test("runMcp delegates to staged private copy of HIPPIUS_BIN mcp and cleans up staging dir", async () => {
   const dir = mkdtempSync(path.join(os.tmpdir(), "hippius-mcp-run-"));
   chmodSync(dir, 0o700);
-  const prev = process.env.HIPC_BIN;
+  const prev = process.env.HIPPIUS_BIN;
   try {
-    const okBin = path.join(dir, "hipc");
+    const okBin = path.join(dir, "hippius");
     writeFileSync(
       okBin,
-      '#!/bin/sh\nif [ "$1" = "--version" ]; then echo "hipc 0.28.0"; exit 0; fi\nif [ "$1" = "mcp" ] && [ "$2" = "--read-only" ]; then exit 0; fi\nexit 3\n',
+      '#!/bin/sh\nif [ "$1" = "--version" ]; then echo "hippius 0.28.0"; exit 0; fi\nif [ "$1" = "mcp" ] && [ "$2" = "--read-only" ]; then exit 0; fi\nexit 3\n',
       { mode: 0o700 }
     );
-    process.env.HIPC_BIN = okBin;
+    process.env.HIPPIUS_BIN = okBin;
     const code = await runMcp(["--read-only"]);
     assert.equal(code, 0);
   } finally {
-    if (prev === undefined) delete process.env.HIPC_BIN;
-    else process.env.HIPC_BIN = prev;
+    if (prev === undefined) delete process.env.HIPPIUS_BIN;
+    else process.env.HIPPIUS_BIN = prev;
     rmSync(dir, { recursive: true, force: true });
   }
 });
 
-test("end-to-end JSON-RPC round-trip against compiled hipc mcp when present", async (t) => {
+test("end-to-end JSON-RPC round-trip against compiled hippius mcp when present", async (t) => {
   const { spawn } = await import("node:child_process");
   const { fileURLToPath } = await import("node:url");
   const testDir = path.dirname(fileURLToPath(import.meta.url));
-  const candidate = path.resolve(testDir, "..", "..", "..", "target", "debug", "hipc");
+  const candidate = path.resolve(testDir, "..", "..", "..", "target", "debug", "hippius");
   if (!existsSync(candidate)) {
-    t.skip("target/debug/hipc not built in this environment");
+    t.skip("target/debug/hippius not built in this environment");
     return;
   }
   const binScript = path.resolve(testDir, "..", "bin", "hippius-mcp.mjs");
   const child = spawn(process.execPath, [binScript, "--read-only"], {
-    env: { ...process.env, HIPC_BIN: candidate },
+    env: { ...process.env, HIPPIUS_BIN: candidate },
     stdio: ["pipe", "pipe", "pipe"],
   });
   let stdoutBuf = "";

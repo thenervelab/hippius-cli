@@ -1,6 +1,6 @@
 //! The schema row of each command, one function per command group, keyed by the path
 //! after the group's name as the parser names it. `spec::tests::every_command_has_a_spec_row`
-//! walks the parser and fails on a command with no row here, and the `hipc schema` snapshot
+//! walks the parser and fails on a command with no row here, and the `hippius schema` snapshot
 //! shows every row a change moves.
 //!
 //! Whether a command pages is not declared here: it pages exactly when it takes `--all`
@@ -56,7 +56,7 @@ pub(super) fn of_top(path: &[&str]) -> Option<Spec> {
     }
 }
 
-/// The rows of `hipc auth ...`, by the rest of the path.
+/// The rows of `hippius auth ...`, by the rest of the path.
 pub(super) fn of_auth(path: &[&str]) -> Option<Spec> {
     match path {
         ["status"] | ["tokens", "list"] => Some(READ_ONLY),
@@ -82,7 +82,7 @@ pub(super) fn of_auth(path: &[&str]) -> Option<Spec> {
     }
 }
 
-/// The rows of `hipc account ...`, by the rest of the path.
+/// The rows of `hippius account ...`, by the rest of the path.
 pub(super) fn of_account(path: &[&str]) -> Option<Spec> {
     match path {
         ["list" | "get" | "audit-trail"]
@@ -151,7 +151,7 @@ pub(super) fn of_account(path: &[&str]) -> Option<Spec> {
     }
 }
 
-/// The rows of `hipc billing ...`, by the rest of the path.
+/// The rows of `hippius billing ...`, by the rest of the path.
 pub(super) fn of_billing(path: &[&str]) -> Option<Spec> {
     match path {
         [
@@ -196,7 +196,7 @@ pub(super) fn of_billing(path: &[&str]) -> Option<Spec> {
     }
 }
 
-/// The rows of `hipc drive ...` and of the plan commands `hipc s3 ...` shares with it, by
+/// The rows of `hippius drive ...` and of the plan commands `hippius s3 ...` shares with it, by
 /// the rest of the path.
 pub(super) fn of_drive(path: &[&str]) -> Option<Spec> {
     match path {
@@ -207,7 +207,7 @@ pub(super) fn of_drive(path: &[&str]) -> Option<Spec> {
     }
 }
 
-/// The rows of `hipc s3 ...`, by the rest of the path.
+/// The rows of `hippius s3 ...`, by the rest of the path.
 pub(super) fn of_s3(path: &[&str]) -> Option<Spec> {
     match path {
         ["plans"] | ["subscription", ..] => of_drive(path),
@@ -240,7 +240,7 @@ pub(super) fn of_s3(path: &[&str]) -> Option<Spec> {
     }
 }
 
-/// The rows of `hipc hub ...`, by the rest of the path.
+/// The rows of `hippius hub ...`, by the rest of the path.
 pub(super) fn of_hub(path: &[&str]) -> Option<Spec> {
     match path {
         ["plans" | "usage"]
@@ -281,7 +281,7 @@ pub(super) fn of_hub(path: &[&str]) -> Option<Spec> {
     }
 }
 
-/// The rows of `hipc compute ...` outside its own groups, by the rest of the path.
+/// The rows of `hippius compute ...` outside its own groups, by the rest of the path.
 pub(super) fn of_compute(path: &[&str]) -> Option<Spec> {
     match path {
         [
@@ -351,7 +351,7 @@ pub(super) fn of_compute(path: &[&str]) -> Option<Spec> {
     }
 }
 
-/// The rows of `hipc compute app-engine ...`, by the rest of the path.
+/// The rows of `hippius compute app-engine ...`, by the rest of the path.
 pub(super) fn of_compute_app_engine(path: &[&str]) -> Option<Spec> {
     match path {
         // `validate`, a compose check, is a POST that changes nothing.
@@ -379,7 +379,7 @@ pub(super) fn of_compute_app_engine(path: &[&str]) -> Option<Spec> {
     }
 }
 
-/// The rows of `hipc compute runners ...`, by the rest of the path.
+/// The rows of `hippius compute runners ...`, by the rest of the path.
 pub(super) fn of_compute_runners(path: &[&str]) -> Option<Spec> {
     match path {
         ["settings" | "limit", "get"] | ["installations", "list"] | ["usage" | "jobs"] => {
@@ -405,7 +405,7 @@ pub(super) fn of_compute_runners(path: &[&str]) -> Option<Spec> {
     }
 }
 
-/// The rows of `hipc compute databases ...`, by the rest of the path.
+/// The rows of `hippius compute databases ...`, by the rest of the path.
 pub(super) fn of_compute_databases(path: &[&str]) -> Option<Spec> {
     match path {
         ["list" | "get" | "events" | "metrics" | "refusals"] => Some(READ_ONLY),
@@ -426,7 +426,7 @@ pub(super) fn of_compute_databases(path: &[&str]) -> Option<Spec> {
     }
 }
 
-/// The rows of `hipc compute kubernetes ...`, by the rest of the path.
+/// The rows of `hippius compute kubernetes ...`, by the rest of the path.
 pub(super) fn of_compute_kubernetes(path: &[&str]) -> Option<Spec> {
     match path {
         ["clusters", "list" | "get" | "events" | "refusals"]
@@ -456,7 +456,7 @@ pub(super) fn of_compute_kubernetes(path: &[&str]) -> Option<Spec> {
     }
 }
 
-/// The rows of `hipc cdn ...`, by the rest of the path.
+/// The rows of `hippius cdn ...`, by the rest of the path.
 pub(super) fn of_cdn(path: &[&str]) -> Option<Spec> {
     match path {
         // An estimate is a POST that changes nothing.
@@ -551,7 +551,7 @@ pub(super) fn of_cdn(path: &[&str]) -> Option<Spec> {
     }
 }
 
-/// The rows of `hipc dns ...`, by the rest of the path.
+/// The rows of `hippius dns ...`, by the rest of the path.
 pub(super) fn of_dns(path: &[&str]) -> Option<Spec> {
     match path {
         ["prices" | "targets"]
@@ -579,7 +579,7 @@ pub(super) fn of_dns(path: &[&str]) -> Option<Spec> {
     }
 }
 
-/// The rows of `hipc support ...`, by the rest of the path.
+/// The rows of `hippius support ...`, by the rest of the path.
 pub(super) fn of_support(path: &[&str]) -> Option<Spec> {
     match path {
         ["tickets", "get" | "list"] | ["tickets", "messages", "list"] => Some(READ_ONLY),
@@ -599,7 +599,7 @@ pub(super) fn of_support(path: &[&str]) -> Option<Spec> {
             refused_when: Some(ATTACHMENT_HOLDS_A_TOKEN),
             ..SPEND
         }),
-        // A close again leaves the ticket closed. hipc refuses one of a ticket its read shows
+        // A close again leaves the ticket closed. hippius refuses one of a ticket its read shows
         // closed, so a repeat of a close that worked exits `conflict`; it is still
         // `idempotent` on the assumption that the server's `PATCH` only sets the status, so
         // a second one, say after a close elsewhere between the read and the write, changes
@@ -610,14 +610,14 @@ pub(super) fn of_support(path: &[&str]) -> Option<Spec> {
     }
 }
 
-/// The rows of `hipc network ...`, by the rest of the path.
+/// The rows of `hippius network ...`, by the rest of the path.
 pub(super) fn of_network(path: &[&str]) -> Option<Spec> {
     match path {
         ["groups" | "policies" | "vpcs", "list"]
         | ["peers", "list" | "get"]
         | ["vpcs", "resources" | "routers", "list"]
         | ["isolation", "get"]
-        // The topology's first read for an account creates its network, but hipc reads the
+        // The topology's first read for an account creates its network, but hippius reads the
         // group list first, which answers 403 for a network never set up, so the topology
         // is read only once the network exists.
         | ["topology"] => Some(READ_ONLY),
@@ -679,7 +679,7 @@ pub(super) fn of_network(path: &[&str]) -> Option<Spec> {
     }
 }
 
-/// The rows of `hipc sandbox ...`, by the rest of the path.
+/// The rows of `hippius sandbox ...`, by the rest of the path.
 pub(super) fn of_sandbox(path: &[&str]) -> Option<Spec> {
     match path {
         ["list" | "get" | "ls" | "verify-receipt"] | ["jobs", "list" | "get" | "logs"] => {
@@ -706,7 +706,7 @@ pub(super) fn of_sandbox(path: &[&str]) -> Option<Spec> {
     }
 }
 
-/// The row of `hipc api`. A POST can spend money, so it reports the effect of its most
+/// The row of `hippius api`. A POST can spend money, so it reports the effect of its most
 /// dangerous method. At run time GET and HEAD are reads and need no confirmation, except on a
 /// route whose read creates something, which is confirmed as its curated command is. The
 /// requests whose answer holds a secret need `--reveal`, reads included, as the curated

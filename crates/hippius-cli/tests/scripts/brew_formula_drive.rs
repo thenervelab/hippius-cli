@@ -48,7 +48,7 @@ fn the_drive_formula_matches_the_checked_in_one() {
     );
 }
 
-/// The formula is `hipc-drive`, depends on this tap's `hipc`, installs the one-directory
+/// The formula is `hipc-drive`, depends on this tap's `hippius`, installs the one-directory
 /// build into libexec with the executable linked into bin, and each platform gets its own
 /// target's tarball and hash (glibc on Linux). macOS needs Apple silicon, as the release
 /// builds no Intel macOS target, and the formula names none.
@@ -59,7 +59,7 @@ fn the_drive_formula_installs_the_onedir_build_per_platform() {
         "{FORMULA}"
     );
     assert!(
-        FORMULA.contains("\n  depends_on \"thenervelab/tap/hipc\"\n"),
+        FORMULA.contains("\n  depends_on \"thenervelab/tap/hippius\"\n"),
         "{FORMULA}"
     );
     assert!(
@@ -172,7 +172,7 @@ fn a_bad_version_or_drive_sums_file_prints_no_formula() {
 
 /// The formula is written by a workflow started by hand, which checks the release's signature,
 /// writes the formula, and uploads it as an artifact; nothing in it holds a tap token or
-/// pushes, until the tap push is wired as the hipc release's is.
+/// pushes, until the tap push is wired as the hippius release's is.
 #[test]
 fn the_drive_formula_workflow_is_manual_and_pushes_nothing() {
     let flow = workflow::load(".github/workflows/drive-formula.yml");

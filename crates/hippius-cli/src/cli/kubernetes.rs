@@ -1,4 +1,4 @@
-//! The grammar of `hipc compute kubernetes`.
+//! The grammar of `hippius compute kubernetes`.
 //!
 //! Opening a kubeconfig, scaling a pool up, and replacing a node take the key file the
 //! console saved when it created the cluster, through `--cluster-key-file`; creating a
@@ -12,44 +12,45 @@ use crate::cli::values::{Charset, Dash, word};
 use crate::cli::{ClusterTarget, examples, flavor, new_file, number};
 
 const OPERATION_ID: &str =
-    "an operation id is a whole number, from `hipc compute kubernetes operations list`";
-const POOL_ID: &str = "a pool id is a whole number, from `hipc compute kubernetes node-pools list`";
+    "an operation id is a whole number, from `hippius compute kubernetes operations list`";
+const POOL_ID: &str =
+    "a pool id is a whole number, from `hippius compute kubernetes node-pools list`";
 
 #[derive(Debug, Subcommand)]
 pub(crate) enum Kubernetes {
     /// The account's clusters: read them, follow their journal, and delete them
     #[command(subcommand)]
     #[command(after_help = examples(&[
-        "hipc compute kubernetes clusters list",
-        "hipc compute kubernetes clusters get 7",
+        "hippius compute kubernetes clusters list",
+        "hippius compute kubernetes clusters get 7",
     ]))]
     Clusters(Clusters),
     /// A cluster's etcd snapshots in the account's S3
     // One command until the backup writes are added (tenet 2's short-lived exception).
     #[command(subcommand)]
-    #[command(after_help = examples(&["hipc compute kubernetes backups list 7 --reveal"]))]
+    #[command(after_help = examples(&["hippius compute kubernetes backups list 7 --reveal"]))]
     Backups(KubernetesBackups),
     /// A cluster's node pools: list them, create an empty one for workers, and scale one
     #[command(subcommand)]
     #[command(after_help = examples(&[
-        "hipc compute kubernetes node-pools list 7",
-        "hipc compute kubernetes node-pools create 7 --name workers --flavor medium",
-        "hipc compute kubernetes node-pools scale 7 3 --count 2 --cluster-key-file \
+        "hippius compute kubernetes node-pools list 7",
+        "hippius compute kubernetes node-pools create 7 --name workers --flavor medium",
+        "hippius compute kubernetes node-pools scale 7 3 --count 2 --cluster-key-file \
          hippius-cluster-prod.key --yes",
     ]))]
     NodePools(NodePools),
     /// A cluster's node operations: list them, and cancel or resume one
     #[command(subcommand)]
     #[command(after_help = examples(&[
-        "hipc compute kubernetes operations list 7",
-        "hipc compute kubernetes operations cancel 7 12 --yes",
+        "hippius compute kubernetes operations list 7",
+        "hippius compute kubernetes operations cancel 7 12 --yes",
     ]))]
     Operations(Operations),
     /// Remove a worker node from a cluster, or replace it with a new one
     #[command(subcommand)]
     #[command(after_help = examples(&[
-        "hipc compute kubernetes nodes delete 7 work-3a5bf1ed --yes",
-        "hipc compute kubernetes nodes replace 7 work-3a5bf1ed --cluster-key-file \
+        "hippius compute kubernetes nodes delete 7 work-3a5bf1ed --yes",
+        "hippius compute kubernetes nodes replace 7 work-3a5bf1ed --cluster-key-file \
          hippius-cluster-prod.key --yes",
     ]))]
     Nodes(Nodes),
@@ -63,7 +64,7 @@ pub(crate) enum KubernetesBackups {
     /// Each download link fetches its snapshot without a token for a few minutes, so the answer
     /// is printed only with --reveal, on stdout. Opening a snapshot takes the cluster key file,
     /// in the console.
-    #[command(after_help = examples(&["hipc compute kubernetes backups list 7 --reveal"]))]
+    #[command(after_help = examples(&["hippius compute kubernetes backups list 7 --reveal"]))]
     List {
         #[command(flatten)]
         cluster: ClusterTarget,
@@ -76,43 +77,44 @@ pub(crate) enum KubernetesBackups {
 #[derive(Debug, Subcommand)]
 pub(crate) enum Clusters {
     /// Every cluster in the account, each with its status, endpoints, and master nodes
-    #[command(after_help = examples(&["hipc compute kubernetes clusters list"]))]
+    #[command(after_help = examples(&["hippius compute kubernetes clusters list"]))]
     List,
     /// One cluster
-    #[command(after_help = examples(&["hipc compute kubernetes clusters get 7"]))]
+    #[command(after_help = examples(&["hippius compute kubernetes clusters get 7"]))]
     Get(ClusterTarget),
     /// Delete a cluster: every VM in it stops and is decommissioned, with the workloads and the
     /// data on it; needs --yes
     ///
-    /// This cannot be undone. Before the question, hipc reads the cluster, whose name the question
-    /// gives; --dry-run reads nothing and lists the read in requests. The command returns once the
-    /// teardown has started. The cluster is closed only after every VM is decommissioned; hipc
-    /// compute kubernetes clusters get shows its status. If the cluster was created with backups
-    /// on, the server keeps each of its backup buckets that holds etcd snapshots or Velero backups,
-    /// billed until it is deleted: their names start with hippius-k8s-<cluster_id>- and end in
-    /// -etcd or -velero; empty each with an S3 client and delete it with hipc s3 buckets delete.
+    /// This cannot be undone. Before the question, hippius reads the cluster, whose name the
+    /// question gives; --dry-run reads nothing and lists the read in requests. The command returns
+    /// once the teardown has started. The cluster is closed only after every VM is decommissioned;
+    /// hippius compute kubernetes clusters get shows its status. If the cluster was created with
+    /// backups on, the server keeps each of its backup buckets that holds etcd snapshots or Velero
+    /// backups, billed until it is deleted: their names start with hippius-k8s-<cluster_id>- and
+    /// end in
+    /// -etcd or -velero; empty each with an S3 client and delete it with hippius s3 buckets delete.
     /// The question names them, and so does a note in text mode when the command is done.
-    #[command(after_help = examples(&["hipc compute kubernetes clusters delete 7 --yes"]))]
+    #[command(after_help = examples(&["hippius compute kubernetes clusters delete 7 --yes"]))]
     Delete(ClusterTarget),
     /// The cluster's journal: what each node reported, and when
-    #[command(after_help = examples(&["hipc compute kubernetes clusters events 7"]))]
+    #[command(after_help = examples(&["hippius compute kubernetes clusters events 7"]))]
     Events(ClusterTarget),
     /// The cluster launches the platform refused in the last 7 days
     ///
     /// A refused launch leaves no cluster, only an entry here.
-    #[command(after_help = examples(&["hipc compute kubernetes clusters refusals"]))]
+    #[command(after_help = examples(&["hippius compute kubernetes clusters refusals"]))]
     Refusals,
     /// Write a cluster's kubeconfig to a new file, opened with the cluster key file; needs
     /// --cluster-key-file
     ///
-    /// hipc reads the cluster and its sealed secrets, checks that the key file is the one the
+    /// hippius reads the cluster and its sealed secrets, checks that the key file is the one the
     /// cluster was created with, verifies that the cluster signed the kubeconfig, and only then
     /// opens it, all on this machine: neither the key nor the kubeconfig is sent anywhere. The
     /// kubeconfig goes only to the file --output-file names, created with mode 0600; an
     /// existing file is never overwritten. stdout is a JSON document that names the file. Only
     /// the account owner can read a cluster's secrets.
     #[command(after_help = examples(&[
-        "hipc compute kubernetes clusters kubeconfig 7 --cluster-key-file \
+        "hippius compute kubernetes clusters kubeconfig 7 --cluster-key-file \
          hippius-cluster-prod.key --output-file prod.kubeconfig",
     ]))]
     Kubeconfig(ClusterKubeconfig),
@@ -154,29 +156,29 @@ fn new_kubeconfig_file(text: &str) -> Result<PathBuf, String> {
 #[derive(Debug, Subcommand)]
 pub(crate) enum NodePools {
     /// The cluster's node pools, the masters' control-plane pool included, each with its nodes
-    #[command(after_help = examples(&["hipc compute kubernetes node-pools list 7"]))]
+    #[command(after_help = examples(&["hippius compute kubernetes node-pools list 7"]))]
     List(ClusterTarget),
     /// Create an empty worker node pool
     ///
-    /// The pool has no node, and costs nothing, until hipc compute kubernetes node-pools scale
+    /// The pool has no node, and costs nothing, until hippius compute kubernetes node-pools scale
     /// adds nodes to it.
     #[command(after_help = examples(&[
-        "hipc compute kubernetes node-pools create 7 --name workers --flavor medium",
-        "hipc compute kubernetes node-pools create 7 --name gpu --flavor large --label tier=gpu \
+        "hippius compute kubernetes node-pools create 7 --name workers --flavor medium",
+        "hippius compute kubernetes node-pools create 7 --name gpu --flavor large --label tier=gpu \
          --taint gpu=true:NoSchedule",
     ]))]
     Create(NodePoolCreate),
     /// Scale a worker node pool to --count nodes; needs --yes, and --cluster-key-file to add
     /// nodes, which spends money
     ///
-    /// Before the question, hipc reads the cluster, its pools, and its operations, so the
+    /// Before the question, hippius reads the cluster, its pools, and its operations, so the
     /// question names the pool and how many nodes it gains or loses; the count includes adds
     /// still queued and leaves out nodes being removed. --dry-run reads nothing and lists the
     /// reads in requests. A pool that is not a worker pool, such as the masters' control-plane
     /// pool, is refused as usage before the question, whether it would grow or shrink. Each
     /// node added is a new VM of the pool's flavor, billed to the
     /// balance, and each is signed on this machine with the cluster key file: the masters
-    /// refuse a node the key did not sign. After the answer, hipc reads the pools and operations
+    /// refuse a node the key did not sign. After the answer, hippius reads the pools and operations
     /// again, and refuses as conflict, sending nothing, when the pool is no longer the size the
     /// question named, or, when nodes are added, when its signing params changed; a change
     /// after that read and before the request is not seen. Scaling down signs nothing and
@@ -185,9 +187,9 @@ pub(crate) enum NodePools {
     /// decommissioned, and a node with local data blocks until its loss is accepted in the
     /// console.
     #[command(after_help = examples(&[
-        "hipc compute kubernetes node-pools scale 7 3 --count 2 --cluster-key-file \
+        "hippius compute kubernetes node-pools scale 7 3 --count 2 --cluster-key-file \
          hippius-cluster-prod.key --yes",
-        "hipc compute kubernetes node-pools scale 7 3 --count 0 --yes",
+        "hippius compute kubernetes node-pools scale 7 3 --count 0 --yes",
     ]))]
     Scale(NodePoolScale),
 }
@@ -196,7 +198,7 @@ pub(crate) enum NodePools {
 pub(crate) struct NodePoolScale {
     #[command(flatten)]
     pub(crate) cluster: ClusterTarget,
-    /// The node pool id from hipc compute kubernetes node-pools list
+    /// The node pool id from hippius compute kubernetes node-pools list
     #[arg(value_parser = number(POOL_ID))]
     pub(crate) pool_id: u64,
     /// The number of nodes the pool should have, 0 to 1000
@@ -212,7 +214,7 @@ pub(crate) struct NodePoolScale {
 }
 
 /// The most nodes `--count` asks for: arbitrary, far above the backend's 50 workers per pool
-/// today, so the server judges the size, while a mistyped count cannot make hipc sign thousands
+/// today, so the server judges the size, while a mistyped count cannot make hippius sign thousands
 /// of operations before the server refuses them.
 const MAX_POOL_SIZE: u64 = 1000;
 
@@ -231,7 +233,7 @@ pub(crate) struct NodePoolCreate {
     /// with -
     #[arg(long, value_parser = pool_name)]
     pub(crate) name: String,
-    /// The flavor of the pool's nodes, a code from hipc compute flavors
+    /// The flavor of the pool's nodes, a code from hippius compute flavors
     #[arg(long, value_parser = flavor)]
     pub(crate) flavor: String,
     /// A Kubernetes label for the pool's nodes, as KEY=VALUE; repeat for more
@@ -302,27 +304,27 @@ fn label(text: &str) -> Result<Label, String> {
 #[derive(Debug, Subcommand)]
 pub(crate) enum Operations {
     /// The cluster's node operations, each with its kind, state, and step
-    #[command(after_help = examples(&["hipc compute kubernetes operations list 7"]))]
+    #[command(after_help = examples(&["hippius compute kubernetes operations list 7"]))]
     List(ClusterTarget),
     /// Cancel a queued, running, or blocked operation; needs --yes
     ///
-    /// Before the question, hipc reads the cluster's operations, so the question names the
+    /// Before the question, hippius reads the cluster's operations, so the question names the
     /// operation's state and kind and what cancelling it leaves undone; --dry-run reads nothing
     /// and lists the read in requests. An operation that is done, failed, or cancelled has
-    /// nothing left to cancel, so hipc refuses it as conflict (exit 1) and sends nothing after
+    /// nothing left to cancel, so hippius refuses it as conflict (exit 1) and sends nothing after
     /// the read.
-    #[command(after_help = examples(&["hipc compute kubernetes operations cancel 7 12 --yes"]))]
+    #[command(after_help = examples(&["hippius compute kubernetes operations cancel 7 12 --yes"]))]
     Cancel(OperationTarget),
     /// Resume a blocked or queued operation; spends money when it launches a VM: needs --yes
     ///
-    /// Before the question, hipc reads the cluster's operations, so the question names the
+    /// Before the question, hippius reads the cluster's operations, so the question names the
     /// operation's state and kind and what going on with it does, such as launching a VM billed
     /// to the balance; --dry-run reads nothing and lists the read in requests. A drain that
     /// stopped on a disruption budget or an unmanaged pod tries again. An operation in any
     /// state but blocked or queued, or with none, cannot be resumed, and one blocked because
-    /// data on the node would be lost needs the signed acceptance only the console makes; hipc
+    /// data on the node would be lost needs the signed acceptance only the console makes; hippius
     /// refuses both as conflict (exit 1) and sends nothing after the read.
-    #[command(after_help = examples(&["hipc compute kubernetes operations resume 7 12 --yes"]))]
+    #[command(after_help = examples(&["hippius compute kubernetes operations resume 7 12 --yes"]))]
     Resume(OperationTarget),
 }
 
@@ -330,7 +332,7 @@ pub(crate) enum Operations {
 pub(crate) struct OperationTarget {
     #[command(flatten)]
     pub(crate) cluster: ClusterTarget,
-    /// The operation id from hipc compute kubernetes operations list
+    /// The operation id from hippius compute kubernetes operations list
     #[arg(value_parser = number(OPERATION_ID))]
     pub(crate) operation_id: u64,
 }
@@ -340,16 +342,16 @@ pub(crate) enum Nodes {
     /// Remove a worker node from the cluster: its pods are drained to other nodes, then its VM
     /// is decommissioned; needs --yes
     ///
-    /// The command returns the remove operation, which runs on the masters; hipc compute
+    /// The command returns the remove operation, which runs on the masters; hippius compute
     /// kubernetes operations list follows it. If data on the node would be lost, the operation
     /// blocks until that loss is accepted in the console.
     #[command(after_help = examples(&[
-        "hipc compute kubernetes nodes delete 7 work-3a5bf1ed --yes",
+        "hippius compute kubernetes nodes delete 7 work-3a5bf1ed --yes",
     ]))]
     Delete {
         #[command(flatten)]
         cluster: ClusterTarget,
-        /// The node's name from hipc compute kubernetes node-pools list
+        /// The node's name from hippius compute kubernetes node-pools list
         #[arg(value_parser = node_name)]
         node_name: String,
     },
@@ -359,13 +361,13 @@ pub(crate) enum Nodes {
     /// A new VM of the pool's flavor, billed to the balance, joins first; once it is ready,
     /// the old node is drained and its VM decommissioned, and both are billed while they
     /// overlap. The new node is signed on this machine with the cluster key file. Before the
-    /// question, hipc reads the cluster, its pools, and its operations, so the question names
+    /// question, hippius reads the cluster, its pools, and its operations, so the question names
     /// the pool; --dry-run reads nothing and lists the reads in requests. A node that an
     /// operation in flight already removes or replaces is refused, before the question and
     /// again before signing; an operation that starts after that read is not seen. The command
-    /// returns the add operation; hipc compute kubernetes operations list follows it.
+    /// returns the add operation; hippius compute kubernetes operations list follows it.
     #[command(after_help = examples(&[
-        "hipc compute kubernetes nodes replace 7 work-3a5bf1ed --cluster-key-file \
+        "hippius compute kubernetes nodes replace 7 work-3a5bf1ed --cluster-key-file \
          hippius-cluster-prod.key --yes",
     ]))]
     Replace(NodeReplace),
@@ -375,7 +377,7 @@ pub(crate) enum Nodes {
 pub(crate) struct NodeReplace {
     #[command(flatten)]
     pub(crate) cluster: ClusterTarget,
-    /// The node's name from hipc compute kubernetes node-pools list
+    /// The node's name from hippius compute kubernetes node-pools list
     #[arg(value_parser = node_name)]
     pub(crate) node_name: String,
     #[command(flatten)]
@@ -393,6 +395,6 @@ fn node_name(value: &str) -> Result<String, String> {
         Charset::Slug,
         Dash::Taken,
         "a node name is 1 to 64 letters, digits, `-`, and `_`, from \
-         `hipc compute kubernetes node-pools list`",
+         `hippius compute kubernetes node-pools list`",
     )
 }

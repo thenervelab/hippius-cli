@@ -1,10 +1,10 @@
-//! `hipc billing gamma`: the subnet 75 gamma deposits, a hotkey link signed with the hotkey's
+//! `hippius billing gamma`: the subnet 75 gamma deposits, a hotkey link signed with the hotkey's
 //! words, its unlink, and the conversions of gamma into credits.
 
 use hippius::routes::billing;
 use serde_json::json;
 
-use crate::common::{Hipc, Home, MEMBER, Reply, Route, SEED_PHRASES, Server, route, route_of};
+use crate::common::{Hippius, Home, MEMBER, Reply, Route, SEED_PHRASES, Server, route, route_of};
 
 const OVERVIEW: &str = "/api/billing/gamma/";
 const CHALLENGE: &str = "/api/billing/gamma/hotkeys/challenge/";
@@ -72,7 +72,7 @@ fn get_prints_the_spender_and_the_deposits() {
         [],
         Reply::json(200, &body.to_string()),
     )]);
-    let doc = Hipc::against(&Home::new(), &server)
+    let doc = Hippius::against(&Home::new(), &server)
         .run(&["billing", "gamma", "get"])
         .ok();
     assert_eq!(doc, body);
@@ -84,7 +84,7 @@ fn a_hotkey_is_linked_with_its_signature_of_the_challenge() {
     let home = Home::new();
     let server = Server::start(vec![challenge_for(HOTKEY), linked()]);
     let file = hotkey_file(&home);
-    let doc = Hipc::against(&home, &server)
+    let doc = Hippius::against(&home, &server)
         .run(&[
             "billing",
             "gamma",
@@ -110,7 +110,7 @@ fn a_hotkey_is_linked_with_its_signature_of_the_challenge() {
 #[test]
 fn the_words_can_come_from_stdin() {
     let server = Server::start(vec![challenge_for(HOTKEY), linked()]);
-    let doc = Hipc::against(&Home::new(), &server)
+    let doc = Hippius::against(&Home::new(), &server)
         .stdin(format!("{}\n", SEED_PHRASES[0]).as_bytes())
         .run(&[
             "billing",
@@ -130,7 +130,7 @@ fn a_challenge_for_another_hotkey_is_never_signed() {
     let home = Home::new();
     let server = Server::start(vec![challenge_for(OTHER), linked()]);
     let file = hotkey_file(&home);
-    let error = Hipc::against(&home, &server)
+    let error = Hippius::against(&home, &server)
         .run(&[
             "billing",
             "gamma",
@@ -160,7 +160,7 @@ fn a_challenge_without_its_message_is_unreadable() {
         Reply::json(201, &json!({"nonce": NONCE}).to_string()),
     )]);
     let file = hotkey_file(&home);
-    Hipc::against(&home, &server)
+    Hippius::against(&home, &server)
         .run(&[
             "billing",
             "gamma",
@@ -178,7 +178,7 @@ fn a_dry_run_link_shows_both_requests_and_sends_none() {
     let home = Home::new();
     let server = Server::start(vec![]);
     let file = hotkey_file(&home);
-    let doc = Hipc::against(&home, &server)
+    let doc = Hippius::against(&home, &server)
         .run(&[
             "--dry-run",
             "billing",
@@ -207,7 +207,7 @@ fn a_symlinked_or_missing_hotkey_file_is_refused_and_nothing_is_sent() {
     std::os::unix::fs::symlink(&file, &link).unwrap();
     let link = link.to_str().unwrap();
     let create = |path: &str| {
-        Hipc::against(&home, &server)
+        Hippius::against(&home, &server)
             .run(&[
                 "billing",
                 "gamma",
@@ -244,14 +244,14 @@ fn a_hotkey_on_stdin_is_held_to_the_size_and_text_rules() {
     for (stdin, message) in [
         (
             vec![b'a'; 64 * 1024 + 1],
-            "stdin is larger than 65536 bytes, the most hipc reads for the hotkey phrase",
+            "stdin is larger than 65536 bytes, the most hippius reads for the hotkey phrase",
         ),
         (
             vec![0xff, 0xfe],
             "the hotkey phrase from stdin is not UTF-8 text",
         ),
     ] {
-        let error = Hipc::against(&home, &server)
+        let error = Hippius::against(&home, &server)
             .stdin(&stdin)
             .run(&[
                 "billing",
@@ -271,7 +271,7 @@ fn a_hotkey_on_stdin_is_held_to_the_size_and_text_rules() {
 fn a_missing_or_unprivate_hotkey_file_is_refused_without_its_words() {
     let home = Home::new();
     let missing = home.path().join("absent.txt");
-    let error = Hipc::new(&home)
+    let error = Hippius::new(&home)
         .run(&[
             "billing",
             "gamma",
@@ -286,7 +286,7 @@ fn a_missing_or_unprivate_hotkey_file_is_refused_without_its_words() {
     // A path that holds a phrase is refused with the command line, before the file is read,
     // so the words go no further.
     let named = home.file(&format!("x {}", SEED_PHRASES[1]), b"\xff\xfe");
-    let error = Hipc::new(&home)
+    let error = Hippius::new(&home)
         .run(&[
             "billing",
             "gamma",
@@ -305,7 +305,7 @@ fn a_missing_or_unprivate_hotkey_file_is_refused_without_its_words() {
     );
     // A file that is not UTF-8 text is refused by its path, with no byte of it.
     let binary = home.file("binary.txt", b"\xff\xfe abandon");
-    let error = Hipc::new(&home)
+    let error = Hippius::new(&home)
         .run(&[
             "billing",
             "gamma",
@@ -324,7 +324,7 @@ fn a_missing_or_unprivate_hotkey_file_is_refused_without_its_words() {
         "pass `--hotkey-file` a file that holds only the hotkey's words"
     );
     let bad = home.file("bad.txt", b"not words at all");
-    let error = Hipc::new(&home)
+    let error = Hippius::new(&home)
         .run(&[
             "billing",
             "gamma",
@@ -340,7 +340,7 @@ fn a_missing_or_unprivate_hotkey_file_is_refused_without_its_words() {
     // A file the group or others can read is refused before its words are read.
     let open = home.file("open.txt", format!("{}\n", SEED_PHRASES[0]).as_bytes());
     std::fs::set_permissions(&open, std::os::unix::fs::PermissionsExt::from_mode(0o644)).unwrap();
-    let error = Hipc::new(&home)
+    let error = Hippius::new(&home)
         .run(&[
             "billing",
             "gamma",
@@ -360,11 +360,11 @@ fn a_missing_or_unprivate_hotkey_file_is_refused_without_its_words() {
 fn an_unlink_is_confirmed_and_prints_what_it_did() {
     let path = format!("{LINK}{HOTKEY}/");
     let server = Server::start(vec![route("DELETE", &path, Reply::json(204, ""))]);
-    Hipc::against(&Home::new(), &server)
+    Hippius::against(&Home::new(), &server)
         .run(&["billing", "gamma", "hotkeys", "delete", HOTKEY])
         .fails(2, "confirmation_required");
     assert!(server.requests().is_empty());
-    let doc = Hipc::against(&Home::new(), &server)
+    let doc = Hippius::against(&Home::new(), &server)
         .run(&["billing", "gamma", "hotkeys", "delete", HOTKEY, "--yes"])
         .ok();
     assert_eq!(doc, json!({"hotkey": HOTKEY, "deleted": true}));
@@ -388,18 +388,18 @@ fn a_conversion_is_confirmed_and_names_the_read_that_follows_it() {
         "--amount",
         "10",
     ];
-    Hipc::against(&Home::new(), &server)
+    Hippius::against(&Home::new(), &server)
         .run(&args)
         .fails(2, "confirmation_required");
     assert!(server.requests().is_empty());
     let mut confirmed = vec!["--output", "text"];
     confirmed.extend_from_slice(&args);
     confirmed.push("--yes");
-    let run = Hipc::against(&Home::new(), &server).run(&confirmed);
+    let run = Hippius::against(&Home::new(), &server).run(&confirmed);
     assert_eq!(run.code(), Some(0), "{}", run.stderr());
     assert!(
         run.stderr()
-            .contains(&format!("hipc billing gamma conversions get {ID}")),
+            .contains(&format!("hippius billing gamma conversions get {ID}")),
         "{}",
         run.stderr()
     );
@@ -414,7 +414,7 @@ fn a_conversion_answer_without_an_id_is_a_partial_failure_with_the_answer() {
         [],
         Reply::json(202, r#"{"status":"pending"}"#),
     )]);
-    let run = Hipc::against(&Home::new(), &server).run(&[
+    let run = Hippius::against(&Home::new(), &server).run(&[
         "billing",
         "gamma",
         "conversions",
@@ -434,7 +434,7 @@ fn a_conversion_answer_without_an_id_is_a_partial_failure_with_the_answer() {
         error["hint"]
             .as_str()
             .unwrap()
-            .contains("hipc billing gamma conversions list")
+            .contains("hippius billing gamma conversions list")
     );
 }
 
@@ -451,7 +451,7 @@ fn an_amount_or_a_hotkey_the_api_cannot_take_is_refused_before_sending() {
         ("short", "1"),
         ("5DfhGyQdFobKM8NsWvEeAKk5EQQgYe9AydgJ7rMB6E1EqRz0", "1"),
     ] {
-        Hipc::new(&Home::new())
+        Hippius::new(&Home::new())
             .run(&[
                 "billing",
                 "gamma",
@@ -465,7 +465,7 @@ fn an_amount_or_a_hotkey_the_api_cannot_take_is_refused_before_sending() {
             ])
             .fails(2, "usage");
     }
-    Hipc::new(&Home::new())
+    Hippius::new(&Home::new())
         .run(&["billing", "gamma", "conversions", "get", "not-a-uuid"])
         .fails(2, "usage");
     // A hotkey goes into the unlink's URL path, so no `/`, `?`, or `.` gets past.
@@ -474,7 +474,7 @@ fn an_amount_or_a_hotkey_the_api_cannot_take_is_refused_before_sending() {
         "5DfhGyQdFobKM8NsWvEeAKk5EQQgYe9AydgJ7rMB6E1E?q=1",
         "5DfhGyQdFobKM8NsWvEeAKk5EQQgYe9AydgJ7rMB6E1Eq.z",
     ] {
-        Hipc::new(&Home::new())
+        Hippius::new(&Home::new())
             .run(&["billing", "gamma", "hotkeys", "delete", hotkey, "--yes"])
             .fails(2, "usage");
     }
@@ -491,13 +491,13 @@ fn the_conversions_are_read_one_or_all() {
         route_of(&billing::GAMMA_CONVERSIONS, [], Reply::json(200, &list)),
         route("GET", &one, Reply::json(200, &conversion("spent"))),
     ]);
-    let doc = Hipc::against(&Home::new(), &server)
+    let doc = Hippius::against(&Home::new(), &server)
         .run(&["billing", "gamma", "conversions", "list"])
         .ok();
     assert_eq!(doc["items"][0]["status"], "spent");
     assert_eq!(doc["count"], 1);
     assert_eq!(doc["next_page_token"], serde_json::Value::Null);
-    let doc = Hipc::against(&Home::new(), &server)
+    let doc = Hippius::against(&Home::new(), &server)
         .run(&["billing", "gamma", "conversions", "get", ID])
         .ok();
     assert_eq!(doc["id"], ID);
@@ -524,7 +524,7 @@ fn the_conversions_list_follows_the_pages_with_all() {
         CONVERSIONS,
         vec![Reply::json(200, &first), Reply::json(200, &second)],
     )]);
-    let doc = Hipc::against(&Home::new(), &server)
+    let doc = Hippius::against(&Home::new(), &server)
         .run(&[
             "billing",
             "gamma",
@@ -558,13 +558,13 @@ fn the_gamma_refusals_name_what_helps() {
             vec!["billing", "gamma", "hotkeys", "delete", HOTKEY, "--yes"],
             404,
             "gamma_hotkey_not_found",
-            "hipc billing gamma get",
+            "hippius billing gamma get",
         ),
         (
             vec!["billing", "gamma", "conversions", "get", ID],
             404,
             "gamma_conversion_not_found",
-            "hipc billing gamma conversions list",
+            "hippius billing gamma conversions list",
         ),
         (
             vec![
@@ -588,7 +588,7 @@ fn the_gamma_refusals_name_what_helps() {
     ] {
         let body = json!({"code": code, "detail": "refused"}).to_string();
         let server = Server::start(vec![crate::common::any_request(Reply::json(status, &body))]);
-        let run = Hipc::against(&Home::new(), &server).run(&args);
+        let run = Hippius::against(&Home::new(), &server).run(&args);
         assert_ne!(run.code(), Some(0), "{args:?}");
         let error = run.error();
         assert_eq!(error["details"]["code"], code, "{args:?}");
@@ -632,7 +632,7 @@ fn a_membership_is_refused_before_anything_is_sent() {
     ] {
         let mut full = vec!["--account", MEMBER];
         full.extend_from_slice(args);
-        Hipc::against(&home, &server)
+        Hippius::against(&home, &server)
             .run(&full)
             .fails(2, "account_scope_unsupported");
     }

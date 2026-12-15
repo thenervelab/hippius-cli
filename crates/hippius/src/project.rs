@@ -11,7 +11,7 @@
 //!
 //! The server refuses a selector on a route that does not take it, with 403
 //! `project_scope_unsupported` or `billing_scope_unsupported`, the owner included. So with one
-//! from a flag or a variable, `hipc` refuses such a route locally and sends nothing, as it
+//! from a flag or a variable, `hippius` refuses such a route locally and sends nothing, as it
 //! refuses a membership on a route that cannot act in another account. One stored in the
 //! profile is left off a read of such a route instead, and a stored project is refused on a
 //! write (`header` says why), while a stored billing account is left off a write too. A
@@ -238,7 +238,7 @@ fn header<'a>(
         Take::Send => Ok(Some(&selected.id)),
         Take::Skip => Ok(None),
         // A project or billing account stored with
-        // `hipc account projects use` or `billing-accounts use` is the profile's standing
+        // `hippius account projects use` or `billing-accounts use` is the profile's standing
         // choice for the routes that take it, so reads of the accounts API, Drive, and the
         // balance keep working beside it. A stored billing account is left off a write there
         // too: a route that takes no billing account bills no one by the header, so leaving
@@ -258,7 +258,7 @@ fn header<'a>(
         Take::Named if matches!(selected.source, Source::Profile { .. }) => Ok(None),
         Take::Named | Take::Refuse => {
             let noun = selected.selector.noun();
-            // A `hipc api` path can carry a secret in its query (tenet 9).
+            // A `hippius api` path can carry a secret in its query (tenet 9).
             let route = quote(format!("{method} {}", without_query_values(path)));
             Err(selected.refusal(&format!("{route} does not take a {noun}")))
         }
@@ -336,7 +336,7 @@ mod tests {
         );
         assert_eq!(
             error.hint(),
-            Some("pass `--project default`, or an id from `hipc account projects list`")
+            Some("pass `--project default`, or an id from `hippius account projects list`")
         );
         let error = BillingId::parse("nope", &Source::Variable("HIPPIUS_BILLING")).unwrap_err();
         assert_eq!(
@@ -347,7 +347,7 @@ mod tests {
         assert_eq!(
             error.hint(),
             Some(
-                "unset `HIPPIUS_BILLING`, or set it to `default` or an id from `hipc account \
+                "unset `HIPPIUS_BILLING`, or set it to `default` or an id from `hippius account \
                  billing-accounts list`"
             )
         );
@@ -366,7 +366,7 @@ mod tests {
         assert_eq!(
             error.hint(),
             Some(
-                "run `hipc account billing-accounts use default` to clear the stored billing \
+                "run `hippius account billing-accounts use default` to clear the stored billing \
                  account"
             )
         );
@@ -378,11 +378,11 @@ mod tests {
         );
         assert_eq!(
             error.hint(),
-            Some("run `hipc account projects list` to see the project ids the token can act in")
+            Some("run `hippius account projects list` to see the project ids the token can act in")
         );
     }
 
-    /// Every route family `hipc` sends to, with what it does with each selector,
+    /// Every route family `hippius` sends to, with what it does with each selector,
     /// written out by hand from the console's tables, so a wrong classification fails here.
     /// Each row is the path, then the project's take on `GET` and on `POST`, then the billing
     /// account's on either.
@@ -979,7 +979,7 @@ mod tests {
     }
 
     /// Two ids are equal when they name the same project or billing account, wherever each
-    /// came from: a grant compares them so (`hipc account members update`).
+    /// came from: a grant compares them so (`hippius account members update`).
     #[test]
     fn ids_compare_by_value_not_by_source() {
         let flag = Source::Flag("--project");
@@ -1038,7 +1038,7 @@ mod tests {
             format!(
                 "`POST {balance}` does not take a project, and the selected project is \
                  `{PROJECT}` from the `project` of the profile `default` in `/h/config.toml`; \
-                 `hipc account projects use default` clears it"
+                 `hippius account projects use default` clears it"
             )
         );
         assert_eq!(

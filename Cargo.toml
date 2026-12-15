@@ -49,13 +49,13 @@ ureq = { version = "3.5.2", default-features = false, features = ["rustls"] }
 # operations and the drop signatures, and libsodium sealed boxes for the kubeconfig. Both are
 # pure Rust and share curve25519-dalek 4, so the curve is built once. ed25519-dalek 3 moved to
 # curve25519-dalek 5, which no stable crypto_box uses yet, so 2.x keeps one copy.
-# zeroize: the signing key clears its seed when dropped. No std: hipc never uses the signature
+# zeroize: the signing key clears its seed when dropped. No std: hippius never uses the signature
 # error as a std::error::Error, only whether verification passed.
 ed25519-dalek = { version = "2.2", default-features = false, features = ["zeroize"] }
 # salsa20 and seal: `crypto_box_seal_open`, XSalsa20-Poly1305 with a BLAKE2b nonce, as
 # libsodium and PyNaCl `SealedBox` make it. rand_core: 0.9.1's seal module does not compile
-# without it, since it names the RNG trait that sealing takes; hipc only opens. Its SecretKey
-# does not clear its 32 bytes when dropped (only the scalar), so hipc keeps the bytes itself
+# without it, since it names the RNG trait that sealing takes; hippius only opens. Its SecretKey
+# does not clear its 32 bytes when dropped (only the scalar), so hippius keeps the bytes itself
 # (`box_key` in crates/hippius/src/kubernetes.rs).
 crypto_box = { version = "0.9.1", default-features = false, features = ["salsa20", "seal", "rand_core"] }
 # The drop message holds the hex SHA-256 of the sealed kubeconfig, and the SHA-512 of a
@@ -81,7 +81,7 @@ zeroize = { version = "1.9", default-features = false, features = ["std"] }
 # std: the English word list and the NFKD check. zeroize: a parsed phrase clears its words
 # when dropped. Pinned exactly, as a new major whose phrases must keep deriving the same keys.
 bip39 = { version = "=3.0.0", default-features = false, features = ["std", "zeroize"] }
-# NFKD-normalizes a phrase that is not ASCII into a buffer hipc clears, before bip39 parses it.
+# NFKD-normalizes a phrase that is not ASCII into a buffer hippius clears, before bip39 parses it.
 # Already in the tree, through bip39.
 unicode-normalization = { version = "0.1.24", default-features = false }
 # The sr25519 key of the hotkey, the scheme Substrate and Bittensor sign with. It shares
@@ -93,20 +93,20 @@ schnorrkel = { version = "0.11.5", default-features = false, features = ["std", 
 # Rust; without default features it takes no encoding_rs, which only decodes input that is
 # not UTF-8.
 yaml-rust2 = { version = "0.13", default-features = false }
-# Tests only: snapshots of the documents hipc wholly owns, the `hipc schema` document, its
+# Tests only: snapshots of the documents hippius wholly owns, the `hippius schema` document, its
 # error table and the dry runs, so a change to any of them shows as one reviewed diff. The
 # tests snapshot the pretty-printed JSON text, which keeps an `arbitrary_precision` number as
-# hipc prints it, so no serde feature is needed. No default features: colors only paint a
+# hippius prints it, so no serde feature is needed. No default features: colors only paint a
 # terminal diff.
 insta = { version = "1.49", default-features = false }
 # PBKDF2-HMAC-SHA512 of the phrase's entropy, the Substrate mini secret as Substrate's
-# `from_phrase` makes it, into a buffer hipc clears (substrate-bip39 returns it in a plain
+# `from_phrase` makes it, into a buffer hippius clears (substrate-bip39 returns it in a plain
 # array). hmac: the HMAC form. 0.13 shares digest 0.11 with sha2.
 pbkdf2 = { version = "0.13.0", default-features = false, features = ["hmac"] }
 # BLAKE2b-512, the checksum of an SS58 address. crypto_box builds its own 0.10.
 blake2 = { version = "0.11.0", default-features = false }
 
-# The repo follows the house Rust style, rust-style; ARCHITECTURE.md says where hipc departs
+# The repo follows the house Rust style, rust-style; ARCHITECTURE.md says where hippius departs
 # from it.
 [workspace.metadata.house-check]
 baseline = true
@@ -222,7 +222,7 @@ format_push_string = "allow"
 missing_panics_doc = "allow"
 
 # Measured on 2026-10-27: a clean `cargo build --release --locked`, then
-# `hipc version` 300 times in a shell loop, the total divided by 300:
+# `hippius version` 300 times in a shell loop, the total divided by 300:
 # Linux (rust:1.99.1-slim): 5.00 MB -> 2.95 MB, 1.68 ms -> 0.96 ms, build 49 s -> 50 s.
 # macOS (aarch64): 4.43 MB -> 2.85 MB, startup within noise (about 4 ms), build 35 s -> 48 s.
 # `strip` alone gives 3.58 MB on macOS; LTO and one codegen unit give the rest.

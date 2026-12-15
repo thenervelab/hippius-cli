@@ -1,4 +1,4 @@
-//! End-to-end tests for zero-install `hipc compute vms ssh` and `hipc compute vms ssh-proxy`.
+//! End-to-end tests for zero-install `hippius compute vms ssh` and `hippius compute vms ssh-proxy`.
 
 use std::io::{Read as _, Write as _};
 use std::net::{TcpListener, TcpStream};
@@ -8,7 +8,7 @@ use hippius::routes::compute;
 use hippius::sandbox::compute_ws_accept;
 use serde_json::json;
 
-use crate::common::{Hipc, Home, Reply, Server, TOKEN, route_each_of, route_of};
+use crate::common::{Hippius, Home, Reply, Server, TOKEN, route_each_of, route_of};
 
 fn encode_ws_server_frame(opcode: u8, payload: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(10 + payload.len());
@@ -85,7 +85,7 @@ fn ssh_proxy_dry_runs_pumps_bidirectional_bytes_and_strictly_binds_vm_id() {
     let home = Home::new();
     let empty_srv = Server::start(vec![]);
 
-    let dry = Hipc::against(&home, &empty_srv)
+    let dry = Hippius::against(&home, &empty_srv)
         .run(&["--dry-run", "compute", "vms", "ssh-proxy", "vm-1a2b"])
         .ok();
     assert_eq!(dry["confirmation"], false);
@@ -134,7 +134,7 @@ fn ssh_proxy_dry_runs_pumps_bidirectional_bytes_and_strictly_binds_vm_id() {
             .to_string(),
         ),
     )]);
-    let proxy_run = Hipc::against(&home, &srv)
+    let proxy_run = Hippius::against(&home, &srv)
         .stdin(b"SSH-2.0-client\r\n")
         .run(&["compute", "vms", "ssh-proxy", "vm-1a2b"]);
     assert_eq!(proxy_run.code(), Some(0), "{}", proxy_run.stderr());
@@ -179,16 +179,16 @@ fn ssh_proxy_dry_runs_pumps_bidirectional_bytes_and_strictly_binds_vm_id() {
             ),
         ],
     )]);
-    Hipc::against(&home, &srv_bad)
+    Hippius::against(&home, &srv_bad)
         .run(&["compute", "vms", "ssh-proxy", "vm-1a2b"])
         .fails(1, "internal");
-    Hipc::against(&home, &srv_bad)
+    Hippius::against(&home, &srv_bad)
         .run(&["compute", "vms", "ssh-proxy", "vm-1a2b"])
         .fails(1, "validation");
-    Hipc::against(&home, &srv_bad)
+    Hippius::against(&home, &srv_bad)
         .run(&["compute", "vms", "ssh-proxy", "vm-1a2b"])
         .fails(1, "validation");
-    Hipc::against(&home, &srv_bad)
+    Hippius::against(&home, &srv_bad)
         .run(&["compute", "vms", "ssh-proxy", "vm-1a2b"])
         .fails(1, "unavailable");
 }
@@ -233,7 +233,7 @@ fn vms_ssh_enforces_pre_auth_sha256_kex_probe_hash_known_hosts_no_and_secret_sto
         .expect("chmod mock ssh");
 
     let empty_srv = Server::start(vec![]);
-    let dry = Hipc::against(&home, &empty_srv)
+    let dry = Hippius::against(&home, &empty_srv)
         .run(&[
             "--dry-run",
             "compute",
@@ -307,7 +307,7 @@ fn vms_ssh_enforces_pre_auth_sha256_kex_probe_hash_known_hosts_no_and_secret_sto
     )]);
 
     // 1. Empty probe fails closed BEFORE `===REAL===` is ever executed!
-    Hipc::against(&home, &srv)
+    Hippius::against(&home, &srv)
         .env("HIPPIUS_SSH_BIN", mock_ssh.to_str().expect("utf8"))
         .run(&["compute", "vms", "ssh", "vm-1a2b"])
         .fails(1, "validation");
@@ -317,7 +317,7 @@ fn vms_ssh_enforces_pre_auth_sha256_kex_probe_hash_known_hosts_no_and_secret_sto
 
     // 2. Matching probe pins host key and runs real ssh with StrictHostKeyChecking=yes and HashKnownHosts=no!
     drop(std::fs::remove_file(&argv_out));
-    let run_ok = Hipc::against(&home, &srv)
+    let run_ok = Hippius::against(&home, &srv)
         .env("HIPPIUS_SSH_BIN", mock_ssh.to_str().expect("utf8"))
         .env("MOCK_PROBE_KEY", "vm-1a2b ssh-ed25519 YWJj")
         .run(&[
@@ -355,12 +355,12 @@ fn vms_ssh_enforces_pre_auth_sha256_kex_probe_hash_known_hosts_no_and_secret_sto
     );
 
     // 3. Non-zero ssh exit maps to exit 1 unavailable, and bad fingerprint format fails closed.
-    Hipc::against(&home, &srv)
+    Hippius::against(&home, &srv)
         .env("HIPPIUS_SSH_BIN", mock_ssh.to_str().expect("utf8"))
         .env("MOCK_SSH_EXIT", "255")
         .run(&["compute", "vms", "ssh", "vm-1a2b"])
         .fails(1, "unavailable");
-    Hipc::against(&home, &srv)
+    Hippius::against(&home, &srv)
         .env("HIPPIUS_SSH_BIN", mock_ssh.to_str().expect("utf8"))
         .run(&["compute", "vms", "ssh", "vm-1a2b"])
         .fails(1, "validation");
@@ -375,7 +375,7 @@ fn vms_ssh_enforces_pre_auth_sha256_kex_probe_hash_known_hosts_no_and_secret_sto
     .expect("write");
     std::fs::set_permissions(&default_vm_key, std::fs::Permissions::from_mode(0o600))
         .expect("chmod");
-    let cp_err = Hipc::against(&home, &empty_srv)
+    let cp_err = Hippius::against(&home, &empty_srv)
         .run(&[
             "--dry-run",
             "sandbox",
@@ -388,9 +388,9 @@ fn vms_ssh_enforces_pre_auth_sha256_kex_probe_hash_known_hosts_no_and_secret_sto
         cp_err["message"]
             .as_str()
             .expect("msg")
-            .contains("the hipc VM SSH private key file")
+            .contains("the hippius VM SSH private key file")
     );
-    Hipc::against(&home, &empty_srv)
+    Hippius::against(&home, &empty_srv)
         .run(&[
             "--dry-run",
             "compute",

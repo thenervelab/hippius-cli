@@ -1,5 +1,5 @@
-//! `hipc compute seal` and `hipc compute vms unlock`: customer-held disk-key custody ("You Hold
-//! the Key"), local AMD SEV-SNP verification, offline LUKS2 keyslot derivation, anti-rollback
+//! `hippius compute seal` and `hippius compute vms unlock`: customer-held disk-key custody ("You
+//! Hold the Key"), local AMD SEV-SNP verification, offline LUKS2 keyslot derivation, anti-rollback
 //! stamp management, and the 24/7 auto-unlock agent.
 
 use std::path::{Path, PathBuf};
@@ -81,7 +81,7 @@ pub(in crate::commands) fn load_vault_pubkey_for_launch() -> Result<String> {
     let Some(stored) = SealVaultFile::read_optional(&vpath)? else {
         return Err(Error::usage(
             format!("no local seal vault exists at `{}`", vpath.display()),
-            "run `hipc compute seal init` to create a customer-key seal vault before launching \
+            "run `hippius compute seal init` to create a customer-key seal vault before launching \
              with `--sealed`",
         ));
     };
@@ -96,7 +96,7 @@ pub(in crate::commands) fn unlock_local_vault(
     let Some(stored) = SealVaultFile::read_optional(&vpath)? else {
         return Err(Error::usage(
             format!("no local seal vault exists at `{}`", vpath.display()),
-            "run `hipc compute seal init` to create a new vault, or `hipc compute seal restore` \
+            "run `hippius compute seal init` to create a new vault, or `hippius compute seal restore` \
              to recover from the 24-word phrase",
         ));
     };
@@ -256,13 +256,13 @@ fn ensure_vault_absent(vpath: &Path) -> Result<()> {
         return Err(Error::new(
             Failure::Conflict,
             format!(
-                "a seal vault already exists at `{}`, and `hipc` never overwrites an existing vault",
+                "a seal vault already exists at `{}`, and `hippius` never overwrites an existing vault",
                 vpath.display()
             ),
         )
         .with_hint(
-            "run `hipc compute seal status` to inspect the active vault, or move the file aside \
-             only after verifying the 24-word recovery phrase with `hipc compute seal backup-check`",
+            "run `hippius compute seal status` to inspect the active vault, or move the file aside \
+             only after verifying the 24-word recovery phrase with `hippius compute seal backup-check`",
         ));
     }
     Ok(())
@@ -382,7 +382,7 @@ fn backup_check_cmd(ctx: &Context<'_>, args: &SealBackupCheck) -> Result<Printed
     let Some(stored) = SealVaultFile::read_optional(&vpath)? else {
         return Err(Error::usage(
             format!("no local seal vault exists at `{}`", vpath.display()),
-            "run `hipc compute seal init` or `hipc compute seal restore` first",
+            "run `hippius compute seal init` or `hippius compute seal restore` first",
         ));
     };
     let seed = master_seed_from_mnemonic(phrase_text.as_deref().map_or("", String::as_str))?;
@@ -582,7 +582,7 @@ fn verify_vm_matches_vault(vm_id: &str, vm: &Vm, vault: &UnlockedSealVault) -> R
                 ),
             )
             .with_hint(
-                "only VMs launched with `hipc compute vms create --sealed` take `hipc compute vms \
+                "only VMs launched with `hippius compute vms create --sealed` take `hippius compute vms \
                  unlock`",
             ));
         }
@@ -964,7 +964,7 @@ mod tests {
         use crate::commands::compute::app_engine::test_support::AttestedEnv;
 
         let att = AttestedEnv::new("seal-cmd-unit");
-        let dir = std::env::temp_dir().join(format!("hipc-cmd-seal-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("hippius-cmd-seal-{}", std::process::id()));
         drop(std::fs::remove_dir_all(&dir));
         let spath = default_state_path(Some(dir.clone())).unwrap();
         std::fs::create_dir_all(spath.parent().unwrap()).unwrap();
@@ -1045,7 +1045,8 @@ mod tests {
             use std::os::unix::fs::PermissionsExt as _;
             std::fs::set_permissions(&cfg_path, std::fs::Permissions::from_mode(0o600)).unwrap();
         }
-        let cli = crate::cli::Cli::try_parse_from(["hipc", "--output", "text", "version"]).unwrap();
+        let cli =
+            crate::cli::Cli::try_parse_from(["hippius", "--output", "text", "version"]).unwrap();
         let term = crate::output::Terminal::detect();
         let ctx = Context::new(
             &cli.global,

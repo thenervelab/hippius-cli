@@ -1,4 +1,4 @@
-//! `hipc compute app-engine apps update`: `PUT .../compose/` with a new compose, new secrets,
+//! `hippius compute app-engine apps update`: `PUT .../compose/` with a new compose, new secrets,
 //! or both.
 //!
 //! The order (tenet 5): argv; the compose file and the secrets file; the dry run, which sends
@@ -475,7 +475,7 @@ fn wrong_hash(
 ) -> Error {
     let why = format!(
         "the API hashed other bytes than {}: the `compose_sha256` of its update answer is \
-         not `{}`, the SHA-256 hipc computed",
+         not `{}`, the SHA-256 hippius computed",
         compose.name, compose.sha256
     );
     sanitized(response.refused(&why), action, redactions)
@@ -536,7 +536,7 @@ mod tests {
     }
 
     /// A stored name may be left out. A declared name with no stored value and no file is
-    /// usage. A `secret_names` hipc cannot read is internal, and the first such name in the
+    /// usage. A `secret_names` hippius cannot read is internal, and the first such name in the
     /// declared list is the one reported.
     #[test]
     fn a_stored_secret_may_be_omitted_and_a_new_one_needs_a_value() {
@@ -620,7 +620,7 @@ mod tests {
         assert!(!shown.contains("secret-image"), "{shown}");
 
         // With secrets loaded, it counts them and prints no value.
-        let dir = std::env::temp_dir().join(format!("hipc-loaded-debug-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("hippius-loaded-debug-{}", std::process::id()));
         drop(std::fs::remove_dir_all(&dir));
         std::fs::create_dir(&dir).expect("create a temporary directory");
         std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))

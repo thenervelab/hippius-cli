@@ -1,4 +1,4 @@
-//! `hipc compute databases`: managed PostgreSQL.
+//! `hippius compute databases`: managed PostgreSQL.
 //!
 //! Every route here is under `/api/databases/`, which is account-scoped, so a membership
 //! sends `X-Hippius-Account` (tenet 12). No command here wraps the few personal database
@@ -64,8 +64,8 @@ fn left_after_delete(database_id: u64) -> String {
     format!(
         "the server keeps the backup bucket `hippius-db-{database_id}-backups` and the S3 sub \
          token `db-{database_id}-backup-writer` it made for the database: empty the bucket with \
-         an S3 client and run `hipc s3 buckets delete hippius-db-{database_id}-backups --yes`, \
-         and revoke the token with `hipc s3 tokens revoke --kind sub` and its id from `hipc s3 \
+         an S3 client and run `hippius s3 buckets delete hippius-db-{database_id}-backups --yes`, \
+         and revoke the token with `hippius s3 tokens revoke --kind sub` and its id from `hippius s3 \
          tokens list`"
     )
 }
@@ -113,7 +113,7 @@ pub(super) fn run(ctx: &Context<'_>, command: &Databases) -> Result<Printed> {
                 // next heartbeat", so the answer is not proof that PostgreSQL restarted.
                 ctx.note(&format!(
                     "the restart is queued until the guest's next heartbeat; `restart.pending` \
-                     in `hipc compute databases get {database_id}` clears once it is done"
+                     in `hippius compute databases get {database_id}` clears once it is done"
                 ));
                 Ok(restart)
             })
@@ -175,7 +175,7 @@ pub(super) fn run(ctx: &Context<'_>, command: &Databases) -> Result<Printed> {
     }
 }
 
-const DATABASES_LIST_COMMAND: &str = "hipc compute databases list";
+const DATABASES_LIST_COMMAND: &str = "hippius compute databases list";
 
 /// `request`'s answer, a list under `key` (or a bare array or a page), printed as the list
 /// envelope with the answer's other fields beside `items`, and any `credentials` removed.
@@ -249,7 +249,7 @@ fn credentials(ctx: &Context<'_>, dir: Option<&Path>, response: &Response) -> Re
     // The id alone, read as the view reads it, so no copy of a credential is made for it.
     match created.get("id").and_then(Value::as_u64) {
         Some(id) => ctx.note(&format!(
-            "{shown}; run `hipc compute databases get {id}` to follow the database to \
+            "{shown}; run `hippius compute databases get {id}` to follow the database to \
              `running`"
         )),
         None => ctx.note(&shown),
@@ -352,7 +352,7 @@ fn save_credentials(dir: &Path, created: Value) -> Result<(Value, Vec<String>)> 
     shown.insert("json_file".to_owned(), named(&dir.join(CREDENTIALS_JSON)));
     shown.insert("env_file".to_owned(), named(&dir.join(ENV_FILE)));
     // Each value in every spelling a field may repeat it in, such as percent-encoded in a URL.
-    // Redacted before the fields `hipc` writes go in, so a short withheld value cannot rewrite
+    // Redacted before the fields `hippius` writes go in, so a short withheld value cannot rewrite
     // the paths of the files.
     let withheld = Zeroizing::new(withheld(object));
     let secrets = hippius::redactions(withheld.iter().map(String::as_str));
@@ -429,8 +429,8 @@ fn env_file(
     // Each value, the password included, is cleared when dropped, and the file's text is sized
     // first, so filling it never reallocates and frees a copy nothing clears.
     let settings = settings.map(|(name, value)| (name, value.map(Zeroizing::new)));
-    let header = "# libpq settings for this database, written once by hipc; add PGHOST and PGPORT \
-                  from\n# `hipc compute databases get` when they are missing. Load with: set -a; \
+    let header = "# libpq settings for this database, written once by hippius; add PGHOST and PGPORT \
+                  from\n# `hippius compute databases get` when they are missing. Load with: set -a; \
                   . ./.env; set +a\n";
     let size = settings
         .iter()

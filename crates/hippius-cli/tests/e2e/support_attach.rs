@@ -1,4 +1,4 @@
-//! `hipc support tickets messages attach`: one file, sent as `multipart/form-data` with
+//! `hippius support tickets messages attach`: one file, sent as `multipart/form-data` with
 //! `--yes`, after local checks of its size, its type, and the secrets it may hold, each of
 //! which sends nothing, the dry run included. The dry run shows the file's name, type, and
 //! size, never its bytes.
@@ -9,7 +9,7 @@ use hippius::routes::support;
 use serde_json::{Value, json};
 
 use crate::common::{
-    Hipc, Home, MEMBER, Recorded, Reply, Route, SEED_PHRASES, Server, TOKEN, draft, route_of,
+    Hippius, Home, MEMBER, Recorded, Reply, Route, SEED_PHRASES, Server, TOKEN, draft, route_of,
 };
 
 /// The answer, in the shape of swagger's `TicketAttachment`.
@@ -73,14 +73,14 @@ fn attach_sends_the_file_as_a_form_and_prints_the_answer() {
     let server = Server::start(vec![attach_route(Reply::json(201, ATTACHMENT))]);
     let home = Home::new();
     let file = home.file("shot.png", PNG);
-    let doc = Hipc::against(&home, &server)
+    let doc = Hippius::against(&home, &server)
         .run(&attach(shown(&file), &["--yes"]))
         .ok();
     assert_eq!(doc, serde_json::from_str::<Value>(ATTACHMENT).unwrap());
     let request = server.only_request();
     let boundary = boundary(&request);
-    assert!(boundary.starts_with("hipc-"), "{boundary}");
-    assert_eq!(boundary.len(), "hipc-".len() + 36, "{boundary}");
+    assert!(boundary.starts_with("hippius-"), "{boundary}");
+    assert_eq!(boundary.len(), "hippius-".len() + 36, "{boundary}");
     assert_eq!(request.body, form(&boundary, "shot.png", "image/png", PNG));
     assert_eq!(
         request.header("content-length"),
@@ -88,7 +88,7 @@ fn attach_sends_the_file_as_a_form_and_prints_the_answer() {
     );
     // The ticket routes act as the signed-in user: no selector header, whatever is selected.
     let server = Server::start(vec![attach_route(Reply::json(201, ATTACHMENT))]);
-    Hipc::against(&home, &server)
+    Hippius::against(&home, &server)
         .env("HIPPIUS_ACCOUNT", MEMBER)
         .run(&attach(shown(&file), &["--yes"]))
         .ok();
@@ -113,7 +113,7 @@ fn each_type_is_sent_as_its_first_bytes_say() {
     ] {
         let server = Server::start(vec![attach_route(Reply::json(201, ATTACHMENT))]);
         let file = home.file(name, contents);
-        Hipc::against(&home, &server)
+        Hippius::against(&home, &server)
             .run(&attach(shown(&file), &["--yes"]))
             .ok();
         let request = server.only_request();
@@ -132,7 +132,7 @@ fn a_quote_or_backslash_in_the_name_is_sent_as_an_underscore() {
     let server = Server::start(vec![attach_route(Reply::json(201, ATTACHMENT))]);
     let home = Home::new();
     let file = home.file("say \"hi\\there\".txt", b"hello\n");
-    Hipc::against(&home, &server)
+    Hippius::against(&home, &server)
         .run(&attach(shown(&file), &["--yes"]))
         .ok();
     let request = server.only_request();
@@ -155,7 +155,7 @@ fn a_line_break_or_a_bidi_override_in_the_name_is_sent_as_an_underscore() {
     ] {
         let server = Server::start(vec![attach_route(Reply::json(201, ATTACHMENT))]);
         let file = home.file(name, b"hello\n");
-        Hipc::against(&home, &server)
+        Hippius::against(&home, &server)
             .run(&attach(shown(&file), &["--yes"]))
             .ok();
         let request = server.only_request();
@@ -164,7 +164,7 @@ fn a_line_break_or_a_bidi_override_in_the_name_is_sent_as_an_underscore() {
             form(&boundary(&request), sent, TEXT, b"hello\n"),
             "{name:?}"
         );
-        let error = Hipc::against(&home, &server)
+        let error = Hippius::against(&home, &server)
             .run(&attach(shown(&file), &[]))
             .fails(2, "confirmation_required");
         let message = error["message"].as_str().unwrap();
@@ -177,7 +177,7 @@ fn text_mode_prints_the_answer() {
     let server = Server::start(vec![attach_route(Reply::json(201, ATTACHMENT))]);
     let home = Home::new();
     let file = home.file("shot.png", PNG);
-    let run = Hipc::against(&home, &server)
+    let run = Hippius::against(&home, &server)
         .run(&[&["--output", "text"][..], &attach(shown(&file), &["--yes"])].concat());
     assert_eq!(run.code(), Some(0), "{}", run.stderr());
     assert!(run.stdout().contains("shot.png"), "{}", run.stdout());
@@ -193,7 +193,7 @@ fn attach_without_yes_names_the_file_and_the_ticket_and_sends_nothing() {
     let home = Home::new();
     let file = home.file("shot.png", PNG);
     let args = attach(shown(&file), &[]);
-    let error = Hipc::against(&home, &server)
+    let error = Hippius::against(&home, &server)
         .run(&args)
         .fails(2, "confirmation_required");
     assert_eq!(
@@ -202,7 +202,9 @@ fn attach_without_yes_names_the_file_and_the_ticket_and_sends_nothing() {
          `42`, and `--yes` was not passed"
     );
     assert_eq!(error["hint"], "pass `--yes` to confirm");
-    Hipc::tokenless(&home, &server).run(&args).fails(1, "auth");
+    Hippius::tokenless(&home, &server)
+        .run(&args)
+        .fails(1, "auth");
     assert!(server.requests().is_empty());
 }
 
@@ -213,7 +215,7 @@ fn the_dry_run_shows_the_file_not_its_bytes_and_sends_nothing() {
     let server = Server::start(vec![]);
     let home = Home::new();
     let file = home.file("vm.log", b"the VM s3cr3t-looking line\n");
-    let run = Hipc::tokenless(&home, &server).run(&attach(shown(&file), &["--dry-run"]));
+    let run = Hippius::tokenless(&home, &server).run(&attach(shown(&file), &["--dry-run"]));
     assert!(!run.stdout().contains("s3cr3t"), "{}", run.stdout());
     let doc = run.ok();
     assert_eq!(doc["confirmation"], true);
@@ -231,7 +233,7 @@ fn the_dry_run_shows_the_file_not_its_bytes_and_sends_nothing() {
         })
     );
     // Text mode shows the same, and no bytes of the file either.
-    let run = Hipc::tokenless(&home, &server).run(
+    let run = Hippius::tokenless(&home, &server).run(
         &[
             &["--output", "text", "--dry-run"][..],
             &attach(shown(&file), &[]),
@@ -250,19 +252,19 @@ fn a_file_over_5_mb_is_refused_and_one_of_5_mb_is_not() {
     let server = Server::start(vec![]);
     let home = Home::new();
     let file = home.file("big.log", &vec![b'a'; LIMIT]);
-    let doc = Hipc::tokenless(&home, &server)
+    let doc = Hippius::tokenless(&home, &server)
         .run(&attach(shown(&file), &["--dry-run"]))
         .ok();
     assert_eq!(draft(&doc)["body"]["file"]["bytes"], LIMIT);
     let file = home.file("bigger.log", &vec![b'a'; LIMIT + 1]);
     for more in [&["--yes"][..], &["--dry-run"]] {
-        let error = Hipc::against(&home, &server)
+        let error = Hippius::against(&home, &server)
             .run(&attach(shown(&file), more))
             .fails(2, "usage");
         assert_eq!(
             error["message"],
             format!(
-                "`{}` is larger than 5000000 bytes, the most hipc reads for the attachment",
+                "`{}` is larger than 5000000 bytes, the most hippius reads for the attachment",
                 shown(&file)
             )
         );
@@ -271,7 +273,7 @@ fn a_file_over_5_mb_is_refused_and_one_of_5_mb_is_not() {
 }
 
 /// Each local refusal is `usage`, sends nothing, and comes before the dry run and the token
-/// check: an empty file, a type hipc does not attach, a missing file, a symlink, a
+/// check: an empty file, a type hippius does not attach, a missing file, a symlink, a
 /// directory, and stdin.
 #[test]
 fn each_refused_file_is_usage_and_sends_nothing() {
@@ -286,7 +288,7 @@ fn each_refused_file_is_usage_and_sends_nothing() {
     let missing = home.path().join("missing.png");
     let not_a_type = |path: &Path| {
         format!(
-            "`{}` is not a PNG, JPEG, GIF, WebP, or PDF file, nor UTF-8 text, the types hipc \
+            "`{}` is not a PNG, JPEG, GIF, WebP, or PDF file, nor UTF-8 text, the types hippius \
              attaches",
             shown(path)
         )
@@ -331,14 +333,14 @@ fn each_refused_file_is_usage_and_sends_nothing() {
     ];
     for (path, message, hint) in &cases {
         for more in [&["--yes"][..], &["--dry-run"]] {
-            let error = Hipc::tokenless(&home, &server)
+            let error = Hippius::tokenless(&home, &server)
                 .run(&attach(path, more))
                 .fails(2, "usage");
             assert_eq!(error["message"], *message, "{path}");
             assert_eq!(error["hint"], *hint, "{path}");
         }
     }
-    let error = Hipc::new(&home)
+    let error = Hippius::new(&home)
         .run(&attach("-", &["--yes"]))
         .fails(2, "usage");
     assert_eq!(
@@ -381,7 +383,7 @@ fn a_file_that_holds_a_token_or_an_access_key_is_refused() {
     for (name, contents) in &token_files {
         let file = home.file(name, contents);
         for more in [&["--yes"][..], &["--dry-run"]] {
-            let error = Hipc::against(&home, &server)
+            let error = Hippius::against(&home, &server)
                 .run(&attach(shown(&file), more))
                 .fails(2, "usage");
             assert_eq!(
@@ -407,7 +409,7 @@ fn a_file_that_holds_a_token_or_an_access_key_is_refused() {
         ("key.png", png_with(SEED_PHRASES[0])),
     ] {
         let file = home.file(name, &contents);
-        let error = Hipc::against(&home, &server)
+        let error = Hippius::against(&home, &server)
             .run(&attach(shown(&file), &["--yes"]))
             .fails(2, "usage");
         assert_eq!(
@@ -426,7 +428,7 @@ fn a_file_that_holds_a_token_or_an_access_key_is_refused() {
     assert!(server.requests().is_empty());
     // A file without one is sent.
     let file = home.file("clean.png", &png_with("made with a screenshot tool"));
-    Hipc::against(&home, &server)
+    Hippius::against(&home, &server)
         .run(&attach(shown(&file), &["--yes"]))
         .ok();
     assert_eq!(server.requests().len(), 1);
@@ -458,7 +460,7 @@ fn the_servers_answers_keep_their_codes() {
             Reply::json(404, r#"{"detail":"Not found."}"#),
             "not_found",
             "none",
-            json!("run `hipc support tickets messages list 42` to see what exists"),
+            json!("run `hippius support tickets messages list 42` to see what exists"),
             Value::Null,
         ),
         (
@@ -477,7 +479,7 @@ fn the_servers_answers_keep_their_codes() {
         ),
     ] {
         let server = Server::start(vec![attach_route(reply)]);
-        let error = Hipc::against(&home, &server)
+        let error = Hippius::against(&home, &server)
             .run(&attach(shown(&file), &["--yes"]))
             .fails(1, code);
         assert_eq!(error["side_effects"], side_effects, "{code}");

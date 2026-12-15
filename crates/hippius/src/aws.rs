@@ -1,6 +1,6 @@
-//! `hipc s3 configure`: an AWS CLI profile that points at Hippius S3.
+//! `hippius s3 configure`: an AWS CLI profile that points at Hippius S3.
 //!
-//! Object bytes never pass through `hipc`. This module writes the profile that lets the AWS
+//! Object bytes never pass through `hippius`. This module writes the profile that lets the AWS
 //! CLI, boto3, or rclone reach `https://s3.hippius.com` instead: the endpoint, the region
 //! `decentralized`, path-style addressing, and the key pair.
 //!
@@ -128,7 +128,7 @@ impl AwsFiles {
 /// The AWS CLI runs both variables through `os.path.expandvars` and then
 /// `os.path.expanduser` (botocore 1.35.0, `configloader.py` lines 142-143, in
 /// `raw_config_parse`, which the config and the shared-credentials loaders both call).
-/// `hipc` refuses a value those could change instead of copying them: a `$` anywhere, or a
+/// `hippius` refuses a value those could change instead of copying them: a `$` anywhere, or a
 /// `~` at the start. Python's rules for which `$NAME` it expands, and for `~user`, would be
 /// a second implementation to keep in step, and a value either refusal misses would put the
 /// secret where the AWS CLI does not look, such as `./~/.aws/credentials`. A refused value
@@ -140,7 +140,7 @@ impl AwsFiles {
 /// whenever the name is in the environment, the empty string included. `raw_config_parse`
 /// then finds no file at `""` and raises `ConfigNotFound` (`configloader.py` lines 144-145),
 /// which the session reads as no profiles (`session.py` lines 440-441), with no fall back to
-/// `~/.aws/`. So a profile `hipc` wrote to the default path would not be read.
+/// `~/.aws/`. So a profile `hippius` wrote to the default path would not be read.
 ///
 /// # Errors
 ///
@@ -153,7 +153,7 @@ fn literal(path: Option<PathBuf>, variable: &str) -> Result<Option<PathBuf>> {
         return Err(Error::usage(
             format!(
                 "`{variable}` is set but empty, which the AWS CLI reads as a path to no file, \
-                 so `hipc` would write a file the AWS CLI does not read"
+                 so `hippius` would write a file the AWS CLI does not read"
             ),
             format!("unset `{variable}`, or set it to the file's path"),
         ));
@@ -162,7 +162,7 @@ fn literal(path: Option<PathBuf>, variable: &str) -> Result<Option<PathBuf>> {
     if bytes.starts_with(b"~") || bytes.contains(&b'$') {
         return Err(Error::usage(
             format!(
-                "`{variable}` is {}, which the AWS CLI expands and `hipc` does not, so `hipc` \
+                "`{variable}` is {}, which the AWS CLI expands and `hippius` does not, so `hippius` \
                  would write a file the AWS CLI does not read",
                 quote_path(&path)
             ),
@@ -241,7 +241,7 @@ impl AccessKeyId {
             Err(Error::usage(
                 "the S3 access key id is not one: an id is `hip_` and letters or digits; it is \
                  not repeated here, in case it is the secret key",
-                "run `hipc s3 tokens list` to see the access key ids",
+                "run `hippius s3 tokens list` to see the access key ids",
             ))
         }
     }
@@ -286,7 +286,7 @@ impl fmt::Debug for SecretKey {
 /// everything else, and asks `confirm` first when either file already has that profile.
 ///
 /// The read, the question, and the write happen under the locks on both files, so a
-/// concurrent `hipc s3 configure` that shares either file cannot be lost, and the answer is
+/// concurrent `hippius s3 configure` that shares either file cannot be lost, and the answer is
 /// about the files as they are written. Each lock is `flock` on `.<name>.lock` beside its
 /// file, created on the first run and never removed (`PrivateFile::lock_all`). A new file gets
 /// mode `0600` and a file that exists keeps its owner bits (`PrivateFile::write`), through a
@@ -813,9 +813,9 @@ mod tests {
     }
 
     /// A fresh directory with mode 0700, whatever the umask. Ubuntu's default umask, 0002,
-    /// would leave it writable by the group, which hipc refuses on purpose.
+    /// would leave it writable by the group, which hippius refuses on purpose.
     fn temp_dir(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("hipc-aws-{name}-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("hippius-aws-{name}-{}", std::process::id()));
         drop(fs::remove_dir_all(&dir));
         fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
         fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
@@ -1088,7 +1088,7 @@ mod tests {
         assert_eq!(
             note,
             format!(
-                "waiting for another run of hipc to finish with the AWS config file {}",
+                "waiting for another run of hippius to finish with the AWS config file {}",
                 crate::phrase::quote_path(&files.config)
             )
         );
@@ -1327,10 +1327,10 @@ mod tests {
     /// the same name under `./` are one file too.
     #[test]
     fn a_bare_name_given_twice_is_one_file_in_the_working_directory() {
-        let name = Path::new("hipc-test-aws-bare-name-not-created");
+        let name = Path::new("hippius-test-aws-bare-name-not-created");
         assert!(same_file(name, name));
         assert!(same_file(name, &Path::new(".").join(name)));
-        assert!(!same_file(name, Path::new("hipc-test-aws-another-name")));
+        assert!(!same_file(name, Path::new("hippius-test-aws-another-name")));
         assert!(!name.exists());
     }
 
@@ -1606,7 +1606,7 @@ mod tests {
                 error.message(),
                 format!(
                     "`{variable}` is set but empty, which the AWS CLI reads as a path to no \
-                     file, so `hipc` would write a file the AWS CLI does not read"
+                     file, so `hippius` would write a file the AWS CLI does not read"
                 )
             );
             assert_eq!(

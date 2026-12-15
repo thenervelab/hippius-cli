@@ -1,7 +1,7 @@
 //! The cluster key against the console's known-answer vectors, which the console made with the
 //! backend's own code (`PyNaCl` `SealedBox` and `SigningKey`, and Python's `json.dumps`). If a
-//! vector stops passing, a real cluster refuses what `hipc` signs or hands back a kubeconfig
-//! `hipc` cannot open: fix the code, never the vector.
+//! vector stops passing, a real cluster refuses what `hippius` signs or hands back a kubeconfig
+//! `hippius` cannot open: fix the code, never the vector.
 //!
 //! The keys of the vectors:
 //!
@@ -86,8 +86,10 @@ fn vector_key_file() -> String {
 fn temp_dir(name: &str) -> PathBuf {
     static NEXT: AtomicUsize = AtomicUsize::new(0);
     let n = NEXT.fetch_add(1, Ordering::Relaxed);
-    let dir =
-        std::env::temp_dir().join(format!("hipc-kubernetes-{name}-{}-{n}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!(
+        "hippius-kubernetes-{name}-{}-{n}",
+        std::process::id()
+    ));
     drop(fs::remove_dir_all(&dir));
     fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
     fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
@@ -992,7 +994,7 @@ fn a_file_that_is_not_a_version_1_key_file_is_usage() {
         if name.starts_with("version") || name == "no-version" {
             assert_eq!(
                 error.hint(),
-                Some("check that the file came from the console, or update hipc")
+                Some("check that the file came from the console, or update hippius")
             );
         } else {
             assert_eq!(

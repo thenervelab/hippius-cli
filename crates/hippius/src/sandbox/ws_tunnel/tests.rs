@@ -1604,7 +1604,7 @@ fn connect_terminal_and_pump_stdio_cover_bidirectional_raw_ssh_and_control_paths
         ))
         .unwrap();
         let mut got_client_bytes = Vec::new();
-        while got_client_bytes != b"SSH-2.0-hipc-test\r\n" {
+        while got_client_bytes != b"SSH-2.0-hippius-test\r\n" {
             let (op, payload) = read_client_masked_frame(&mut sock).unwrap();
             if op == OPCODE_BINARY {
                 got_client_bytes.extend_from_slice(&payload);
@@ -1627,7 +1627,7 @@ fn connect_terminal_and_pump_stdio_cover_bidirectional_raw_ssh_and_control_paths
     .unwrap();
     let stdin = Box::new(InterruptedOnceThenData {
         interrupted: false,
-        inner: std::io::Cursor::new(b"SSH-2.0-hipc-test\r\n".to_vec()),
+        inner: std::io::Cursor::new(b"SSH-2.0-hippius-test\r\n".to_vec()),
     });
     let mut stdout = Vec::new();
     ws.pump_stdio(stdin, &mut stdout).unwrap();

@@ -20,27 +20,38 @@ import path from "node:path";
 import { Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
 
-export const MIN_HIPC_VERSION = "0.28.0";
-export const PINNED_HIPC_VERSION = "0.29.0";
+/**
+ * Oldest CLI the launcher accepts. `mcp` first shipped in 0.28.0, where the binary still had
+ * its old name, so every native CLI called `hippius` passes; the check is what rejects the
+ * unrelated `hippius` script of the retired IPFS Python SDK (PyPI `hippius` 0.2.x).
+ */
+export const MIN_CLI_VERSION = "0.28.0";
+
+/**
+ * CLI release the launcher downloads when no `hippius` is installed, or `null` while no
+ * release ships a `hippius` binary. While it is `null`, `bootstrapCli` refuses to download.
+ *
+ * At the first release that ships `hippius`, in one commit: set this to that version, raise
+ * `MIN_CLI_VERSION` to it, and fill all four `PINNED_TARBALL_SHA256` entries. The "release
+ * pin" test fails on a partial update.
+ * @type {string | null}
+ */
+export const PINNED_CLI_VERSION = null;
+
+/** Binary name, release tarball prefix and tar member name, kept in one place. */
+export const CLI_BIN_NAME = "hippius";
 export const CLI_REPO = "thenervelab/hippius-cli";
 export const MAX_TARBALL_BYTES = 64 * 1024 * 1024;
 export const MAX_METADATA_BYTES = 256 * 1024;
 
 /**
- * Compiled-in SHA-256 digests for `PINNED_HIPC_VERSION` (`v0.28.0`) release tarballs,
- * populated from the Sigstore-verified `v0.28.0` `SHA256SUMS` release artifact.
- * When an entry is non-empty, `bootstrapHipc` enforces it independently of `cosign`;
- * when `cosign` (>= 3.0) is on `PATH`, `bootstrapHipc` verifies the Sigstore bundle
- * (and falls back with a stderr warning to HTTPS `SHA256SUMS` only when `cosign` is
- * absent unless `HIPC_INSTALL_REQUIRE_COSIGN=1` enforces Sigstore).
+ * Compiled-in SHA-256 digests of the `PINNED_CLI_VERSION` release tarballs, keyed by target
+ * triple and taken from that release's Sigstore-verified `SHA256SUMS`. `bootstrapCli` enforces
+ * them independently of `cosign`, and refuses to download the pinned version on a target that
+ * has no digest here. Digests of the old `hipc-<target>.tar.gz` tarballs do not apply.
  * @type {Record<string, string>}
  */
-export const PINNED_TARBALL_SHA256 = {
-  "aarch64-apple-darwin": "",
-  "x86_64-apple-darwin": "",
-  "x86_64-unknown-linux-musl": "",
-  "aarch64-unknown-linux-musl": "",
-};
+export const PINNED_TARBALL_SHA256 = {};
 
 export const ALLOWED_DOWNLOAD_HOSTS = new Set([
   "github.com",
@@ -55,7 +66,7 @@ export const ALLOWED_DOWNLOAD_HOSTS = new Set([
  */
 export function parseSemver(raw) {
   if (typeof raw !== "string") return null;
-  const trimmed = raw.trim().replace(/^hipc\s+/i, "").replace(/^v/, "");
+  const trimmed = raw.trim().replace(/^hippius\s+/i, "").replace(/^v/, "");
   const m = /^([0-9]+)\.([0-9]+)\.([0-9]+)$/.exec(trimmed);
   if (!m) return null;
   return [Number(m[1]), Number(m[2]), Number(m[3])];
@@ -88,7 +99,7 @@ export function isTurnedOn(value) {
 }
 
 /**
- * Map `(process.platform, process.arch)` to a `hipc` release target triple.
+ * Map `(process.platform, process.arch)` to a `hippius` release target triple.
  * @param {string} platform
  * @param {string} arch
  * @returns {string}
@@ -99,7 +110,7 @@ export function resolvePlatformTarget(platform = process.platform, arch = proces
   if (platform === "linux" && arch === "x64") return "x86_64-unknown-linux-musl";
   if (platform === "linux" && arch === "arm64") return "aarch64-unknown-linux-musl";
   throw new Error(
-    `unsupported platform ${platform}/${arch}; hipc supports macOS (arm64, x64) and Linux (x64, arm64)`
+    `unsupported platform ${platform}/${arch}; hippius supports macOS (arm64, x64) and Linux (x64, arm64)`
   );
 }
 
@@ -153,30 +164,30 @@ export function assertSafeExecutablePermissions(resolvedPath) {
   const uid = typeof process.geteuid === "function" ? process.geteuid() : null;
   const st = statSync(resolvedPath);
   if (!st.isFile()) {
-    throw new Error(`hipc candidate is not a regular file: ${resolvedPath}`);
+    throw new Error(`hippius candidate is not a regular file: ${resolvedPath}`);
   }
   if ((st.mode & 0o002) !== 0) {
-    throw new Error(`refusing world-writable hipc binary: ${resolvedPath}`);
+    throw new Error(`refusing world-writable hippius binary: ${resolvedPath}`);
   }
   if (uid !== null && uid !== 0 && st.uid !== 0 && st.uid !== uid) {
-    throw new Error(`refusing hipc binary owned by untrusted uid ${st.uid}: ${resolvedPath}`);
+    throw new Error(`refusing hippius binary owned by untrusted uid ${st.uid}: ${resolvedPath}`);
   }
   const parentDir = path.dirname(resolvedPath);
   const pst = statSync(parentDir);
   if ((pst.mode & 0o002) !== 0) {
     throw new Error(
-      `refusing hipc binary in world-writable directory: ${parentDir}`
+      `refusing hippius binary in world-writable directory: ${parentDir}`
     );
   }
   if (uid !== null && uid !== 0 && pst.uid !== 0 && pst.uid !== uid) {
     throw new Error(
-      `refusing hipc binary in directory owned by untrusted uid ${pst.uid}: ${parentDir}`
+      `refusing hippius binary in directory owned by untrusted uid ${pst.uid}: ${parentDir}`
     );
   }
 }
 
 /**
- * Validate a candidate `hipc` binary, stage an immutable private copy in a `0700` temp dir
+ * Validate a candidate `hippius` binary, stage an immutable private copy in a `0700` temp dir
  * when `stageCopy` is true (closing any pathname TOCTOU gap between probe and spawn),
  * and verify `--version >= minVersion`.
  * @param {string} binPath
@@ -184,7 +195,7 @@ export function assertSafeExecutablePermissions(resolvedPath) {
  * @param {{ stageCopy?: boolean }} opts
  * @returns {{ path: string, version: string, cleanupDir: string | null } | null}
  */
-export function probeHipcBinary(binPath, minVersion = MIN_HIPC_VERSION, opts = {}) {
+export function probeCliBinary(binPath, minVersion = MIN_CLI_VERSION, opts = {}) {
   let cleanupDir = null;
   try {
     if (!existsSync(binPath)) return null;
@@ -195,7 +206,7 @@ export function probeHipcBinary(binPath, minVersion = MIN_HIPC_VERSION, opts = {
     if (opts.stageCopy) {
       cleanupDir = mkdtempSync(path.join(os.tmpdir(), "hippius-mcp-exec-"));
       chmodSync(cleanupDir, 0o700);
-      targetPath = path.join(cleanupDir, "hipc");
+      targetPath = path.join(cleanupDir, CLI_BIN_NAME);
       copyFileSync(real, targetPath);
       chmodSync(targetPath, 0o700);
     }
@@ -226,22 +237,22 @@ export function probeHipcBinary(binPath, minVersion = MIN_HIPC_VERSION, opts = {
 }
 
 /**
- * Locate an installed `hipc` binary meeting `minVersion`.
- * If `env.HIPC_BIN` is explicitly set, fails closed when that path is missing or too old.
+ * Locate an installed `hippius` binary meeting `minVersion`.
+ * If `env.HIPPIUS_BIN` is explicitly set, fails closed when that path is missing or too old.
  * @param {{ env?: NodeJS.ProcessEnv, homeDir?: string, minVersion?: string, stageCopy?: boolean }} opts
  * @returns {{ path: string, version: string, cleanupDir: string | null } | null}
  */
-export function findInstalledHipc(opts = {}) {
+export function findInstalledCli(opts = {}) {
   const env = opts.env ?? process.env;
   const homeDir = opts.homeDir ?? os.homedir();
-  const minVersion = opts.minVersion ?? MIN_HIPC_VERSION;
+  const minVersion = opts.minVersion ?? MIN_CLI_VERSION;
   const stageCopy = opts.stageCopy ?? false;
 
-  if (env.HIPC_BIN) {
-    const probed = probeHipcBinary(env.HIPC_BIN, minVersion, { stageCopy });
+  if (env.HIPPIUS_BIN) {
+    const probed = probeCliBinary(env.HIPPIUS_BIN, minVersion, { stageCopy });
     if (!probed) {
       throw new Error(
-        `HIPC_BIN (${env.HIPC_BIN}) is missing, not executable, or older than hipc ${minVersion}`
+        `HIPPIUS_BIN (${env.HIPPIUS_BIN}) is missing, not executable, or older than hippius ${minVersion}`
       );
     }
     return probed;
@@ -249,13 +260,13 @@ export function findInstalledHipc(opts = {}) {
 
   const candidates = [];
   for (const dir of (env.PATH ?? "").split(path.delimiter)) {
-    if (dir) candidates.push(path.join(dir, "hipc"));
+    if (dir) candidates.push(path.join(dir, CLI_BIN_NAME));
   }
   candidates.push(
-    path.join(homeDir, ".local", "bin", "hipc"),
-    path.join(homeDir, ".cache", "hippius", "bin", "hipc"),
-    "/opt/homebrew/bin/hipc",
-    "/usr/local/bin/hipc"
+    path.join(homeDir, ".local", "bin", CLI_BIN_NAME),
+    path.join(homeDir, ".cache", "hippius", "bin", CLI_BIN_NAME),
+    "/opt/homebrew/bin/hippius",
+    "/usr/local/bin/hippius"
   );
 
   const seen = new Set();
@@ -263,7 +274,7 @@ export function findInstalledHipc(opts = {}) {
     if (seen.has(candidate)) continue;
     seen.add(candidate);
     try {
-      const probed = probeHipcBinary(candidate, minVersion, { stageCopy });
+      const probed = probeCliBinary(candidate, minVersion, { stageCopy });
       if (probed) return probed;
     } catch (err) {
       // Skip untrusted PATH entries when scanning PATH, except inside user's own cache/local dir.
@@ -276,6 +287,26 @@ export function findInstalledHipc(opts = {}) {
     }
   }
   return null;
+}
+
+/**
+ * How to get a `hippius` binary, for error messages.
+ * @param {string} minVersion
+ * @param {string | null} pinnedVersion
+ * @returns {string}
+ */
+function installHint(minVersion, pinnedVersion) {
+  if (pinnedVersion === null) {
+    return (
+      "no CLI release ships the 'hippius' command yet: run 'uvx --from hippius hipc mcp' until " +
+      "one does, or build the CLI yourself and put hippius on PATH or set HIPPIUS_BIN"
+    );
+  }
+  return (
+    `install hippius >= ${minVersion} yourself ('pip install -U hippius', or ` +
+    "'brew trust thenervelab/tap' then 'brew install thenervelab/tap/hippius') " +
+    "and put it on PATH or set HIPPIUS_BIN"
+  );
 }
 
 /**
@@ -387,41 +418,57 @@ export function downloadHttps(urlStr, destFile, opts = {}) {
 }
 
 /**
- * Bootstrap `hipc` from official signed GitHub Releases into `~/.cache/hippius/bin/hipc`.
- * Defaults to `PINNED_HIPC_VERSION` (`0.28.0`) and enforces either the compiled-in
- * `PINNED_TARBALL_SHA256[target]` digest or Sigstore `cosign >= 3` verification
- * (failing closed if neither is available unless `HIPC_INSTALL_SKIP_SIGNATURE=1` is set).
+ * Bootstrap `hippius` from official signed GitHub Releases into `~/.cache/hippius/bin/hippius`.
+ * Defaults to `PINNED_CLI_VERSION` and always enforces its compiled-in
+ * `PINNED_TARBALL_SHA256[target]` digest. Fails closed, before any network or disk access,
+ * when no release is pinned or the pinned release has no digest for this target; no
+ * environment variable bypasses that. The Sigstore bundle is checked as well when
+ * `cosign >= 3` is on PATH. Another version, named explicitly in `HIPPIUS_MCP_CLI_VERSION`,
+ * has no compiled-in digest: it is checked with `cosign`, or against the HTTPS `SHA256SUMS`
+ * with a warning when `cosign` is absent (`HIPPIUS_INSTALL_REQUIRE_COSIGN=1` refuses that).
  * All log lines go strictly to `stderr` so `stdout` stays clean for MCP JSON-RPC frames.
- * @param {{ env?: NodeJS.ProcessEnv, homeDir?: string, minVersion?: string, pinnedShas?: Record<string, string> }} opts
+ * @param {{ env?: NodeJS.ProcessEnv, homeDir?: string, minVersion?: string, pinnedVersion?: string | null, pinnedShas?: Record<string, string>, download?: typeof downloadHttps }} opts
  * @returns {Promise<{ path: string, version: string, cleanupDir: string | null }>}
  */
-export async function bootstrapHipc(opts = {}) {
+export async function bootstrapCli(opts = {}) {
   const env = opts.env ?? process.env;
   const homeDir = opts.homeDir ?? os.homedir();
-  const minVersion = opts.minVersion ?? MIN_HIPC_VERSION;
+  const minVersion = opts.minVersion ?? MIN_CLI_VERSION;
+  const pinnedVersion = opts.pinnedVersion === undefined ? PINNED_CLI_VERSION : opts.pinnedVersion;
   const pinnedShas = opts.pinnedShas ?? PINNED_TARBALL_SHA256;
+  const download = opts.download ?? downloadHttps;
 
   if (env.HIPPIUS_MCP_NO_BOOTSTRAP === "1") {
     throw new Error(
-      `hipc >= ${minVersion} not found and HIPPIUS_MCP_NO_BOOTSTRAP=1 is set; install via 'pip install -U hippius' or 'brew install thenervelab/tap/hipc'`
+      `hippius >= ${minVersion} not found and HIPPIUS_MCP_NO_BOOTSTRAP=1 is set; ${installHint(minVersion, pinnedVersion)}`
     );
   }
 
   const target = resolvePlatformTarget();
-  const requestedRaw = env.HIPPIUS_MCP_HIPC_VERSION?.trim() || PINNED_HIPC_VERSION;
+  const requestedRaw = env.HIPPIUS_MCP_CLI_VERSION?.trim() || pinnedVersion;
+  if (!requestedRaw) {
+    throw new Error(
+      `hippius >= ${minVersion} not found, and this launcher has no release to download; ${installHint(minVersion, pinnedVersion)}`
+    );
+  }
   const parsedVer = parseSemver(requestedRaw);
   if (!parsedVer) {
-    throw new Error(`invalid hipc version: ${requestedRaw}`);
+    throw new Error(`invalid hippius version: ${requestedRaw}`);
   }
   const normalizedVer = parsedVer.join(".");
   if (compareSemver(normalizedVer, minVersion) < 0) {
-    throw new Error(`requested hipc ${normalizedVer} is older than required ${minVersion}`);
+    throw new Error(`requested hippius ${normalizedVer} is older than required ${minVersion}`);
   }
   const tag = `v${normalizedVer}`;
-  const pinnedDigest =
-    normalizedVer === PINNED_HIPC_VERSION && /^[0-9a-f]{64}$/.test(pinnedShas[target] ?? "")
-      ? pinnedShas[target]
-      : null;
+  let pinnedDigest = null;
+  if (normalizedVer === pinnedVersion) {
+    if (!/^[0-9a-f]{64}$/.test(pinnedShas[target] ?? "")) {
+      throw new Error(
+        `refusing to download hippius ${tag}: this launcher has no pinned SHA-256 digest for ${target}; ${installHint(minVersion, pinnedVersion)}`
+      );
+    }
+    pinnedDigest = pinnedShas[target];
+  }
 
   const cacheRoot = path.join(homeDir, ".cache", "hippius");
   const cacheBinDir = path.join(cacheRoot, "bin");
@@ -432,22 +479,22 @@ export async function bootstrapHipc(opts = {}) {
   const tmpDir = mkdtempSync(path.join(cacheBinDir, ".bootstrap-"));
   chmodSync(tmpDir, 0o700);
   try {
-    const tarballName = `hipc-${target}.tar.gz`;
+    const tarballName = `${CLI_BIN_NAME}-${target}.tar.gz`;
     const baseUrl = `https://github.com/${CLI_REPO}/releases/download/${tag}`;
     const sumsPath = path.join(tmpDir, "SHA256SUMS");
     const bundlePath = path.join(tmpDir, "SHA256SUMS.sigstore.json");
     const tarballPath = path.join(tmpDir, tarballName);
 
-    process.stderr.write(`[hippius-mcp] bootstrapping hipc ${tag} (${target})...\n`);
-    await downloadHttps(`${baseUrl}/SHA256SUMS`, sumsPath, { maxBytes: MAX_METADATA_BYTES });
-    await downloadHttps(`${baseUrl}/${tarballName}`, tarballPath, { maxBytes: MAX_TARBALL_BYTES });
+    process.stderr.write(`[hippius-mcp] bootstrapping hippius ${tag} (${target})...\n`);
+    await download(`${baseUrl}/SHA256SUMS`, sumsPath, { maxBytes: MAX_METADATA_BYTES });
+    await download(`${baseUrl}/${tarballName}`, tarballPath, { maxBytes: MAX_TARBALL_BYTES });
 
     const requireCosign =
-      isTurnedOn(env.HIPC_INSTALL_REQUIRE_COSIGN) || isTurnedOn(env.HIPC_INSTALL_REQUIRE_SIGNATURE);
-    const skipSignature = env.HIPC_INSTALL_SKIP_SIGNATURE === "1";
+      isTurnedOn(env.HIPPIUS_INSTALL_REQUIRE_COSIGN) || isTurnedOn(env.HIPPIUS_INSTALL_REQUIRE_SIGNATURE);
+    const skipSignature = env.HIPPIUS_INSTALL_SKIP_SIGNATURE === "1";
     if (requireCosign && skipSignature) {
       throw new Error(
-        "HIPC_INSTALL_REQUIRE_COSIGN=1 and HIPC_INSTALL_SKIP_SIGNATURE=1 cannot both be set"
+        "HIPPIUS_INSTALL_REQUIRE_COSIGN=1 and HIPPIUS_INSTALL_SKIP_SIGNATURE=1 cannot both be set"
       );
     }
 
@@ -476,7 +523,7 @@ export async function bootstrapHipc(opts = {}) {
     }
 
     if (!skipSignature && hasCosign) {
-      await downloadHttps(`${baseUrl}/SHA256SUMS.sigstore.json`, bundlePath, {
+      await download(`${baseUrl}/SHA256SUMS.sigstore.json`, bundlePath, {
         maxBytes: MAX_METADATA_BYTES,
       });
       execFileSync(
@@ -494,10 +541,10 @@ export async function bootstrapHipc(opts = {}) {
         { stdio: ["ignore", "ignore", "pipe"], timeout: 15_000 }
       );
     } else if (requireCosign) {
-      throw new Error("HIPC_INSTALL_REQUIRE_COSIGN=1 requires cosign >= 3.0 on PATH");
+      throw new Error("HIPPIUS_INSTALL_REQUIRE_COSIGN=1 requires cosign >= 3.0 on PATH");
     } else if (!pinnedDigest && !skipSignature) {
       process.stderr.write(
-        `[hippius-mcp] warning: cosign >= 3.0 not found on PATH; verifying ${tag} SHA256SUMS over HTTPS (set HIPC_INSTALL_REQUIRE_COSIGN=1 to require Sigstore)\n`
+        `[hippius-mcp] warning: cosign >= 3.0 not found on PATH; verifying ${tag} SHA256SUMS over HTTPS (set HIPPIUS_INSTALL_REQUIRE_COSIGN=1 to require Sigstore)\n`
       );
     }
 
@@ -515,29 +562,29 @@ export async function bootstrapHipc(opts = {}) {
 
     const extractDir = path.join(tmpDir, "extract");
     mkdirSync(extractDir, { mode: 0o700 });
-    execFileSync("tar", ["-xzf", tarballPath, "-C", extractDir, "--no-same-owner", "hipc"], {
+    execFileSync("tar", ["-xzf", tarballPath, "-C", extractDir, "--no-same-owner", CLI_BIN_NAME], {
       stdio: ["ignore", "ignore", "pipe"],
       timeout: 15_000,
     });
 
-    const extractedBin = path.join(extractDir, "hipc");
+    const extractedBin = path.join(extractDir, CLI_BIN_NAME);
     const lst = lstatSync(extractedBin);
     if (lst.isSymbolicLink() || !lst.isFile() || lst.nlink !== 1) {
-      throw new Error("extracted hipc archive member is not a standalone regular file");
+      throw new Error("extracted hippius archive member is not a standalone regular file");
     }
     chmodSync(extractedBin, 0o700);
 
-    const finalBin = path.join(cacheBinDir, `hipc-${normalizedVer}`);
-    const activeBin = path.join(cacheBinDir, "hipc");
+    const finalBin = path.join(cacheBinDir, `${CLI_BIN_NAME}-${normalizedVer}`);
+    const activeBin = path.join(cacheBinDir, CLI_BIN_NAME);
     renameSync(extractedBin, finalBin);
-    const stageActive = path.join(tmpDir, "hipc-active");
+    const stageActive = path.join(tmpDir, `${CLI_BIN_NAME}-active`);
     copyFileSync(finalBin, stageActive);
     chmodSync(stageActive, 0o700);
     renameSync(stageActive, activeBin);
 
-    const probed = probeHipcBinary(activeBin, minVersion, { stageCopy: true });
+    const probed = probeCliBinary(activeBin, minVersion, { stageCopy: true });
     if (!probed) {
-      throw new Error(`downloaded hipc ${tag} failed --version verification`);
+      throw new Error(`downloaded hippius ${tag} failed --version verification`);
     }
     return probed;
   } finally {
@@ -556,15 +603,15 @@ export function signalToExitCode(signal) {
 }
 
 /**
- * Resolve or bootstrap `hipc`, then launch an isolated private copy of `hipc mcp`
+ * Resolve or bootstrap `hippius`, then launch an isolated private copy of `hippius mcp`
  * inheriting stdio pipes cleanly.
  * @param {string[]} extraArgs
  * @returns {Promise<number>}
  */
 export async function runMcp(extraArgs = process.argv.slice(2)) {
-  let resolved = findInstalledHipc({ stageCopy: true });
+  let resolved = findInstalledCli({ stageCopy: true });
   if (!resolved) {
-    resolved = await bootstrapHipc();
+    resolved = await bootstrapCli();
   }
 
   return new Promise((resolve, reject) => {

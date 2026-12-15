@@ -72,7 +72,7 @@ fn quote_name(name: &str) -> String {
     if is_env_name(name) {
         format!("`{name}`")
     } else {
-        "a variable whose name hipc does not print".to_owned()
+        "a variable whose name hippius does not print".to_owned()
     }
 }
 
@@ -87,7 +87,7 @@ mod tests {
     #[test]
     fn an_environment_file_is_a_private_json_object_of_names_to_strings() {
         let base = std::fs::canonicalize(std::env::temp_dir()).unwrap();
-        let dir = base.join(format!("hipc-env-file-{}", std::process::id()));
+        let dir = base.join(format!("hippius-env-file-{}", std::process::id()));
         drop(std::fs::remove_dir_all(&dir));
         std::fs::create_dir(&dir).unwrap();
         std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
@@ -114,7 +114,7 @@ mod tests {
             (r#"{"A": 1}"#, "sets `A` to something other than a string"),
             (
                 r#"{"hunter2-": 1}"#,
-                "sets a variable whose name hipc does not print to something",
+                "sets a variable whose name hippius does not print to something",
             ),
             (r#"{"hunter2-": "x"}"#, "has a name that is not 1 to 128"),
             (

@@ -6,9 +6,9 @@ use crate::private_file::MAX_FILE_BYTES;
 use crate::take_split_link_warnings;
 
 /// A fresh directory with mode 0700, whatever the umask. Ubuntu's default umask, 0002,
-/// would leave it writable by the group, which hipc refuses on purpose.
+/// would leave it writable by the group, which hippius refuses on purpose.
 fn temp_dir(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("hipc-config-{name}-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("hippius-config-{name}-{}", std::process::id()));
     drop(fs::remove_dir_all(&dir));
     fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
     fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
@@ -447,7 +447,7 @@ fn a_selection_is_stored_only_for_the_profiles_account() {
     );
     assert_eq!(
         error.hint(),
-        Some(format!("run `hipc account use {member}` first").as_str())
+        Some(format!("run `hippius account use {member}` first").as_str())
     );
 
     file.set_account(
@@ -477,7 +477,7 @@ fn a_selection_is_stored_only_for_the_profiles_account() {
             .starts_with("`--account` selects the account `self`"),
         "{error}"
     );
-    assert_eq!(error.hint(), Some("run `hipc account use self` first"));
+    assert_eq!(error.hint(), Some("run `hippius account use self` first"));
     // A malformed override is refused as `settings` refuses it.
     let error = file
         .selection_profile(&with(Some(given("acct_x", "--account"))))
@@ -491,7 +491,7 @@ fn a_selection_is_stored_only_for_the_profiles_account() {
 #[test]
 fn save_writes_mode_0600_in_a_0700_directory_and_round_trips() {
     let dir = temp_dir("save");
-    let path = dir.join("hipc").join("config.toml");
+    let path = dir.join("hippius").join("config.toml");
     let mut file = ConfigFile::load(path.clone()).unwrap();
     file.set_token(
         "work",
@@ -522,7 +522,7 @@ fn save_writes_mode_0600_in_a_0700_directory_and_round_trips() {
 #[test]
 fn a_change_keeps_the_owner_mode_the_file_has() {
     let dir = temp_dir("keep-mode");
-    let path = dir.join("hipc").join("config.toml");
+    let path = dir.join("hippius").join("config.toml");
     let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
     save(&ConfigFile::load(path.clone()).unwrap()).unwrap();
     for kept in [0o700, 0o600] {
@@ -563,7 +563,7 @@ fn issue_180_a_read_only_config_is_refused_and_left_as_it_is() {
         assert_eq!(
             error.hint(),
             Some(&*format!(
-                "run `chmod 600 {}` to let hipc change it",
+                "run `chmod 600 {}` to let hippius change it",
                 path.display()
             ))
         );
@@ -581,7 +581,7 @@ fn issue_180_a_read_only_config_is_refused_and_left_as_it_is() {
 #[test]
 fn issue_152_check_writable_proves_a_write_without_writing() {
     let dir = temp_dir("check-writable");
-    let path = dir.join("hipc").join("config.toml");
+    let path = dir.join("hippius").join("config.toml");
     ConfigFile::check_writable(&path).unwrap();
     assert!(!path.exists(), "the file is not created");
     let names = |dir: &Path| -> Vec<String> {
@@ -718,7 +718,7 @@ fn a_file_or_directory_owned_by_another_user_is_refused() {
     assert!(error.to_string().contains("another user"), "{error}");
     assert_eq!(error.code(), crate::Code::Usage, "{error}");
     let mut file = ConfigFile {
-        path: PathBuf::from("/usr/hipc-config-test.toml"),
+        path: PathBuf::from("/usr/hippius-config-test.toml"),
         document: Document::default(),
     };
     file.set_token(
@@ -730,7 +730,7 @@ fn a_file_or_directory_owned_by_another_user_is_refused() {
     let error = save(&file).unwrap_err();
     assert!(error.to_string().contains("another user"), "{error}");
     assert_eq!(error.code(), crate::Code::Usage, "{error}");
-    assert!(!Path::new("/usr/hipc-config-test.toml").exists());
+    assert!(!Path::new("/usr/hippius-config-test.toml").exists());
 }
 
 #[test]
@@ -814,7 +814,7 @@ fn a_failed_write_leaves_no_temporary_file_and_reports_the_path() {
 }
 
 /// A key or a value the config types do not take is named for what is wrong with it,
-/// in `hipc`'s words, and never quoted: the key or the value can be a token.
+/// in `hippius`'s words, and never quoted: the key or the value can be a token.
 #[test]
 fn a_config_error_says_what_is_wrong_without_quoting_the_file() {
     for (text, problem) in [
@@ -859,7 +859,7 @@ fn a_config_error_says_what_is_wrong_without_quoting_the_file() {
     }
 }
 
-/// A key this `hipc` does not know, at any level, is kept as it was through a load and a
+/// A key this `hippius` does not know, at any level, is kept as it was through a load and a
 /// save, and named by where it is in a warning taken once, never by its name or value.
 #[test]
 fn unknown_keys_are_kept_and_warned_about_once_without_being_quoted() {
@@ -872,9 +872,9 @@ fn unknown_keys_are_kept_and_warned_about_once_without_being_quoted() {
     assert_eq!(
         take_unknown_keys_warning().as_deref(),
         Some(
-            "the config file `c.toml` holds keys this hipc does not know, in the top level, \
+            "the config file `c.toml` holds keys this hippius does not know, in the top level, \
              the profile `default`, the `hub_subscribe` of the profile `default`, and the \
-             profile `we ird`; they are kept as they are, and a newer hipc may use them"
+             profile `we ird`; they are kept as they are, and a newer hippius may use them"
         )
     );
     assert_eq!(take_unknown_keys_warning(), None, "taken once");
@@ -1048,9 +1048,9 @@ fn a_config_directory_that_is_a_file_or_unreachable_is_refused() {
     );
 
     // The owner may not search the parent, so the directory in it cannot be opened.
-    fs::create_dir_all(dir.join("closed").join("hipc")).unwrap();
+    fs::create_dir_all(dir.join("closed").join("hippius")).unwrap();
     fs::set_permissions(dir.join("closed"), fs::Permissions::from_mode(0o600)).unwrap();
-    let error = store_token(&dir.join("closed").join("hipc").join("config.toml"));
+    let error = store_token(&dir.join("closed").join("hippius").join("config.toml"));
     fs::set_permissions(dir.join("closed"), fs::Permissions::from_mode(0o700)).unwrap();
     let error = error.unwrap_err();
     // A mode the person changes, not a bug to report.
@@ -1059,14 +1059,14 @@ fn a_config_directory_that_is_a_file_or_unreachable_is_refused() {
         error.to_string(),
         format!(
             "cannot open {}: permission is denied",
-            quote_path(&dir.join("closed").join("hipc"))
+            quote_path(&dir.join("closed").join("hippius"))
         )
     );
     assert_eq!(
         error.hint(),
         Some(&*format!(
             "check that the current user can enter {} and each directory above it",
-            quote_path(&dir.join("closed").join("hipc"))
+            quote_path(&dir.join("closed").join("hippius"))
         ))
     );
     fs::remove_dir_all(dir).unwrap();
@@ -1171,13 +1171,13 @@ fn a_config_file_without_read_permission_is_usage() {
 }
 
 /// A directory that cannot be created names the variable that moves the file, since no
-/// `chmod` of a file `hipc` owns fixes it.
+/// `chmod` of a file `hippius` owns fixes it.
 #[test]
 fn a_config_directory_that_cannot_be_created_is_usage() {
     skip_if_root!();
     let dir = temp_dir("no-mkdir");
     fs::set_permissions(&dir, fs::Permissions::from_mode(0o500)).unwrap();
-    let error = store_token(&dir.join("hipc").join("config.toml"));
+    let error = store_token(&dir.join("hippius").join("config.toml"));
     fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
     let error = error.unwrap_err();
     assert_eq!(error.code(), crate::Code::Usage, "{error}");
@@ -1185,7 +1185,7 @@ fn a_config_directory_that_cannot_be_created_is_usage() {
         error.to_string(),
         format!(
             "cannot create {}: permission is denied",
-            quote_path(&dir.join("hipc"))
+            quote_path(&dir.join("hippius"))
         )
     );
     assert_eq!(
@@ -1291,8 +1291,8 @@ fn token_metadata_and_stored_credential_round_trip_and_clear() {
     assert!(bad_origin.hint().unwrap().contains("--local-only"));
 }
 
-/// The profile as `hipc` 0.20.0 and earlier declare it, without `extensions`: what an older
-/// `hipc` deserializes a profile into, and writes back.
+/// The profile as `hippius` 0.20.0 and earlier declare it, without `extensions`: what an older
+/// `hippius` deserializes a profile into, and writes back.
 #[derive(Serialize, Deserialize)]
 struct OldProfile {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1309,7 +1309,7 @@ struct OldProfile {
     unknown: Unknown,
 }
 
-/// The document as an older `hipc` declares it.
+/// The document as an older `hippius` declares it.
 #[derive(Serialize, Deserialize)]
 struct OldDocument {
     #[serde(default)]
@@ -1320,11 +1320,11 @@ struct OldDocument {
 
 const SLOT_TOKEN: &str = "hipc_pat_slot0123456789abcdef";
 
-/// A slot `hipc` writes survives a rewrite by an older `hipc`, which keeps `extensions` as a
+/// A slot `hippius` writes survives a rewrite by an older `hippius`, which keeps `extensions` as a
 /// key it does not know, and reads back the same here; a file without slots, as an older
-/// `hipc` writes it, gains one without losing a field.
+/// `hippius` writes it, gains one without losing a field.
 #[test]
-fn an_extension_slot_survives_an_older_hipc_and_an_old_file_takes_one() {
+fn an_extension_slot_survives_an_older_hippius_and_an_old_file_takes_one() {
     drop(take_unknown_keys_warning());
     let old_text = "[profiles.default]\ntoken = \"profile-token-0123456789\"\naccount = \"a\"\n\n\
                     [profiles.default.hub_subscribe]\nat = 1\nkey = \"k\"\n";
@@ -1361,7 +1361,7 @@ fn an_extension_slot_survives_an_older_hipc_and_an_old_file_takes_one() {
         toml::from_str::<toml::Table>(old_text).unwrap()
     );
 
-    // An older `hipc` reads it, keeps the slot as an unknown key, and writes it back whole.
+    // An older `hippius` reads it, keeps the slot as an unknown key, and writes it back whole.
     let old: OldDocument = toml::from_str(&new_text).unwrap();
     assert!(old.profiles["default"].unknown.0.contains_key("extensions"));
     assert!(old.unknown.0.is_empty());
@@ -1384,7 +1384,7 @@ fn an_extension_slot_survives_an_older_hipc_and_an_old_file_takes_one() {
 }
 
 /// The slot is read, replaced, compared, and cleared on its own: the profile's token plays no
-/// part, a key a newer `hipc` put in the slot stays, and the value leaves only into a child's
+/// part, a key a newer `hippius` put in the slot stays, and the value leaves only into a child's
 /// environment.
 #[test]
 fn an_extension_slot_is_read_compared_and_cleared_on_its_own() {
@@ -1404,9 +1404,9 @@ fn an_extension_slot_is_read_compared_and_cleared_on_its_own() {
     assert_eq!(
         take_unknown_keys_warning().as_deref(),
         Some(
-            "the config file `c.toml` holds keys this hipc does not know, in the `drive` \
+            "the config file `c.toml` holds keys this hippius does not know, in the `drive` \
              extension slot of the profile `default`; they are kept as they are, and a newer \
-             hipc may use them"
+             hippius may use them"
         )
     );
     assert!(!format!("{earlier:?}").contains(SLOT_TOKEN));
@@ -1504,7 +1504,7 @@ fn a_broken_extension_slot_is_refused_with_its_local_logout() {
             error.hint(),
             Some(
                 format!(
-                    "run `hipc --profile {profile} auth logout --extension drive --local-only \
+                    "run `hippius --profile {profile} auth logout --extension drive --local-only \
                      --yes` to remove the broken token locally"
                 )
                 .as_str()
@@ -1533,7 +1533,7 @@ fn a_broken_extension_slot_is_refused_with_its_local_logout() {
     .unwrap_err();
     assert_eq!(
         hint.hint(),
-        Some("run `hipc auth login --extension drive --paste` to store the token again")
+        Some("run `hippius auth login --extension drive --paste` to store the token again")
     );
 }
 
@@ -1569,8 +1569,9 @@ fn a_broken_token_hint_names_the_profile_that_holds_it() {
     assert_eq!(
         hints(&plain, "default"),
         (
-            "run `hipc auth logout --local-only --yes` to remove the broken token locally".into(),
-            "run `hipc auth logout --extension drive --local-only --yes` to remove the broken \
+            "run `hippius auth logout --local-only --yes` to remove the broken token locally"
+                .into(),
+            "run `hippius auth logout --extension drive --local-only --yes` to remove the broken \
              token locally"
                 .into()
         )
@@ -1578,10 +1579,10 @@ fn a_broken_token_hint_names_the_profile_that_holds_it() {
     assert_eq!(
         hints(&plain, "work"),
         (
-            "run `hipc --profile work auth logout --local-only --yes` to remove the broken \
+            "run `hippius --profile work auth logout --local-only --yes` to remove the broken \
              token locally"
                 .into(),
-            "run `hipc --profile work auth logout --extension drive --local-only --yes` to \
+            "run `hippius --profile work auth logout --extension drive --local-only --yes` to \
              remove the broken token locally"
                 .into()
         )
@@ -1589,19 +1590,19 @@ fn a_broken_token_hint_names_the_profile_that_holds_it() {
     assert!(
         hints(&plain, "-dash")
             .0
-            .starts_with("run `hipc --profile=-dash auth logout")
+            .starts_with("run `hippius --profile=-dash auth logout")
     );
-    // With `default_profile` set, a bare `hipc` selects that one, so `default` is named.
+    // With `default_profile` set, a bare `hippius` selects that one, so `default` is named.
     let work_first = file(Some("work"));
     assert!(
         hints(&work_first, "default")
             .0
-            .starts_with("run `hipc --profile default auth logout")
+            .starts_with("run `hippius --profile default auth logout")
     );
     assert!(
         hints(&work_first, "work")
             .1
-            .starts_with("run `hipc auth logout")
+            .starts_with("run `hippius auth logout")
     );
 }
 

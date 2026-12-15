@@ -54,7 +54,7 @@ expression: "serde_json::to_string_pretty(errors).unwrap()"
   {
     "code": "extension_incompatible",
     "exit": 2,
-    "meaning": "the installed extension and `hipc` do not speak the same contract version; the hint names the `brew upgrade` that fixes it",
+    "meaning": "the installed extension and `hippius` do not speak the same contract version; the hint names the `brew upgrade` that fixes it",
     "flag": null
   },
   {
@@ -78,7 +78,7 @@ expression: "serde_json::to_string_pretty(errors).unwrap()"
   {
     "code": "conflict",
     "exit": 1,
-    "meaning": "409, or 412: another client changed the resource first; or a state `hipc` read that rules the write out, sent nothing, with `http_status` null",
+    "meaning": "409, or 412: another client changed the resource first; or a state `hippius` read that rules the write out, sent nothing, with `http_status` null",
     "flag": null
   },
   {
@@ -120,7 +120,7 @@ expression: "serde_json::to_string_pretty(errors).unwrap()"
   {
     "code": "internal",
     "exit": 1,
-    "meaning": "500, 501, a 5xx not listed under `unavailable`, a redirect (never followed), an answer `hipc` cannot read, or output `hipc` could not write",
+    "meaning": "500, 501, a 5xx not listed under `unavailable`, a redirect (never followed), an answer `hippius` cannot read, or output `hippius` could not write",
     "flag": null
   },
   {

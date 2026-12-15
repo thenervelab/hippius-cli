@@ -1,11 +1,12 @@
-//! The billing reads: `hipc billing summary`, `usage`, `invoices list`, and
-//! `auto-reload get` and `history`, and `hipc drive|s3 subscription history`. The invoice PDF is in
+//! The billing reads: `hippius billing summary`, `usage`, `invoices list`, and
+//! `auto-reload get` and `history`, and `hippius drive|s3 subscription history`. The invoice PDF is
+//! in
 //! `invoices.rs`.
 
 use hippius::routes::{billing, compute, s3};
 use serde_json::{Value, json};
 
-use crate::common::{BILLING, Hipc, Home, MEMBER, Reply, Server, draft, route, route_of};
+use crate::common::{BILLING, Hippius, Home, MEMBER, Reply, Server, draft, route, route_of};
 
 /// The compute summary, in the shape the console reads, with a base unit amount past
 /// `u64` and `f64`.
@@ -68,7 +69,7 @@ fn summary_is_the_server_body_with_every_digit() {
         [],
         Reply::json(200, SUMMARY),
     )]);
-    let run = Hipc::against(&Home::new(), &server).run(&["billing", "summary"]);
+    let run = Hippius::against(&Home::new(), &server).run(&["billing", "summary"]);
     assert_eq!(run.ok(), serde_json::from_str::<Value>(SUMMARY).unwrap());
     // The base unit amount is printed as sent, not rounded through a float.
     assert!(run.stdout().contains("\"123456789012345678901234\""));
@@ -98,7 +99,8 @@ fn text_mode_shows_the_summary_amounts_in_credits() {
             &SUMMARY.replace(r#""arrears":null"#, r#""arrears":"250""#),
         ),
     )]);
-    let run = Hipc::against(&Home::new(), &server).run(&["--output", "text", "billing", "summary"]);
+    let run =
+        Hippius::against(&Home::new(), &server).run(&["--output", "text", "billing", "summary"]);
     assert_eq!(run.code(), Some(0));
     let stdout = run.stdout();
     assert_eq!(
@@ -138,7 +140,8 @@ fn text_mode_shows_the_usage_amounts_in_credits_and_leaves_quantities() {
         [],
         Reply::json(200, USAGE_LINE),
     )]);
-    let run = Hipc::against(&Home::new(), &server).run(&["--output", "text", "billing", "usage"]);
+    let run =
+        Hippius::against(&Home::new(), &server).run(&["--output", "text", "billing", "usage"]);
     let stdout = run.stdout();
     assert_eq!(text_value(stdout, "total"), "2.5");
     let hours = text_value(stdout, "hours");
@@ -153,7 +156,7 @@ fn text_mode_shows_the_usage_amounts_in_credits_and_leaves_quantities() {
     assert!(run.stderr().starts_with(
         "note: `total`, `unit_price`, and `amount` are in credits here (1 credit = 1 USD)"
     ));
-    let json = Hipc::against(&Home::new(), &server).run(&["billing", "usage"]);
+    let json = Hippius::against(&Home::new(), &server).run(&["billing", "usage"]);
     assert_eq!(
         json.ok(),
         serde_json::from_str::<Value>(USAGE_LINE).unwrap()
@@ -170,7 +173,7 @@ fn text_mode_leaves_another_scale_and_quiet_drops_the_note() {
         Reply::json(200, &SUMMARY.replace(r#""decimals":18"#, r#""decimals":6"#)),
     )]);
     let home = Home::new();
-    let run = Hipc::against(&home, &server).run(&["--output", "text", "billing", "summary"]);
+    let run = Hippius::against(&home, &server).run(&["--output", "text", "billing", "summary"]);
     assert_eq!(
         text_value(run.stdout(), "burn_rate_per_hour"),
         "123456789012345678901234"
@@ -181,8 +184,8 @@ fn text_mode_leaves_another_scale_and_quiet_drops_the_note() {
         [],
         Reply::json(200, SUMMARY),
     )]);
-    let quiet =
-        Hipc::against(&home, &server).run(&["--output", "text", "--quiet", "billing", "summary"]);
+    let quiet = Hippius::against(&home, &server)
+        .run(&["--output", "text", "--quiet", "billing", "summary"]);
     assert_eq!(
         text_value(quiet.stdout(), "burn_rate_per_hour"),
         "123456.789012345678901234"
@@ -211,7 +214,7 @@ fn the_credits_note_names_only_what_changed() {
     ]);
     let home = Home::new();
     let text = |month: &str| {
-        Hipc::against(&home, &server)
+        Hippius::against(&home, &server)
             .run(&["--output", "text", "billing", "usage", "--month", month])
     };
     let unchanged = text("2026-08");
@@ -230,11 +233,11 @@ fn the_credits_note_names_only_what_changed() {
 fn usage_sends_the_month_only_when_given() {
     let server = Server::start(vec![route_of(&compute::USAGE, [], Reply::json(200, USAGE))]);
     let home = Home::new();
-    let doc = Hipc::against(&home, &server)
+    let doc = Hippius::against(&home, &server)
         .run(&["billing", "usage", "--month", "2026-09"])
         .ok();
     assert_eq!(doc["hours"][0]["status"], "charged");
-    Hipc::against(&home, &server)
+    Hippius::against(&home, &server)
         .run(&["billing", "usage"])
         .ok();
     let targets: Vec<String> = server.requests().into_iter().map(|r| r.target).collect();
@@ -258,7 +261,7 @@ fn a_month_that_is_not_yyyy_mm_is_usage_without_a_request() {
         "",
         "abcd-ef",
     ] {
-        let error = Hipc::against(&Home::new(), &server)
+        let error = Hippius::against(&Home::new(), &server)
             .run(&["billing", "usage", "--month", month])
             .fails(2, "usage");
         assert!(
@@ -267,7 +270,7 @@ fn a_month_that_is_not_yyyy_mm_is_usage_without_a_request() {
         );
     }
     for month in ["2026-01", "2026-10", "2026-12", "0000-09"] {
-        Hipc::against(&Home::new(), &server)
+        Hippius::against(&Home::new(), &server)
             .run(&["--dry-run", "billing", "usage", "--month", month])
             .ok();
     }
@@ -281,7 +284,7 @@ fn a_bad_month_from_the_server_is_validation() {
         [],
         Reply::json(400, r#"{"error":"Bad month"}"#),
     )]);
-    let error = Hipc::against(&Home::new(), &server)
+    let error = Hippius::against(&Home::new(), &server)
         .run(&["billing", "usage", "--month", "1999-01"])
         .fails(1, "validation");
     assert_eq!(
@@ -297,7 +300,7 @@ fn auto_reload_is_the_server_body() {
         [],
         Reply::json(200, AUTO_RELOAD),
     )]);
-    let doc = Hipc::against(&Home::new(), &server)
+    let doc = Hippius::against(&Home::new(), &server)
         .run(&["billing", "auto-reload", "get"])
         .ok();
     assert_eq!(doc, serde_json::from_str::<Value>(AUTO_RELOAD).unwrap());
@@ -307,7 +310,7 @@ fn auto_reload_is_the_server_body() {
         [],
         Reply::json(200, r#"{"available":false}"#),
     )]);
-    let doc = Hipc::against(&Home::new(), &off)
+    let doc = Hippius::against(&Home::new(), &off)
         .run(&["billing", "auto-reload", "get"])
         .ok();
     assert_eq!(doc, json!({"available": false}));
@@ -325,11 +328,11 @@ fn auto_reload_history_is_the_server_body_with_the_limit() {
         Reply::json(200, RELOADS),
     )]);
     let home = Home::new();
-    let doc = Hipc::against(&home, &server)
+    let doc = Hippius::against(&home, &server)
         .run(&["billing", "auto-reload", "history"])
         .ok();
     assert_eq!(doc, serde_json::from_str::<Value>(RELOADS).unwrap());
-    Hipc::against(&home, &server)
+    Hippius::against(&home, &server)
         .run(&["billing", "auto-reload", "history", "--limit", "5"])
         .ok();
     let targets: Vec<String> = server.requests().into_iter().map(|r| r.target).collect();
@@ -346,12 +349,12 @@ fn auto_reload_history_is_the_server_body_with_the_limit() {
 fn auto_reload_history_limit_is_1_to_100() {
     let server = Server::start(vec![]);
     for limit in ["0", "101", "-1", "x"] {
-        Hipc::against(&Home::new(), &server)
+        Hippius::against(&Home::new(), &server)
             .run(&["billing", "auto-reload", "history", "--limit", limit])
             .fails(2, "usage");
     }
     for limit in ["1", "100"] {
-        Hipc::against(&Home::new(), &server)
+        Hippius::against(&Home::new(), &server)
             .run(&[
                 "--dry-run",
                 "billing",
@@ -372,7 +375,7 @@ fn invoices_list_one_page_with_the_limit_and_the_token() {
         [],
         Reply::json(200, INVOICES),
     )]);
-    let doc = Hipc::against(&Home::new(), &server)
+    let doc = Hippius::against(&Home::new(), &server)
         .run(&["billing", "invoices", "list", "--limit", "2"])
         .ok();
     assert_eq!(doc["items"][1]["kind"], "credit_note");
@@ -401,7 +404,7 @@ fn invoices_list_all_follows_every_page_into_one_array() {
             Reply::json(200, r#"{"count":3,"next":null,"results":[{"id":10}]}"#),
         ),
     ]);
-    let doc = Hipc::against(&Home::new(), &server)
+    let doc = Hippius::against(&Home::new(), &server)
         .run(&["billing", "invoices", "list", "--limit", "2", "--all"])
         .ok();
     let ids: Vec<u64> = doc
@@ -418,7 +421,7 @@ fn history_reads_each_plan_ledger_one_page_at_a_time() {
     for service in ["drive", "s3"] {
         let path = format!("/api/{service}/subscription/history/");
         let server = Server::start(vec![route("GET", &path, Reply::json(200, HISTORY))]);
-        let doc = Hipc::against(&Home::new(), &server)
+        let doc = Hippius::against(&Home::new(), &server)
             .run(&[service, "subscription", "history", "--page-token", "3"])
             .ok();
         assert_eq!(doc["items"][0]["id"], "credits:7", "{service}");
@@ -437,7 +440,7 @@ fn history_limit_is_at_most_200() {
     let server = Server::start(vec![]);
     for service in ["drive", "s3"] {
         let run = |limit: &str| {
-            Hipc::against(&Home::new(), &server).run(&[
+            Hippius::against(&Home::new(), &server).run(&[
                 service,
                 "subscription",
                 "history",
@@ -483,7 +486,7 @@ fn history_all_follows_the_pages() {
             Reply::json(200, r#"{"next":null,"results":[2]}"#),
         ),
     ]);
-    let doc = Hipc::against(&Home::new(), &server)
+    let doc = Hippius::against(&Home::new(), &server)
         .run(&["s3", "subscription", "history", "--all"])
         .ok();
     assert_eq!(doc, json!([1, 2]));
@@ -510,11 +513,11 @@ fn a_membership_sends_the_account_header_on_the_scoped_reads() {
         (&["billing", "auto-reload", "history"], Some(BILLING)),
         (&["s3", "subscription", "history"], None),
     ] {
-        let mut hipc = Hipc::against(&Home::new(), &server).env("HIPPIUS_ACCOUNT", MEMBER);
+        let mut hippius = Hippius::against(&Home::new(), &server).env("HIPPIUS_ACCOUNT", MEMBER);
         if let Some(billing) = billing {
-            hipc = hipc.env("HIPPIUS_BILLING", billing);
+            hippius = hippius.env("HIPPIUS_BILLING", billing);
         }
-        hipc.run(args).ok();
+        hippius.run(args).ok();
     }
     let requests = server.requests();
     assert_eq!(requests.len(), 6);
@@ -542,7 +545,7 @@ fn the_drive_history_refuses_a_membership_before_sending() {
         &["drive", "subscription", "history"][..],
         &["--dry-run", "drive", "subscription", "history"],
     ] {
-        let error = Hipc::against(&Home::new(), &server)
+        let error = Hippius::against(&Home::new(), &server)
             .env("HIPPIUS_ACCOUNT", MEMBER)
             .run(args)
             .fails(2, "account_scope_unsupported");
@@ -554,10 +557,10 @@ fn the_drive_history_refuses_a_membership_before_sending() {
 #[test]
 fn debug_prints_the_request_and_the_status_and_nothing_else() {
     let server = Server::start(vec![route_of(&compute::USAGE, [], Reply::json(200, USAGE))]);
-    let run = Hipc::against(&Home::new(), &server)
+    let run = Hippius::against(&Home::new(), &server)
         .run(&["--debug", "billing", "usage", "--month", "2026-09"]);
     assert_eq!(run.code(), Some(0), "{}", run.stderr());
-    // The query value is redacted in the debug line, as in every URL hipc quotes.
+    // The query value is redacted in the debug line, as in every URL hippius quotes.
     assert_eq!(
         run.stderr(),
         format!(
@@ -612,7 +615,7 @@ fn each_read_maps_the_server_errors_to_their_codes() {
         .chain(reads[1..].iter().map(|&read| (read, answers[3])));
     for ((args, path), (status, body, code)) in cases {
         let server = Server::start(vec![route("GET", path, Reply::json(status, body))]);
-        let error = Hipc::against(&Home::new(), &server)
+        let error = Hippius::against(&Home::new(), &server)
             .run(args)
             .fails(1, code);
         assert_eq!(error["http_status"], status, "{args:?}");
@@ -627,7 +630,7 @@ fn an_answer_that_is_not_json_is_internal() {
         [],
         Reply::json(200, "<html>"),
     )]);
-    let error = Hipc::against(&Home::new(), &server)
+    let error = Hippius::against(&Home::new(), &server)
         .run(&["billing", "summary"])
         .fails(1, "internal");
     assert_eq!(
@@ -649,10 +652,12 @@ fn the_reads_need_a_token_and_dry_run_sends_nothing() {
         &["drive", "subscription", "history"],
         &["s3", "subscription", "history"],
     ] {
-        Hipc::tokenless(&home, &server).run(args).fails(1, "auth");
+        Hippius::tokenless(&home, &server)
+            .run(args)
+            .fails(1, "auth");
         let mut dry = vec!["--dry-run"];
         dry.extend_from_slice(args);
-        let doc = Hipc::against(&home, &server).run(&dry).ok();
+        let doc = Hippius::against(&home, &server).run(&dry).ok();
         assert_eq!(draft(&doc)["method"], "GET", "{args:?}");
     }
     assert!(server.requests().is_empty());

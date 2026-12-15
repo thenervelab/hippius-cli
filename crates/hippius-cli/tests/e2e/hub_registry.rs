@@ -1,11 +1,11 @@
-//! `hipc hub repositories` and `hipc hub artifacts`: the registry's repositories and the
+//! `hippius hub repositories` and `hippius hub artifacts`: the registry's repositories and the
 //! artifacts in them.
 
 use hippius::routes::hub;
 use serde_json::{Value, json};
 
 use crate::common::{
-    Hipc, Home, MEMBER, Reply, Server, draft, hub_provision_hint, one_request_dry_run, route,
+    Hippius, Home, MEMBER, Reply, Server, draft, hub_provision_hint, one_request_dry_run, route,
     route_of,
 };
 
@@ -46,7 +46,7 @@ fn repositories_list_prints_a_page_and_its_cursor() {
     let row: Value = serde_json::from_str(REPOSITORY).unwrap();
     for (next, token) in [(Some("c2"), json!("c2")), (None, json!(null))] {
         let server = repositories(&cursor_page(&[REPOSITORY], next));
-        let doc = Hipc::against(&Home::new(), &server)
+        let doc = Hippius::against(&Home::new(), &server)
             .run(&["hub", "repositories", "list"])
             .ok();
         assert_eq!(doc, json!({"items": [row], "next_page_token": token}));
@@ -73,12 +73,12 @@ fn repositories_list_follows_the_cursor() {
             Reply::json(200, &cursor_page(&[REPOSITORY], Some("c2"))),
         ),
     ]);
-    let doc = Hipc::against(&Home::new(), &server)
+    let doc = Hippius::against(&Home::new(), &server)
         .run(&["hub", "repositories", "list", "--page-token", "c2"])
         .ok();
     assert_eq!(doc["items"][0]["name"], "acme/two");
     assert_eq!(doc["next_page_token"], Value::Null);
-    let all = Hipc::against(&Home::new(), &server)
+    let all = Hippius::against(&Home::new(), &server)
         .run(&["hub", "repositories", "list", "--all"])
         .ok();
     let names: Vec<&str> = all
@@ -110,7 +110,7 @@ fn repositories_list_refuses_a_limit_and_a_token_that_is_no_cursor() {
         &["hub", "repositories", "list", "--page-token", "a b"],
         &["hub", "repositories", "list", "--page-token", "c2", "--all"],
     ] {
-        Hipc::against(&Home::new(), &server)
+        Hippius::against(&Home::new(), &server)
             .run(args)
             .fails(2, "usage");
     }
@@ -151,7 +151,7 @@ fn repositories_list_refuses_an_answer_that_is_not_a_cursor_page() {
         ),
     ] {
         let server = repositories(&body);
-        let error = Hipc::against(&Home::new(), &server)
+        let error = Hippius::against(&Home::new(), &server)
             .run(&["hub", "repositories", "list"])
             .fails(1, "internal");
         assert!(
@@ -161,7 +161,7 @@ fn repositories_list_refuses_an_answer_that_is_not_a_cursor_page() {
     }
     // A cursor that leads back to a page already read is a loop, not a longer list.
     let server = repositories(&cursor_page(&[REPOSITORY], Some("c1")));
-    let error = Hipc::against(&Home::new(), &server)
+    let error = Hippius::against(&Home::new(), &server)
         .run(&["hub", "repositories", "list", "--all"])
         .fails(1, "internal");
     assert!(
@@ -170,7 +170,7 @@ fn repositories_list_refuses_an_answer_that_is_not_a_cursor_page() {
     );
 }
 
-/// The artifacts list has no page parameter in swagger, so `hipc` reads it whole and does
+/// The artifacts list has no page parameter in swagger, so `hippius` reads it whole and does
 /// not print a short list as if it were complete.
 #[test]
 fn the_artifacts_list_refuses_a_second_page() {
@@ -178,13 +178,13 @@ fn the_artifacts_list_refuses_a_second_page() {
     let page =
         format!(r#"{{"count":2,"next":"https://x{path}?page=2","previous":null,"results":[]}}"#);
     let server = Server::start(vec![route("GET", path, Reply::json(200, &page))]);
-    let error = Hipc::against(&Home::new(), &server)
+    let error = Hippius::against(&Home::new(), &server)
         .run(&["hub", "artifacts", "list", "acme/app"])
         .fails(1, "internal");
-    // The hint names the route, as `hipc api` takes it, so it runs as written.
+    // The hint names the route, as `hippius api` takes it, so it runs as written.
     assert_eq!(
         error["hint"],
-        "run `hipc api GET /registry/repositories/acme/app/artifacts/` to see the answer and its \
+        "run `hippius api GET /registry/repositories/acme/app/artifacts/` to see the answer and its \
          `next` link"
     );
     assert_eq!(server.requests().len(), 1);
@@ -196,7 +196,7 @@ fn the_artifacts_list_refuses_a_second_page() {
 fn repositories_get_prints_the_row_with_that_name() {
     let other = r#"{"id":5,"name":"acme/app-two","artifact_count":0}"#;
     let server = repositories(&cursor_page(&[other, REPOSITORY], Some("c2")));
-    let doc = Hipc::against(&Home::new(), &server)
+    let doc = Hippius::against(&Home::new(), &server)
         .run(&["hub", "repositories", "get", "acme/app"])
         .ok();
     assert_eq!(doc, serde_json::from_str::<Value>(REPOSITORY).unwrap());
@@ -219,7 +219,7 @@ fn repositories_get_reads_later_pages() {
             Reply::json(200, &cursor_page(&[other], Some("c2"))),
         ),
     ]);
-    let doc = Hipc::against(&Home::new(), &server)
+    let doc = Hippius::against(&Home::new(), &server)
         .run(&["hub", "repositories", "get", "acme/app"])
         .ok();
     assert_eq!(doc["id"], 4);
@@ -229,7 +229,7 @@ fn repositories_get_reads_later_pages() {
 #[test]
 fn repositories_get_of_a_name_the_list_lacks_is_not_found() {
     let server = repositories(&cursor_page(&[REPOSITORY], None));
-    let error = Hipc::against(&Home::new(), &server)
+    let error = Hippius::against(&Home::new(), &server)
         .run(&["hub", "repositories", "get", "acme/other"])
         .fails(1, "not_found");
     assert_eq!(
@@ -238,7 +238,7 @@ fn repositories_get_of_a_name_the_list_lacks_is_not_found() {
     );
     assert_eq!(
         error["hint"],
-        "run `hipc hub repositories list --all` to see each repository's name"
+        "run `hippius hub repositories list --all` to see each repository's name"
     );
 }
 
@@ -246,7 +246,7 @@ fn repositories_get_of_a_name_the_list_lacks_is_not_found() {
 #[test]
 fn repositories_get_passes_over_a_row_without_a_name() {
     let server = repositories(&cursor_page(&[r#"{"id":1}"#, REPOSITORY], None));
-    let doc = Hipc::against(&Home::new(), &server)
+    let doc = Hippius::against(&Home::new(), &server)
         .run(&["hub", "repositories", "get", "acme/app"])
         .ok();
     assert_eq!(doc["id"], 4);
@@ -261,7 +261,7 @@ fn artifacts_list_reads_the_repository_path() {
         [&"acme/team/app"],
         Reply::json(200, &format!(r#"{{"count":1,"results":[{ARTIFACT}]}}"#)),
     )]);
-    let doc = Hipc::against(&Home::new(), &server)
+    let doc = Hippius::against(&Home::new(), &server)
         .run(&["hub", "artifacts", "list", "acme/team/app"])
         .ok();
     assert_eq!(doc["count"], 1);
@@ -275,7 +275,7 @@ fn artifacts_get_takes_a_tag_or_a_digest() {
     for reference in ["v1", "sha256:0a1b"] {
         let path = format!("/api/registry/repositories/acme/app/artifacts/{reference}/");
         let server = Server::start(vec![route("GET", &path, Reply::json(200, ARTIFACT))]);
-        let doc = Hipc::against(&Home::new(), &server)
+        let doc = Hippius::against(&Home::new(), &server)
             .run(&["hub", "artifacts", "get", "acme/app", reference])
             .ok();
         assert_eq!(doc, serde_json::from_str::<Value>(ARTIFACT).unwrap());
@@ -289,14 +289,14 @@ fn an_artifact_the_server_lacks_hints_at_the_list() {
         [&"acme/app", &"v9"],
         Reply::json(404, r#"{"detail":"Not found."}"#),
     )]);
-    let error = Hipc::against(&Home::new(), &server)
+    let error = Hippius::against(&Home::new(), &server)
         .run(&["hub", "artifacts", "get", "acme/app", "v9"])
         .fails(1, "not_found");
     assert!(
         error["hint"]
             .as_str()
             .unwrap()
-            .contains("hipc hub artifacts list acme/app"),
+            .contains("hippius hub artifacts list acme/app"),
         "{error}"
     );
 }
@@ -323,7 +323,7 @@ fn every_read_without_a_project_hints_at_namespace_create() {
         ),
     ] {
         let server = Server::start(vec![route("GET", path, Reply::json(403, NO_PROJECT))]);
-        let error = Hipc::against(&Home::new(), &server)
+        let error = Hippius::against(&Home::new(), &server)
             .run(args)
             .fails(1, "permission");
         assert_eq!(error["hint"], hub_provision_hint(&server), "{args:?}");
@@ -359,7 +359,7 @@ fn a_delete_takes_no_irreversible_flag() {
         let server = Server::start(vec![]);
         let mut argv = args.clone();
         argv.extend(["--irreversible", "--yes"]);
-        Hipc::against(&Home::new(), &server)
+        Hippius::against(&Home::new(), &server)
             .run(&argv)
             .fails(2, "usage");
         assert!(server.requests().is_empty());
@@ -379,7 +379,7 @@ fn a_delete_without_yes_names_what_is_lost_and_sends_nothing() {
     ];
     for ((args, _, _), message) in deletes().into_iter().zip(lost) {
         let server = Server::start(vec![]);
-        let error = Hipc::against(&Home::new(), &server)
+        let error = Hippius::against(&Home::new(), &server)
             .run(&args)
             .fails(2, "confirmation_required");
         assert_eq!(error["message"], message, "{args:?}");
@@ -393,7 +393,7 @@ fn a_confirmed_delete_sends_one_delete_and_prints_what_went() {
         let server = Server::start(vec![route("DELETE", path, Reply::json(204, ""))]);
         let mut argv = args.clone();
         argv.push("--yes");
-        let doc = Hipc::against(&Home::new(), &server).run(&argv).ok();
+        let doc = Hippius::against(&Home::new(), &server).run(&argv).ok();
         assert_eq!(doc, done, "{argv:?}");
         let request = server.only_request();
         assert_eq!(request.method, "DELETE");
@@ -419,7 +419,7 @@ fn a_failed_delete_says_whether_it_may_have_deleted() {
                 Reply::json(status, r#"{"detail":"x"}"#),
             )]);
             let argv = [&args[..], &["--yes"]].concat();
-            let error = Hipc::against(&Home::new(), &server)
+            let error = Hippius::against(&Home::new(), &server)
                 .run(&argv)
                 .fails(1, code);
             assert_eq!(error["http_status"], status, "{argv:?}");
@@ -430,7 +430,7 @@ fn a_failed_delete_says_whether_it_may_have_deleted() {
     }
 }
 
-/// A body on the 2xx is printed as sent, in place of the document `hipc` writes for a 204.
+/// A body on the 2xx is printed as sent, in place of the document `hippius` writes for a 204.
 #[test]
 fn a_delete_that_answers_a_body_prints_it() {
     let server = Server::start(vec![route_of(
@@ -438,7 +438,7 @@ fn a_delete_that_answers_a_body_prints_it() {
         [&"acme/app"],
         Reply::json(200, r#"{"deleted":"acme/app"}"#),
     )]);
-    let doc = Hipc::against(&Home::new(), &server)
+    let doc = Hippius::against(&Home::new(), &server)
         .run(&["hub", "repositories", "delete", "acme/app", "--yes"])
         .ok();
     assert_eq!(doc, json!({"deleted": "acme/app"}));
@@ -452,7 +452,7 @@ fn a_delete_dry_run_needs_no_flag_and_lists_the_delete() {
         let server = Server::start(vec![]);
         let mut argv = vec!["--dry-run"];
         argv.extend(&args);
-        let doc = Hipc::against(&Home::new(), &server).run(&argv).dry_ok();
+        let doc = Hippius::against(&Home::new(), &server).run(&argv).dry_ok();
         assert_eq!(draft(&doc)["method"], "DELETE", "{argv:?}");
         assert_eq!(
             draft(&doc)["url"],
@@ -488,7 +488,7 @@ fn a_read_dry_run_lists_its_get_and_sends_nothing() {
         let server = Server::start(vec![]);
         let mut argv = args.to_vec();
         argv.push("--dry-run");
-        let doc = Hipc::against(&Home::new(), &server).run(&argv).ok();
+        let doc = Hippius::against(&Home::new(), &server).run(&argv).ok();
         assert_eq!(draft(&doc)["method"], "GET", "{argv:?}");
         assert_eq!(
             draft(&doc)["url"],
@@ -515,7 +515,7 @@ fn every_command_refuses_a_membership_before_sending() {
         &["hub", "artifacts", "delete", "acme/app", "v1", "--yes"],
         &["hub", "artifacts", "delete", "acme/app", "v1", "--dry-run"],
     ] {
-        Hipc::against(&Home::new(), &server)
+        Hippius::against(&Home::new(), &server)
             .env("HIPPIUS_ACCOUNT", MEMBER)
             .run(args)
             .fails(2, "account_scope_unsupported");
@@ -553,7 +553,7 @@ fn a_repository_name_that_could_change_the_route_is_usage() {
             &["hub", "repositories", "delete", name, "--yes"],
             &["hub", "artifacts", "list", name],
         ] {
-            let error = Hipc::against(&Home::new(), &server)
+            let error = Hippius::against(&Home::new(), &server)
                 .run(args)
                 .fails(2, "usage");
             assert!(
@@ -573,7 +573,7 @@ fn a_repository_name_of_255_bytes_in_any_case_is_sent() {
     assert_eq!(name.len(), 255);
     let path = format!("/api/registry/repositories/{name}/artifacts/");
     let server = Server::start(vec![route("GET", &path, Reply::json(200, "[]"))]);
-    Hipc::against(&Home::new(), &server)
+    Hippius::against(&Home::new(), &server)
         .run(&["hub", "artifacts", "list", &name])
         .ok();
     assert_eq!(server.only_request().path(), path);
@@ -615,7 +615,7 @@ fn a_reference_that_is_neither_a_tag_nor_a_digest_is_usage() {
                 reference,
             ],
         ] {
-            let error = Hipc::against(&Home::new(), &server)
+            let error = Hippius::against(&Home::new(), &server)
                 .run(args)
                 .fails(2, "usage");
             assert!(
@@ -635,7 +635,7 @@ fn a_tag_of_128_characters_and_a_long_digest_are_sent() {
     for reference in [tag.as_str(), digest.as_str()] {
         let path = format!("/api/registry/repositories/acme/app/artifacts/{reference}/");
         let server = Server::start(vec![route("GET", &path, Reply::json(200, ARTIFACT))]);
-        Hipc::against(&Home::new(), &server)
+        Hippius::against(&Home::new(), &server)
             .run(&["hub", "artifacts", "get", "acme/app", reference])
             .ok();
         assert_eq!(server.only_request().path(), path);

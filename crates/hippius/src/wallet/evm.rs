@@ -11,73 +11,81 @@ use zeroize::{Zeroize, Zeroizing};
 
 use crate::encode::hex;
 
-/// Four 64-bit limbs in little-endian limb order (`limbs[0]` is least significant).
-type U256 = [u64; 4];
+/// Four 64-bit limbs in little-endian limb order (`0[0]` is least significant), implementing
+/// [`Zeroize`] so secret field and scalar intermediates clear cleanly from stack memory.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct U256([u64; 4]);
+
+impl Zeroize for U256 {
+    fn zeroize(&mut self) {
+        self.0.zeroize();
+    }
+}
 
 /// `secp256k1` field prime `P = 2^256 - 2^32 - 977`.
-const P: U256 = [
+const P: U256 = U256([
     0xffff_fffe_ffff_fc2f,
     0xffff_ffff_ffff_ffff,
     0xffff_ffff_ffff_ffff,
     0xffff_ffff_ffff_ffff,
-];
+]);
 
 /// `2^256 - P = 2^32 + 977 = 0x1_0000_03d1`, for constant-time `F_p` reduction.
 const SECP_P_C: u64 = 0x0000_0001_0000_03d1;
 
 /// `P - 2`, exponent for constant-time Fermat field inversion.
-const P_MINUS_2: U256 = [
+const P_MINUS_2: U256 = U256([
     0xffff_fffe_ffff_fc2d,
     0xffff_ffff_ffff_ffff,
     0xffff_ffff_ffff_ffff,
     0xffff_ffff_ffff_ffff,
-];
+]);
 
 /// `3 * b = 21` for `secp256k1` (`y^2 = x^3 + 7`), parameter of Renes-Costello-Batina Algorithm 7.
-const B3: U256 = [21, 0, 0, 0];
+const B3: U256 = U256([21, 0, 0, 0]);
 
 /// `secp256k1` group order `n`.
-const N: U256 = [
+const N: U256 = U256([
     0xbfd2_5e8c_d036_4141,
     0xbaae_dce6_af48_a03b,
     0xffff_ffff_ffff_fffe,
     0xffff_ffff_ffff_ffff,
-];
+]);
 
 /// `n - 2`, exponent for constant-time Fermat scalar inversion.
-const N_MINUS_2: U256 = [
+const N_MINUS_2: U256 = U256([
     0xbfd2_5e8c_d036_413f,
     0xbaae_dce6_af48_a03b,
     0xffff_ffff_ffff_fffe,
     0xffff_ffff_ffff_ffff,
-];
+]);
 
 /// `n / 2`, ceiling for EIP-2 low-`s` canonical signatures.
-const HALF_N: U256 = [
+const HALF_N: U256 = U256([
     0xdfe9_2f46_681b_20a0,
     0x5d57_6e73_57a4_501d,
     0xffff_ffff_ffff_ffff,
     0x7fff_ffff_ffff_ffff,
-];
+]);
 
 /// Generator `G.x`.
-const GX: U256 = [
+const GX: U256 = U256([
     0x59f2_815b_16f8_1798,
     0x029b_fcdb_2dce_28d9,
     0x55a0_6295_ce87_0b07,
     0x79be_667e_f9dc_bbac,
-];
+]);
 
 /// Generator `G.y`.
-const GY: U256 = [
+const GY: U256 = U256([
     0x9c47_d08f_fb10_d4b8,
     0xfd17_b448_a685_5419,
     0x5da4_fbfc_0e11_08a8,
     0x483a_da77_26a3_c465,
-];
+]);
 
-const ZERO: U256 = [0, 0, 0, 0];
-const ONE: U256 = [1, 0, 0, 0];
+const ZERO: U256 = U256([0, 0, 0, 0]);
+const ONE: U256 = U256([1, 0, 0, 0]);
 
 /// BIP-44 Ethereum account 0 derivation path: `m/44'/60'/0'/0/0` (`44 = 0x2c`, `60 = 0x3c`).
 const BIP44_ETH_PATH: [u32; 5] = [0x8000_002c, 0x8000_003c, 0x8000_0000, 0, 0];
@@ -183,7 +191,7 @@ fn ckd_priv(
         data[1..33].copy_from_slice(&secret_bytes[..]);
     } else {
         let (mut px, mut py) = affine_g_mul(secret);
-        let odd_bit = u8::try_from(py[0] & 1).expect("0 or 1");
+        let odd_bit = u8::try_from(py.0[0] & 1).expect("0 or 1");
         data[0] = 0x02 + odd_bit;
         let px_bytes = Zeroizing::new(to_be_bytes(&px));
         data[1..33].copy_from_slice(&px_bytes[..]);
@@ -388,20 +396,23 @@ fn try_ecdsa_sign(secret: &U256, z_hash: &U256, nonce_k: &U256) -> Option<(U256,
     }
     let (mut rx, mut ry) = affine_g_mul(nonce_k);
     let x_overflow = u8::try_from(ct_lt(&rx, &N) ^ 1).expect("0 or 1");
-    let y_parity = u8::try_from(ry[0] & 1).expect("0 or 1");
+    let y_parity = u8::try_from(ry.0[0] & 1).expect("0 or 1");
     let sig_r = reduce_mod_n(&rx);
     rx.zeroize();
     ry.zeroize();
     let k_inv = Zeroizing::new(pow_mod_n(nonce_k, &N_MINUS_2));
     let rd = Zeroizing::new(mul_mod_n(&sig_r, secret));
     let sum = Zeroizing::new(add_mod(z_hash, &rd, &N));
-    let raw_s = mul_mod_n(&k_inv, &sum);
+    let mut raw_s = mul_mod_n(&k_inv, &sum);
     if (ct_is_zero(&sig_r) | ct_is_zero(&raw_s)) != 0 {
+        raw_s.zeroize();
         return None;
     }
     let high_s = ct_lt(&HALF_N, &raw_s);
-    let neg_s = sub_with_borrow(&N, &raw_s).0;
+    let mut neg_s = sub_with_borrow(&N, &raw_s).0;
     let sig_s = ct_select(&raw_s, &neg_s, high_s);
+    raw_s.zeroize();
+    neg_s.zeroize();
     let recid = ((x_overflow << 1) | y_parity) ^ u8::try_from(high_s).expect("0 or 1");
     Some((sig_r, sig_s, recid))
 }
@@ -449,13 +460,14 @@ fn to_affine(pt: &Point) -> (U256, U256) {
 }
 
 /// Constant-time 256-step double-and-always-add scalar multiplication using complete addition and
-/// branchless bitwise point selection.
+/// branchless bitwise point selection, zeroizing every intermediate point state per bit.
 fn point_mul(base: &Point, scalar: &U256) -> Point {
     let mut acc = Point::INFINITY;
     for i in (0..256).rev() {
         let mut doubled = point_add(&acc, &acc);
+        acc.zeroize();
         let mut added = point_add(&doubled, base);
-        let bit = (scalar[i / 64] >> (i % 64)) & 1;
+        let bit = (scalar.0[i / 64] >> (i % 64)) & 1;
         acc = ct_select_point(&doubled, &added, bit);
         doubled.zeroize();
         added.zeroize();
@@ -465,7 +477,7 @@ fn point_mul(base: &Point, scalar: &U256) -> Point {
 
 /// Complete prime-order `a = 0` homogeneous projective addition (Renes-Costello-Batina 2015,
 /// Algorithm 7 specialized to `secp256k1` `b = 7`, `3b = 21`). Branchless and unified across
-/// `P + Q`, `P + P`, `P + O`, `O + Q`, `O + O`, and `P + (-P)`.
+/// `P + Q`, `P + P`, `P + O`, `O + Q`, `O + O`, and `P + (-P)`, zeroizing temporaries before return.
 fn point_add(lhs: &Point, rhs: &Point) -> Point {
     let mut t0 = mul_fp(&lhs.x, &rhs.x);
     let mut t1 = mul_fp(&lhs.y, &rhs.y);
@@ -500,6 +512,11 @@ fn point_add(lhs: &Point, rhs: &Point) -> Point {
     t0 = mul_fp(&t0, &t3);
     z3 = mul_fp(&z3, &t4);
     z3 = add_mod(&z3, &t0, &P);
+    t0.zeroize();
+    t1.zeroize();
+    t2.zeroize();
+    t3.zeroize();
+    t4.zeroize();
     Point {
         x: x3,
         y: y3,
@@ -515,12 +532,12 @@ fn ct_mask(bit: u64) -> u64 {
 /// Branchless constant-time selection: returns `if_zero` when `bit == 0`, `if_one` when `bit == 1`.
 fn ct_select(if_zero: &U256, if_one: &U256, bit: u64) -> U256 {
     let mask = ct_mask(bit);
-    [
-        if_zero[0] ^ (mask & (if_zero[0] ^ if_one[0])),
-        if_zero[1] ^ (mask & (if_zero[1] ^ if_one[1])),
-        if_zero[2] ^ (mask & (if_zero[2] ^ if_one[2])),
-        if_zero[3] ^ (mask & (if_zero[3] ^ if_one[3])),
-    ]
+    U256([
+        if_zero.0[0] ^ (mask & (if_zero.0[0] ^ if_one.0[0])),
+        if_zero.0[1] ^ (mask & (if_zero.0[1] ^ if_one.0[1])),
+        if_zero.0[2] ^ (mask & (if_zero.0[2] ^ if_one.0[2])),
+        if_zero.0[3] ^ (mask & (if_zero.0[3] ^ if_one.0[3])),
+    ])
 }
 
 fn ct_select_point(if_zero: &Point, if_one: &Point, bit: u64) -> Point {
@@ -533,29 +550,32 @@ fn ct_select_point(if_zero: &Point, if_one: &Point, bit: u64) -> Point {
 
 /// Returns `1` iff `val == 0`, else `0` (branchless).
 fn ct_is_zero(val: &U256) -> u64 {
-    let any = black_box(val[0] | val[1] | val[2] | val[3]);
+    let any = black_box(val.0[0] | val.0[1] | val.0[2] | val.0[3]);
     ((any | any.wrapping_neg()) >> 63) ^ 1
 }
 
 /// Returns `1` iff `lhs < rhs`, else `0` (branchless).
 fn ct_lt(lhs: &U256, rhs: &U256) -> u64 {
-    sub_with_borrow(lhs, rhs).1
+    let (mut diff, borrow) = sub_with_borrow(lhs, rhs);
+    diff.zeroize();
+    borrow
 }
 
 fn from_be_slice(bytes: &[u8]) -> U256 {
     let mut out = ZERO;
-    for (idx, slot) in out.iter_mut().enumerate() {
+    for (idx, slot) in out.0.iter_mut().enumerate() {
         let start = (3 - idx) * 8;
         let mut limb = [0_u8; 8];
         limb.copy_from_slice(&bytes[start..start + 8]);
         *slot = u64::from_be_bytes(limb);
+        limb.zeroize();
     }
     out
 }
 
 fn to_be_bytes(val: &U256) -> [u8; 32] {
     let mut out = [0_u8; 32];
-    for (idx, &limb) in val.iter().enumerate() {
+    for (idx, &limb) in val.0.iter().enumerate() {
         let start = (3 - idx) * 8;
         out[start..start + 8].copy_from_slice(&limb.to_be_bytes());
     }
@@ -566,9 +586,9 @@ fn add_with_carry(lhs: &U256, rhs: &U256) -> (U256, u64) {
     let mut out = ZERO;
     let mut carry = 0_u64;
     for i in 0..4 {
-        let (s1, c1) = lhs[i].overflowing_add(rhs[i]);
+        let (s1, c1) = lhs.0[i].overflowing_add(rhs.0[i]);
         let (s2, c2) = s1.overflowing_add(carry);
-        out[i] = s2;
+        out.0[i] = s2;
         carry = u64::from(c1) | u64::from(c2);
     }
     (out, carry)
@@ -578,40 +598,48 @@ fn sub_with_borrow(lhs: &U256, rhs: &U256) -> (U256, u64) {
     let mut out = ZERO;
     let mut borrow = 0_u64;
     for i in 0..4 {
-        let (d1, b1) = lhs[i].overflowing_sub(rhs[i]);
+        let (d1, b1) = lhs.0[i].overflowing_sub(rhs.0[i]);
         let (d2, b2) = d1.overflowing_sub(borrow);
-        out[i] = d2;
+        out.0[i] = d2;
         borrow = u64::from(b1) | u64::from(b2);
     }
     (out, borrow)
 }
 
 fn reduce_mod_n(val: &U256) -> U256 {
-    let (reduced, borrow) = sub_with_borrow(val, &N);
-    ct_select(&reduced, val, borrow)
+    let (mut reduced, borrow) = sub_with_borrow(val, &N);
+    let out = ct_select(&reduced, val, borrow);
+    reduced.zeroize();
+    out
 }
 
 fn add_mod(lhs: &U256, rhs: &U256, modulus: &U256) -> U256 {
-    let (sum, carry) = add_with_carry(lhs, rhs);
-    let (reduced, borrow) = sub_with_borrow(&sum, modulus);
-    ct_select(&sum, &reduced, carry | (borrow ^ 1))
+    let (mut sum, carry) = add_with_carry(lhs, rhs);
+    let (mut reduced, borrow) = sub_with_borrow(&sum, modulus);
+    let out = ct_select(&sum, &reduced, carry | (borrow ^ 1));
+    sum.zeroize();
+    reduced.zeroize();
+    out
 }
 
 fn sub_mod(lhs: &U256, rhs: &U256, modulus: &U256) -> U256 {
-    let (diff, borrow) = sub_with_borrow(lhs, rhs);
-    let (wrapped, _) = add_with_carry(&diff, modulus);
-    ct_select(&diff, &wrapped, borrow)
+    let (mut diff, borrow) = sub_with_borrow(lhs, rhs);
+    let (mut wrapped, _) = add_with_carry(&diff, modulus);
+    let out = ct_select(&diff, &wrapped, borrow);
+    diff.zeroize();
+    wrapped.zeroize();
+    out
 }
 
 /// Constant-time `F_p` multiplication using 4x4 limb `u128` multiplication and two-pass
 /// `2^256 ≡ 2^32 + 977 (mod P)` reduction (`mid + hi * C < 2 * P`, followed by one branchless
-/// conditional subtraction of `P`).
+/// conditional subtraction of `P`), zeroizing stack limbs before return.
 fn mul_fp(lhs: &U256, rhs: &U256) -> U256 {
     let mut prod = [0_u64; 8];
     for i in 0..4 {
         let mut carry = 0_u128;
         for j in 0..4 {
-            let acc = u128::from(prod[i + j]) + u128::from(lhs[i]) * u128::from(rhs[j]) + carry;
+            let acc = u128::from(prod[i + j]) + u128::from(lhs.0[i]) * u128::from(rhs.0[j]) + carry;
             prod[i + j] = u64::try_from(acc & 0xffff_ffff_ffff_ffff).expect("masked");
             carry = acc >> 64;
         }
@@ -621,29 +649,37 @@ fn mul_fp(lhs: &U256, rhs: &U256) -> U256 {
     let mut mid = ZERO;
     for i in 0..4 {
         acc += u128::from(prod[i]) + u128::from(prod[i + 4]) * u128::from(SECP_P_C);
-        mid[i] = u64::try_from(acc & 0xffff_ffff_ffff_ffff).expect("masked");
+        mid.0[i] = u64::try_from(acc & 0xffff_ffff_ffff_ffff).expect("masked");
         acc >>= 64;
     }
+    prod.zeroize();
     let mut carry = acc * u128::from(SECP_P_C);
     let mut out = ZERO;
     for i in 0..4 {
-        carry += u128::from(mid[i]);
-        out[i] = u64::try_from(carry & 0xffff_ffff_ffff_ffff).expect("masked");
+        carry += u128::from(mid.0[i]);
+        out.0[i] = u64::try_from(carry & 0xffff_ffff_ffff_ffff).expect("masked");
         carry >>= 64;
     }
+    mid.zeroize();
     let top_carry = u64::try_from(carry).expect("0 or 1");
-    let (reduced, borrow) = sub_with_borrow(&out, &P);
-    ct_select(&out, &reduced, top_carry | (borrow ^ 1))
+    let (mut reduced, borrow) = sub_with_borrow(&out, &P);
+    let res = ct_select(&out, &reduced, top_carry | (borrow ^ 1));
+    out.zeroize();
+    reduced.zeroize();
+    res
 }
 
 /// Constant-time 256-step branchless exponentiation modulo `P`.
 fn pow_fp(base: &U256, exp: &U256) -> U256 {
     let mut acc = ONE;
     for i in (0..256).rev() {
-        let sq = mul_fp(&acc, &acc);
-        let prod = mul_fp(&sq, base);
-        let bit = (exp[i / 64] >> (i % 64)) & 1;
+        let mut sq = mul_fp(&acc, &acc);
+        acc.zeroize();
+        let mut prod = mul_fp(&sq, base);
+        let bit = (exp.0[i / 64] >> (i % 64)) & 1;
         acc = ct_select(&sq, &prod, bit);
+        sq.zeroize();
+        prod.zeroize();
     }
     acc
 }
@@ -652,10 +688,13 @@ fn pow_fp(base: &U256, exp: &U256) -> U256 {
 fn mul_mod_n(lhs: &U256, rhs: &U256) -> U256 {
     let mut acc = ZERO;
     for i in (0..256).rev() {
-        let doubled = add_mod(&acc, &acc, &N);
-        let added = add_mod(&doubled, lhs, &N);
-        let bit = (rhs[i / 64] >> (i % 64)) & 1;
+        let mut doubled = add_mod(&acc, &acc, &N);
+        acc.zeroize();
+        let mut added = add_mod(&doubled, lhs, &N);
+        let bit = (rhs.0[i / 64] >> (i % 64)) & 1;
         acc = ct_select(&doubled, &added, bit);
+        doubled.zeroize();
+        added.zeroize();
     }
     acc
 }
@@ -664,10 +703,13 @@ fn mul_mod_n(lhs: &U256, rhs: &U256) -> U256 {
 fn pow_mod_n(base: &U256, exp: &U256) -> U256 {
     let mut acc = ONE;
     for i in (0..256).rev() {
-        let sq = mul_mod_n(&acc, &acc);
-        let prod = mul_mod_n(&sq, base);
-        let bit = (exp[i / 64] >> (i % 64)) & 1;
+        let mut sq = mul_mod_n(&acc, &acc);
+        acc.zeroize();
+        let mut prod = mul_mod_n(&sq, base);
+        let bit = (exp.0[i / 64] >> (i % 64)) & 1;
         acc = ct_select(&sq, &prod, bit);
+        sq.zeroize();
+        prod.zeroize();
     }
     acc
 }
@@ -694,17 +736,17 @@ mod tests {
         let recid = sig_v - 27;
         let rx = sig_r;
         let rx3 = mul_fp(&mul_fp(&rx, &rx), &rx);
-        let rhs = add_mod(&rx3, &[7, 0, 0, 0], &P);
+        let rhs = add_mod(&rx3, &U256([7, 0, 0, 0]), &P);
         // (P + 1) / 4 for P = 2^256 - 2^32 - 977:
-        let sqrt_exp: U256 = [
+        let sqrt_exp = U256([
             0xffff_ffff_bfff_ff0c,
             0xffff_ffff_ffff_ffff,
             0xffff_ffff_ffff_ffff,
             0x3fff_ffff_ffff_ffff,
-        ];
+        ]);
         let mut ry = pow_fp(&rhs, &sqrt_exp);
         assert_eq!(mul_fp(&ry, &ry), rhs);
-        if u8::try_from(ry[0] & 1).unwrap() != (recid & 1) {
+        if u8::try_from(ry.0[0] & 1).unwrap() != (recid & 1) {
             ry = sub_with_borrow(&P, &ry).0;
         }
         let r_pt = Point {
@@ -803,13 +845,13 @@ mod tests {
         assert_eq!(ct_is_zero(&sum_neg.y), 0);
         assert_eq!(to_affine(&point_add(&inf, &base_g)), (GX, GY));
         assert_eq!(to_affine(&point_add(&base_g, &inf)), (GX, GY));
-        let two = [2, 0, 0, 0];
+        let two = U256([2, 0, 0, 0]);
         assert_eq!(
             to_affine(&point_add(&base_g, &base_g)),
             to_affine(&point_mul(&base_g, &two))
         );
         assert_eq!(reduce_mod_n(&N), ZERO);
-        let max_u256 = [u64::MAX; 4];
+        let max_u256 = U256([u64::MAX; 4]);
         let p_minus_1 = sub_with_borrow(&P, &ONE).0;
         assert_eq!(add_mod(&p_minus_1, &ONE, &P), ZERO);
         assert_eq!(mul_fp(&p_minus_1, &p_minus_1), ONE);

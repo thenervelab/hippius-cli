@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 
-use crate::common::{Hipc, Home, Reply, Run, Server, route};
+use crate::common::{Hippius, Home, Reply, Run, Server, route};
 
 const S3_SECRET: &str = "s3cr3t-QZ7-only-once";
 const KEY_SECRET: &str = "hub_key_secret_value";
@@ -102,7 +102,7 @@ fn run_into(home: &Home, server: &Server, issuer: &Issuer, file: &Path, extra: &
     let mut argv = issuer.argv.clone();
     argv.extend(["--secret-file", file]);
     argv.extend(extra);
-    Hipc::against(home, server).run(&argv)
+    Hippius::against(home, server).run(&argv)
 }
 
 fn no_secret_in(run: &Run, secret: &str) {
@@ -165,13 +165,13 @@ fn each_issuer_writes_the_secret_only_to_the_file() {
         let mut argv = issuer.argv.clone();
         argv.push("--yes");
         if issuer.path == "/api/registry/provision/" {
-            let run = Hipc::against(&home, &server).run(&argv);
+            let run = Hippius::against(&home, &server).run(&argv);
             let bare_doc = run.ok();
             no_secret_in(&run, issuer.secret);
             assert!(bare_doc.get(issuer.field).is_none(), "{what}: {bare_doc}");
             assert_eq!(server.requests().len(), 1, "{what}");
         } else {
-            let error = Hipc::against(&home, &server)
+            let error = Hippius::against(&home, &server)
                 .run(&argv)
                 .fails(2, "reveal_required");
             assert!(
@@ -220,7 +220,7 @@ fn the_documents_name_the_file_in_place_of_the_secret() {
     );
 }
 
-/// Text mode names the file, and for an S3 token the `hipc s3 configure` that reads it.
+/// Text mode names the file, and for an S3 token the `hippius s3 configure` that reads it.
 #[test]
 fn text_mode_notes_name_the_file() {
     let issuers = issuers();
@@ -240,7 +240,7 @@ fn text_mode_notes_name_the_file() {
     let shown = file.display();
     assert!(
         run.stderr().contains(&format!(
-            "note: the secret is in `{shown}`; run `hipc --api-url {} s3 configure \
+            "note: the secret is in `{shown}`; run `hippius --api-url {} s3 configure \
              --access-key-id hip_NEW1 --secret-key-file {shown}` to write an AWS CLI profile \
              for it, then delete the file",
             server.url()
@@ -384,7 +384,7 @@ fn a_secret_that_cannot_be_moved_whole_keeps_the_answer_on_stdout() {
         let file = home.path().join("secret.txt");
         let run = run_into(&home, &server, &rotate, &file, &["--reveal", "--yes"]);
         assert_eq!(run.code(), Some(1), "{answer}: {}", run.stderr());
-        // The answer as sent, since the secret is moved before `hipc` adds its login command.
+        // The answer as sent, since the secret is moved before `hippius` adds its login command.
         assert_eq!(run.json(), answer);
         let error = run.error();
         assert_eq!(error["code"], "internal");
@@ -507,7 +507,7 @@ fn no_note_names_a_command_with_a_profile_that_is_not_a_plain_word() {
         "--output",
         "text",
     ]);
-    let run = Hipc::against(&home, &server)
+    let run = Hippius::against(&home, &server)
         .env("HIPPIUS_PROFILE", "café")
         .run(&argv);
     assert_eq!(run.code(), Some(0), "{}", run.stderr());
@@ -515,7 +515,7 @@ fn no_note_names_a_command_with_a_profile_that_is_not_a_plain_word() {
     assert_eq!(std::fs::read_to_string(&file).expect("written"), S3_SECRET);
 }
 
-/// A Hub answer `hipc` refuses to print, one with a `docker login` command left in it or a
+/// A Hub answer `hippius` refuses to print, one with a `docker login` command left in it or a
 /// login that reads as a flag, still loses no secret with `--secret-file`: the secret is in
 /// the file before the refusal, which prints nothing and names the file.
 #[test]
@@ -554,7 +554,7 @@ fn a_refused_hub_answer_keeps_the_secret_in_the_file() {
     }
 }
 
-/// A Hub answer that holds a `docker login` command under a key `hipc` does not drop, and
+/// A Hub answer that holds a `docker login` command under a key `hippius` does not drop, and
 /// whose `--secret-file` cannot be written, prints only the secret: the whole answer, which a
 /// file that cannot be written otherwise puts on stdout, would carry the command, and the
 /// secret must not be lost.
@@ -615,7 +615,7 @@ fn an_s3_secret_by_another_name_is_moved_and_dropped() {
         let server = server_for(&issuer, Reply::json(201, &answer.to_string()));
         let mut argv = issuer.argv.clone();
         argv.extend(["--reveal", "--yes"]);
-        let doc = Hipc::against(&home, &server).run(&argv).ok();
+        let doc = Hippius::against(&home, &server).run(&argv).ok();
         assert_eq!(doc["secret"], S3_SECRET, "{name}");
         assert!(doc.get(name).is_none(), "{name}: {doc}");
         let listed = json!([answer]);
@@ -631,7 +631,7 @@ fn an_s3_secret_by_another_name_is_moved_and_dropped() {
                 Reply::json(200, &listed.to_string()),
             ),
         ]);
-        let run = Hipc::against(&home, &server).run(&["s3", "tokens", "list"]);
+        let run = Hippius::against(&home, &server).run(&["s3", "tokens", "list"]);
         assert_eq!(run.code(), Some(0), "{name}: {}", run.stderr());
         no_secret_in(&run, S3_SECRET);
         assert_eq!(run.json()["items"][0]["secret"], Value::Null, "{name}");
@@ -664,14 +664,14 @@ fn configure_follows_the_secret_file_of_a_token_document() {
     let home = Home::new();
     let mut argv = issuer.argv.clone();
     argv.extend(["--secret-file", "secret.txt", "--reveal", "--yes"]);
-    let run = Hipc::against(&home, &server)
+    let run = Hippius::against(&home, &server)
         .current_dir(home.path())
         .run(&argv);
     let doc = run.ok();
     assert_eq!(doc["secret_file"], "secret.txt", "{doc}");
     std::fs::create_dir(home.path().join("out")).unwrap();
     home.file("out/token.json", run.stdout().as_bytes());
-    let run = Hipc::new(&home).current_dir(home.path()).run(&[
+    let run = Hippius::new(&home).current_dir(home.path()).run(&[
         "s3",
         "configure",
         "--from-token-file",
@@ -690,7 +690,7 @@ fn configure_follows_the_secret_file_of_a_token_document() {
 
 /// The file `secret_file` names is held to the checks of `--secret-key-file`, and anything but
 /// a regular file is refused before it is opened: a symlink, a FIFO, a directory, a device, a
-/// missing file, `-`, an empty path, the hipc config file, and the AWS credentials file are
+/// missing file, `-`, an empty path, the hippius config file, and the AWS credentials file are
 /// each `usage` naming the document's `secret_file`, with a hint that names the other way in,
 /// and nothing is written.
 #[test]
@@ -719,12 +719,12 @@ fn configure_refuses_a_secret_file_that_is_not_a_regular_file() {
         (missing.to_str().unwrap(), "cannot be read"),
         ("-", "names no file"),
         ("", "names no file"),
-        (config.to_str().unwrap(), "hipc config file"),
+        (config.to_str().unwrap(), "hippius config file"),
         (aws.to_str().unwrap(), "AWS"),
     ] {
         let document = json!({"kind": "sub", "access_key_id": "hip_NEW1", "secret_file": file});
         let doc = home.file("token.json", document.to_string().as_bytes());
-        let run = Hipc::new(&home)
+        let run = Hippius::new(&home)
             .env("AWS_SHARED_CREDENTIALS_FILE", aws.to_str().unwrap())
             .stdin(S3_SECRET.as_bytes())
             .run(&[
@@ -738,7 +738,7 @@ fn configure_refuses_a_secret_file_that_is_not_a_regular_file() {
         assert!(message.contains(says), "{file:?}: {error}");
         assert_eq!(
             error["hint"],
-            "run `hipc s3 configure` from the directory the token was created in, or pass \
+            "run `hippius s3 configure` from the directory the token was created in, or pass \
              `--access-key-id` with `--secret-key-file` naming the secret file",
             "{file:?}"
         );
@@ -762,7 +762,7 @@ fn configure_prefers_the_secret_and_reads_a_relative_file_from_the_current_direc
         "secret_file": "/dev/null",
     });
     let doc = home.file("both.json", both.to_string().as_bytes());
-    Hipc::new(&home)
+    Hippius::new(&home)
         .run(&[
             "s3",
             "configure",
@@ -780,7 +780,7 @@ fn configure_prefers_the_secret_and_reads_a_relative_file_from_the_current_direc
     home.file("out/secret.txt", b"beside-the-document");
     let relative = json!({"access_key_id": "hip_NEW1", "secret_file": "secret.txt"});
     home.file("out/token.json", relative.to_string().as_bytes());
-    let run = Hipc::new(&home).current_dir(home.path()).run(&[
+    let run = Hippius::new(&home).current_dir(home.path()).run(&[
         "s3",
         "configure",
         "--from-token-file",

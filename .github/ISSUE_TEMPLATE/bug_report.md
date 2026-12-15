@@ -1,6 +1,6 @@
 ---
 name: Bug report
-about: Something in hipc does not do what its help, its schema, or TENETS.md says
+about: Something in hippius does not do what its help, its schema, or TENETS.md says
 labels: bug
 ---
 
@@ -10,7 +10,7 @@ privately, as SECURITY.md says, not here.**
 
 ## Version
 
-Output of `hipc version`:
+Output of `hippius version`:
 
 ```text
 
@@ -19,7 +19,7 @@ Output of `hipc version`:
 ## OS and install
 
 For example: macOS 15 on Apple silicon, or Ubuntu 24.04 on x86_64. Say how you installed
-`hipc`: the install script, Homebrew, PyPI, or built from source.
+`hippius`: the install script, Homebrew, PyPI, or built from source.
 
 ## Command
 
@@ -33,7 +33,7 @@ The exact command line. Replace ids you would rather not share.
 
 ## `--debug` output
 
-Run the command again with `--debug` and paste the output. `hipc` redacts the
+Run the command again with `--debug` and paste the output. `hippius` redacts the
 `Authorization` header, tokens, and query values in it, but read it before you post it.
 
 ```text
