@@ -367,6 +367,149 @@ fn create_interrupted_while_waiting_prints_the_launched_sandbox() {
     );
 }
 
+/// Ctrl-C while the `convert-to-vm` launch waits for its answer (#239): a VM may have been
+/// launched and billed, so the run says so, names how to find and delete it, and dies by the
+/// signal; SIGTERM in text mode the same.
+#[test]
+fn convert_interrupted_before_the_launch_answer_says_a_vm_may_have_launched() {
+    let home = Home::new();
+    let pk_hex = "aa".repeat(32);
+    let start = || {
+        Server::start(vec![
+            route_of(
+                &sandboxes::SANDBOX,
+                [&SBX],
+                Reply::json(200, &sandbox_json(SBX, "ready", &pk_hex, true, "")),
+            ),
+            route_of(&sandboxes::SANDBOX_CONVERT_TO_VM, [&SBX], Reply::never()),
+        ])
+    };
+    let args = [
+        "sandbox",
+        "convert-to-vm",
+        SBX,
+        "--ssh-key-id",
+        "1",
+        "--skip-files",
+        "--yes",
+    ];
+    let srv = start();
+    let run =
+        Hippius::against(&home, &srv).run_signalled(&args, &srv, 2, rustix::process::Signal::INT);
+    run.assert_ended_by(rustix::process::Signal::INT);
+    assert_eq!(run.stdout(), "");
+    let err: Value = serde_json::from_str(run.stderr()).expect("one JSON error object");
+    let err = &err["error"];
+    assert_eq!(err["code"], json!("unavailable"));
+    assert_eq!(err["side_effects"], json!("partial"));
+    assert_eq!(err["retryable"], json!(false));
+    assert_eq!(
+        err["hint"],
+        json!(
+            "run `hippius compute vms list` to see whether it was launched, and `hippius \
+             compute vms delete <vm_id> --yes` to delete it"
+        )
+    );
+
+    let srv = start();
+    let mut text = vec!["--output", "text"];
+    text.extend(args);
+    let run =
+        Hippius::against(&home, &srv).run_signalled(&text, &srv, 2, rustix::process::Signal::TERM);
+    run.assert_ended_by(rustix::process::Signal::TERM);
+    assert_eq!(run.stdout(), "");
+    assert_eq!(
+        run.stderr(),
+        format!(
+            "error: the run was interrupted after the launch of a VM from the sandbox `{SBX}` \
+             was sent and before its answer came, so a VM may have been launched and billed\n\
+             hint: run `hippius compute vms list` to see whether it was launched, and `hippius \
+             compute vms delete <vm_id> --yes` to delete it\n"
+        )
+    );
+}
+
+/// Ctrl-C while `convert-to-vm` waits for the new VM to run (#239): the VM's id goes to stdout
+/// in the conversion document, beside a `partial_failure` whose hint names how to delete it,
+/// and the run dies by SIGINT.
+#[test]
+fn convert_interrupted_while_waiting_prints_the_new_vm() {
+    use hippius::routes::compute;
+
+    let home = Home::new();
+    let conv = json!({
+        "sandbox_id": SBX,
+        "sandbox_template": "python-3.12",
+        "converted_at": "2026-12-14T18:00:00Z",
+        "vm": {"vm_id": "vm-conv-int", "status": "provisioning", "key_mode": "hippius"},
+    })
+    .to_string();
+    let srv = Server::start(vec![
+        route_of(
+            &sandboxes::SANDBOX,
+            [&SBX],
+            Reply::json(200, &sandbox_json(SBX, "ready", &"aa".repeat(32), true, "")),
+        ),
+        route_of(
+            &sandboxes::SANDBOX_CONVERT_TO_VM,
+            [&SBX],
+            Reply::json(202, &conv),
+        ),
+        route_of(
+            &compute::VM,
+            [&"vm-conv-int"],
+            Reply::json(
+                200,
+                &json!({"vm_id": "vm-conv-int", "status": "provisioning"}).to_string(),
+            ),
+        ),
+    ]);
+    let args = [
+        "sandbox",
+        "convert-to-vm",
+        SBX,
+        "--ssh-key-id",
+        "1",
+        "--skip-files",
+        "--keep-sandbox",
+        "--yes",
+    ];
+    let run =
+        Hippius::against(&home, &srv).run_signalled(&args, &srv, 3, rustix::process::Signal::INT);
+    run.assert_ended_by(rustix::process::Signal::INT);
+    assert_eq!(
+        run.json(),
+        json!({
+            "sandbox_id": SBX,
+            "vm_id": "vm-conv-int",
+            "status": "provisioning",
+            "key_mode": "hippius",
+            "files_migrated": false,
+            "archive_sha256": null,
+            "sandbox_deleted": false,
+            "ssh_command": "hippius compute vms ssh vm-conv-int",
+        })
+    );
+    let err: Value = serde_json::from_str(run.stderr()).expect("one JSON error object");
+    let err = &err["error"];
+    assert_eq!(err["code"], json!("partial_failure"));
+    assert_eq!(err["side_effects"], json!("partial"));
+    assert_eq!(
+        err["message"],
+        json!(format!(
+            "the run was interrupted after it launched the VM `vm-conv-int` from the sandbox \
+             `{SBX}`, which runs and is billed until it is deleted"
+        ))
+    );
+    assert_eq!(
+        err["hint"],
+        json!(
+            "run `hippius compute vms list` to see where the VM stands, or `hippius compute vms \
+             delete vm-conv-int --yes` to delete it"
+        )
+    );
+}
+
 #[test]
 fn create_auto_generates_owner_key_polls_until_ready_and_gates_setup_notes() {
     let home = Home::new();

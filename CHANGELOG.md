@@ -15,6 +15,10 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `hippius drive install --dry-run` without `--version` gives `version` `"latest"`, which was `null`.
 - Documentation, from a live test of 0.31.0: `docs/agents.md` says that an interrupted `hippius sandbox convert-to-vm` prints no `vm_id` but can leave a billed VM, and a plaintext archive in `/tmp/hippius-promote-*/` ([#239](https://github.com/thenervelab/hippius-cli/issues/239)). The `hippius-sandbox` README says a sandbox's ports are not reachable from the internet and how `hippius sandbox forward` reaches them, within its limits, and the docstring of `convert_to_vm` says what moves to the VM, what it costs, and that `wait=False` needs `skip_files=True`. The PyPI README no longer calls `convert-to-vm` lossless.
 
+### Fixed
+
+- `hippius sandbox convert-to-vm` no longer exits silently when SIGINT (Ctrl-C) or SIGTERM ends it after its VM launch may have been sent, which left a billed VM with no id. Before the launch answer, it prints an `unavailable` error with `side_effects: partial` and a hint naming `hippius compute vms list` and `hippius compute vms delete <vm_id> --yes`; after it, it prints the conversion document with the new VM's `vm_id` on stdout and a `partial_failure` naming the VM, with the same commands in its hint. Then it dies by the same signal, as `hippius sandbox create` does. The plaintext archive of the sandbox's files in `$TMPDIR/hippius-promote-<uuid>/` is removed on such a signal too, and named in the error when it cannot be; it is now created with mode 0700 rather than set to it after. `docs/agents.md` and the `hippius-sandbox` `convert_to_vm` docstring describe the new behaviour. `TENETS.md` tenet 4 names the second command ([#239](https://github.com/thenervelab/hippius-cli/issues/239)).
+
 ## [0.31.1] - 2026-12-17
 
 `hippius sandbox create` reports a launch that SIGINT or SIGTERM interrupts, then dies by the signal; the `@hippius/mcp` README and install hint name the Homebrew `hippius` formula again.
