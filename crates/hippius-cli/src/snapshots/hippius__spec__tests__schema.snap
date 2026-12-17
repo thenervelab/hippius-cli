@@ -10109,7 +10109,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The instance size: s, m, l, or xl"
+          "help": "The instance size: s (30 GB), m (60 GB), l (120 GB), xl (240 GB), 2xl (480 GB), or 4xl (960 GB) of usable storage"
         },
         {
           "name": "--engine-version",
@@ -10261,6 +10261,33 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "possible_values": [],
           "default": null,
           "help": "The point in time to restore to, in RFC 3339 such as 2026-10-27T09:30:00Z"
+        },
+        {
+          "name": "--tier",
+          "value_name": "TIER",
+          "required": false,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "The new database's tier: starter or production (the server refuses to restore into ha)"
+        },
+        {
+          "name": "--size",
+          "value_name": "SIZE",
+          "required": false,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "The new database's instance size: s (30 GB), m (60 GB), l (120 GB), xl (240 GB), 2xl (480 GB), or 4xl (960 GB) of usable storage"
+        },
+        {
+          "name": "--name",
+          "value_name": "NAME",
+          "required": false,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "A label for the new database"
         },
         {
           "name": "--reveal",

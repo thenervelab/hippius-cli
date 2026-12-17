@@ -6,6 +6,10 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- `hippius compute databases create` documents and lists `2xl` (`480 GB`) and `4xl` (`960 GB`) alongside `s` (`30 GB`), `m` (`60 GB`), `l` (`120 GB`), and `xl` (`240 GB`) in `--size`, and `hippius compute databases restore` adds optional `--tier`, `--size`, and `--name` flags (`DatabaseRestoreBody::{tier, size, name}`).
+
 ## [0.32.0] - 2026-12-17
 
 `hippius hermes` adds CLI commands, SDK routes, and end-to-end pinned TLS 1.3 loopback tunneling for All-in-One confidential Hermes agent instances; `hippius sandbox cp` refuses world-writable download directories.

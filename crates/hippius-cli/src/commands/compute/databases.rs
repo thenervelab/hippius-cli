@@ -453,21 +453,30 @@ fn env_file(
     Ok(env)
 }
 
-/// `POST /api/databases/<id>/restore/`, with `target_time` only when given. The answer is a new
-/// database, whose credentials it may hold once, printed as a create's is ([`credentials`]),
-/// `--credentials-dir` included. It does not wait: operations that finish later get a status read,
-/// here `get` of the new id.
+/// `POST /api/databases/<id>/restore/`, sending a JSON body only when at least one of
+/// `target_time`, `tier`, `size`, or `name` is given. The answer is a new database, whose
+/// credentials it may hold once, printed as a create's is ([`credentials`]), `--credentials-dir`
+/// included. It does not wait: operations that finish later get a status read, here `get` of the
+/// new id.
 fn restore(ctx: &Context<'_>, args: &DatabaseRestore) -> Result<Printed> {
     require_reveal_or_file(ctx, args.reveal, args.credentials_dir.is_some())?;
     let id = args.database.database_id;
     let request =
         Request::to(&databases::DATABASE_RESTORE, [&id]).listed_by(DATABASES_LIST_COMMAND);
-    let (request, point) = match &args.target_time {
-        Some(time) => (
-            request.json(&databases::DatabaseRestoreBody { target_time: time }),
-            format!("as it was at `{time}`"),
-        ),
-        None => (request, "up to the end of its backups".to_owned()),
+    let body = databases::DatabaseRestoreBody {
+        target_time: args.target_time.as_deref(),
+        tier: args.tier.as_deref(),
+        size: args.size.as_deref(),
+        name: args.name.as_deref(),
+    };
+    let request = if body.is_empty() {
+        request
+    } else {
+        request.json(&body)
+    };
+    let point = match &args.target_time {
+        Some(time) => format!("as it was at `{time}`"),
+        None => "up to the end of its backups".to_owned(),
     };
     let request = request.about(format!(
         "create a new database from the backups of the database `{id}`, {point}"

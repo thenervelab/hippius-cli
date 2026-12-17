@@ -65,11 +65,13 @@ pub(crate) enum Databases {
     /// Never in place: the source keeps serving and is not written to. The new database replays the
     /// backups up to --target-time, or to the end of the archive, and has its own credentials,
     /// which the answer may hold once, or which go only to new files with --credentials-dir.
-    /// The server refuses to restore an ha database. The command does not wait: hippius compute
-    /// databases get the new id.
+    /// Without --tier the new database keeps the source's tier, or defaults to production for an
+    /// ha source (the server refuses to restore into ha); without --size it keeps the source's
+    /// size. The command does not wait: hippius compute databases get the new id.
     #[command(after_help = examples(&[
         "hippius compute databases restore 7 --reveal --yes",
         "hippius compute databases restore 7 --target-time 2026-10-27T09:30:00Z --reveal --yes",
+        "hippius compute databases restore 7 --tier production --size 2xl --reveal --yes",
     ]))]
     Restore(DatabaseRestore),
     /// Publish the primary on the public edge, or take it down
@@ -101,19 +103,27 @@ pub(crate) enum Databases {
     Refusals,
 }
 
+/// The database tiers known when this `hippius` was built.
+const TIERS: &[&str] = &["starter", "production", "ha"];
+
+/// The database sizes known when this `hippius` was built: 30 GB, 60 GB, 120 GB, 240 GB,
+/// 480 GB, and 960 GB of usable storage.
+const SIZES: &[&str] = &["s", "m", "l", "xl", "2xl", "4xl"];
+
 #[derive(Debug, Args)]
 pub(crate) struct DatabaseCreate {
     /// The tier: starter and production are one instance; ha is three, with failover
     ///
     /// The server owns the list: these are its codes when this hippius was built, and any other
     /// code is sent as given for the server to judge.
-    #[arg(long, value_parser = catalog("a database tier", &["starter", "production", "ha"]))]
+    #[arg(long, value_parser = catalog("a database tier", TIERS))]
     pub(crate) tier: String,
-    /// The instance size: s, m, l, or xl
+    /// The instance size: s (30 GB), m (60 GB), l (120 GB), xl (240 GB), 2xl (480 GB), or 4xl
+    /// (960 GB) of usable storage
     ///
     /// The server owns the list: these are its codes when this hippius was built, and any other
     /// code is sent as given for the server to judge.
-    #[arg(long, value_parser = catalog("a database size", &["s", "m", "l", "xl"]))]
+    #[arg(long, value_parser = catalog("a database size", SIZES))]
     pub(crate) size: String,
     /// The PostgreSQL major version: 16, 17, or 18
     ///
@@ -232,6 +242,26 @@ pub(crate) struct DatabaseRestore {
     /// Without it the backups are replayed to the end of the archive.
     #[arg(long, value_name = "TIME", value_parser = target_time)]
     pub(crate) target_time: Option<String>,
+    /// The new database's tier: starter or production (the server refuses to restore into ha)
+    ///
+    /// Without it the new database keeps the source's tier, or defaults to production for an ha
+    /// source. The server owns the list: these are its codes when this hippius was built, and any
+    /// other code is sent as given for the server to judge.
+    #[arg(long, value_parser = catalog("a database tier", TIERS))]
+    pub(crate) tier: Option<String>,
+    /// The new database's instance size: s (30 GB), m (60 GB), l (120 GB), xl (240 GB), 2xl
+    /// (480 GB), or 4xl (960 GB) of usable storage
+    ///
+    /// Without it the new database keeps the source's size. The server owns the list: these are
+    /// its codes when this hippius was built, and any other code is sent as given for the server
+    /// to judge.
+    #[arg(long, value_parser = catalog("a database size", SIZES))]
+    pub(crate) size: Option<String>,
+    /// A label for the new database
+    ///
+    /// Without it the server defaults it to <source>-restore.
+    #[arg(long)]
+    pub(crate) name: Option<String>,
     /// Print the new database's one-time credentials on stdout; without it or --credentials-dir
     /// nothing is sent
     #[arg(long)]
