@@ -900,6 +900,22 @@ fn tunnel_refuses_non_loopback_without_allow_lan_and_splices_end_to_end_tls13() 
     gate_thread.join().unwrap();
     ws_thread.join().unwrap();
 
+    // Already-occupied local port fails cleanly with `usage` via `map_bind_err`
+    let occupied = TcpListener::bind("127.0.0.1:0").unwrap();
+    let occupied_bind = occupied.local_addr().unwrap().to_string();
+    let bind_conflict_api = Server::start(vec![route_of(
+        &hermes::INSTANCE,
+        [&VM_ID],
+        Reply::json(
+            200,
+            &json!({ "vm_id": VM_ID, "state": "running" }).to_string(),
+        ),
+    )]);
+    Hippius::against(&home, &bind_conflict_api)
+        .run(&["hermes", "tunnel", VM_ID, "--bind", &occupied_bind])
+        .fails(2, "usage");
+    drop(occupied);
+
     // Unpinned tunnel connection (neither `gate_tls_cert_pem` nor `gate_tls_spki_sha256` nor
     // `--pin-spki-sha256`) MUST fail closed with HTTP 502 and never connect to the WS bridge.
     let unpinned_api = Server::start(vec![

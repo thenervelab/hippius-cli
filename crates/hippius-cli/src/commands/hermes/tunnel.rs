@@ -85,7 +85,10 @@ pub(super) fn run(ctx: &Context<'_>, args: &HermesTunnel) -> Result<Printed> {
         let _validated = build_hermes_tls_client(vm_id.as_str(), &trust)?;
     }
 
-    let listener = TcpListener::bind(args.bind).map_err(|err| map_bind_err(args.bind, &err))?;
+    let listener = match TcpListener::bind(args.bind) {
+        Ok(listener) => listener,
+        Err(err) => return Err(map_bind_err(args.bind, &err)),
+    };
     let bound_addr = listener.local_addr().map_err(map_listener_io_err)?;
     let connect_timeout = TUNNEL_CONNECT_DEADLINE.max(ctx.request_timeout());
     let mut mint_ticket = || mint_connection_ticket(ctx, &client, vm_id, &base_trust);
@@ -452,6 +455,11 @@ mod tests {
             map_listener_io_err(io::Error::other("sock")).code(),
             Code::Unavailable
         );
+        let bind_err = map_bind_err(
+            SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 9119),
+            &io::Error::from(io::ErrorKind::AddrInUse),
+        );
+        assert_eq!(bind_err.code(), Code::Usage);
 
         // 503 when max_active_sessions == 0
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();

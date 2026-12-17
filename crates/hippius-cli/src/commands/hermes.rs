@@ -199,11 +199,6 @@ fn finalize_password_document(
         .as_deref()
         .or(view.state.as_deref())
         .unwrap_or("provisioning");
-    let tunnel_cmd = match ctx.next_command(&format!("hermes tunnel {safe_vm_id}")) {
-        Some(cmd) => cmd,
-        None => format!("hippius hermes tunnel {safe_vm_id}"),
-    };
-
     if is_launch {
         ctx.note(&format!(
             "created Hermes instance `{safe_vm_id}` (status `{status}`, model `{model}`)"
@@ -220,7 +215,8 @@ fn finalize_password_document(
              later with `hippius hermes rotate-password`",
         );
     }
-    if is_launch {
+    if is_launch && let Some(tunnel_cmd) = ctx.next_command(&format!("hermes tunnel {safe_vm_id}"))
+    {
         ctx.note(&format!(
             "connect Hermes Desktop App or a local browser to `http://127.0.0.1:9119` by running \
              `{tunnel_cmd}`"

@@ -114,11 +114,9 @@ pub(crate) fn parse_usd_to_micros(raw: &str) -> Result<u64, String> {
     if whole_sig.len() > MAX_USD_WHOLE_DIGITS || frac_sig.len() > 7 {
         return Err(refusal());
     }
-    let whole: u64 = if whole_sig.is_empty() {
-        0
-    } else {
-        whole_sig.parse().map_err(|_| refusal())?
-    };
+    let whole = whole_sig
+        .bytes()
+        .fold(0_u64, |acc, b| acc * 10 + u64::from(b - b'0'));
     let padded_7 = format!("{frac_sig:0<7}");
     let tenths_of_micro: u64 = padded_7[..7]
         .parse()
@@ -637,6 +635,7 @@ mod tests {
             assert!(hermes_model_id(bad_model).is_err(), "{bad_model}");
         }
 
+        assert!(hermes_name("my-agent").is_ok());
         assert!(hermes_snapshot_id("snap_0123456789abcdef").is_ok());
         assert!(hermes_snapshot_id("-bad").is_err());
         assert!(hermes_snapshot_id("bad/slash").is_err());
