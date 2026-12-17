@@ -8,7 +8,7 @@
 
 use std::fs;
 use std::io::Write as _;
-use std::os::unix::fs::PermissionsExt as _;
+use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
 use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
@@ -335,6 +335,8 @@ fn a_confirmed_install_verifies_unpacks_and_links_the_release() {
             "version": "0.4.0",
             "path": version_dir.join("hippius-drive").to_str().unwrap(),
             "verified": {"sha256": true, "signature": "verified"},
+            "was": null,
+            "changed": true,
         })
     );
     assert_eq!(current(&home), Some(PathBuf::from("0.4.0")));
@@ -445,7 +447,19 @@ fn an_unconfirmed_or_dry_install_downloads_and_writes_nothing() {
             "from": format!("{}/download/v0.4.0/", server.url()),
             "path": drive_dir(&home).to_str().unwrap(),
             "installed": null,
+            "note": "dry run: nothing was downloaded, so this does not check that 0.4.0 exists. \
+                     The install fails with a not_found error (exit 1) if it does not.",
         })
+    );
+    let latest = installing(&home, &server, &tools)
+        .run(&["drive", "install", "--dry-run"])
+        .ok();
+    assert_eq!(latest["version"], "latest");
+    assert_eq!(latest["from"], format!("{}/latest/download/", server.url()));
+    assert_eq!(
+        latest["note"],
+        "dry run: nothing was downloaded or written. The newest release is chosen when you \
+         install; use --version X.Y.Z to pin one."
     );
     assert!(server.requests().is_empty());
     assert!(!home.path().join(".hippius").exists());
@@ -635,13 +649,43 @@ fn a_read_only_home_is_refused() {
     assert!(!home.path().join(".hippius").exists());
 }
 
+/// A pinned version with no release is `not_found`, as the dry run's note says, and installs
+/// nothing.
+#[test]
+fn a_pinned_version_with_no_release_is_not_found() {
+    let home = Home::new();
+    let tools = Tools::new(&home, false);
+    let mut routes = Release::good("0.4.0").routes();
+    routes.push(route(
+        "GET",
+        "/download/v9.9.9/SHA256SUMS",
+        Reply::not_found(),
+    ));
+    let server = Server::start(routes);
+    let error = installing(&home, &server, &tools)
+        .run(&["drive", "install", "--version", "9.9.9", "--yes"])
+        .fails(1, "not_found");
+    assert_eq!(
+        error["message"],
+        format!(
+            "`{}/download/v9.9.9/SHA256SUMS` is not there (404)",
+            server.url()
+        )
+    );
+    assert_eq!(current(&home), None);
+}
+
 /// Running it again upgrades: `current` moves to the new release, the one before it stays,
-/// and older ones go.
+/// and older ones go; each upgrade names the version before it.
 #[test]
 fn a_rerun_upgrades_and_keeps_the_release_before() {
     let home = Home::new();
     let tools = Tools::new(&home, false);
-    for version in ["0.4.0", "0.5.0", "0.6.0"] {
+    for (was, version) in [
+        (None, "0.4.0"),
+        (Some("0.4.0"), "0.5.0"),
+        (Some("0.5.0"), "0.6.0"),
+    ] {
         let server = Release::good(version).serve();
         let doc: Value = serde_json::from_str(
             installing(&home, &server, &tools)
@@ -650,6 +694,9 @@ fn a_rerun_upgrades_and_keeps_the_release_before() {
         )
         .unwrap();
         assert_eq!(doc["version"], version);
+        assert_eq!(doc["was"], json!(was));
+        assert_eq!(doc["changed"], true);
+        assert!(doc.get("note").is_none(), "{doc}");
         assert_eq!(current(&home), Some(PathBuf::from(version)));
     }
     assert_eq!(names(&home), ["0.5.0", "0.6.0", "current"]);
@@ -658,11 +705,12 @@ fn a_rerun_upgrades_and_keeps_the_release_before() {
         .run(&["drive", "install", "--dry-run"])
         .ok();
     assert_eq!(dry["installed"], "0.6.0");
-    assert_eq!(dry["version"], Value::Null);
+    assert_eq!(dry["version"], "latest");
 }
 
 /// The install directory is made private when it is open to others, and a release installed
-/// again replaces itself; the installed extension then runs, its kept manifest checked first.
+/// again replaces itself and says so; the installed extension then runs, its kept manifest
+/// checked first.
 #[test]
 fn a_reinstall_replaces_the_release_and_it_runs() {
     let home = Home::new();
@@ -674,6 +722,8 @@ fn a_reinstall_replaces_the_release_and_it_runs() {
     // What a killed install left behind goes with the next one's prune.
     fs::create_dir(drive_dir(&home).join(".0.3.0.partial-1")).expect("lay out the install");
     fs::create_dir(drive_dir(&home).join(".notes")).expect("lay out the install");
+    let mut docs = Vec::new();
+    let mut inodes = Vec::new();
     for _ in 0..2 {
         let run = installing(&home, &server, &tools).run(&[
             "drive",
@@ -683,7 +733,21 @@ fn a_reinstall_replaces_the_release_and_it_runs() {
             "--yes",
         ]);
         assert_eq!(run.code(), Some(0), "{}", run.stderr());
+        docs.push(run.json());
+        let program = drive_dir(&home).join("0.4.0/hippius-drive");
+        inodes.push(fs::metadata(program).expect("installed").ino());
     }
+    // The same version's files are replaced, not kept, as the second run's note says.
+    assert_ne!(inodes[0], inodes[1]);
+    assert_eq!(docs[0]["was"], Value::Null);
+    assert_eq!(docs[0]["changed"], true);
+    assert!(docs[0].get("note").is_none(), "{}", docs[0]);
+    assert_eq!(docs[1]["was"], "0.4.0");
+    assert_eq!(docs[1]["changed"], false);
+    assert_eq!(
+        docs[1]["note"],
+        "already at 0.4.0; re-verified, and its files replaced with the same release"
+    );
     let mode = fs::metadata(drive_dir(&home))
         .expect("installed")
         .permissions()

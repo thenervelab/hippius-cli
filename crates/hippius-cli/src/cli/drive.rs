@@ -28,8 +28,13 @@ pub(crate) enum Drive {
     /// machine from github.com/thenervelab/hippius-drive-sdk, checks it against the release's
     /// SHA256SUMS (and that file's signature with cosign 3 or later when it is on PATH; set
     /// HIPPIUS_INSTALL_REQUIRE_COSIGN=1 to require it), and installs it into
-    /// ~/.hippius/extensions/drive. Running it again upgrades. It sends nothing to the Hippius API
-    /// and changes nothing but that directory.
+    /// ~/.hippius/extensions/drive. It sends nothing to the Hippius API and changes nothing but
+    /// that directory.
+    ///
+    /// --dry-run shows the plan without downloading anything, so it cannot resolve the newest
+    /// version or check that a pinned version exists. Running it again downloads and re-verifies
+    /// the release, reinstalling it when it is the version already installed, and upgrades when a
+    /// newer release exists.
     #[command(after_help = examples(&[
         "hippius drive install --yes",
         "hippius drive install --version 0.4.0 --yes",

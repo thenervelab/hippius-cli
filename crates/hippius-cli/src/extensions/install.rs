@@ -231,11 +231,12 @@ pub(crate) fn run(
             "install_extension",
             object([
                 ("extension", extension.name.into()),
-                ("version", version.into()),
+                ("version", version.unwrap_or("latest").into()),
                 ("target", target.into()),
                 ("from", asset_url(&base, version, "").into()),
                 ("path", dir.display().to_string().into()),
                 ("installed", installed.into()),
+                ("note", dry_run_note(version).into()),
             ]),
         )));
     }
@@ -256,6 +257,20 @@ pub(crate) fn run(
         ),
     })?;
     download_and_install(ctx, extension, version, target, &dir)
+}
+
+/// What a dry run of `version`, or of the latest release, cannot know: it downloads nothing,
+/// so it neither resolves the newest release nor checks that a pinned one exists.
+fn dry_run_note(version: Option<&str>) -> String {
+    match version {
+        Some(version) => format!(
+            "dry run: nothing was downloaded, so this does not check that {version} exists. The \
+             install fails with a not_found error (exit 1) if it does not."
+        ),
+        None => "dry run: nothing was downloaded or written. The newest release is chosen when \
+                 you install; use --version X.Y.Z to pin one."
+            .to_owned(),
+    }
 }
 
 /// The steps of [`run`] once confirmed: download and check the release, then install it.
@@ -298,6 +313,8 @@ fn download_and_install(
     // download would otherwise mix two releases.
     let tagged = Some(manifest.version.as_str());
     let _lock = lock(dir)?;
+    // Read under the lock, so a concurrent install cannot move `current` in between.
+    let was = installed_version(dir);
     let signature = verify_signature(cosign_found, dir, &manifest.version, &sums_bytes, |asset| {
         fetch(tagged, asset, MAX_BUNDLE, SMALL_TIMEOUT)
     })?;
@@ -324,7 +341,8 @@ fn download_and_install(
             tarball: &tarball_bytes,
         },
     )?;
-    Ok(Printed::Document(json!({
+    let changed = was.as_deref() != Some(manifest.version.as_str());
+    let mut doc = json!({
         "extension": extension.name,
         "version": manifest.version,
         "path": program.display().to_string(),
@@ -332,7 +350,19 @@ fn download_and_install(
             "sha256": true,
             "signature": signature.as_str(),
         },
-    })))
+        "was": was,
+        "changed": changed,
+    });
+    if !changed {
+        // `place` unpacks the release again and swaps it in for the same version's directory,
+        // so the files are replaced, with the same release.
+        doc["note"] = format!(
+            "already at {}; re-verified, and its files replaced with the same release",
+            manifest.version
+        )
+        .into();
+    }
+    Ok(Printed::Document(doc))
 }
 
 /// The version `current` names in `dir`, when it names one.
