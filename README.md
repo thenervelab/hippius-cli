@@ -25,7 +25,7 @@ brew install thenervelab/tap/hippius
 ```
 
 - Homebrew: version 6.0.0 and later load a formula from a third-party tap only once the tap or the formula is trusted. Installing by the full name trusts that formula, but a command that names it by its short name, such as `brew upgrade hippius`, is refused until then, so the `brew trust` line trusts the whole tap. Homebrew before 6.0.0 does not need it, and one before 5.1.15 answers it with `Unknown command: brew trust`, which is harmless: the install line still runs. Each release updates the formula, and `brew upgrade hippius` installs it.
-- Python SDK (`hippius-sandbox`, wraps `hippius`): `pip install "git+https://github.com/thenervelab/hippius-cli.git@v0.31.0#subdirectory=sdk/python"`.
+- Python SDK (`hippius-sandbox`, wraps `hippius`): `pip install "git+https://github.com/thenervelab/hippius-cli.git@v0.31.1#subdirectory=sdk/python"`.
 - PyPI (`hippius`, native binary wheels for macOS Apple silicon/Intel and static Linux x86_64/aarch64): `pip install --upgrade hippius`, `uv tool install hippius`, or `pipx install hippius`. It installs the `hippius` command and replaces the retired 0.2.x IPFS SDK.
 
 Then check it:
