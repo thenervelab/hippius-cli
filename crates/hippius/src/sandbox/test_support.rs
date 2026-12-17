@@ -260,32 +260,28 @@ fn serve_mock_tls_http<F>(
         let mut tls = StreamOwned::new(conn, sock);
         let mut req_buf = Vec::new();
         let mut tmp = [0_u8; 4096];
-        let mut header_end = None;
-        let mut expected_total = None;
-        while expected_total.is_none_or(|want| req_buf.len() < want) {
-            match tls.read(&mut tmp) {
-                Ok(n) if n > 0 => req_buf.extend_from_slice(&tmp[..n]),
-                _ => break,
+        let pos = loop {
+            if let Some(p) = req_buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                break p;
             }
-            if header_end.is_none()
-                && let Some(pos) = req_buf.windows(4).position(|w| w == b"\r\n\r\n")
-            {
-                let head = std::str::from_utf8(&req_buf[..pos]).expect("utf8 head");
-                let cl = head
-                    .lines()
-                    .find_map(|l| {
-                        l.to_ascii_lowercase()
-                            .strip_prefix("content-length:")
-                            .and_then(|v| v.trim().parse::<usize>().ok())
-                    })
-                    .unwrap_or(0);
-                header_end = Some(pos);
-                expected_total = Some(pos + 4 + cl);
-            }
-        }
-        let Some(pos) = header_end else {
-            continue;
+            let n = tls.read(&mut tmp).expect("read mock tls request");
+            assert!(n > 0, "unexpected eof before http headers");
+            req_buf.extend_from_slice(&tmp[..n]);
         };
+        let head = std::str::from_utf8(&req_buf[..pos]).expect("utf8 head");
+        let cl = head
+            .lines()
+            .find_map(|l| {
+                l.to_ascii_lowercase()
+                    .strip_prefix("content-length:")
+                    .and_then(|v| v.trim().parse::<usize>().ok())
+            })
+            .unwrap_or(0);
+        while req_buf.len() < pos + 4 + cl {
+            let n = tls.read(&mut tmp).expect("read mock tls body");
+            assert!(n > 0, "unexpected eof in http body");
+            req_buf.extend_from_slice(&tmp[..n]);
+        }
         let first_line = std::str::from_utf8(&req_buf[..pos])
             .expect("utf8 head")
             .lines()

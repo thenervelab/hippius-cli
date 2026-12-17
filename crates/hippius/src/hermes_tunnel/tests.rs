@@ -248,16 +248,32 @@ fn trust_resolution_fails_closed_when_unpinned_and_validates_pem_and_spki_hex() 
     assert!(hermes_gate_server_name("vm-1a2b").is_ok());
     assert!(hermes_gate_server_name("").is_err());
     assert!(hermes_gate_server_name("bad.dot").is_err());
+    assert!(hermes_gate_server_name("bad/slash").is_err());
 
     for bad_pem in [
         "not pem",
         "-----BEGIN CERTIFICATE-----\nAAAA",
         "-----BEGIN CERTIFICATE-----\n\n-----END CERTIFICATE-----",
+        "-----BEGIN CERTIFICATE-----\n\u{00e9}\n-----END CERTIFICATE-----",
         "-----BEGIN CERTIFICATE-----\n***\n-----END CERTIFICATE-----",
         "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\nextra",
     ] {
         assert!(decode_single_cert_pem(bad_pem).is_err(), "{bad_pem}");
     }
+    let bad_der_pem = "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----";
+    let bad_der_trust = resolve_hermes_gate_trust(Some(bad_der_pem), None).unwrap();
+    assert!(build_hermes_tls_client("vm-1a2b", &bad_der_trust).is_err());
+
+    // Malformed DER, subject RDN (non-SET), and ATAV (non-SEQUENCE) fail closed
+    assert!(subject_has_cn(b"bad", "vm-1").is_err());
+    assert!(subject_has_cn(&encode_tlv(0x30, &encode_tlv(0x04, b"x")), "vm-1").is_err());
+    assert!(
+        subject_has_cn(
+            &encode_tlv(0x30, &encode_tlv(0x31, &encode_tlv(0x04, b"x"))),
+            "vm-1"
+        )
+        .is_err()
+    );
 }
 
 #[test]
@@ -642,4 +658,381 @@ fn splice_with_spki_only_pin_succeeds_and_propagates_tunnel_control_errors() {
 
     gate_t.join().unwrap();
     ws_t.join().unwrap();
+}
+
+#[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "covers WS connect failure, TLS handshake mismatch, post-handshake WS PING/CLOSE/EOF/bad-JSON/bad-opcode/corrupt-ciphertext, local EOF drain, and local read/write failures"
+)]
+fn splice_covers_ws_and_tls_error_paths_eof_drain_and_local_socket_closures() {
+    // 1. `connect_hermes_for_api` against an unbound loopback port exercises the `?` error return
+    let probe = TcpListener::bind("127.0.0.1:0").unwrap();
+    let dead_port = probe.local_addr().unwrap().port();
+    drop(probe);
+    assert!(
+        WsByteStream::connect_hermes_for_api(
+            &format!("ws://127.0.0.1:{dead_port}/ws/hermes/instances/vm-1/tunnel/"),
+            "tkt_dead",
+            &format!("http://127.0.0.1:{dead_port}"),
+            Instant::now() + Duration::from_secs(2),
+        )
+        .is_err()
+    );
+
+    // 2. `read_local_socket_loop` covers Interrupted retry followed by Err
+    {
+        struct InterruptThenErr(bool);
+        impl Read for InterruptThenErr {
+            fn read(&mut self, _buf: &mut [u8]) -> io::Result<usize> {
+                if self.0 {
+                    Err(io::Error::other("reset"))
+                } else {
+                    self.0 = true;
+                    Err(io::Error::from(io::ErrorKind::Interrupted))
+                }
+            }
+        }
+        let (mock_tx, mock_rx) = sync_channel(2);
+        read_local_socket_loop(&mut InterruptThenErr(false), &mock_tx);
+        assert!(matches!(mock_rx.try_recv(), Ok(LocalChunk::Err)));
+    }
+    assert!(matches!(
+        classify_local_read(Ok(0), b""),
+        Some(LocalChunk::Eof)
+    ));
+    assert!(matches!(
+        &classify_local_read(Ok(2), b"ok!"),
+        Some(LocalChunk::Data(v)) if v == b"ok"
+    ));
+
+    let vm_id = "vm-1";
+    let san = format!("{vm_id}.{HERMES_GATE_DOMAIN_SUFFIX}");
+    let gate = build_p256_gate_tls(TestCertSpec::valid_for_vm(vm_id, &san));
+    let other_gate = build_p256_gate_tls(TestCertSpec::valid_for_vm(vm_id, &san));
+    let trust = resolve_hermes_gate_trust(Some(&gate.cert_pem), None).unwrap();
+    let tls_client = build_hermes_tls_client(vm_id, &trust).unwrap();
+    let fast_timings = HermesSpliceTimings {
+        poll_slice: Duration::from_millis(5),
+        io_timeout: Duration::from_secs(2),
+        eof_drain: Duration::from_millis(25),
+    };
+
+    // Helper using an in-memory `ServerConnection` over one WS TCP socket (zero inner TCP buffers).
+    let run_scenario = |srv_cfg: Arc<ServerConfig>,
+                        expect_hs_ok: bool,
+                        client_fn: fn(TcpStream),
+                        ws_after_hs: fn(&mut TcpStream, &mut ServerConnection)|
+     -> Result<HermesSpliceStats> {
+        let ws_l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let ws_p = ws_l.local_addr().unwrap().port();
+
+        let ws_h = std::thread::spawn(move || {
+            let (mut ws_s, _) = ws_l.accept().unwrap();
+            drop(ws_upgrade_handshake(&mut ws_s));
+            write_unmasked_ws_frame(&mut ws_s, OPCODE_TEXT, br#"{"type":"ready"}"#);
+            ws_s.set_read_timeout(Some(Duration::from_millis(500)))
+                .unwrap();
+
+            let mut srv = ServerConnection::new(srv_cfg).unwrap();
+            // Flight 1: ClientHello -> ServerHello..Finished
+            if let Some((OPCODE_BINARY, ch)) = read_masked_ws_frame(&mut ws_s) {
+                srv.read_tls(&mut ch.as_slice()).unwrap();
+                if srv.process_new_packets().is_ok() {
+                    let mut sh = Vec::new();
+                    while srv.wants_write() {
+                        srv.write_tls(&mut sh).unwrap();
+                    }
+                    write_unmasked_ws_frame(&mut ws_s, OPCODE_BINARY, &sh);
+                }
+            }
+            if expect_hs_ok {
+                // Flight 2: ClientFinished
+                if let Some((OPCODE_BINARY, cf)) = read_masked_ws_frame(&mut ws_s) {
+                    srv.read_tls(&mut cf.as_slice()).unwrap();
+                    drop(srv.process_new_packets());
+                }
+                ws_s.set_read_timeout(Some(Duration::from_millis(50)))
+                    .unwrap();
+                ws_after_hs(&mut ws_s, &mut srv);
+            } else {
+                // Drain alert if sent, then close
+                drop(read_masked_ws_frame(&mut ws_s));
+                drop(ws_s.shutdown(Shutdown::Both));
+            }
+        });
+
+        let loc_l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let loc_a = loc_l.local_addr().unwrap();
+        let c_sock = TcpStream::connect(loc_a).unwrap();
+        let (acc_sock, _) = loc_l.accept().unwrap();
+        let c_h = std::thread::spawn(move || client_fn(c_sock));
+
+        let mut ws = WsByteStream::connect_hermes_with_heartbeat(
+            &format!("ws://127.0.0.1:{ws_p}/ws/hermes/instances/{vm_id}/tunnel/"),
+            "tkt_scen",
+            &format!("http://127.0.0.1:{ws_p}"),
+            Instant::now() + Duration::from_secs(5),
+            Duration::from_millis(20),
+        )
+        .unwrap();
+        let res =
+            splice_hermes_tls_stream_with_timings(acc_sock, &mut ws, &tls_client, fast_timings);
+        c_h.join().unwrap();
+        ws_h.join().unwrap();
+        res
+    };
+
+    // 3. Mismatched server certificate fails `complete_tls13_handshake`
+    let hs_err = run_scenario(other_gate.server_cfg, false, |_c| {}, |_ws, _srv| {}).unwrap_err();
+    assert_eq!(hs_err.code(), Code::Validation);
+
+    // 4. Post-handshake OPCODE_PING -> PONG + local half-close (`LocalChunk::Eof`) + server frame
+    // refreshing `local_eof_at` + idle `eof_drain` completion
+    let eof_stats = run_scenario(
+        Arc::clone(&gate.server_cfg),
+        true,
+        |mut c| {
+            c.write_all(b"hi").unwrap();
+            drop(c.shutdown(Shutdown::Write));
+            std::thread::sleep(Duration::from_millis(80));
+        },
+        |ws_s, _srv| {
+            std::thread::sleep(Duration::from_millis(15));
+            write_unmasked_ws_frame(ws_s, OPCODE_PING, b"p");
+            drop(read_masked_ws_frame(ws_s));
+            std::thread::sleep(Duration::from_millis(70));
+        },
+    )
+    .unwrap();
+    assert_eq!(eof_stats.bytes_up, 2);
+
+    // 5. Server sends OPCODE_CLOSE while local client keeps writing (also exercises `tx.send` break)
+    let _close_stats = run_scenario(
+        Arc::clone(&gate.server_cfg),
+        true,
+        |mut c| {
+            std::thread::sleep(Duration::from_millis(25));
+            for _ in 0..40 {
+                if c.write_all(&[b'x'; 16 * 1024]).is_err() {
+                    break;
+                }
+            }
+        },
+        |ws_s, _srv| {
+            write_unmasked_ws_frame(ws_s, OPCODE_CLOSE, &[]);
+        },
+    )
+    .unwrap();
+
+    // 6. Server closes raw TCP socket cleanly (`PollFrame::Eof`), and local TCP RST (`ECONNRESET` -> `LocalChunk::Err` -> `drain_local_uplink` true return)
+    let _eof_ws_stats = run_scenario(
+        Arc::clone(&gate.server_cfg),
+        true,
+        |_c| std::thread::sleep(Duration::from_millis(30)),
+        |ws_s, _srv| drop(ws_s.shutdown(Shutdown::Both)),
+    )
+    .unwrap();
+
+    // Closing `c_rst` while unread bytes sit in its recv queue triggers TCP RST (`ECONNRESET`),
+    // covering `LocalChunk::Err` inside `pump_bidirectional` (`if drain_local_uplink(...)? { return Ok(stats); }`)
+    // AND covering `local_writer.write_all` failure on downlink when `c2` resets with unread bytes!
+    let ws_rst_l = TcpListener::bind("127.0.0.1:0").unwrap();
+    let ws_rst_p = ws_rst_l.local_addr().unwrap().port();
+    let cfg_rst = Arc::clone(&gate.server_cfg);
+    let ws_rst_h = std::thread::spawn(move || {
+        let (mut ws_s, _) = ws_rst_l.accept().unwrap();
+        drop(ws_upgrade_handshake(&mut ws_s));
+        write_unmasked_ws_frame(&mut ws_s, OPCODE_TEXT, br#"{"type":"ready"}"#);
+        let mut srv = ServerConnection::new(cfg_rst).unwrap();
+        if let Some((OPCODE_BINARY, ch)) = read_masked_ws_frame(&mut ws_s) {
+            srv.read_tls(&mut ch.as_slice()).unwrap();
+            srv.process_new_packets().unwrap();
+            let mut sh = Vec::new();
+            while srv.wants_write() {
+                srv.write_tls(&mut sh).unwrap();
+            }
+            write_unmasked_ws_frame(&mut ws_s, OPCODE_BINARY, &sh);
+        }
+        if let Some((OPCODE_BINARY, cf)) = read_masked_ws_frame(&mut ws_s) {
+            srv.read_tls(&mut cf.as_slice()).unwrap();
+            drop(srv.process_new_packets());
+        }
+        std::thread::sleep(Duration::from_millis(60));
+    });
+    let loc_rst_l = TcpListener::bind("127.0.0.1:0").unwrap();
+    let c_rst = TcpStream::connect(loc_rst_l.local_addr().unwrap()).unwrap();
+    let (mut acc_rst, _) = loc_rst_l.accept().unwrap();
+    acc_rst.write_all(b"unread-triggers-rst").unwrap();
+    let rst_drop_h = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(15));
+        drop(c_rst);
+    });
+    let mut ws_rst = WsByteStream::connect_hermes_for_api(
+        &format!("ws://127.0.0.1:{ws_rst_p}/ws/hermes/instances/{vm_id}/tunnel/"),
+        "tkt_rst",
+        &format!("http://127.0.0.1:{ws_rst_p}"),
+        Instant::now() + Duration::from_secs(5),
+    )
+    .unwrap();
+    let _rst_stats =
+        splice_hermes_tls_stream_with_timings(acc_rst, &mut ws_rst, &tls_client, fast_timings)
+            .unwrap();
+    rst_drop_h.join().unwrap();
+    ws_rst_h.join().unwrap();
+
+    // 7. Malformed JSON control text frame, unsupported opcode `0x03`, invalid masked server WS
+    // frame (`try_poll_server_frame` Err), and corrupted post-handshake TLS 1.3 ciphertext
+    assert_eq!(
+        run_scenario(
+            Arc::clone(&gate.server_cfg),
+            true,
+            |_c| std::thread::sleep(Duration::from_millis(30)),
+            |ws_s, _srv| write_unmasked_ws_frame(ws_s, OPCODE_TEXT, b"{not-json"),
+        )
+        .unwrap_err()
+        .code(),
+        Code::Unavailable
+    );
+    assert_eq!(
+        run_scenario(
+            Arc::clone(&gate.server_cfg),
+            true,
+            |_c| std::thread::sleep(Duration::from_millis(30)),
+            |ws_s, _srv| write_unmasked_ws_frame(ws_s, 0x03, b"x"),
+        )
+        .unwrap_err()
+        .code(),
+        Code::Unavailable
+    );
+    assert_eq!(
+        run_scenario(
+            Arc::clone(&gate.server_cfg),
+            true,
+            |_c| std::thread::sleep(Duration::from_millis(30)),
+            |ws_s, _srv| drop(ws_s.write_all(&[0x82, 0x81, 0, 0, 0, 0, 0x41])),
+        )
+        .unwrap_err()
+        .code(),
+        Code::Unavailable
+    );
+    assert_eq!(
+        run_scenario(
+            Arc::clone(&gate.server_cfg),
+            true,
+            |_c| std::thread::sleep(Duration::from_millis(30)),
+            |ws_s, _srv| write_unmasked_ws_frame(
+                ws_s,
+                OPCODE_BINARY,
+                &[0x17, 0x03, 0x03, 0x00, 0x05, 1, 2, 3, 4, 5]
+            ),
+        )
+        .unwrap_err()
+        .code(),
+        Code::Validation
+    );
+
+    // 8. Direct `handle_binary_tls_frame` broken `local_writer` check + `drain_local_uplink`
+    // `LocalChunk::Err` + `pump_bidirectional` propagating `drain_local_uplink` WS write `Err`!
+    let ws_l2 = TcpListener::bind("127.0.0.1:0").unwrap();
+    let ws_p2 = ws_l2.local_addr().unwrap().port();
+    let cfg2 = Arc::clone(&gate.server_cfg);
+    let bg2 = std::thread::spawn(move || {
+        let (mut ws_s, _) = ws_l2.accept().unwrap();
+        drop(ws_upgrade_handshake(&mut ws_s));
+        write_unmasked_ws_frame(&mut ws_s, OPCODE_TEXT, br#"{"type":"ready"}"#);
+        let mut srv = ServerConnection::new(cfg2).unwrap();
+        let mut enc = Vec::new();
+        while srv.is_handshaking() {
+            let Some((OPCODE_BINARY, frame)) = read_masked_ws_frame(&mut ws_s) else {
+                break;
+            };
+            srv.read_tls(&mut frame.as_slice()).unwrap();
+            srv.process_new_packets().unwrap();
+            if srv.is_handshaking() {
+                let mut sh = Vec::new();
+                while srv.wants_write() {
+                    srv.write_tls(&mut sh).unwrap();
+                }
+                if !sh.is_empty() {
+                    write_unmasked_ws_frame(&mut ws_s, OPCODE_BINARY, &sh);
+                }
+            }
+        }
+        while srv.wants_write() {
+            srv.write_tls(&mut enc).unwrap();
+        }
+        srv.writer().write_all(b"downlink-after-shut-wr").unwrap();
+        while srv.wants_write() {
+            srv.write_tls(&mut enc).unwrap();
+        }
+        let mut one = [0_u8; 1];
+        drop(ws_s.peek(&mut one));
+        drop(ws_s);
+        enc
+    });
+    let loc_l2 = TcpListener::bind("127.0.0.1:0").unwrap();
+    let loc_a2 = loc_l2.local_addr().unwrap();
+    let _c2 = TcpStream::connect(loc_a2).unwrap();
+    let (mut acc2, _) = loc_l2.accept().unwrap();
+    acc2.shutdown(Shutdown::Write).unwrap();
+    let mut ws2 = WsByteStream::connect_hermes_for_api(
+        &format!("ws://127.0.0.1:{ws_p2}/ws/hermes/instances/{vm_id}/tunnel/"),
+        "tkt_epipe",
+        &format!("http://127.0.0.1:{ws_p2}"),
+        Instant::now() + Duration::from_secs(5),
+    )
+    .unwrap();
+    let mut tls_conn2 = ClientConnection::new(
+        Arc::clone(&tls_client.config),
+        tls_client.server_name.clone(),
+    )
+    .unwrap();
+    complete_tls13_handshake(&mut tls_conn2, &mut ws2, Duration::from_secs(2)).unwrap();
+    let (err_tx, err_rx) = sync_channel(2);
+    err_tx.send(LocalChunk::Err).unwrap();
+    let mut dummy_stats = HermesSpliceStats::default();
+    let mut dummy_eof = None;
+    // Sends `OPCODE_CLOSE` into `ws2`, waking `bg2`'s `peek()` and triggering TCP RST on `ws2`!
+    assert!(
+        drain_local_uplink(
+            &err_rx,
+            &mut tls_conn2,
+            &mut ws2,
+            (&mut dummy_stats, &mut dummy_eof),
+            Duration::from_secs(1),
+        )
+        .unwrap()
+    );
+    let enc_downlink = bg2.join().unwrap();
+    std::thread::sleep(Duration::from_millis(5));
+
+    // Decrypting `enc_downlink` writes to `acc2` (whose write half is shut down), deterministically
+    // hitting `local_writer.write_all(...).is_err() => return Ok(true)`!
+    assert!(
+        handle_binary_tls_frame(
+            &enc_downlink,
+            &mut acc2,
+            &mut tls_conn2,
+            &mut ws2,
+            (&mut dummy_stats, Duration::from_secs(1)),
+        )
+        .unwrap()
+    );
+
+    // And calling `pump_bidirectional` with queued `LocalChunk::Data` while `ws2` has already
+    // received TCP RST deterministically hits `if drain_local_uplink(...)?` returning `Err`!
+    let (up_tx, up_rx) = sync_channel(2);
+    up_tx.send(LocalChunk::Data(b"boom".to_vec())).unwrap();
+    assert_eq!(
+        pump_bidirectional(&mut acc2, &up_rx, &mut tls_conn2, &mut ws2, fast_timings)
+            .unwrap_err()
+            .code(),
+        Code::Unavailable
+    );
+
+    assert_eq!(
+        map_hermes_ws_io_err(io::Error::other("ws")).code(),
+        Code::Unavailable
+    );
 }

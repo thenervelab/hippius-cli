@@ -1914,6 +1914,7 @@ mod tests {
             json!({"command": ["mcp"]}),
             json!({"command": ["completions"], "args": ["bash"]}),
             json!({"command": ["sandbox", "forward"], "args": ["sbx_1", "8080:8000"]}),
+            json!({"command": ["hermes", "tunnel"], "args": ["vm-1"]}),
             json!({"command": ["compute", "vms", "ssh-proxy"], "args": ["vm-1"]}),
             json!({"command": ["compute", "vms", "ssh"], "args": ["vm-1"]}),
             json!({"command": ["compute", "seal", "agent"], "args": ["--passphrase-stdin"]}),

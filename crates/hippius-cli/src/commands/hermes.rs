@@ -199,9 +199,10 @@ fn finalize_password_document(
         .as_deref()
         .or(view.state.as_deref())
         .unwrap_or("provisioning");
-    let tunnel_cmd = ctx
-        .next_command(&format!("hermes tunnel {safe_vm_id}"))
-        .unwrap_or_else(|| format!("hippius hermes tunnel {safe_vm_id}"));
+    let tunnel_cmd = match ctx.next_command(&format!("hermes tunnel {safe_vm_id}")) {
+        Some(cmd) => cmd,
+        None => format!("hippius hermes tunnel {safe_vm_id}"),
+    };
 
     if is_launch {
         ctx.note(&format!(
@@ -417,28 +418,26 @@ fn note_usage_summary(ctx: &Context<'_>, doc: &Value) {
         .and_then(|t| t.output_tokens)
         .or(view.output_tokens)
         .unwrap_or(0);
-    let monthly_cap = view
-        .limits
-        .as_ref()
-        .and_then(|l| l.monthly_cap_micros)
-        .map_or_else(
-            || "default".to_owned(),
-            |m| format!("${}", format_micros_as_usd(m)),
-        );
-    let daily_cap = view
-        .limits
-        .as_ref()
-        .and_then(|l| l.routine_daily_cap_micros.or(l.daily_cap_micros))
-        .map_or_else(
-            || "default".to_owned(),
-            |m| format!("${}", format_micros_as_usd(m)),
-        );
+    let monthly_cap =
+        format_optional_cap_usd(view.limits.as_ref().and_then(|l| l.monthly_cap_micros));
+    let daily_cap = format_optional_cap_usd(
+        view.limits
+            .as_ref()
+            .and_then(|l| l.routine_daily_cap_micros.or(l.daily_cap_micros)),
+    );
     let models_count = view.by_model.as_ref().map_or(0, Vec::len);
     ctx.note(&format!(
         "inference spend: today `${today_usd}` (daily cap `{daily_cap}`), month `${month_usd}` \
          (monthly cap `{monthly_cap}`), tokens `{in_tok}` in / `{out_tok}` out across \
          `{models_count}` models"
     ));
+}
+
+fn format_optional_cap_usd(cap_micros: Option<u64>) -> String {
+    match cap_micros {
+        Some(m) => format!("${}", format_micros_as_usd(m)),
+        None => "default".to_owned(),
+    }
 }
 
 /// `GET /api/hermes/usage/limits/` (when no flags) or `PUT /api/hermes/usage/limits/` (reading
@@ -621,6 +620,7 @@ mod tests {
             &current
         ));
         let unset = HermesUsageLimitsView::default();
+        assert!(matches!(cap_to_change(None), Change::Keep));
         assert!(!caps_may_increase(
             &HermesCaps {
                 monthly: Some(HermesUsdCap::Clear),

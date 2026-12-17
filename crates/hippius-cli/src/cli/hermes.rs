@@ -640,6 +640,8 @@ mod tests {
         assert!(hermes_snapshot_id("snap_0123456789abcdef").is_ok());
         assert!(hermes_snapshot_id("-bad").is_err());
         assert!(hermes_snapshot_id("bad/slash").is_err());
+        assert_eq!(HermesBackupEvery::TwentyFourHours.code(), "24h");
+        assert_eq!(HermesBackupEvery::Off.code(), "off");
 
         assert!(
             guardian_pubkey_arg("0123456789ABCDEF0123456789abcdef0123456789abcdef0123456789abcdef")

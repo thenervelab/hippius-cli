@@ -89,7 +89,27 @@ fn models_list_and_info_support_json_text_aliases_and_selectors() {
         route_each_of(
             &hermes::INSTANCE,
             [&VM_ID],
-            vec![Reply::json(200, &inst_body), Reply::json(200, &inst_body)],
+            vec![
+                Reply::json(200, &inst_body),
+                Reply::json(200, &inst_body),
+                Reply::json(
+                    200,
+                    &json!({
+                        "vm_id": VM_ID,
+                        "status": "starting",
+                        "attestation": { "verified": false, "status": "attesting" },
+                    })
+                    .to_string(),
+                ),
+                Reply::json(
+                    200,
+                    &json!({
+                        "vm_id": VM_ID,
+                        "status": "provisioning",
+                    })
+                    .to_string(),
+                ),
+            ],
         ),
     ]);
 
@@ -147,6 +167,12 @@ fn models_list_and_info_support_json_text_aliases_and_selectors() {
         "{}",
         info_text.stderr()
     );
+    let info_attesting =
+        Hippius::against(&Home::new(), &server).run(&["--output", "text", "hermes", "info", VM_ID]);
+    assert!(info_attesting.stderr().contains("SEV-SNP `attesting`"));
+    let info_no_att =
+        Hippius::against(&Home::new(), &server).run(&["--output", "text", "hermes", "info", VM_ID]);
+    assert!(info_no_att.stderr().contains("SEV-SNP `pending`"));
 
     let reqs = server.requests();
     assert_eq!(reqs[0].header("x-hippius-account"), Some(MEMBER));
@@ -247,6 +273,42 @@ fn launch_and_rotate_password_handle_one_time_secrets_caps_and_sealed_flags() {
             .contains(&format!("hermes tunnel {VM_ID}")),
         "{}",
         launch_text.stderr()
+    );
+
+    // Sealed launch without `--guardian-pubkey`: dry-run uses placeholder when no vault exists,
+    // real run without a vault fails with `usage`, and after `compute seal init` reads the local vault pubkey!
+    let sealed_no_vault_dry = Hippius::new(&home)
+        .run(&["--dry-run", "hermes", "launch", "--sealed", "--reveal"])
+        .ok();
+    assert_eq!(
+        sealed_no_vault_dry["requests"][0]["body"]["guardian_pubkey"],
+        "<the guardian_pubkey of the local seal vault>"
+    );
+    Hippius::against(&home, &server)
+        .run(&["hermes", "launch", "--sealed", "--reveal", "--yes"])
+        .fails(2, "usage");
+    let mnemonic_out = home.path().join("seal-phrase.txt");
+    Hippius::against(&home, &server)
+        .stdin(b"correct-horse-battery-staple\n")
+        .run(&[
+            "compute",
+            "seal",
+            "init",
+            "--passphrase-stdin",
+            "--mnemonic-out",
+            mnemonic_out.to_str().unwrap(),
+            "--yes",
+        ])
+        .ok();
+    let sealed_with_vault_dry = Hippius::new(&home)
+        .run(&["--dry-run", "hermes", "launch", "--sealed", "--reveal"])
+        .ok();
+    assert_eq!(
+        sealed_with_vault_dry["requests"][0]["body"]["guardian_pubkey"]
+            .as_str()
+            .unwrap()
+            .len(),
+        64
     );
 
     // Sealed launch writing password exclusively to --secret-file (mode 0600); also verify `create` alias parses
@@ -416,7 +478,22 @@ fn power_model_delete_usage_caps_and_backups_send_exact_wire_contracts() {
             [&VM_ID],
             Reply::json(202, &inst_ok),
         ),
-        route_of(&hermes::USAGE, [], Reply::json(200, &usage_body)),
+        route_each_of(
+            &hermes::USAGE,
+            [],
+            vec![
+                Reply::json(200, &usage_body),
+                Reply::json(
+                    200,
+                    &json!({
+                        "today_micros": 0,
+                        "month_micros": 0,
+                        "limits": { "monthly_cap_micros": null, "routine_daily_cap_micros": null },
+                    })
+                    .to_string(),
+                ),
+            ],
+        ),
         route_each_of(
             &hermes::USAGE_LIMITS,
             [],
@@ -482,12 +559,21 @@ fn power_model_delete_usage_caps_and_backups_send_exact_wire_contracts() {
             .contains("encrypted S3 snapshots remain available")
     );
 
-    // Usage with --id and --days alias
+    // Usage with --id and --days alias, and with null/default caps
     let usage_text = Hippius::against(&Home::new(), &server).run(&[
         "--output", "text", "hermes", "usage", "--id", VM_ID, "--days", "14",
     ]);
     assert_eq!(usage_text.code(), Some(0), "{}", usage_text.stderr());
     assert!(usage_text.stderr().contains("today `$1.25`"));
+    let usage_defaults =
+        Hippius::against(&Home::new(), &server).run(&["--output", "text", "hermes", "usage"]);
+    assert!(
+        usage_defaults
+            .stderr()
+            .contains("(daily cap `default`), month `$0.00` (monthly cap `default`)"),
+        "{}",
+        usage_defaults.stderr()
+    );
 
     // Caps GET (no flags)
     let caps_get = run_hermes(&server, &["caps"]).ok();
@@ -540,15 +626,15 @@ fn power_model_delete_usage_caps_and_backups_send_exact_wire_contracts() {
             .ends_with(&format!("/api/hermes/usage/?vm_id={VM_ID}&days=14"))
     );
     assert_eq!(
-        serde_json::from_slice::<Value>(&reqs[8].body).unwrap(),
+        serde_json::from_slice::<Value>(&reqs[9].body).unwrap(),
         json!({"monthly_cap_micros": 30_000_000, "routine_daily_cap_micros": 10_000_000})
     );
     assert_eq!(
-        serde_json::from_slice::<Value>(&reqs[11].body).unwrap(),
+        serde_json::from_slice::<Value>(&reqs[12].body).unwrap(),
         json!({"monthly_cap_micros": 100_000_000, "routine_daily_cap_micros": null})
     );
     assert_eq!(
-        serde_json::from_slice::<Value>(&reqs[15].body).unwrap(),
+        serde_json::from_slice::<Value>(&reqs[16].body).unwrap(),
         json!({"snapshot_id": SNAPSHOT_ID})
     );
 }
@@ -576,7 +662,7 @@ fn tunnel_refuses_non_loopback_without_allow_lan_and_splices_end_to_end_tls13() 
         "{err}"
     );
 
-    // Dry-run with --allow-lan succeeds and lists GET instance + POST sockets
+    // Dry-run with --allow-lan and --pin-spki-sha256 succeeds and lists GET instance + POST sockets
     let dry = Hippius::against(&home, &empty_server)
         .run(&[
             "--dry-run",
@@ -586,6 +672,8 @@ fn tunnel_refuses_non_loopback_without_allow_lan_and_splices_end_to_end_tls13() 
             "--bind",
             "0.0.0.0:9119",
             "--allow-lan",
+            "--pin-spki-sha256",
+            "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
         ])
         .ok();
     assert_eq!(dry["requests"].as_array().unwrap().len(), 2);
@@ -595,8 +683,9 @@ fn tunnel_refuses_non_loopback_without_allow_lan_and_splices_end_to_end_tls13() 
     let (gate_addr, gate_cert_pem, spki_sha, gate_thread) = spawn_mock_hermes_gate(
         VM_ID,
         1,
-        |first_line, _body| {
-            assert_eq!(first_line, "GET /api/health HTTP/1.1");
+        |first_line, body| {
+            assert_eq!(first_line, "POST /api/health HTTP/1.1");
+            assert_eq!(body.len(), 5000);
             "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 15\r\nConnection: close\r\n\r\n{\"hermes\":true}".to_owned()
         },
     );
@@ -682,7 +771,7 @@ fn tunnel_refuses_non_loopback_without_allow_lan_and_splices_end_to_end_tls13() 
                     *b ^= mask[i & 3];
                 }
                 if op == 0x02 {
-                    if data.windows(14).any(|w| w == b"GET /api/healt") {
+                    if data.windows(15).any(|w| w == b"POST /api/healt") {
                         saw_pt_up.store(true, Ordering::SeqCst);
                     }
                     drop(gate_write.write_all(&data));
@@ -790,8 +879,9 @@ fn tunnel_refuses_non_loopback_without_allow_lan_and_splices_end_to_end_tls13() 
     }
     let mut browser = browser.expect("connect to local hermes tunnel listener");
     browser
-        .write_all(b"GET /api/health HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
+        .write_all(b"POST /api/health HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 5000\r\n\r\n")
         .unwrap();
+    browser.write_all(&vec![b'p'; 5000]).unwrap();
     let mut http_resp = String::new();
     browser.read_to_string(&mut http_resp).unwrap();
     assert!(http_resp.contains("HTTP/1.1 200 OK"), "{http_resp}");
@@ -875,4 +965,148 @@ fn tunnel_refuses_non_loopback_without_allow_lan_and_splices_end_to_end_tls13() 
     assert!(err_resp.contains("gate_tls_cert_pem"), "{err_resp}");
     let out2 = child2.wait_with_output().unwrap();
     assert_eq!(out2.status.code(), Some(0));
+
+    // Occupied `--bind` port fails exit 2 `usage` (`map_bind_err`), `--output text` announces on
+    // stderr and returns HTTP 502 when the WS tunnel port is unreachable (`run_one_spliced_connection`
+    // Err), and fatal `401` on socket ticket minting exits non-zero from `run`.
+    let occupied = TcpListener::bind("127.0.0.1:0").unwrap();
+    let occupied_addr = occupied.local_addr().unwrap();
+    let bind_err_api = Server::start(vec![route_of(
+        &hermes::INSTANCE,
+        [&VM_ID],
+        Reply::json(
+            200,
+            &json!({
+                "vm_id": VM_ID,
+                "state": "running",
+                "gate_tls_cert_pem": gate_cert_pem,
+            })
+            .to_string(),
+        ),
+    )]);
+    Hippius::against(&home, &bind_err_api)
+        .run(&[
+            "hermes",
+            "tunnel",
+            VM_ID,
+            "--bind",
+            &occupied_addr.to_string(),
+        ])
+        .fails(2, "usage");
+    drop(occupied);
+
+    // Closed WS port -> `--output text` announce + `run_one_spliced_connection` 502 Bad Gateway
+    let probe_ws = TcpListener::bind("127.0.0.1:0").unwrap();
+    let closed_ws_port = probe_ws.local_addr().unwrap().port();
+    drop(probe_ws);
+    let dead_ws_api = Server::start(vec![
+        route_each_of(
+            &hermes::INSTANCE,
+            [&VM_ID],
+            vec![
+                Reply::json(
+                    200,
+                    &json!({ "vm_id": VM_ID, "state": "running", "gate_tls_cert_pem": gate_cert_pem })
+                        .to_string(),
+                ),
+                Reply::json(
+                    200,
+                    &json!({ "vm_id": VM_ID, "state": "running", "gate_tls_cert_pem": gate_cert_pem })
+                        .to_string(),
+                ),
+            ],
+        ),
+        route_each_of(
+            &hermes::INSTANCE_SOCKETS,
+            [&VM_ID],
+            vec![
+                Reply::json(
+                    201,
+                    &json!({
+                        "ticket": "tkt_dead_ws",
+                        "ws_url": format!("ws://127.0.0.1:{closed_ws_port}/ws/hermes/instances/{VM_ID}/tunnel/"),
+                        "expires_in": 30,
+                    })
+                    .to_string(),
+                ),
+                Reply::json(401, r#"{"detail":"Authentication credentials were not provided."}"#),
+            ],
+        ),
+    ]);
+
+    let probe3 = TcpListener::bind("127.0.0.1:0").unwrap();
+    let local_bind3 = probe3.local_addr().unwrap();
+    drop(probe3);
+    let api_url3 = dead_ws_api.url();
+    let mut cmd3 = crate::common::command(&home);
+    cmd3.env("HIPPIUS_TOKEN", crate::common::TOKEN)
+        .env("HIPPIUS_TOKEN_ORIGIN", api_url3)
+        .args([
+            "--output",
+            "text",
+            "--api-url",
+            api_url3,
+            "hermes",
+            "tunnel",
+            VM_ID,
+            "--bind",
+            &local_bind3.to_string(),
+            "--max-connections",
+            "1",
+        ])
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    let child3 = cmd3.spawn().unwrap();
+    let mut browser3 = None;
+    for _ in 0..100 {
+        if let Ok(sock) = TcpStream::connect(local_bind3) {
+            browser3 = Some(sock);
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let mut browser3 = browser3.expect("connect to dead-ws tunnel listener");
+    let mut ws_502 = String::new();
+    browser3.read_to_string(&mut ws_502).unwrap();
+    assert!(
+        ws_502.starts_with("HTTP/1.1 502 Bad Gateway\r\n"),
+        "{ws_502}"
+    );
+    let out3 = child3.wait_with_output().unwrap();
+    assert_eq!(out3.status.code(), Some(0));
+    assert!(
+        String::from_utf8_lossy(&out3.stderr).contains("forwarding `http://"),
+        "{}",
+        String::from_utf8_lossy(&out3.stderr)
+    );
+
+    // Fatal 401 on socket ticket minting returns non-zero exit code
+    let probe4 = TcpListener::bind("127.0.0.1:0").unwrap();
+    let local_bind4 = probe4.local_addr().unwrap();
+    drop(probe4);
+    let mut cmd4 = crate::common::command(&home);
+    cmd4.env("HIPPIUS_TOKEN", crate::common::TOKEN)
+        .env("HIPPIUS_TOKEN_ORIGIN", api_url3)
+        .args([
+            "--api-url",
+            api_url3,
+            "hermes",
+            "tunnel",
+            VM_ID,
+            "--bind",
+            &local_bind4.to_string(),
+        ])
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    let child4 = cmd4.spawn().unwrap();
+    for _ in 0..100 {
+        if let Ok(mut sock) = TcpStream::connect(local_bind4) {
+            let mut r = String::new();
+            drop(sock.read_to_string(&mut r));
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let out4 = child4.wait_with_output().unwrap();
+    assert_ne!(out4.status.code(), Some(0));
 }

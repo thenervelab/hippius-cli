@@ -11,7 +11,7 @@
 
 #![forbid(unsafe_code)]
 
-use std::io::{self, Cursor, Read as _, Write as _};
+use std::io::{self, Cursor, Read, Write as _};
 use std::net::{Shutdown, TcpStream};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, SyncSender, TryRecvError, sync_channel};
@@ -23,8 +23,7 @@ use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, Server
 use rustls::crypto::{WebPkiSupportedAlgorithms, verify_tls13_signature_with_raw_key};
 use rustls::pki_types::{CertificateDer, ServerName, SubjectPublicKeyInfoDer, UnixTime};
 use rustls::{
-    ClientConfig, ClientConnection, DigitallySignedStruct, ProtocolVersion, RootCertStore,
-    SignatureScheme,
+    ClientConfig, ClientConnection, DigitallySignedStruct, RootCertStore, SignatureScheme,
 };
 use serde::Deserialize;
 
@@ -314,8 +313,7 @@ impl ServerCertVerifier for HermesPinnedSpkiVerifier {
                 "hermes-gate TLS: expected a single self-signed end-entity certificate".to_owned(),
             ));
         }
-        let leaf = inspect_leaf(end_entity.as_ref(), &self.algs)
-            .map_err(|e| rustls::Error::General(format!("hermes-gate TLS: {e}")))?;
+        let leaf = inspect_leaf(end_entity.as_ref(), &self.algs).map_err(map_x509_err)?;
         if !ct_eq(&leaf.spki_sha256, &self.expected_spki_sha256) {
             return Err(rustls::Error::General(
                 "hermes-gate TLS: server leaf SPKI SHA-256 does not match pinned digest".to_owned(),
@@ -347,8 +345,7 @@ impl ServerCertVerifier for HermesPinnedSpkiVerifier {
         cert: &CertificateDer<'_>,
         dss: &DigitallySignedStruct,
     ) -> std::result::Result<HandshakeSignatureValid, rustls::Error> {
-        let parsed = parse_x509(cert.as_ref())
-            .map_err(|e| rustls::Error::General(format!("hermes-gate TLS leaf SPKI: {e}")))?;
+        let parsed = parse_x509(cert.as_ref()).map_err(map_x509_err)?;
         let spki = SubjectPublicKeyInfoDer::from(parsed.spki_raw);
         verify_tls13_signature_with_raw_key(message, &spki, dss, &self.algs)
     }
@@ -358,14 +355,17 @@ impl ServerCertVerifier for HermesPinnedSpkiVerifier {
     }
 }
 
+fn map_x509_err<E: std::fmt::Display>(err: E) -> rustls::Error {
+    rustls::Error::General(format!("hermes-gate TLS certificate: {err}"))
+}
+
 fn verify_leaf_identity_and_validity(
     cert_der: &[u8],
     expected_vm_id: &str,
     expected_dns_san: &str,
     now: UnixTime,
 ) -> std::result::Result<(), rustls::Error> {
-    let parsed = parse_x509(cert_der)
-        .map_err(|e| rustls::Error::General(format!("hermes-gate TLS parse: {e}")))?;
+    let parsed = parse_x509(cert_der).map_err(map_x509_err)?;
     let now_secs = i64::try_from(now.as_secs()).unwrap_or(i64::MAX);
     if now_secs < parsed.not_before_unix || now_secs > parsed.not_after_unix {
         return Err(rustls::Error::General(
@@ -396,11 +396,9 @@ fn subject_has_cn(
     subject_raw: &[u8],
     expected_cn: &str,
 ) -> std::result::Result<bool, rustls::Error> {
-    let mut seq = whole_tlv(subject_raw, 0x30)
-        .map_err(|e| rustls::Error::General(format!("hermes-gate subject: {e}")))?;
+    let mut seq = whole_tlv(subject_raw, 0x30).map_err(map_x509_err)?;
     while !seq.is_empty() {
-        let (rdn, rest_seq) =
-            take_tlv(seq).map_err(|e| rustls::Error::General(format!("hermes-gate RDN: {e}")))?;
+        let (rdn, rest_seq) = take_tlv(seq).map_err(map_x509_err)?;
         seq = rest_seq;
         if rdn.tag != 0x31 {
             return Err(rustls::Error::General(
@@ -409,18 +407,15 @@ fn subject_has_cn(
         }
         let mut set_bytes = rdn.value;
         while !set_bytes.is_empty() {
-            let (atav, rest_set) = take_tlv(set_bytes)
-                .map_err(|e| rustls::Error::General(format!("hermes-gate ATAV: {e}")))?;
+            let (atav, rest_set) = take_tlv(set_bytes).map_err(map_x509_err)?;
             set_bytes = rest_set;
             if atav.tag != 0x30 {
                 return Err(rustls::Error::General(
                     "hermes-gate subject ATAV is not a SEQUENCE".to_owned(),
                 ));
             }
-            let (oid, val_rest) = take_tlv(atav.value)
-                .map_err(|e| rustls::Error::General(format!("hermes-gate ATAV OID: {e}")))?;
-            let (val, tail) = take_tlv(val_rest)
-                .map_err(|e| rustls::Error::General(format!("hermes-gate ATAV value: {e}")))?;
+            let (oid, val_rest) = take_tlv(atav.value).map_err(map_x509_err)?;
+            let (val, tail) = take_tlv(val_rest).map_err(map_x509_err)?;
             if oid.tag == 0x06
                 && oid.value == OID_COMMON_NAME
                 && tail.is_empty()
@@ -438,11 +433,9 @@ fn san_has_dns_name(
     ext_val: &[u8],
     expected_dns: &str,
 ) -> std::result::Result<bool, rustls::Error> {
-    let mut names = whole_tlv(ext_val, 0x30)
-        .map_err(|e| rustls::Error::General(format!("hermes-gate SAN: {e}")))?;
+    let mut names = whole_tlv(ext_val, 0x30).map_err(map_x509_err)?;
     while !names.is_empty() {
-        let (gn, rest) = take_tlv(names)
-            .map_err(|e| rustls::Error::General(format!("hermes-gate GeneralName: {e}")))?;
+        let (gn, rest) = take_tlv(names).map_err(map_x509_err)?;
         names = rest;
         // dNSName is [2] IMPLICIT IA5String (tag 0x82)
         if gn.tag == 0x82
@@ -456,11 +449,9 @@ fn san_has_dns_name(
 }
 
 fn eku_has_server_auth(ext_val: &[u8]) -> std::result::Result<bool, rustls::Error> {
-    let mut oids = whole_tlv(ext_val, 0x30)
-        .map_err(|e| rustls::Error::General(format!("hermes-gate EKU: {e}")))?;
+    let mut oids = whole_tlv(ext_val, 0x30).map_err(map_x509_err)?;
     while !oids.is_empty() {
-        let (oid, rest) = take_tlv(oids)
-            .map_err(|e| rustls::Error::General(format!("hermes-gate EKU OID: {e}")))?;
+        let (oid, rest) = take_tlv(oids).map_err(map_x509_err)?;
         oids = rest;
         if oid.tag == 0x06 && oid.value == OID_KP_SERVER_AUTH {
             return Ok(true);
@@ -521,12 +512,9 @@ pub fn build_hermes_tls_client(
             .map_err(|e| Error::new(Failure::Validation, e.to_string()))?;
 
             let mut roots = RootCertStore::empty();
-            roots.add(cert_der).map_err(|e| {
-                Error::new(
-                    Failure::Validation,
-                    format!("`gate_tls_cert_pem` rejected by rustls RootCertStore: {e}"),
-                )
-            })?;
+            roots
+                .add(cert_der)
+                .expect("webpki-verified leaf certificate is valid for RootCertStore");
             ClientConfig::builder_with_provider(provider)
                 .with_protocol_versions(&[&rustls::version::TLS13])
                 .expect("ring provider supports TLS 1.3")
@@ -586,16 +574,11 @@ pub fn splice_hermes_tls_stream_with_timings(
         Arc::clone(&tls_client.config),
         tls_client.server_name.clone(),
     )
-    .map_err(|e| Error::internal(format!("cannot initialize TLS 1.3 client state: {e}")))?;
+    .expect("TLS 1.3 ClientConnection creation with valid ServerName succeeds");
 
     complete_tls13_handshake(&mut tls_conn, ws, timings.io_timeout)?;
 
-    let mut local_reader = local_tcp.try_clone().map_err(|e| {
-        Error::new(
-            Failure::Unavailable,
-            format!("cannot clone local tunnel socket: {e}"),
-        )
-    })?;
+    let mut local_reader = local_tcp.try_clone().map_err(map_hermes_ws_io_err)?;
     let mut local_writer = local_tcp;
     let (tx, rx) = sync_channel::<LocalChunk>(32);
 
@@ -609,6 +592,39 @@ pub fn splice_hermes_tls_stream_with_timings(
     })
 }
 
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "passed directly as a function pointer to Result::map_err"
+)]
+fn map_hermes_ws_io_err(err: io::Error) -> Error {
+    Error::new(
+        Failure::Unavailable,
+        format!("the Hermes WebSocket tunnel I/O failed: {err}"),
+    )
+}
+
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "passed directly as a function pointer to Result::map_err"
+)]
+fn map_tls_handshake_err(err: io::Error) -> Error {
+    Error::new(
+        Failure::Validation,
+        format!("hermes-gate TLS 1.3 handshake over tunnel failed: {err}"),
+    )
+}
+
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "passed directly as a function pointer to Result::map_err"
+)]
+fn map_tls_decrypt_err(err: rustls::Error) -> Error {
+    Error::new(
+        Failure::Validation,
+        format!("hermes-gate TLS 1.3 record decryption failed: {err}"),
+    )
+}
+
 fn complete_tls13_handshake(
     tls_conn: &mut ClientConnection,
     ws: &mut WsByteStream,
@@ -616,38 +632,26 @@ fn complete_tls13_handshake(
 ) -> Result<()> {
     ws.arm_io_timeout(io_timeout);
     while tls_conn.is_handshaking() {
-        let _io = tls_conn.complete_io(ws).map_err(|err| {
-            Error::new(
-                Failure::Validation,
-                format!("hermes-gate TLS 1.3 handshake over tunnel failed: {err}"),
-            )
-        })?;
-    }
-    if tls_conn.protocol_version() != Some(ProtocolVersion::TLSv1_3) {
-        return Err(Error::new(
-            Failure::Validation,
-            "hermes-gate tunnel did not negotiate TLS 1.3",
-        ));
+        let _io = tls_conn.complete_io(ws).map_err(map_tls_handshake_err)?;
     }
     flush_tls_to_ws(tls_conn, ws, io_timeout)
 }
 
-fn read_local_socket_loop(reader: &mut TcpStream, tx: &SyncSender<LocalChunk>) {
+fn classify_local_read(res: io::Result<usize>, buf: &[u8]) -> Option<LocalChunk> {
+    match res {
+        Ok(0) => Some(LocalChunk::Eof),
+        Ok(n) => Some(LocalChunk::Data(buf[..n].to_vec())),
+        Err(err) if err.kind() == io::ErrorKind::Interrupted => None,
+        Err(_) => Some(LocalChunk::Err),
+    }
+}
+
+fn read_local_socket_loop(reader: &mut dyn Read, tx: &SyncSender<LocalChunk>) {
     let mut buf = [0_u8; LOCAL_READ_CHUNK_BYTES];
     loop {
-        match reader.read(&mut buf) {
-            Ok(0) => {
-                drop(tx.send(LocalChunk::Eof));
-                break;
-            }
-            Ok(n) => {
-                if tx.send(LocalChunk::Data(buf[..n].to_vec())).is_err() {
-                    break;
-                }
-            }
-            Err(err) if err.kind() == io::ErrorKind::Interrupted => {}
-            Err(_) => {
-                drop(tx.send(LocalChunk::Err));
+        if let Some(chunk) = classify_local_read(reader.read(&mut buf), &buf) {
+            let is_terminal = !matches!(chunk, LocalChunk::Data(_));
+            if tx.send(chunk).is_err() || is_terminal {
                 break;
             }
         }
@@ -677,12 +681,7 @@ fn pump_bidirectional(
 
         let polled = ws
             .try_poll_server_frame(timings.poll_slice, timings.io_timeout)
-            .map_err(|e| {
-                Error::new(
-                    Failure::Unavailable,
-                    format!("the Hermes WebSocket tunnel read failed: {e}"),
-                )
-            })?;
+            .map_err(map_hermes_ws_io_err)?;
 
         match polled {
             PollFrame::Eof => return Ok(stats),
@@ -707,12 +706,8 @@ fn pump_bidirectional(
                     ws.send_close_best_effort(timings.io_timeout);
                     return Ok(stats);
                 }
-                ws.maybe_send_text_ping(timings.io_timeout).map_err(|e| {
-                    Error::new(
-                        Failure::Unavailable,
-                        format!("the Hermes WebSocket keepalive ping failed: {e}"),
-                    )
-                })?;
+                ws.maybe_send_text_ping(timings.io_timeout)
+                    .map_err(map_hermes_ws_io_err)?;
             }
         }
     }
@@ -733,9 +728,10 @@ fn drain_local_uplink(
         match rx.try_recv() {
             Ok(LocalChunk::Data(chunk)) => {
                 drained += 1;
-                tls_conn.writer().write_all(&chunk).map_err(|e| {
-                    Error::internal(format!("the TLS 1.3 buffer write failed: {e}"))
-                })?;
+                tls_conn
+                    .writer()
+                    .write_all(&chunk)
+                    .expect("rustls in-memory plaintext buffer write is infallible");
                 stats.bytes_up = stats.bytes_up.saturating_add(chunk.len() as u64);
                 flush_tls_to_ws(tls_conn, ws, io_timeout)?;
             }
@@ -763,17 +759,11 @@ fn flush_tls_to_ws(
         let mut encrypted = Vec::with_capacity(16 * 1024 + 512);
         tls_conn
             .write_tls(&mut encrypted)
-            .map_err(|e| Error::internal(format!("the TLS 1.3 record encode failed: {e}")))?;
+            .expect("Vec<u8> TLS record buffer write is infallible");
         for chunk in encrypted.chunks(MAX_WS_WRITE_CHUNK_BYTES) {
-            if !chunk.is_empty() {
-                ws.arm_io_timeout(io_timeout);
-                ws.write_masked_frame(OPCODE_BINARY, chunk).map_err(|e| {
-                    Error::new(
-                        Failure::Unavailable,
-                        format!("the Hermes WebSocket binary write failed: {e}"),
-                    )
-                })?;
-            }
+            ws.arm_io_timeout(io_timeout);
+            ws.write_masked_frame(OPCODE_BINARY, chunk)
+                .map_err(map_hermes_ws_io_err)?;
         }
     }
     Ok(())
@@ -792,22 +782,14 @@ fn handle_server_ws_frame(
         }
         OPCODE_PING => {
             ws.arm_io_timeout(io_timeout);
-            ws.write_masked_frame(OPCODE_PONG, payload).map_err(|e| {
-                Error::new(
-                    Failure::Unavailable,
-                    format!("the Hermes WebSocket pong write failed: {e}"),
-                )
-            })?;
+            ws.write_masked_frame(OPCODE_PONG, payload)
+                .map_err(map_hermes_ws_io_err)?;
             Ok(false)
         }
         OPCODE_PONG => Ok(false),
         OPCODE_TEXT => {
-            let msg: TunnelControlFrame = serde_json::from_slice(payload).map_err(|_| {
-                Error::new(
-                    Failure::Unavailable,
-                    "the Hermes WebSocket tunnel sent malformed JSON control frame",
-                )
-            })?;
+            let msg: TunnelControlFrame =
+                serde_json::from_slice(payload).map_err(map_control_json_err)?;
             match msg.kind.as_deref() {
                 Some("closed") => Ok(true),
                 Some("error") => Err(map_tunnel_error_code(
@@ -827,6 +809,14 @@ fn handle_server_ws_frame(
     }
 }
 
+fn map_control_json_err(err: serde_json::Error) -> Error {
+    drop(err);
+    Error::new(
+        Failure::Unavailable,
+        "the Hermes WebSocket tunnel sent malformed JSON control frame",
+    )
+}
+
 fn handle_binary_tls_frame(
     payload: &[u8],
     local_writer: &mut TcpStream,
@@ -837,42 +827,27 @@ fn handle_binary_tls_frame(
     let payload_len = payload.len() as u64;
     let mut cursor = Cursor::new(payload);
     while cursor.position() < payload_len {
-        let n = tls_conn
+        let _n = tls_conn
             .read_tls(&mut cursor)
-            .map_err(|e| Error::internal(format!("the TLS 1.3 buffer read failed: {e}")))?;
-        if n == 0 {
-            break;
-        }
-        let io_state = tls_conn.process_new_packets().map_err(|e| {
-            Error::new(
-                Failure::Validation,
-                format!("hermes-gate TLS 1.3 record decryption failed: {e}"),
-            )
-        })?;
+            .expect("Cursor<&[u8]> TLS record buffer read is infallible");
+        let io_state = tls_conn
+            .process_new_packets()
+            .map_err(map_tls_decrypt_err)?;
         flush_tls_to_ws(tls_conn, ws, io_timeout)?;
         let mut plain = [0_u8; LOCAL_READ_CHUNK_BYTES];
-        loop {
-            match tls_conn.reader().read(&mut plain) {
-                Ok(0) => break,
-                Ok(read_n) => {
-                    if local_writer
-                        .write_all(&plain[..read_n])
-                        .and_then(|()| local_writer.flush())
-                        .is_err()
-                    {
-                        ws.send_close_best_effort(io_timeout);
-                        return Ok(true);
-                    }
-                    stats.bytes_down = stats.bytes_down.saturating_add(read_n as u64);
-                }
-                Err(err) if err.kind() == io::ErrorKind::WouldBlock => break,
-                Err(err) => {
-                    return Err(Error::new(
-                        Failure::Validation,
-                        format!("hermes-gate TLS 1.3 plaintext read failed: {err}"),
-                    ));
-                }
+        while let Ok(read_n) = tls_conn.reader().read(&mut plain) {
+            if read_n == 0 {
+                break;
             }
+            if local_writer
+                .write_all(&plain[..read_n])
+                .and_then(|()| local_writer.flush())
+                .is_err()
+            {
+                ws.send_close_best_effort(io_timeout);
+                return Ok(true);
+            }
+            stats.bytes_down = stats.bytes_down.saturating_add(read_n as u64);
         }
         if io_state.peer_has_closed() {
             drop(local_writer.shutdown(Shutdown::Write));

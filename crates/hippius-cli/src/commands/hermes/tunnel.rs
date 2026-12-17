@@ -7,9 +7,7 @@
 
 use std::io::{self, Write as _};
 use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 use std::time::{Duration, Instant};
 
 use hippius::hermes_tunnel::{
@@ -46,11 +44,6 @@ struct VerifiedTunnelTicket {
     ticket: String,
     ws_url: String,
     tls_client: HermesGateTlsClient,
-}
-
-enum AcceptedConn {
-    Socket(TcpStream),
-    AcceptErr(io::Error),
 }
 
 struct SessionSlotGuard<'a>(&'a AtomicUsize);
@@ -92,20 +85,12 @@ pub(super) fn run(ctx: &Context<'_>, args: &HermesTunnel) -> Result<Printed> {
         let _validated = build_hermes_tls_client(vm_id.as_str(), &trust)?;
     }
 
-    let listener = TcpListener::bind(args.bind).map_err(|err| {
-        Error::usage(
-            format!(
-                "cannot bind local Hermes tunnel listener on {}: {}",
-                phrase::quote(args.bind),
-                phrase::io_reason(&err)
-            ),
-            "choose an unused port with `--bind 127.0.0.1:<PORT>` (or `127.0.0.1:0` for an \
-             ephemeral port)",
-        )
-    })?;
+    let listener = TcpListener::bind(args.bind).map_err(|err| map_bind_err(args.bind, &err))?;
     let bound_addr = listener.local_addr().map_err(map_listener_io_err)?;
+    let connect_timeout = TUNNEL_CONNECT_DEADLINE.max(ctx.request_timeout());
+    let mut mint_ticket = || mint_connection_ticket(ctx, &client, vm_id, &base_trust);
 
-    announce_tunnel_listening(
+    let served = announce_tunnel_listening(
         ctx,
         &json!({
             "listening": {
@@ -120,14 +105,15 @@ pub(super) fn run(ctx: &Context<'_>, args: &HermesTunnel) -> Result<Printed> {
              TLS 1.3 (connect Hermes Desktop App or a local browser to `http://{bound_addr}`)"
         ),
         output::write_line,
-    )?;
-
-    let served = serve_tunnel_connections(
-        ctx,
-        &client,
-        &listener,
-        (vm_id, &base_trust, args.max_connections),
-    )?;
+    )
+    .and_then(|()| {
+        serve_tunnel_connections(
+            &listener,
+            &mut mint_ticket,
+            (client.origin_str(), connect_timeout),
+            (args.max_connections, MAX_ACTIVE_TUNNEL_SESSIONS),
+        )
+    })?;
 
     Ok(Printed::Document(json!({
         "vm_id": vm_id.as_str(),
@@ -136,6 +122,18 @@ pub(super) fn run(ctx: &Context<'_>, args: &HermesTunnel) -> Result<Printed> {
         "url": format!("http://{bound_addr}"),
         "connections_served": served,
     })))
+}
+
+fn map_bind_err(bind: SocketAddr, err: &io::Error) -> Error {
+    Error::usage(
+        format!(
+            "cannot bind local Hermes tunnel listener on {}: {}",
+            phrase::quote(bind),
+            phrase::io_reason(err)
+        ),
+        "choose an unused port with `--bind 127.0.0.1:<PORT>` (or `127.0.0.1:0` for an ephemeral \
+         port)",
+    )
 }
 
 /// Refuses non-loopback `--bind` addresses unless `--allow-lan` was explicitly passed, preventing
@@ -163,6 +161,13 @@ fn build_socket_ticket_request(vm_id: &VmId) -> Request {
         .listed_by(HERMES_LIST_COMMAND)
 }
 
+fn parse_optional_spki_hex(raw: Option<&str>) -> Result<Option<[u8; 32]>> {
+    match raw.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(hex) => parse_spki_pin_hex(hex, "gate_tls_spki_sha256").map(Some),
+        None => Ok(None),
+    }
+}
+
 fn extract_instance_trust(
     doc: &Value,
     explicit_pin: Option<[u8; 32]>,
@@ -172,18 +177,11 @@ fn extract_instance_trust(
         .gate_tls_cert_pem
         .map(|s| s.trim().to_owned())
         .filter(|s| !s.is_empty());
-    let inst_pin = view
-        .gate_tls_spki_sha256
-        .as_deref()
-        .or_else(|| {
-            view.attestation
-                .as_ref()
-                .and_then(|att| att.ratls_spki_sha256.as_deref())
-        })
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(|hex| parse_spki_pin_hex(hex, "gate_tls_spki_sha256"))
-        .transpose()?;
+    let att_pin = view
+        .attestation
+        .as_ref()
+        .and_then(|att| att.ratls_spki_sha256.as_deref());
+    let inst_pin = parse_optional_spki_hex(view.gate_tls_spki_sha256.as_deref().or(att_pin))?;
     Ok(BaseInstanceTrust {
         cert_pem,
         spki_pin: explicit_pin.or(inst_pin),
@@ -198,16 +196,27 @@ fn mint_connection_ticket(
 ) -> Result<VerifiedTunnelTicket> {
     let req = build_socket_ticket_request(vm_id);
     let doc = ctx.send(client, &req)?.document()?;
-    let tkt: HermesSocketTicketView = view_of(&doc);
-    let ticket = tkt
-        .ticket
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| Error::internal("the tunnel socket response omitted `ticket`"))?;
-    let ws_url = tkt
-        .ws_url
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| Error::internal("the tunnel socket response omitted `ws_url`"))?;
-    validate_ws_url_for_api(&ws_url, &ticket, client.origin_str())?;
+    parse_ticket_document(&doc, client.origin_str(), vm_id.as_str(), base_trust)
+}
+
+fn parse_ticket_document(
+    doc: &Value,
+    api_origin: &str,
+    vm_id: &str,
+    base_trust: &BaseInstanceTrust,
+) -> Result<VerifiedTunnelTicket> {
+    let tkt: HermesSocketTicketView = view_of(doc);
+    let Some(ticket) = tkt.ticket.filter(|s| !s.is_empty()) else {
+        return Err(Error::internal(
+            "the tunnel socket response omitted `ticket`",
+        ));
+    };
+    let Some(ws_url) = tkt.ws_url.filter(|s| !s.is_empty()) else {
+        return Err(Error::internal(
+            "the tunnel socket response omitted `ws_url`",
+        ));
+    };
+    validate_ws_url_for_api(&ws_url, &ticket, api_origin)?;
 
     let ticket_pem = tkt
         .gate_tls_cert_pem
@@ -216,20 +225,17 @@ fn mint_connection_ticket(
         .filter(|s| !s.is_empty());
     let cert_pem = ticket_pem.or(base_trust.cert_pem.as_deref());
 
-    let ticket_pin = tkt
-        .gate_tls_spki_sha256
-        .as_deref()
-        .or(tkt.tls_spki_sha256.as_deref())
-        .or(tkt.ratls_spki_sha256.as_deref())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(|hex| parse_spki_pin_hex(hex, "gate_tls_spki_sha256"))
-        .transpose()?;
+    let ticket_pin = parse_optional_spki_hex(
+        tkt.gate_tls_spki_sha256
+            .as_deref()
+            .or(tkt.tls_spki_sha256.as_deref())
+            .or(tkt.ratls_spki_sha256.as_deref()),
+    )?;
     let spki_pin = base_trust.spki_pin.or(ticket_pin);
 
     // Fail closed if neither `gate_tls_cert_pem` nor an SPKI SHA-256 pin is available.
     let trust = resolve_hermes_gate_trust(cert_pem, spki_pin)?;
-    let tls_client = build_hermes_tls_client(vm_id.as_str(), &trust)?;
+    let tls_client = build_hermes_tls_client(vm_id, &trust)?;
 
     Ok(VerifiedTunnelTicket {
         ticket,
@@ -238,124 +244,61 @@ fn mint_connection_ticket(
     })
 }
 
-fn serve_tunnel_connections(
-    ctx: &Context<'_>,
-    client: &Client,
-    listener: &TcpListener,
-    (vm_id, base_trust, max_connections): (&VmId, &BaseInstanceTrust, Option<u64>),
-) -> Result<u64> {
-    let listener_clone = listener.try_clone().map_err(map_listener_io_err)?;
-    let (tx, rx) = sync_channel::<AcceptedConn>(32);
-    let active_sessions = Arc::new(AtomicUsize::new(0));
-    let api_origin = client.origin_str().to_owned();
-    let connect_timeout = TUNNEL_CONNECT_DEADLINE.max(ctx.request_timeout());
+type TicketMinter<'m> = dyn FnMut() -> Result<VerifiedTunnelTicket> + 'm;
 
+fn serve_tunnel_connections(
+    listener: &TcpListener,
+    mint_ticket: &mut TicketMinter<'_>,
+    (api_origin, connect_timeout): (&str, Duration),
+    (max_connections, max_active_sessions): (Option<u64>, usize),
+) -> Result<u64> {
+    let active_sessions = AtomicUsize::new(0);
     std::thread::scope(|scope| {
-        drop(scope.spawn(move || {
-            accept_loop(&listener_clone, &tx, max_connections);
-        }));
-        dispatch_accepted_connections(
-            scope,
-            (ctx, client, &rx),
-            (vm_id, &api_origin, base_trust, connect_timeout),
-            &active_sessions,
-            max_connections,
-        )
+        let mut served = 0_u64;
+        while max_connections.is_none_or(|limit| served < limit) {
+            let (mut local_sock, _peer) = listener.accept().map_err(map_listener_io_err)?;
+            served += 1;
+            if !try_acquire_session_slot(&active_sessions, max_active_sessions) {
+                write_local_http_error(
+                    &mut local_sock,
+                    "503 Service Unavailable",
+                    "too many concurrent local Hermes tunnel connections",
+                );
+                continue;
+            }
+            match mint_ticket() {
+                Ok(verified) => {
+                    let origin = api_origin.to_owned();
+                    let active_ref = &active_sessions;
+                    drop(scope.spawn(move || {
+                        let _slot = SessionSlotGuard(active_ref);
+                        run_one_spliced_connection(local_sock, &verified, &origin, connect_timeout);
+                    }));
+                }
+                Err(err) if is_fatal_ticket_error(&err) => {
+                    active_sessions.fetch_sub(1, Ordering::AcqRel);
+                    write_local_http_error(&mut local_sock, "502 Bad Gateway", err.message());
+                    return Err(err);
+                }
+                Err(err) => {
+                    active_sessions.fetch_sub(1, Ordering::AcqRel);
+                    let status = if err.code() == Code::RateLimited {
+                        "429 Too Many Requests"
+                    } else {
+                        "502 Bad Gateway"
+                    };
+                    write_local_http_error(&mut local_sock, status, err.message());
+                }
+            }
+        }
+        Ok(served)
     })
 }
 
-fn accept_loop(
-    listener: &TcpListener,
-    tx: &SyncSender<AcceptedConn>,
-    max_connections: Option<u64>,
-) {
-    let mut accepted = 0_u64;
-    loop {
-        if max_connections.is_some_and(|limit| accepted >= limit) {
-            break;
-        }
-        match listener.accept() {
-            Ok((sock, _peer)) => {
-                accepted += 1;
-                if tx.send(AcceptedConn::Socket(sock)).is_err() {
-                    break;
-                }
-            }
-            Err(err) if err.kind() == io::ErrorKind::Interrupted => {}
-            Err(err) => {
-                drop(tx.send(AcceptedConn::AcceptErr(err)));
-                break;
-            }
-        }
-    }
-}
-
-fn dispatch_accepted_connections<'scope>(
-    scope: &'scope std::thread::Scope<'scope, '_>,
-    (ctx, client, rx): (&Context<'_>, &Client, &Receiver<AcceptedConn>),
-    (vm_id, api_origin, base_trust, connect_timeout): (&VmId, &str, &BaseInstanceTrust, Duration),
-    active_sessions: &'scope Arc<AtomicUsize>,
-    max_connections: Option<u64>,
-) -> Result<u64> {
-    let mut served = 0_u64;
-    while max_connections.is_none_or(|limit| served < limit) {
-        let Ok(item) = rx.recv() else {
-            break;
-        };
-        match item {
-            AcceptedConn::AcceptErr(err) => {
-                return Err(Error::internal(format!(
-                    "local Hermes tunnel accept failed: {err}"
-                )));
-            }
-            AcceptedConn::Socket(mut local_sock) => {
-                served += 1;
-                if !try_acquire_session_slot(active_sessions) {
-                    write_local_http_error(
-                        &mut local_sock,
-                        "503 Service Unavailable",
-                        "too many concurrent local Hermes tunnel connections",
-                    );
-                    continue;
-                }
-                match mint_connection_ticket(ctx, client, vm_id, base_trust) {
-                    Ok(verified) => {
-                        let origin = api_origin.to_owned();
-                        drop(scope.spawn(move || {
-                            let _slot = SessionSlotGuard(active_sessions);
-                            run_one_spliced_connection(
-                                local_sock,
-                                &verified,
-                                &origin,
-                                connect_timeout,
-                            );
-                        }));
-                    }
-                    Err(err) if is_fatal_ticket_error(&err) => {
-                        active_sessions.fetch_sub(1, Ordering::AcqRel);
-                        write_local_http_error(&mut local_sock, "502 Bad Gateway", err.message());
-                        return Err(err);
-                    }
-                    Err(err) => {
-                        active_sessions.fetch_sub(1, Ordering::AcqRel);
-                        let status = if err.code() == Code::RateLimited {
-                            "429 Too Many Requests"
-                        } else {
-                            "502 Bad Gateway"
-                        };
-                        write_local_http_error(&mut local_sock, status, err.message());
-                    }
-                }
-            }
-        }
-    }
-    Ok(served)
-}
-
-fn try_acquire_session_slot(active: &AtomicUsize) -> bool {
+fn try_acquire_session_slot(active: &AtomicUsize, max_active: usize) -> bool {
     active
         .try_update(Ordering::AcqRel, Ordering::Acquire, |cur| {
-            (cur < MAX_ACTIVE_TUNNEL_SESSIONS).then_some(cur + 1)
+            (cur < max_active).then_some(cur + 1)
         })
         .is_ok()
 }
@@ -461,9 +404,156 @@ mod tests {
     #[test]
     fn session_slot_acquisition_caps_at_max_active_sessions() {
         let active = AtomicUsize::new(MAX_ACTIVE_TUNNEL_SESSIONS);
-        assert!(!try_acquire_session_slot(&active));
+        assert!(!try_acquire_session_slot(
+            &active,
+            MAX_ACTIVE_TUNNEL_SESSIONS
+        ));
         active.store(MAX_ACTIVE_TUNNEL_SESSIONS - 1, Ordering::Release);
-        assert!(try_acquire_session_slot(&active));
+        assert!(try_acquire_session_slot(
+            &active,
+            MAX_ACTIVE_TUNNEL_SESSIONS
+        ));
         assert_eq!(active.load(Ordering::Acquire), MAX_ACTIVE_TUNNEL_SESSIONS);
+    }
+
+    #[test]
+    fn announce_and_serve_loop_cover_broken_pipe_disk_full_503_429_fatal_and_accept_err() {
+        use std::io::Read as _;
+
+        use clap::Parser as _;
+
+        let cli = crate::cli::Cli::try_parse_from(["hippius", "version"]).unwrap();
+        let terminal = output::Terminal::detect();
+        let json_ctx = Context::new(
+            &cli.global,
+            &terminal,
+            output::Mode::Json,
+            &[],
+            crate::spec::Asks::Never,
+        );
+        let ready = json!({"listening": {"local_port": 9119}});
+        let mut written = Vec::new();
+        announce_tunnel_listening(&json_ctx, &ready, "unused", |bytes| {
+            written.extend_from_slice(bytes);
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(written, b"{\"listening\":{\"local_port\":9119}}\n");
+
+        announce_tunnel_listening(&json_ctx, &ready, "", |_| {
+            Err(io::Error::from(io::ErrorKind::BrokenPipe))
+        })
+        .unwrap();
+        let lost =
+            announce_tunnel_listening(&json_ctx, &ready, "", |_| Err(io::Error::other("full")))
+                .unwrap_err();
+        assert_eq!(lost.code(), Code::Internal);
+        assert_eq!(
+            map_listener_io_err(io::Error::other("sock")).code(),
+            Code::Unavailable
+        );
+
+        // 503 when max_active_sessions == 0
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let client_503 = std::thread::spawn(move || {
+            let mut s = TcpStream::connect(addr).unwrap();
+            let mut buf = String::new();
+            s.read_to_string(&mut buf).unwrap();
+            buf
+        });
+        let mut step = 0_u8;
+        let mut scripted_minter = || -> Result<VerifiedTunnelTicket> {
+            step += 1;
+            if step == 1 {
+                Err(Error::new(Failure::RateLimited, "slow down"))
+            } else {
+                Err(Error::new(Failure::Auth, "token revoked"))
+            }
+        };
+        let served = serve_tunnel_connections(
+            &listener,
+            &mut scripted_minter,
+            ("https://api.hippius.com", Duration::from_secs(1)),
+            (Some(1), 0),
+        )
+        .unwrap();
+        assert_eq!(served, 1);
+        assert!(
+            client_503
+                .join()
+                .unwrap()
+                .starts_with("HTTP/1.1 503 Service Unavailable\r\n")
+        );
+
+        // 429 on RateLimited (keeps serving) followed by 502 + exit on fatal Auth error
+        let client_errs = std::thread::spawn(move || {
+            let mut s1 = TcpStream::connect(addr).unwrap();
+            let mut r1 = String::new();
+            s1.read_to_string(&mut r1).unwrap();
+
+            let mut s2 = TcpStream::connect(addr).unwrap();
+            let mut r2 = String::new();
+            s2.read_to_string(&mut r2).unwrap();
+            (r1, r2)
+        });
+        let fatal = serve_tunnel_connections(
+            &listener,
+            &mut scripted_minter,
+            ("https://api.hippius.com", Duration::from_secs(1)),
+            (None, 2),
+        )
+        .unwrap_err();
+        assert_eq!(fatal.code(), Code::Auth);
+        let (r1, r2) = client_errs.join().unwrap();
+        assert!(r1.starts_with("HTTP/1.1 429 Too Many Requests\r\n"), "{r1}");
+        assert!(r2.starts_with("HTTP/1.1 502 Bad Gateway\r\n"), "{r2}");
+
+        // Non-blocking listener with no pending connection hits accept() -> map_listener_io_err
+        listener.set_nonblocking(true).unwrap();
+        let accept_err = serve_tunnel_connections(
+            &listener,
+            &mut scripted_minter,
+            ("https://api.hippius.com", Duration::from_secs(1)),
+            (Some(1), 2),
+        )
+        .unwrap_err();
+        assert_eq!(accept_err.code(), Code::Unavailable);
+    }
+
+    #[test]
+    fn parse_ticket_document_rejects_missing_fields_and_invalid_spki() {
+        // `parse_ticket_document` validates `ticket`, `ws_url`, and `gate_tls_spki_sha256`
+        let base = BaseInstanceTrust::default();
+        assert_eq!(
+            parse_ticket_document(&json!({}), "http://127.0.0.1:9", "vm-1", &base)
+                .err()
+                .unwrap()
+                .code(),
+            Code::Internal
+        );
+        assert_eq!(
+            parse_ticket_document(&json!({"ticket": "t"}), "http://127.0.0.1:9", "vm-1", &base)
+                .err()
+                .unwrap()
+                .code(),
+            Code::Internal
+        );
+        assert_eq!(
+            parse_ticket_document(
+                &json!({
+                    "ticket": "t",
+                    "ws_url": "ws://127.0.0.1:9/ws",
+                    "gate_tls_spki_sha256": "not-hex",
+                }),
+                "http://127.0.0.1:9",
+                "vm-1",
+                &base,
+            )
+            .err()
+            .unwrap()
+            .code(),
+            Code::Usage
+        );
     }
 }

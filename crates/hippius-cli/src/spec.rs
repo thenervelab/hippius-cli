@@ -2168,7 +2168,7 @@ mod tests {
     /// the route lookup splits by.
     #[test]
     fn a_path_that_names_no_command_lists_no_route() {
-        let groups: [&[&str]; 17] = [
+        let groups: [&[&str]; 19] = [
             &["auth"],
             &["account"],
             &["billing"],
@@ -2185,6 +2185,8 @@ mod tests {
             &["network"],
             &["sandbox"],
             &["sandbox", "jobs"],
+            &["hermes"],
+            &["hermes", "backup"],
             &["support"],
         ];
         for group in groups {
