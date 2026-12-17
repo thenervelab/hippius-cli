@@ -596,7 +596,7 @@ fn of_hermes(path: &[&str]) -> Vec<&'static Endpoint> {
     match path {
         ["models"] => sends![hermes::MODELS],
         ["list"] => sends![hermes::INSTANCES],
-        ["launch"] => sends![hermes::INSTANCE_CREATE, hermes::USAGE_LIMITS_UPDATE],
+        ["launch"] => sends![hermes::INSTANCE_CREATE],
         ["info"] => sends![hermes::INSTANCE],
         ["start" | "stop" | "reboot"] => sends![hermes::INSTANCE_POWER],
         ["delete"] => sends![hermes::INSTANCE_DELETE],

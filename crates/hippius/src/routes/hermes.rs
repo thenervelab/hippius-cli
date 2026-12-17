@@ -44,11 +44,11 @@ routes! {
     /// Reads Hermes `SayGM` inference usage, token counts, spend, caps, and per-model breakdown.
     USAGE: 0 = Route::get("/api/hermes/usage/").scoped().project();
 
-    /// Reads Hermes monthly and daily `SayGM` inference spend caps in micro-USD.
-    USAGE_LIMITS: 0 = Route::get("/api/hermes/usage/limits/").scoped().project();
+    /// Reads Hermes monthly and daily `SayGM` inference spend caps in micro-USD (account-level).
+    USAGE_LIMITS: 0 = Route::get("/api/hermes/usage/limits/").scoped();
 
-    /// Updates Hermes monthly and daily `SayGM` inference spend caps in micro-USD.
-    USAGE_LIMITS_UPDATE: 0 = Route::put("/api/hermes/usage/limits/").scoped().project();
+    /// Updates Hermes monthly and daily `SayGM` inference spend caps in micro-USD (account-level).
+    USAGE_LIMITS_UPDATE: 0 = Route::put("/api/hermes/usage/limits/").scoped();
 
     /// Lists encrypted S3 snapshots across all live and deleted Hermes instances.
     BACKUPS: 0 = Route::get("/api/hermes/backups/").scoped().project();
@@ -97,6 +97,12 @@ pub struct HermesCreateBody<'a> {
     /// Optional `HOST:PORT` guardian endpoint for `--sealed`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub guardian_endpoint: Option<&'a str>,
+    /// Optional monthly `SayGM` spend cap in micro-USD (`1_000_000 = $1.00`), applied atomically at create.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub monthly_cap_micros: Option<u64>,
+    /// Optional daily routine `SayGM` spend cap in micro-USD (`1_000_000 = $1.00`), applied atomically at create.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub routine_daily_cap_micros: Option<u64>,
     /// Scheduled encrypted S3 snapshot cadence in seconds (`3600`, `21600`, `86400`, or `0` for off).
     pub backup_schedule_seconds: u32,
     /// Optional snapshot identifier to restore state from at launch.
@@ -208,6 +214,12 @@ pub struct HermesInstanceView {
     /// Top-level secret redaction count fallback.
     #[serde(default, deserialize_with = "field")]
     pub redactions_total: Option<u64>,
+    /// Per-instance `hermes-gate` X.509 server certificate PEM (`SAN = <vm_id>.hermes.hippius.internal`).
+    #[serde(default, deserialize_with = "field")]
+    pub gate_tls_cert_pem: Option<String>,
+    /// 64-hex SHA-256 digest of `hermes-gate`'s TLS leaf `SubjectPublicKeyInfo`.
+    #[serde(default, deserialize_with = "field")]
+    pub gate_tls_spki_sha256: Option<String>,
     /// Nested AMD SEV-SNP attestation block.
     #[serde(default, deserialize_with = "nested")]
     pub attestation: Option<HermesAttestationView>,
@@ -240,12 +252,18 @@ pub struct HermesSocketTicketView {
     /// Single-use 256-bit tunnel ticket (`30s` TTL).
     #[serde(default, deserialize_with = "field")]
     pub ticket: Option<String>,
-    /// `wss://` (or loopback `ws://`) tunnel endpoint URL without query parameters.
+    /// `wss://` (or loopback `ws://`) tunnel endpoint URL (may carry `?ticket=...`).
     #[serde(default, deserialize_with = "field")]
     pub ws_url: Option<String>,
     /// Ticket validity window in seconds.
     #[serde(default, deserialize_with = "field")]
     pub expires_in: Option<u64>,
+    /// Per-instance `hermes-gate` X.509 server certificate PEM (`SAN = <vm_id>.hermes.hippius.internal`).
+    #[serde(default, deserialize_with = "field")]
+    pub gate_tls_cert_pem: Option<String>,
+    /// 64-hex SHA-256 digest of `hermes-gate`'s TLS leaf `SubjectPublicKeyInfo`.
+    #[serde(default, deserialize_with = "field")]
+    pub gate_tls_spki_sha256: Option<String>,
     /// Optional 64-hex SHA-256 digest pinning `hermes-gate`'s TLS 1.3 leaf `SubjectPublicKeyInfo`.
     #[serde(default, deserialize_with = "field")]
     pub tls_spki_sha256: Option<String>,
@@ -254,12 +272,25 @@ pub struct HermesSocketTicketView {
     pub ratls_spki_sha256: Option<String>,
 }
 
+fn redact_ws_url_query(url: &str) -> String {
+    match url.split_once('?') {
+        Some((before_query, _)) => format!("{before_query}?<redacted>"),
+        None => url.to_owned(),
+    }
+}
+
 impl fmt::Debug for HermesSocketTicketView {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let redacted_ws = self.ws_url.as_deref().map(redact_ws_url_query);
         f.debug_struct("HermesSocketTicketView")
             .field("ticket", &self.ticket.as_ref().map(|_| "[REDACTED]"))
-            .field("ws_url", &self.ws_url)
+            .field("ws_url", &redacted_ws)
             .field("expires_in", &self.expires_in)
+            .field(
+                "gate_tls_cert_pem",
+                &self.gate_tls_cert_pem.as_ref().map(|_| "[PEM]"),
+            )
+            .field("gate_tls_spki_sha256", &self.gate_tls_spki_sha256)
             .field("tls_spki_sha256", &self.tls_spki_sha256)
             .field("ratls_spki_sha256", &self.ratls_spki_sha256)
             .finish()
@@ -384,11 +415,25 @@ mod tests {
 
         let tkt: HermesSocketTicketView = view_of(&json!({
             "ticket": "single-use-secret-ticket-token",
-            "ws_url": "wss://api.hippius.com/ws/hermes/instances/vm-h1/tunnel/",
+            "ws_url": "wss://api.hippius.com/ws/hermes/instances/vm-h1/tunnel/?ticket=single-use-secret-ticket-token",
             "expires_in": 30,
         }));
         let tkt_dbg = format!("{tkt:?}");
         assert!(tkt_dbg.contains("[REDACTED]"));
+        assert!(
+            tkt_dbg.contains("wss://api.hippius.com/ws/hermes/instances/vm-h1/tunnel/?<redacted>")
+        );
         assert!(!tkt_dbg.contains("single-use-secret-ticket-token"));
+
+        let tkt_no_query: HermesSocketTicketView = view_of(&json!({
+            "ticket": "other-secret-ticket",
+            "ws_url": "wss://api.hippius.com/ws/hermes/instances/vm-h1/tunnel/",
+            "expires_in": 30,
+        }));
+        let tkt_no_query_dbg = format!("{tkt_no_query:?}");
+        assert!(
+            tkt_no_query_dbg.contains("wss://api.hippius.com/ws/hermes/instances/vm-h1/tunnel/")
+        );
+        assert!(!tkt_no_query_dbg.contains("other-secret-ticket"));
     }
 }

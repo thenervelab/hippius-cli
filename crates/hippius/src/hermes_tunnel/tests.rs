@@ -3,12 +3,16 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
-use rustls::pki_types::CertificateDer;
+use ring::rand::SystemRandom;
+use ring::signature::{ECDSA_P256_SHA256_ASN1_SIGNING, EcdsaKeyPair, KeyPair as _};
+use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
 use rustls::{ServerConfig, ServerConnection, StreamOwned};
 
 use super::*;
+use crate::app_verify::der::encode_tlv;
+use crate::app_verify::ratls::spki_sha256;
 use crate::error::Code;
-use crate::sandbox::{SandboxOwnerKey, compute_ws_accept};
+use crate::sandbox::compute_ws_accept;
 
 fn write_unmasked_ws_frame(sock: &mut TcpStream, opcode: u8, payload: &[u8]) {
     let len = payload.len();
@@ -81,62 +85,270 @@ fn ws_upgrade_handshake(ws_sock: &mut TcpStream) -> String {
     first_line
 }
 
-fn build_hermes_gate_tls_server() -> (Arc<ServerConfig>, [u8; 32], CertificateDer<'static>) {
-    let key = SandboxOwnerKey::generate().expect("generate key");
-    let cert_der = key.self_signed_client_cert_der();
-    let key_der = key.pkcs8_private_key_der();
+#[derive(Clone, Copy)]
+struct TestCertSpec<'a> {
+    cn: &'a str,
+    san_dns: Option<&'a str>,
+    not_before_utc: &'a [u8],
+    not_after_utc: &'a [u8],
+    eku_oid: Option<&'a [u8]>,
+}
+
+impl<'a> TestCertSpec<'a> {
+    fn valid_for_vm(vm_id: &'a str, san_dns: &'a str) -> Self {
+        Self {
+            cn: vm_id,
+            san_dns: Some(san_dns),
+            not_before_utc: b"250101000000Z",
+            not_after_utc: b"360101000000Z",
+            eku_oid: Some(OID_KP_SERVER_AUTH),
+        }
+    }
+}
+
+struct GeneratedGateTls {
+    server_cfg: Arc<ServerConfig>,
+    cert_der: CertificateDer<'static>,
+    cert_pem: String,
+    spki_sha256: [u8; 32],
+    pkcs8_der: Vec<u8>,
+}
+
+fn build_cert_extensions(spec: TestCertSpec<'_>) -> Vec<u8> {
+    let mut exts = encode_tlv(
+        0x30,
+        &[
+            encode_tlv(0x06, &[0x55, 0x1d, 0x13]),
+            encode_tlv(0x01, &[0xff]),
+            encode_tlv(0x04, &encode_tlv(0x30, &[])),
+        ]
+        .concat(),
+    );
+    if let Some(san) = spec.san_dns {
+        exts.extend_from_slice(&encode_tlv(
+            0x30,
+            &[
+                encode_tlv(0x06, OID_SUBJECT_ALT_NAME),
+                encode_tlv(0x04, &encode_tlv(0x30, &encode_tlv(0x82, san.as_bytes()))),
+            ]
+            .concat(),
+        ));
+    }
+    if let Some(eku) = spec.eku_oid {
+        let eku_seq = encode_tlv(0x30, &encode_tlv(0x06, eku));
+        exts.extend_from_slice(&encode_tlv(
+            0x30,
+            &[
+                encode_tlv(0x06, OID_EXT_KEY_USAGE),
+                encode_tlv(0x04, &eku_seq),
+            ]
+            .concat(),
+        ));
+    }
+    encode_tlv(0xa3, &encode_tlv(0x30, &exts))
+}
+
+fn build_p256_gate_tls(spec: TestCertSpec<'_>) -> GeneratedGateTls {
+    let rng = SystemRandom::new();
+    let pkcs8 = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, &rng).unwrap();
+    let kp =
+        EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, pkcs8.as_ref(), &rng).unwrap();
+
+    let spki_alg = encode_tlv(
+        0x30,
+        &[
+            encode_tlv(0x06, &[0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01]),
+            encode_tlv(0x06, &[0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07]),
+        ]
+        .concat(),
+    );
+    let mut pub_bits = vec![0x00];
+    pub_bits.extend_from_slice(kp.public_key().as_ref());
+    let spki_der = encode_tlv(0x30, &[spki_alg, encode_tlv(0x03, &pub_bits)].concat());
+    let sig_alg = encode_tlv(
+        0x30,
+        &encode_tlv(0x06, &[0x2a, 0x86, 0x48, 0xce, 0x3d, 0x04, 0x03, 0x02]),
+    );
+    let cn_atav = encode_tlv(
+        0x30,
+        &[
+            encode_tlv(0x06, OID_COMMON_NAME),
+            encode_tlv(0x0c, spec.cn.as_bytes()),
+        ]
+        .concat(),
+    );
+    let name = encode_tlv(0x30, &encode_tlv(0x31, &cn_atav));
+    let validity = encode_tlv(
+        0x30,
+        &[
+            encode_tlv(0x17, spec.not_before_utc),
+            encode_tlv(0x17, spec.not_after_utc),
+        ]
+        .concat(),
+    );
+    let tbs = encode_tlv(
+        0x30,
+        &[
+            encode_tlv(0xa0, &encode_tlv(0x02, &[0x02])),
+            encode_tlv(0x02, &[0x05]),
+            sig_alg.clone(),
+            name.clone(),
+            validity,
+            name,
+            spki_der.clone(),
+            build_cert_extensions(spec),
+        ]
+        .concat(),
+    );
+    let sig = kp.sign(&rng, &tbs).unwrap();
+    let mut sig_bits = vec![0x00];
+    sig_bits.extend_from_slice(sig.as_ref());
+    let cert_bytes = encode_tlv(0x30, &[tbs, sig_alg, encode_tlv(0x03, &sig_bits)].concat());
+    let cert_pem = format!(
+        "-----BEGIN CERTIFICATE-----\n{}\n-----END CERTIFICATE-----\n",
+        Base64::encode_string(&cert_bytes)
+    );
+    let cert_der = CertificateDer::from(cert_bytes);
+    let pkcs8_der = pkcs8.as_ref().to_vec();
     let provider = Arc::new(rustls::crypto::ring::default_provider());
-    let algs = provider.signature_verification_algorithms;
-    let leaf = inspect_leaf(cert_der.as_ref(), &algs).expect("inspect leaf");
     let server_cfg = Arc::new(
         ServerConfig::builder_with_provider(provider)
             .with_protocol_versions(&[&rustls::version::TLS13])
-            .expect("TLS 1.3")
+            .unwrap()
             .with_no_client_auth()
-            .with_single_cert(vec![cert_der.clone()], key_der)
-            .expect("server cert"),
+            .with_single_cert(
+                vec![cert_der.clone()],
+                PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(pkcs8_der.clone())),
+            )
+            .unwrap(),
     );
-    (server_cfg, leaf.spki_sha256, cert_der)
+    GeneratedGateTls {
+        server_cfg,
+        cert_der,
+        cert_pem,
+        spki_sha256: spki_sha256(&spki_der),
+        pkcs8_der,
+    }
 }
 
 #[test]
-fn parse_spki_pin_hex_validates_length_and_hex_digits() {
-    let valid = "0123456789ABCDEF0123456789abcdef0123456789abcdef0123456789abcdef";
-    let parsed = parse_spki_pin_hex(valid, "--pin-spki-sha256").unwrap();
+fn trust_resolution_fails_closed_when_unpinned_and_validates_pem_and_spki_hex() {
+    // Missing both cert_pem and spki_sha256 MUST fail closed
+    let unpinned = resolve_hermes_gate_trust(None, None).unwrap_err();
+    assert_eq!(unpinned.code(), Code::Validation);
+    assert!(unpinned.message().contains("neither `gate_tls_cert_pem`"));
+    assert!(resolve_hermes_gate_trust(Some("   "), None).is_err());
+
+    let valid_hex = "0123456789ABCDEF0123456789abcdef0123456789abcdef0123456789abcdef";
+    let parsed = parse_spki_pin_hex(valid_hex, "--pin-spki-sha256").unwrap();
     assert_eq!(parsed[0], 0x01);
     assert_eq!(parsed[31], 0xef);
+    assert!(parse_spki_pin_hex("not-hex", "--pin-spki-sha256").is_err());
 
-    let bad = parse_spki_pin_hex("not-hex", "--pin-spki-sha256").unwrap_err();
-    assert_eq!(bad.code(), Code::Usage);
-    assert!(bad.message().contains("--pin-spki-sha256"));
+    assert!(hermes_gate_server_name("vm-1a2b").is_ok());
+    assert!(hermes_gate_server_name("").is_err());
+    assert!(hermes_gate_server_name("bad.dot").is_err());
+
+    for bad_pem in [
+        "not pem",
+        "-----BEGIN CERTIFICATE-----\nAAAA",
+        "-----BEGIN CERTIFICATE-----\n\n-----END CERTIFICATE-----",
+        "-----BEGIN CERTIFICATE-----\n***\n-----END CERTIFICATE-----",
+        "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\nextra",
+    ] {
+        assert!(decode_single_cert_pem(bad_pem).is_err(), "{bad_pem}");
+    }
 }
 
 #[test]
-fn verifier_rejects_tls12_wrong_spki_pin_and_malformed_non_self_signed_leaves() {
-    let (_srv_cfg, spki_sha, cert_der) = build_hermes_gate_tls_server();
+fn cert_pem_and_spki_pin_verifiers_enforce_san_cn_validity_eku_spki_and_tls13() {
+    let vm_id = "vm-1";
+    let san = format!("{vm_id}.{HERMES_GATE_DOMAIN_SUFFIX}");
+    let good = build_p256_gate_tls(TestCertSpec::valid_for_vm(vm_id, &san));
+
+    // RootCertStore path (`CertPem`) succeeds when cert_pem and optional spki pin match
+    let trust_pem =
+        resolve_hermes_gate_trust(Some(&good.cert_pem), Some(good.spki_sha256)).unwrap();
+    assert!(build_hermes_tls_client(vm_id, &trust_pem).is_ok());
+
+    // Mismatched SPKI pin against `gate_tls_cert_pem` fails closed
+    let bad_pin_trust = resolve_hermes_gate_trust(Some(&good.cert_pem), Some([0xbb; 32])).unwrap();
+    assert!(build_hermes_tls_client(vm_id, &bad_pin_trust).is_err());
+
+    // Wrong vm_id against `gate_tls_cert_pem` fails closed
+    assert!(build_hermes_tls_client("vm-other", &trust_pem).is_err());
+
+    // Expired certificate fails closed on both CertPem and SpkiPin
+    let expired = build_p256_gate_tls(TestCertSpec {
+        not_before_utc: b"200101000000Z",
+        not_after_utc: b"210101000000Z",
+        ..TestCertSpec::valid_for_vm(vm_id, &san)
+    });
+    let exp_trust = resolve_hermes_gate_trust(Some(&expired.cert_pem), None).unwrap();
+    assert!(build_hermes_tls_client(vm_id, &exp_trust).is_err());
+
+    // Wrong EKU (clientAuth OID `1.3.6.1.5.5.7.3.2` instead of serverAuth) fails closed
+    let client_only = build_p256_gate_tls(TestCertSpec {
+        eku_oid: Some(&[0x2b, 0x06, 0x01, 0x05, 0x05, 0x07, 0x03, 0x02]),
+        ..TestCertSpec::valid_for_vm(vm_id, &san)
+    });
+    let eku_trust = resolve_hermes_gate_trust(Some(&client_only.cert_pem), None).unwrap();
+    assert!(build_hermes_tls_client(vm_id, &eku_trust).is_err());
+
+    // Missing SAN fails closed
+    let no_san = build_p256_gate_tls(TestCertSpec {
+        san_dns: None,
+        ..TestCertSpec::valid_for_vm(vm_id, &san)
+    });
+    let no_san_trust = resolve_hermes_gate_trust(Some(&no_san.cert_pem), None).unwrap();
+    assert!(build_hermes_tls_client(vm_id, &no_san_trust).is_err());
+
+    // Pinned-SPKI verifier (`HermesPinnedSpkiVerifier`) direct unit checks:
     let provider = rustls::crypto::ring::default_provider();
     let algs = provider.signature_verification_algorithms;
-    let wrong_pin = [0xaa_u8; 32];
-    let verifier = HermesGateTlsVerifier::new(algs, Some(wrong_pin));
-    let sni = ServerName::try_from(HERMES_TLS_SERVER_NAME).unwrap();
+    let sni = hermes_gate_server_name(vm_id).unwrap();
+    let spki_ok = HermesPinnedSpkiVerifier::new(algs, good.spki_sha256, vm_id);
+    assert!(
+        spki_ok
+            .verify_server_cert(&good.cert_der, &[], &sni, &[], UnixTime::now())
+            .is_ok()
+    );
+    // Rejects intermediate chain, wrong SPKI, expired leaf, or wrong VM id
+    assert!(
+        spki_ok
+            .verify_server_cert(
+                &good.cert_der,
+                std::slice::from_ref(&good.cert_der),
+                &sni,
+                &[],
+                UnixTime::now()
+            )
+            .is_err()
+    );
+    let spki_wrong = HermesPinnedSpkiVerifier::new(algs, [0xaa; 32], vm_id);
+    assert!(
+        spki_wrong
+            .verify_server_cert(&good.cert_der, &[], &sni, &[], UnixTime::now())
+            .is_err()
+    );
+    let spki_other_vm = HermesPinnedSpkiVerifier::new(algs, good.spki_sha256, "vm-other");
+    assert!(
+        spki_other_vm
+            .verify_server_cert(&good.cert_der, &[], &sni, &[], UnixTime::now())
+            .is_err()
+    );
 
-    // SPKI mismatch on self-signed leaf
-    let err = verifier
-        .verify_server_cert(&cert_der, &[], &sni, &[], UnixTime::now())
-        .unwrap_err();
-    assert!(err.to_string().contains("does not match pinned digest"));
-
-    // TLS 1.2 handshake is strictly refused by HermesGateTlsVerifier::verify_tls12_signature
-    let tls12_key = SandboxOwnerKey::generate().expect("generate key");
-    let tls12_cert = tls12_key.self_signed_client_cert_der();
-    let tls12_pk = tls12_key.pkcs8_private_key_der();
+    // In-memory TLS 1.2 handshake invokes verify_tls12_signature and fails closed
     let prov12 = Arc::new(rustls::crypto::ring::default_provider());
     let scfg12 = Arc::new(
         ServerConfig::builder_with_provider(Arc::clone(&prov12))
             .with_protocol_versions(&[&rustls::version::TLS12])
             .unwrap()
             .with_no_client_auth()
-            .with_single_cert(vec![tls12_cert], tls12_pk)
+            .with_single_cert(
+                vec![good.cert_der.clone()],
+                PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(good.pkcs8_der)),
+            )
             .unwrap(),
     );
     let ccfg12 = Arc::new(
@@ -144,10 +356,14 @@ fn verifier_rejects_tls12_wrong_spki_pin_and_malformed_non_self_signed_leaves() 
             .with_protocol_versions(&[&rustls::version::TLS12])
             .unwrap()
             .dangerous()
-            .with_custom_certificate_verifier(Arc::new(HermesGateTlsVerifier::new(algs, None)))
+            .with_custom_certificate_verifier(Arc::new(HermesPinnedSpkiVerifier::new(
+                algs,
+                good.spki_sha256,
+                vm_id,
+            )))
             .with_no_client_auth(),
     );
-    let mut cli12 = ClientConnection::new(ccfg12, sni.clone()).unwrap();
+    let mut cli12 = ClientConnection::new(ccfg12, sni).unwrap();
     let mut srv12 = ServerConnection::new(scfg12).unwrap();
     let mut wire = Vec::new();
     cli12.write_tls(&mut wire).unwrap();
@@ -160,34 +376,6 @@ fn verifier_rejects_tls12_wrong_spki_pin_and_malformed_non_self_signed_leaves() 
     cli12.read_tls(&mut wire.as_slice()).unwrap();
     let tls12_err = cli12.process_new_packets().unwrap_err();
     assert!(tls12_err.to_string().contains("TLS 1.2 is refused"));
-
-    // With intermediates present, exercises validate_non_self_signed_leaf (and matching pin)
-    let verifier_ok = HermesGateTlsVerifier::new(algs, Some(spki_sha));
-    assert!(
-        verifier_ok
-            .verify_server_cert(
-                &cert_der,
-                std::slice::from_ref(&cert_der),
-                &sni,
-                &[],
-                UnixTime::now(),
-            )
-            .is_ok()
-    );
-
-    // Malformed DER under non-empty intermediates
-    let bad_der = CertificateDer::from(vec![0x30, 0x01, 0x00]);
-    assert!(
-        verifier_ok
-            .verify_server_cert(
-                &bad_der,
-                std::slice::from_ref(&cert_der),
-                &sni,
-                &[],
-                UnixTime::now()
-            )
-            .is_err()
-    );
 }
 
 fn spawn_mock_hermes_gate_server(
@@ -200,14 +388,28 @@ fn spawn_mock_hermes_gate_server(
         let conn = ServerConnection::new(gate_tls_cfg).unwrap();
         let mut tls = StreamOwned::new(conn, sock);
         let mut req_buf = Vec::new();
-        let mut tmp = [0_u8; 2048];
-        while !req_buf.windows(4).any(|w| w == b"\r\n\r\n") {
+        let mut tmp = [0_u8; 4096];
+        let mut expected_total = None;
+        while expected_total.is_none_or(|want| req_buf.len() < want) {
             let n = tls.read(&mut tmp).unwrap();
             assert!(n > 0);
             req_buf.extend_from_slice(&tmp[..n]);
+            if expected_total.is_none()
+                && let Some(pos) = req_buf.windows(4).position(|w| w == b"\r\n\r\n")
+            {
+                let head = std::str::from_utf8(&req_buf[..pos]).unwrap();
+                let cl = head
+                    .lines()
+                    .find_map(|l| {
+                        l.to_ascii_lowercase()
+                            .strip_prefix("content-length:")
+                            .and_then(|v| v.trim().parse::<usize>().ok())
+                    })
+                    .unwrap_or(0);
+                expected_total = Some(pos + 4 + cl);
+            }
         }
-        let req_str = String::from_utf8_lossy(&req_buf);
-        assert!(req_str.starts_with("GET /v1/dashboard HTTP/1.1\r\n"));
+        assert!(req_buf.starts_with(b"POST /v1/dashboard HTTP/1.1\r\n"));
         // Pause so the tunnel client emits `{"type":"ping"}` while waiting for response.
         std::thread::sleep(Duration::from_millis(90));
         let large_body = vec![b'H'; 300 * 1024];
@@ -225,15 +427,16 @@ fn spawn_mock_hermes_gate_server(
 }
 
 #[test]
-fn splice_encrypts_end_to_end_tls13_emits_ping_keepalive_and_never_emits_ack_text() {
-    let (gate_tls_cfg, gate_spki_sha, _) = build_hermes_gate_tls_server();
-    let (gate_addr, gate_thread) = spawn_mock_hermes_gate_server(gate_tls_cfg);
+#[expect(
+    clippy::too_many_lines,
+    reason = "exercises end-to-end RootCertStore TLS 1.3 pinning, bounded 24-chunk uplink drain, ping keepalive, and zero-ack enforcement together"
+)]
+fn splice_pins_root_cert_pem_bounds_uplink_drain_emits_ping_and_never_emits_ack_text() {
+    let vm_id = "vm-1";
+    let san = format!("{vm_id}.{HERMES_GATE_DOMAIN_SUFFIX}");
+    let gate = build_p256_gate_tls(TestCertSpec::valid_for_vm(vm_id, &san));
+    let (gate_addr, gate_thread) = spawn_mock_hermes_gate_server(gate.server_cfg);
 
-    // Strict `agentcore/tunnel.py` mock WebSocket bridge:
-    // - Verifies `?ticket=`
-    // - Sends `{"type":"ready"}` and an RFC 6455 `PING`
-    // - Asserts NO binary frame contains plaintext HTTP (`GET /v1/dashboard` or `200 OK`)
-    // - Asserts EVERY text frame from client is strictly `{"type":"ping"}` (zero `ack` frames!)
     let ws_listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let ws_port = ws_listener.local_addr().unwrap().port();
     let ping_count = Arc::new(AtomicUsize::new(0));
@@ -257,7 +460,7 @@ fn splice_encrypts_end_to_end_tls13_emits_ping_keepalive_and_never_emits_ack_tex
             while let Some((opcode, payload)) = read_masked_ws_frame(&mut ws_sock) {
                 match opcode {
                     OPCODE_BINARY => {
-                        if payload.windows(16).any(|w| w == b"GET /v1/dashboar") {
+                        if payload.windows(18).any(|w| w == b"POST /v1/dashboard") {
                             saw_plaintext_up.store(true, Ordering::SeqCst);
                         }
                         if gate_write.write_all(&payload).is_ok() {
@@ -295,21 +498,26 @@ fn splice_encrypts_end_to_end_tls13_emits_ping_keepalive_and_never_emits_ack_tex
         up.join().unwrap();
     });
 
-    // Local browser / Hermes Desktop App loopback listener pair
+    // Send > 384 KiB (24 x 16 KiB chunks > MAX_UPLINK_CHUNKS_PER_PASS = 16) to exercise bounded
+    // uplink draining across multiple pump iterations while also receiving > 300 KiB downlink.
+    let upload_body = vec![b'U'; 384 * 1024];
     let local_listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let local_addr = local_listener.local_addr().unwrap();
     let browser_thread = std::thread::spawn(move || {
         let mut browser = TcpStream::connect(local_addr).unwrap();
-        browser
-            .write_all(b"GET /v1/dashboard HTTP/1.1\r\nHost: 127.0.0.1:9119\r\n\r\n")
-            .unwrap();
+        let head = format!(
+            "POST /v1/dashboard HTTP/1.1\r\nHost: 127.0.0.1:9119\r\nContent-Length: {}\r\n\r\n",
+            upload_body.len()
+        );
+        browser.write_all(head.as_bytes()).unwrap();
+        browser.write_all(&upload_body).unwrap();
         let mut resp = Vec::new();
         browser.read_to_end(&mut resp).unwrap();
         resp
     });
 
     let (accepted_local, _) = local_listener.accept().unwrap();
-    let ws_url = format!("ws://127.0.0.1:{ws_port}/ws/hermes/instances/vm-1/tunnel/");
+    let ws_url = format!("ws://127.0.0.1:{ws_port}/ws/hermes/instances/{vm_id}/tunnel/");
     let api_origin = format!("http://127.0.0.1:{ws_port}");
     let mut ws = WsByteStream::connect_hermes_with_heartbeat(
         &ws_url,
@@ -319,9 +527,10 @@ fn splice_encrypts_end_to_end_tls13_emits_ping_keepalive_and_never_emits_ack_tex
         Duration::from_millis(30),
     )
     .unwrap();
-    let tls_cfg = hermes_tls_client_config(Some(gate_spki_sha));
-    let stats = splice_hermes_tls_stream(accepted_local, &mut ws, tls_cfg).unwrap();
-    assert!(stats.bytes_up > 20);
+    let trust = resolve_hermes_gate_trust(Some(&gate.cert_pem), Some(gate.spki_sha256)).unwrap();
+    let tls_client = build_hermes_tls_client(vm_id, &trust).unwrap();
+    let stats = splice_hermes_tls_stream(accepted_local, &mut ws, &tls_client).unwrap();
+    assert!(stats.bytes_up >= 384 * 1024);
     assert!(stats.bytes_down >= 300 * 1024);
 
     let resp = browser_thread.join().unwrap();
@@ -338,10 +547,12 @@ fn splice_encrypts_end_to_end_tls13_emits_ping_keepalive_and_never_emits_ack_tex
 }
 
 #[test]
-fn splice_propagates_tunnel_control_errors_and_close_frames() {
-    let (gate_tls_cfg, gate_spki_sha, _) = build_hermes_gate_tls_server();
+fn splice_with_spki_only_pin_succeeds_and_propagates_tunnel_control_errors() {
+    let vm_id = "vm-1";
+    let san = format!("{vm_id}.{HERMES_GATE_DOMAIN_SUFFIX}");
+    let gate = build_p256_gate_tls(TestCertSpec::valid_for_vm(vm_id, &san));
+    let gate_tls_cfg = gate.server_cfg;
 
-    // Case 1: Server sends `{"type":"error","code":"revoked"}` mid-session after TLS 1.3 handshake
     let ws_listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let ws_port = ws_listener.local_addr().unwrap().port();
     let gate_listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -368,7 +579,6 @@ fn splice_propagates_tunnel_control_errors_and_close_frames() {
         let mut gate_write = gate_tcp.try_clone().unwrap();
         let mut ws_write = ws_sock.try_clone().unwrap();
 
-        // Relay handshake frames then inject `{"type":"error","code":"revoked"}`
         let down = std::thread::spawn(move || {
             let mut buf = [0_u8; 8192];
             let mut gate_read = gate_tcp;
@@ -406,7 +616,7 @@ fn splice_propagates_tunnel_control_errors_and_close_frames() {
     let _client_sock = TcpStream::connect(local_addr).unwrap();
     let (accepted_local, _) = local_listener.accept().unwrap();
 
-    let ws_url = format!("ws://127.0.0.1:{ws_port}/ws/hermes/instances/vm-1/tunnel/");
+    let ws_url = format!("ws://127.0.0.1:{ws_port}/ws/hermes/instances/{vm_id}/tunnel/");
     let api_origin = format!("http://127.0.0.1:{ws_port}");
     let mut ws = WsByteStream::connect_hermes_for_api(
         &ws_url,
@@ -415,10 +625,12 @@ fn splice_propagates_tunnel_control_errors_and_close_frames() {
         Instant::now() + Duration::from_secs(5),
     )
     .unwrap();
+    let spki_trust = resolve_hermes_gate_trust(None, Some(gate.spki_sha256)).unwrap();
+    let tls_client = build_hermes_tls_client(vm_id, &spki_trust).unwrap();
     let err = splice_hermes_tls_stream_with_timings(
         accepted_local,
         &mut ws,
-        hermes_tls_client_config(Some(gate_spki_sha)),
+        &tls_client,
         HermesSpliceTimings {
             poll_slice: Duration::from_millis(5),
             io_timeout: Duration::from_secs(2),

@@ -12,8 +12,8 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use hippius::routes::hermes;
-use hippius::sandbox::test_support::spawn_mock_agent;
-use hippius::sandbox::{SandboxOwnerKey, compute_ws_accept};
+use hippius::sandbox::compute_ws_accept;
+use hippius::sandbox::test_support::spawn_mock_hermes_gate;
 use serde_json::{Value, json};
 
 use crate::common::{
@@ -152,10 +152,14 @@ fn models_list_and_info_support_json_text_aliases_and_selectors() {
     assert_eq!(reqs[0].header("x-hippius-account"), Some(MEMBER));
     assert_eq!(reqs[0].header("x-hippius-project"), Some(PROJECT));
 
-    // Billing selector is refused on Hermes routes
+    // Billing selector is refused on Hermes routes, and project selector is refused on
+    // account-only `/api/hermes/usage/limits/` (`hermes caps`)
     Hippius::against(&Home::new(), &server)
         .run(&["--billing", BILLING, "hermes", "list"])
         .fails(2, "billing_scope_unsupported");
+    Hippius::against(&Home::new(), &server)
+        .run(&["--project", PROJECT, "hermes", "caps"])
+        .fails(2, "project_scope_unsupported");
 }
 
 #[test]
@@ -174,11 +178,6 @@ fn launch_and_rotate_password_handle_one_time_secrets_caps_and_sealed_flags() {
         "dashboard_password": "one-time-launch-pw-xyz",
     })
     .to_string();
-    let limits_body = json!({
-        "monthly_cap_micros": 100_000_000,
-        "routine_daily_cap_micros": 25_500_000,
-    })
-    .to_string();
     let rotated_body = json!({
         "vm_id": VM_ID,
         "state": "running",
@@ -195,11 +194,6 @@ fn launch_and_rotate_password_handle_one_time_secrets_caps_and_sealed_flags() {
                 Reply::json(201, &created_body),
                 Reply::json(201, &created_body),
             ],
-        ),
-        route_of(
-            &hermes::USAGE_LIMITS_UPDATE,
-            [],
-            Reply::json(200, &limits_body),
         ),
         route_of(
             &hermes::INSTANCE_UPDATE,
@@ -315,7 +309,7 @@ fn launch_and_rotate_password_handle_one_time_secrets_caps_and_sealed_flags() {
     );
 
     let reqs = server.requests();
-    assert_eq!(reqs.len(), 4);
+    assert_eq!(reqs.len(), 3);
     let launch_req_1: Value = serde_json::from_slice(&reqs[0].body).unwrap();
     assert_eq!(
         launch_req_1,
@@ -324,26 +318,20 @@ fn launch_and_rotate_password_handle_one_time_secrets_caps_and_sealed_flags() {
             "flavor": "large",
             "region": "FR",
             "default_model": "claude-opus-5-5",
+            "monthly_cap_micros": 100_000_000,
+            "routine_daily_cap_micros": 25_500_000,
             "backup_schedule_seconds": 3600,
             "restore_from_snapshot_id": SNAPSHOT_ID,
             "dashboard_username": "ops_admin",
         })
     );
-    let limits_req_1: Value = serde_json::from_slice(&reqs[1].body).unwrap();
-    assert_eq!(
-        limits_req_1,
-        json!({
-            "monthly_cap_micros": 100_000_000,
-            "routine_daily_cap_micros": 25_500_000,
-        })
-    );
-    let launch_req_2: Value = serde_json::from_slice(&reqs[2].body).unwrap();
+    let launch_req_2: Value = serde_json::from_slice(&reqs[1].body).unwrap();
     assert_eq!(launch_req_2["key_mode"], "customer");
     assert_eq!(launch_req_2["guardian_pubkey"], gk);
     assert_eq!(launch_req_2["guardian_endpoint"], "100.64.0.10:7443");
     assert_eq!(launch_req_2["backup_schedule_seconds"], 21_600);
 
-    let rot_req: Value = serde_json::from_slice(&reqs[3].body).unwrap();
+    let rot_req: Value = serde_json::from_slice(&reqs[2].body).unwrap();
     assert_eq!(rot_req, json!({ "rotate_dashboard_password": true }));
 }
 
@@ -600,12 +588,16 @@ fn tunnel_refuses_non_loopback_without_allow_lan_and_splices_end_to_end_tls13() 
         .ok();
     assert_eq!(dry["requests"].as_array().unwrap().len(), 2);
 
-    // Build mock inner CVM `hermes-gate` TLS 1.3 server
-    let gate_key = SandboxOwnerKey::generate().unwrap();
-    let (gate_addr, spki_sha, gate_thread) = spawn_mock_agent(&gate_key, 1, |first_line, _body| {
-        assert_eq!(first_line, "GET /api/health HTTP/1.1");
-        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 15\r\nConnection: close\r\n\r\n{\"hermes\":true}".to_owned()
-    });
+    // Build mock inner CVM `hermes-gate` ECDSA P-256 TLS 1.3 server (`CN = vm-hermes-1a2b`,
+    // `SAN = vm-hermes-1a2b.hermes.hippius.internal`, `serverAuth` EKU)
+    let (gate_addr, gate_cert_pem, spki_sha, gate_thread) = spawn_mock_hermes_gate(
+        VM_ID,
+        1,
+        |first_line, _body| {
+            assert_eq!(first_line, "GET /api/health HTTP/1.1");
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 15\r\nConnection: close\r\n\r\n{\"hermes\":true}".to_owned()
+        },
+    );
     let spki_hex = hex_lower(&spki_sha);
 
     // Build mock backend `ws/hermes/instances/<vm_id>/tunnel/?ticket=...` relay
@@ -737,10 +729,8 @@ fn tunnel_refuses_non_loopback_without_allow_lan_and_splices_end_to_end_tls13() 
                 &json!({
                     "vm_id": VM_ID,
                     "state": "running",
-                    "attestation": {
-                        "verified": true,
-                        "ratls_spki_sha256": spki_hex,
-                    }
+                    "gate_tls_cert_pem": gate_cert_pem,
+                    "gate_tls_spki_sha256": spki_hex,
                 })
                 .to_string(),
             ),
@@ -754,6 +744,8 @@ fn tunnel_refuses_non_loopback_without_allow_lan_and_splices_end_to_end_tls13() 
                     "ticket": "tkt_hermes_cli_e2e",
                     "ws_url": format!("ws://127.0.0.1:{ws_port}/ws/hermes/instances/{VM_ID}/tunnel/?ticket=tkt_hermes_cli_e2e"),
                     "expires_in": 30,
+                    "gate_tls_cert_pem": gate_cert_pem,
+                    "gate_tls_spki_sha256": spki_hex,
                 })
                 .to_string(),
             ),
@@ -815,4 +807,70 @@ fn tunnel_refuses_non_loopback_without_allow_lan_and_splices_end_to_end_tls13() 
 
     gate_thread.join().unwrap();
     ws_thread.join().unwrap();
+
+    // Unpinned tunnel connection (neither `gate_tls_cert_pem` nor `gate_tls_spki_sha256` nor
+    // `--pin-spki-sha256`) MUST fail closed with HTTP 502 and never connect to the WS bridge.
+    let unpinned_api = Server::start(vec![
+        route_of(
+            &hermes::INSTANCE,
+            [&VM_ID],
+            Reply::json(200, &json!({ "vm_id": VM_ID, "state": "running" }).to_string()),
+        ),
+        route_of(
+            &hermes::INSTANCE_SOCKETS,
+            [&VM_ID],
+            Reply::json(
+                201,
+                &json!({
+                    "ticket": "tkt_unpinned_refused",
+                    "ws_url": format!("ws://127.0.0.1:{ws_port}/ws/hermes/instances/{VM_ID}/tunnel/?ticket=tkt_unpinned_refused"),
+                    "expires_in": 30,
+                })
+                .to_string(),
+            ),
+        ),
+    ]);
+    let probe2 = TcpListener::bind("127.0.0.1:0").unwrap();
+    let local_bind2 = probe2.local_addr().unwrap();
+    drop(probe2);
+    let bind_str2 = local_bind2.to_string();
+    let mut cmd2 = crate::common::command(&home);
+    let api_url2 = unpinned_api.url();
+    cmd2.env("HIPPIUS_TOKEN", crate::common::TOKEN)
+        .env("HIPPIUS_TOKEN_ORIGIN", api_url2)
+        .args([
+            "--api-url",
+            api_url2,
+            "hermes",
+            "tunnel",
+            VM_ID,
+            "--bind",
+            &bind_str2,
+            "--max-connections",
+            "1",
+        ])
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    let child2 = cmd2.spawn().unwrap();
+    let mut browser2 = None;
+    for _ in 0..100 {
+        if let Ok(sock) = TcpStream::connect(local_bind2) {
+            browser2 = Some(sock);
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let mut browser2 = browser2.expect("connect to local unpinned tunnel listener");
+    browser2
+        .write_all(b"GET /api/health HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
+        .unwrap();
+    let mut err_resp = String::new();
+    browser2.read_to_string(&mut err_resp).unwrap();
+    assert!(
+        err_resp.starts_with("HTTP/1.1 502 Bad Gateway\r\n"),
+        "{err_resp}"
+    );
+    assert!(err_resp.contains("gate_tls_cert_pem"), "{err_resp}");
+    let out2 = child2.wait_with_output().unwrap();
+    assert_eq!(out2.status.code(), Some(0));
 }

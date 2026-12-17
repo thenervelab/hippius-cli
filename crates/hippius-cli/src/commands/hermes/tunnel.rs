@@ -1,7 +1,9 @@
 //! `hippius hermes tunnel`: local loopback TCP listener (`127.0.0.1:9119` by default) that mints a
 //! fresh single-use 30-second tunnel ticket per incoming TCP connection, connects over `WebSocket`
-//! (`{"type":"ready"}` + 30-second `{"type":"ping"}` text keepalives), and splices end-to-end TLS
-//! 1.3 directly to `hermes-gate` (`:443` inside the SEV-SNP CVM).
+//! (`{"type":"ready"}` + 30-second `{"type":"ping"}` text keepalives), and splices authenticated
+//! end-to-end TLS 1.3 directly to `hermes-gate` (`:443` inside the SEV-SNP CVM, pinned fail-closed
+//! to `gate_tls_cert_pem` or `gate_tls_spki_sha256` with `ServerName`
+//! `<vm_id>.hermes.hippius.internal`).
 
 use std::io::{self, Write as _};
 use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
@@ -11,7 +13,8 @@ use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 use std::time::{Duration, Instant};
 
 use hippius::hermes_tunnel::{
-    hermes_tls_client_config, parse_spki_pin_hex, splice_hermes_tls_stream,
+    HermesGateTlsClient, build_hermes_tls_client, parse_spki_pin_hex, resolve_hermes_gate_trust,
+    splice_hermes_tls_stream,
 };
 use hippius::routes::hermes::{
     self, HermesInstanceView, HermesSocketTicketBody, HermesSocketTicketView,
@@ -33,10 +36,16 @@ const MAX_ACTIVE_TUNNEL_SESSIONS: usize = 16;
 /// Handshake deadline for upgrading the `WebSocket` and awaiting `{"type":"ready"}` (`30s`).
 const TUNNEL_CONNECT_DEADLINE: Duration = Duration::from_secs(30);
 
+#[derive(Clone, Default)]
+struct BaseInstanceTrust {
+    cert_pem: Option<String>,
+    spki_pin: Option<[u8; 32]>,
+}
+
 struct VerifiedTunnelTicket {
     ticket: String,
     ws_url: String,
-    pinned_spki: Option<[u8; 32]>,
+    tls_client: HermesGateTlsClient,
 }
 
 enum AcceptedConn {
@@ -74,8 +83,14 @@ pub(super) fn run(ctx: &Context<'_>, args: &HermesTunnel) -> Result<Printed> {
     }
 
     let inst_doc = ctx.send(&client, &instance_req)?.document()?;
-    let inst_pin = extract_instance_spki_pin(&inst_doc)?;
-    let base_pin = explicit_pin.or(inst_pin);
+    let base_trust = extract_instance_trust(&inst_doc, explicit_pin)?;
+    // Validate any already-present trust material eagerly before binding the local port; if the
+    // instance response omits both `gate_tls_cert_pem` and `gate_tls_spki_sha256`, per-connection
+    // socket ticket minting must still supply one or fail closed.
+    if base_trust.cert_pem.is_some() || base_trust.spki_pin.is_some() {
+        let trust = resolve_hermes_gate_trust(base_trust.cert_pem.as_deref(), base_trust.spki_pin)?;
+        let _validated = build_hermes_tls_client(vm_id.as_str(), &trust)?;
+    }
 
     let listener = TcpListener::bind(args.bind).map_err(|err| {
         Error::usage(
@@ -111,7 +126,7 @@ pub(super) fn run(ctx: &Context<'_>, args: &HermesTunnel) -> Result<Printed> {
         ctx,
         &client,
         &listener,
-        (vm_id, base_pin, args.max_connections),
+        (vm_id, &base_trust, args.max_connections),
     )?;
 
     Ok(Printed::Document(json!({
@@ -148,24 +163,38 @@ fn build_socket_ticket_request(vm_id: &VmId) -> Request {
         .listed_by(HERMES_LIST_COMMAND)
 }
 
-fn extract_instance_spki_pin(doc: &Value) -> Result<Option<[u8; 32]>> {
+fn extract_instance_trust(
+    doc: &Value,
+    explicit_pin: Option<[u8; 32]>,
+) -> Result<BaseInstanceTrust> {
     let view: HermesInstanceView = view_of(doc);
-    let Some(hex_str) = view
-        .attestation
-        .as_ref()
-        .and_then(|att| att.ratls_spki_sha256.as_deref())
+    let cert_pem = view
+        .gate_tls_cert_pem
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty());
+    let inst_pin = view
+        .gate_tls_spki_sha256
+        .as_deref()
+        .or_else(|| {
+            view.attestation
+                .as_ref()
+                .and_then(|att| att.ratls_spki_sha256.as_deref())
+        })
+        .map(str::trim)
         .filter(|s| !s.is_empty())
-    else {
-        return Ok(None);
-    };
-    parse_spki_pin_hex(hex_str, "attestation.ratls_spki_sha256").map(Some)
+        .map(|hex| parse_spki_pin_hex(hex, "gate_tls_spki_sha256"))
+        .transpose()?;
+    Ok(BaseInstanceTrust {
+        cert_pem,
+        spki_pin: explicit_pin.or(inst_pin),
+    })
 }
 
 fn mint_connection_ticket(
     ctx: &Context<'_>,
     client: &Client,
     vm_id: &VmId,
-    base_pin: Option<[u8; 32]>,
+    base_trust: &BaseInstanceTrust,
 ) -> Result<VerifiedTunnelTicket> {
     let req = build_socket_ticket_request(vm_id);
     let doc = ctx.send(client, &req)?.document()?;
@@ -179,17 +208,33 @@ fn mint_connection_ticket(
         .filter(|s| !s.is_empty())
         .ok_or_else(|| Error::internal("the tunnel socket response omitted `ws_url`"))?;
     validate_ws_url_for_api(&ws_url, &ticket, client.origin_str())?;
-    let ticket_pin = tkt
-        .tls_spki_sha256
+
+    let ticket_pem = tkt
+        .gate_tls_cert_pem
         .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let cert_pem = ticket_pem.or(base_trust.cert_pem.as_deref());
+
+    let ticket_pin = tkt
+        .gate_tls_spki_sha256
+        .as_deref()
+        .or(tkt.tls_spki_sha256.as_deref())
         .or(tkt.ratls_spki_sha256.as_deref())
+        .map(str::trim)
         .filter(|s| !s.is_empty())
-        .map(|hex| parse_spki_pin_hex(hex, "tls_spki_sha256"))
+        .map(|hex| parse_spki_pin_hex(hex, "gate_tls_spki_sha256"))
         .transpose()?;
+    let spki_pin = base_trust.spki_pin.or(ticket_pin);
+
+    // Fail closed if neither `gate_tls_cert_pem` nor an SPKI SHA-256 pin is available.
+    let trust = resolve_hermes_gate_trust(cert_pem, spki_pin)?;
+    let tls_client = build_hermes_tls_client(vm_id.as_str(), &trust)?;
+
     Ok(VerifiedTunnelTicket {
         ticket,
         ws_url,
-        pinned_spki: base_pin.or(ticket_pin),
+        tls_client,
     })
 }
 
@@ -197,7 +242,7 @@ fn serve_tunnel_connections(
     ctx: &Context<'_>,
     client: &Client,
     listener: &TcpListener,
-    (vm_id, base_pin, max_connections): (&VmId, Option<[u8; 32]>, Option<u64>),
+    (vm_id, base_trust, max_connections): (&VmId, &BaseInstanceTrust, Option<u64>),
 ) -> Result<u64> {
     let listener_clone = listener.try_clone().map_err(map_listener_io_err)?;
     let (tx, rx) = sync_channel::<AcceptedConn>(32);
@@ -212,7 +257,7 @@ fn serve_tunnel_connections(
         dispatch_accepted_connections(
             scope,
             (ctx, client, &rx),
-            (vm_id, &api_origin, base_pin, connect_timeout),
+            (vm_id, &api_origin, base_trust, connect_timeout),
             &active_sessions,
             max_connections,
         )
@@ -248,7 +293,7 @@ fn accept_loop(
 fn dispatch_accepted_connections<'scope>(
     scope: &'scope std::thread::Scope<'scope, '_>,
     (ctx, client, rx): (&Context<'_>, &Client, &Receiver<AcceptedConn>),
-    (vm_id, api_origin, base_pin, connect_timeout): (&VmId, &str, Option<[u8; 32]>, Duration),
+    (vm_id, api_origin, base_trust, connect_timeout): (&VmId, &str, &BaseInstanceTrust, Duration),
     active_sessions: &'scope Arc<AtomicUsize>,
     max_connections: Option<u64>,
 ) -> Result<u64> {
@@ -273,7 +318,7 @@ fn dispatch_accepted_connections<'scope>(
                     );
                     continue;
                 }
-                match mint_connection_ticket(ctx, client, vm_id, base_pin) {
+                match mint_connection_ticket(ctx, client, vm_id, base_trust) {
                     Ok(verified) => {
                         let origin = api_origin.to_owned();
                         drop(scope.spawn(move || {
@@ -338,8 +383,7 @@ fn run_one_spliced_connection(
             return;
         }
     };
-    let tls_cfg = hermes_tls_client_config(verified.pinned_spki);
-    let _outcome = splice_hermes_tls_stream(local_sock, &mut ws, tls_cfg);
+    let _outcome = splice_hermes_tls_stream(local_sock, &mut ws, &verified.tls_client);
 }
 
 fn write_local_http_error(sock: &mut TcpStream, status: &str, body: &str) {

@@ -51,9 +51,13 @@ const PROJECT_PREFIXES: &[&str] = &[
     "/api/dns/",
 ];
 
-/// Inside those prefixes, the compute billing reads, which take a billing account instead.
-pub(crate) const PROJECT_EXCLUDED_PATHS: &[&str] =
-    &["/api/compute/usage/", "/api/compute/billing/summary/"];
+/// Inside those prefixes, the compute billing reads (which take a billing account instead) and
+/// the account-level Hermes inference usage limits.
+pub(crate) const PROJECT_EXCLUDED_PATHS: &[&str] = &[
+    "/api/compute/usage/",
+    "/api/compute/billing/summary/",
+    "/api/hermes/usage/limits/",
+];
 
 /// Inside those prefixes, the S3 master keys, which only the Default project has: a
 /// project's master key is held by the backend.

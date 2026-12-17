@@ -6,10 +6,16 @@ use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::Duration;
 
+use base64ct::{Base64, Encoding as _};
+use ring::rand::SystemRandom;
+use ring::signature::{ECDSA_P256_SHA256_ASN1_SIGNING, EcdsaKeyPair, KeyPair as _};
+use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
 use rustls::{ServerConfig, ServerConnection, StreamOwned};
 
 use super::{SandboxOwnerKey, compute_ws_accept};
-use crate::app_verify::ratls::inspect_leaf;
+use crate::app_verify::der::encode_tlv;
+use crate::app_verify::ratls::{inspect_leaf, spki_sha256};
+use crate::hermes_tunnel::HERMES_GATE_DOMAIN_SUFFIX;
 
 /// Spawns a loopback TLS 1.3 mock sandbox agent presenting `agent`'s self-signed Ed25519 leaf
 /// certificate and serving `requests` sequential HTTP/1.1 requests via `handler(first_line, body)`.
@@ -96,6 +102,206 @@ where
         }
     });
     (addr, leaf.spki_sha256, handle)
+}
+
+/// Spawns a loopback TLS 1.3 mock `hermes-gate` presenting a realistic ECDSA P-256 self-signed
+/// server certificate (`CN = <vm_id>`, SAN `<vm_id>.hermes.hippius.internal`, `serverAuth` EKU)
+/// and serving `requests` sequential HTTP/1.1 requests via `handler(first_line, body)`.
+///
+/// Returns `(loopback_addr, gate_tls_cert_pem, gate_tls_spki_sha256, join_handle)`.
+///
+/// # Panics
+///
+/// Panics if binding loopback TCP or generating the test ECDSA P-256 certificate fails.
+pub fn spawn_mock_hermes_gate<F>(
+    vm_id: &str,
+    requests: usize,
+    handler: F,
+) -> (SocketAddr, String, [u8; 32], JoinHandle<()>)
+where
+    F: Fn(&str, &[u8]) -> String + Send + 'static,
+{
+    let (cert_der, pkcs8_der, cert_pem, spki_sha) = generate_test_hermes_gate_cert(vm_id);
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let server_cfg = Arc::new(
+        ServerConfig::builder_with_provider(provider)
+            .with_protocol_versions(&[&rustls::version::TLS13])
+            .expect("TLS 1.3 supported")
+            .with_no_client_auth()
+            .with_single_cert(
+                vec![CertificateDer::from(cert_der)],
+                PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(pkcs8_der)),
+            )
+            .expect("valid synthetic hermes-gate server cert"),
+    );
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+    let addr = SocketAddr::new(
+        IpAddr::V4(Ipv4Addr::LOCALHOST),
+        listener.local_addr().expect("local addr").port(),
+    );
+    let handle = std::thread::spawn(move || {
+        serve_mock_tls_http(&listener, &server_cfg, requests, &handler);
+    });
+    (addr, cert_pem, spki_sha, handle)
+}
+
+fn generate_test_hermes_gate_cert(vm_id: &str) -> (Vec<u8>, Vec<u8>, String, [u8; 32]) {
+    let rng = SystemRandom::new();
+    let pkcs8 = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, &rng)
+        .expect("generate p256 key");
+    let kp = EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, pkcs8.as_ref(), &rng)
+        .expect("parse p256 key");
+
+    let spki_alg = encode_tlv(
+        0x30,
+        &[
+            encode_tlv(0x06, &[0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01]),
+            encode_tlv(0x06, &[0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07]),
+        ]
+        .concat(),
+    );
+    let mut pub_bits = vec![0x00];
+    pub_bits.extend_from_slice(kp.public_key().as_ref());
+    let spki_der = encode_tlv(0x30, &[spki_alg, encode_tlv(0x03, &pub_bits)].concat());
+    let sig_alg = encode_tlv(
+        0x30,
+        &encode_tlv(0x06, &[0x2a, 0x86, 0x48, 0xce, 0x3d, 0x04, 0x03, 0x02]),
+    );
+    let cn_atav = encode_tlv(
+        0x30,
+        &[
+            encode_tlv(0x06, &[0x55, 0x04, 0x03]),
+            encode_tlv(0x0c, vm_id.as_bytes()),
+        ]
+        .concat(),
+    );
+    let name = encode_tlv(0x30, &encode_tlv(0x31, &cn_atav));
+    let validity = encode_tlv(
+        0x30,
+        &[
+            encode_tlv(0x17, b"250101000000Z"),
+            encode_tlv(0x17, b"360101000000Z"),
+        ]
+        .concat(),
+    );
+    let bc_ext = encode_tlv(
+        0x30,
+        &[
+            encode_tlv(0x06, &[0x55, 0x1d, 0x13]),
+            encode_tlv(0x01, &[0xff]),
+            encode_tlv(0x04, &encode_tlv(0x30, &[])),
+        ]
+        .concat(),
+    );
+    let san_dns = format!("{vm_id}.{HERMES_GATE_DOMAIN_SUFFIX}");
+    let san_ext = encode_tlv(
+        0x30,
+        &[
+            encode_tlv(0x06, &[0x55, 0x1d, 0x11]),
+            encode_tlv(
+                0x04,
+                &encode_tlv(0x30, &encode_tlv(0x82, san_dns.as_bytes())),
+            ),
+        ]
+        .concat(),
+    );
+    let eku_srv = encode_tlv(0x06, &[0x2b, 0x06, 0x01, 0x05, 0x05, 0x07, 0x03, 0x01]);
+    let eku_ext = encode_tlv(
+        0x30,
+        &[
+            encode_tlv(0x06, &[0x55, 0x1d, 0x25]),
+            encode_tlv(0x04, &encode_tlv(0x30, &eku_srv)),
+        ]
+        .concat(),
+    );
+    let exts = encode_tlv(
+        0xa3,
+        &encode_tlv(0x30, &[bc_ext, san_ext, eku_ext].concat()),
+    );
+    let tbs = encode_tlv(
+        0x30,
+        &[
+            encode_tlv(0xa0, &encode_tlv(0x02, &[0x02])),
+            encode_tlv(0x02, &[0x07]),
+            sig_alg.clone(),
+            name.clone(),
+            validity,
+            name,
+            spki_der.clone(),
+            exts,
+        ]
+        .concat(),
+    );
+    let sig = kp.sign(&rng, &tbs).expect("sign tbs");
+    let mut sig_bits = vec![0x00];
+    sig_bits.extend_from_slice(sig.as_ref());
+    let cert_der = encode_tlv(0x30, &[tbs, sig_alg, encode_tlv(0x03, &sig_bits)].concat());
+    let b64 = Base64::encode_string(&cert_der);
+    let cert_pem = format!("-----BEGIN CERTIFICATE-----\n{b64}\n-----END CERTIFICATE-----\n");
+    (
+        cert_der,
+        pkcs8.as_ref().to_vec(),
+        cert_pem,
+        spki_sha256(&spki_der),
+    )
+}
+
+fn serve_mock_tls_http<F>(
+    listener: &TcpListener,
+    server_cfg: &Arc<ServerConfig>,
+    requests: usize,
+    handler: &F,
+) where
+    F: Fn(&str, &[u8]) -> String,
+{
+    for _ in 0..requests {
+        let (sock, _) = listener.accept().expect("accept");
+        let conn = ServerConnection::new(Arc::clone(server_cfg)).expect("server conn");
+        let mut tls = StreamOwned::new(conn, sock);
+        let mut req_buf = Vec::new();
+        let mut tmp = [0_u8; 4096];
+        let mut header_end = None;
+        let mut expected_total = None;
+        while expected_total.is_none_or(|want| req_buf.len() < want) {
+            match tls.read(&mut tmp) {
+                Ok(n) if n > 0 => req_buf.extend_from_slice(&tmp[..n]),
+                _ => break,
+            }
+            if header_end.is_none()
+                && let Some(pos) = req_buf.windows(4).position(|w| w == b"\r\n\r\n")
+            {
+                let head = std::str::from_utf8(&req_buf[..pos]).expect("utf8 head");
+                let cl = head
+                    .lines()
+                    .find_map(|l| {
+                        l.to_ascii_lowercase()
+                            .strip_prefix("content-length:")
+                            .and_then(|v| v.trim().parse::<usize>().ok())
+                    })
+                    .unwrap_or(0);
+                header_end = Some(pos);
+                expected_total = Some(pos + 4 + cl);
+            }
+        }
+        let Some(pos) = header_end else {
+            continue;
+        };
+        let first_line = std::str::from_utf8(&req_buf[..pos])
+            .expect("utf8 head")
+            .lines()
+            .next()
+            .unwrap_or_default()
+            .to_owned();
+        let body = &req_buf[pos + 4..];
+        let resp = handler(&first_line, body);
+        drop(tls.write_all(resp.as_bytes()));
+        tls.conn.send_close_notify();
+        drop(tls.flush());
+        drop(tls.sock.shutdown(Shutdown::Write));
+        drop(tls.sock.set_read_timeout(Some(Duration::from_millis(500))));
+        let mut drain = [0_u8; 256];
+        while matches!(tls.sock.read(&mut drain), Ok(n) if n > 0) {}
+    }
 }
 
 fn write_unmasked_ws_frame(sock: &mut TcpStream, opcode: u8, payload: &[u8]) {

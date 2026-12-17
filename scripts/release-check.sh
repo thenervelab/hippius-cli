@@ -1579,7 +1579,7 @@ confirmation_required|POST|dz_a1b2c3d4e5f6a7b8|{"enabled":true}|dns zones dnssec
 -|POST|dz_a1b2c3d4e5f6a7b8|{"type":"A","name":"@","content":"203.0.113.10"}|dns records create dz_a1b2c3d4e5f6a7b8 --record-type A --name @ --content 203.0.113.10
 -|PATCH|dz_a1b2c3d4e5f6a7b8 dr_1a2b3c4d5e6f7a8b|{"content":"203.0.113.20"}|dns records update dz_a1b2c3d4e5f6a7b8 dr_1a2b3c4d5e6f7a8b --content 203.0.113.20
 confirmation_required|DELETE|dz_a1b2c3d4e5f6a7b8 dr_1a2b3c4d5e6f7a8b|null|dns records delete dz_a1b2c3d4e5f6a7b8 dr_1a2b3c4d5e6f7a8b
-reveal_required|POST|~/instances/|{"flavor":"medium","default_model":"claude-sonnet-5-5","backup_schedule_seconds":21600}|hermes launch
+reveal_required|POST|-|{"flavor":"medium","default_model":"claude-sonnet-5-5","backup_schedule_seconds":21600}|hermes launch
 -|POST|@UUID@|{"action":"start"}|hermes start @UUID@
 confirmation_required|POST|@UUID@|{"action":"stop"}|hermes stop @UUID@
 confirmation_required|POST|@UUID@|{"action":"reboot"}|hermes reboot @UUID@

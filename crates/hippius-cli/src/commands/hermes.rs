@@ -13,7 +13,7 @@ use hippius::routes::{
         HermesUpdateBody, HermesUsageLimitsBody, HermesUsageLimitsView, HermesUsageView,
     },
 };
-use hippius::{Client, Error, Failure, Request, Result, phrase, view_of};
+use hippius::{Client, Request, Result, phrase, view_of};
 use serde_json::{Value, json};
 
 use crate::cli::hermes::format_micros_as_usd;
@@ -25,10 +25,10 @@ use crate::cli::{
 use crate::commands::compute::balance_hint;
 use crate::commands::files::{save_secret, shown_once};
 use crate::commands::{
-    Decided, Printed, failed_part, keyed_list, print_body, print_body_or, print_list_with,
-    print_with, read_then_write, require_reveal_or_file, with_query,
+    Decided, Printed, keyed_list, print_body, print_body_or, print_list_with, print_with,
+    read_then_write, require_reveal_or_file, with_query,
 };
-use crate::context::{Asked, Confirmed, ConfirmedStep, Context, Gate, WritePlan};
+use crate::context::{ConfirmedStep, Context, Gate, WritePlan};
 
 /// Command that lists the account's Hermes instances, named in 404 hints.
 pub(super) const HERMES_LIST_COMMAND: &str = "hippius hermes list";
@@ -91,52 +91,30 @@ fn list_instances(ctx: &Context<'_>, client: &Client) -> Result<Printed> {
     })
 }
 
-/// `POST /api/hermes/instances/` (plus optional `PUT /api/hermes/usage/limits/` when
-/// `--monthly-cap` or `--daily-cap` is passed).
+/// `POST /api/hermes/instances/` (atomically carrying `monthly_cap_micros` and
+/// `routine_daily_cap_micros` when `--monthly-cap` or `--daily-cap` is passed).
 fn launch(ctx: &Context<'_>, client: &Client, args: &HermesLaunch) -> Result<Printed> {
     let secret_file = args.secret.path.as_deref();
     require_reveal_or_file(ctx, args.secret.reveal, secret_file.is_some())?;
     let _ovmf = crate::commands::compute::seal::load_ovmf_override(args.ovmf_file.as_deref())?;
     let guardian_pk = resolve_launch_guardian_pubkey(ctx, args)?;
     let create_req = build_launch_request(args, guardian_pk.as_deref());
-    let limits_req = build_launch_limits_request(args);
     let consequence = format!(
         "the Hermes instance is billed per second until deleted, and {}",
         shown_once("its one-time dashboard password", secret_file)
     );
 
-    let (response, confirmed) = if let Some(lim_req) = &limits_req {
-        let plan = WritePlan::new(&[], &create_req);
-        match ctx.check_and_confirm(client, &plan, Some(&consequence))? {
-            Asked::DryRun(_) => {
-                return ctx
-                    .dry_run_of(client, &[&create_req, lim_req])
-                    .map(Printed::from);
-            }
-            Asked::Confirmed(confirmed) => {
-                let res = ctx
-                    .send_confirmed(client, &create_req, &confirmed)
-                    .map_err(balance_hint)?;
-                (res, confirmed)
-            }
-        }
-    } else {
-        match ctx
-            .call_confirmed(client, &create_req, Some(&consequence))
-            .map_err(balance_hint)?
-        {
-            ConfirmedStep::DryRun(doc) => return Ok(doc.into()),
-            ConfirmedStep::Sent(res, confirmed) => (res, confirmed),
-        }
+    let response = match ctx
+        .call_confirmed(client, &create_req, Some(&consequence))
+        .map_err(balance_hint)?
+    {
+        ConfirmedStep::DryRun(doc) => return Ok(doc.into()),
+        ConfirmedStep::Sent(res, _confirmed) => res,
     };
 
     let answer = response.document()?;
     let (printed_doc, _saved) = finalize_password_document(ctx, answer, secret_file, true)?;
-    if let Some(lim_req) = &limits_req {
-        apply_post_launch_caps(ctx, client, &confirmed, lim_req, printed_doc)
-    } else {
-        Ok(Printed::Document(printed_doc))
-    }
+    Ok(Printed::Document(printed_doc))
 }
 
 fn resolve_launch_guardian_pubkey(
@@ -167,6 +145,8 @@ fn build_launch_request(args: &HermesLaunch, guardian_pk: Option<&str>) -> Reque
         key_mode: args.sealed.then_some("customer"),
         guardian_pubkey: guardian_pk,
         guardian_endpoint: args.guardian_endpoint.as_deref(),
+        monthly_cap_micros: args.monthly_cap,
+        routine_daily_cap_micros: args.daily_cap,
         backup_schedule_seconds: args.backup_every.seconds(),
         restore_from_snapshot_id: args.restore_from.as_deref(),
         dashboard_username: args.username.as_deref(),
@@ -183,51 +163,6 @@ fn build_launch_request(args: &HermesLaunch, guardian_pk: Option<&str>) -> Reque
             args.model,
             args.backup_every.code(),
         ))
-}
-
-fn build_launch_limits_request(args: &HermesLaunch) -> Option<Request> {
-    if args.monthly_cap.is_none() && args.daily_cap.is_none() {
-        return None;
-    }
-    let body = HermesUsageLimitsBody {
-        monthly_cap_micros: args.monthly_cap.map_or(Change::Keep, Change::Set),
-        routine_daily_cap_micros: args.daily_cap.map_or(Change::Keep, Change::Set),
-    };
-    Some(
-        Request::to(&hermes::USAGE_LIMITS_UPDATE, [])
-            .json(&body)
-            .about("set Hermes inference spend caps"),
-    )
-}
-
-fn apply_post_launch_caps(
-    ctx: &Context<'_>,
-    client: &Client,
-    confirmed: &Confirmed,
-    lim_req: &Request,
-    mut launched: Value,
-) -> Result<Printed> {
-    match ctx.send_confirmed(client, lim_req, confirmed) {
-        Ok(lim_res) => {
-            if let (Ok(lim_doc), Value::Object(fields)) = (lim_res.document(), &mut launched) {
-                fields.insert("usage_limits".to_owned(), lim_doc);
-            }
-            Ok(Printed::Document(launched))
-        }
-        Err(err) => {
-            let part = failed_part("step", "usage_limits", &err);
-            Err(Error::new(
-                Failure::PartialFailure,
-                format!(
-                    "launched the Hermes instance, then setting its spend caps failed: {}",
-                    err.message()
-                ),
-            )
-            .with_hint("run `hippius hermes caps` to set the monthly and daily spend caps")
-            .with_details(json!({ "failed": [part] }))
-            .after_write(launched))
-        }
-    }
 }
 
 /// Moves `dashboard_password` into `secret_file` when provided, and emits helpful text-mode notes

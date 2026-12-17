@@ -676,12 +676,9 @@ fn assert_one_dry_run_shape(doc: &Value, example: &str, path: &str, confirmation
         && !example.contains("--direct");
     // A live App Engine verify challenges the VM, then may read the VCEK.
     let challenges_the_vm = path == "compute app-engine verify" && example.contains("--url");
-    // Hermes launch with cap flags updates /api/hermes/usage/limits/ right after launch, and
     // Hermes caps with --monthly or --daily reads the current limits before sending PUT.
-    let hermes_sets_caps = (path == "hermes launch"
-        && (example.contains("--monthly-cap") || example.contains("--daily-cap")))
-        || (path == "hermes caps"
-            && (example.contains("--monthly") || example.contains("--daily")));
+    let hermes_sets_caps =
+        path == "hermes caps" && (example.contains("--monthly") || example.contains("--daily"));
     let several = MORE_THAN_ONE_REQUEST.contains(&path)
         || challenges_the_vm
         || hermes_sets_caps

@@ -17737,7 +17737,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "Optional monthly SayGM inference spend cap in USD (converted to micro-USD via PUT /api/hermes/usage/limits/)"
+          "help": "Optional monthly SayGM inference spend cap in USD (sent atomically as monthly_cap_micros)"
         },
         {
           "name": "--daily-cap",
@@ -17746,7 +17746,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "Optional daily routine SayGM inference spend cap in USD (converted to micro-USD via PUT /api/hermes/usage/limits/)"
+          "help": "Optional daily routine SayGM inference spend cap in USD (sent atomically as routine_daily_cap_micros)"
         },
         {
           "name": "--backup-every",
@@ -17840,10 +17840,6 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
         {
           "method": "POST",
           "path": "/api/hermes/instances/"
-        },
-        {
-          "method": "PUT",
-          "path": "/api/hermes/usage/limits/"
         }
       ]
     },

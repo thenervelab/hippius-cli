@@ -219,8 +219,8 @@ pub(crate) enum Hermes {
     ///
     /// POST /api/hermes/instances/ launches a hardened AMD SEV-SNP confidential VM with zero
     /// public IP and no SSH daemon, managed S3 encrypted backup storage, and SayGM PAYG inference
-    /// routing. When --monthly-cap or --daily-cap is passed, hippius also updates
-    /// PUT /api/hermes/usage/limits/ in micro-USD right after launch.
+    /// routing. When --monthly-cap or --daily-cap is passed, monthly_cap_micros and
+    /// routine_daily_cap_micros are included atomically in the launch request body.
     ///
     /// Because the answer carries the one-time dashboard_password, pass --reveal to print it on
     /// stdout (alongside the exact hippius hermes tunnel <vm_id> command on stderr in text mode)
@@ -375,10 +375,10 @@ pub(crate) struct HermesLaunch {
         value_parser = hermes_model_id
     )]
     pub(crate) model: String,
-    /// Optional monthly SayGM inference spend cap in USD (converted to micro-USD via PUT /api/hermes/usage/limits/)
+    /// Optional monthly SayGM inference spend cap in USD (sent atomically as monthly_cap_micros)
     #[arg(long, value_name = "USD", value_parser = parse_usd_to_micros)]
     pub(crate) monthly_cap: Option<u64>,
-    /// Optional daily routine SayGM inference spend cap in USD (converted to micro-USD via PUT /api/hermes/usage/limits/)
+    /// Optional daily routine SayGM inference spend cap in USD (sent atomically as routine_daily_cap_micros)
     #[arg(long, value_name = "USD", value_parser = parse_usd_to_micros)]
     pub(crate) daily_cap: Option<u64>,
     /// Scheduled encrypted S3 backup interval
