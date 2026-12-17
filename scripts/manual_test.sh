@@ -4220,7 +4220,23 @@ compute seal agent: runs the local auto-unlock guardian loop for sealed VMs; the
 compute vms unlock: verifies SEV-SNP attestation and releases a customer-held disk key over the guardian WebSocket relay; the script launches no sealed VM
 compute backups export: downloads and verifies encrypted VM backup disk artifacts into a local directory; the script takes no VM backup
 hub namespace robot get: the API retired the Harbor robot logins and answers 410 harbor_robots_retired; a Hub access key (hub keys) logs in in their place
-hub namespace robot rotate: the API retired the Harbor robot logins and answers 410 harbor_robots_retired; a Hub access key (hub keys) logs in in their place'
+hub namespace robot rotate: the API retired the Harbor robot logins and answers 410 harbor_robots_retired; a Hub access key (hub keys) logs in in their place
+hermes models: the API has Hermes All-in-One behind HERMES_ENABLED during private beta; the release check runs its dry run, and the e2e suite covers its routes
+hermes list: the API has Hermes All-in-One behind HERMES_ENABLED during private beta; the release check runs its dry run, and the e2e suite covers its routes
+hermes launch: the API has Hermes All-in-One behind HERMES_ENABLED during private beta; the release check runs its dry run and refusals, and the e2e suite covers its routes
+hermes info: the API has Hermes All-in-One behind HERMES_ENABLED during private beta; the release check runs its dry run, and the e2e suite covers its routes
+hermes start: the API has Hermes All-in-One behind HERMES_ENABLED during private beta; the release check runs its dry run, and the e2e suite covers its routes
+hermes stop: the API has Hermes All-in-One behind HERMES_ENABLED during private beta; the release check runs its dry run and refusals, and the e2e suite covers its routes
+hermes reboot: the API has Hermes All-in-One behind HERMES_ENABLED during private beta; the release check runs its dry run and refusals, and the e2e suite covers its routes
+hermes delete: the API has Hermes All-in-One behind HERMES_ENABLED during private beta; the release check runs its dry run and refusals, and the e2e suite covers its routes
+hermes model: the API has Hermes All-in-One behind HERMES_ENABLED during private beta; the release check runs its dry run, and the e2e suite covers its routes
+hermes rotate-password: the API has Hermes All-in-One behind HERMES_ENABLED during private beta; the release check runs its dry run and refusals, and the e2e suite covers its routes
+hermes usage: the API has Hermes All-in-One behind HERMES_ENABLED during private beta; the release check runs its dry run, and the e2e suite covers its routes
+hermes caps: the API has Hermes All-in-One behind HERMES_ENABLED during private beta; the release check runs its dry run, and the e2e suite covers its routes
+hermes backup list: the API has Hermes All-in-One behind HERMES_ENABLED during private beta; the release check runs its dry run, and the e2e suite covers its routes
+hermes backup create: the API has Hermes All-in-One behind HERMES_ENABLED during private beta; the release check runs its dry run and refusals, and the e2e suite covers its routes
+hermes restore: the API has Hermes All-in-One behind HERMES_ENABLED during private beta; the release check runs its dry run and refusals, and the e2e suite covers its routes
+hermes tunnel: runs a local loopback TLS 1.3 tunnel daemon while Hermes All-in-One is behind HERMES_ENABLED; the release check runs its dry run and bind refusal, and the e2e suite covers the WebSocket and TLS 1.3 splice'
 
 if [[ $EXCLUDED_ONLY == 1 ]]; then
   printf '%s\n' "$EXCLUDED"

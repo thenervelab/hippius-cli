@@ -23,7 +23,7 @@ use crate::cli::api::rules::{self, Voice};
 /// The verb shelf of tenet 2: every word a leaf may end in as a verb, in the order tenet 2
 /// lists them. A test holds every leaf to it.
 #[cfg(test)]
-const VERBS: [&str; 65] = [
+const VERBS: [&str; 70] = [
     "list",
     "get",
     "create",
@@ -89,6 +89,11 @@ const VERBS: [&str; 65] = [
     "ssh-proxy",
     "convert-to-vm",
     "install",
+    "launch",
+    "model",
+    "rotate-password",
+    "caps",
+    "tunnel",
 ];
 
 /// The verbs tenet 2 lists after [`VERBS`]: the first-party extensions' words, on the shelf
@@ -277,6 +282,11 @@ const CDN_CAP_RAISED: &str = "`--monthly-cap` is higher than the cap's `monthly_
      units, or, when that is not a digit string, its `monthly_cap_credits`, or hippius cannot \
      compare the two";
 
+/// When `hermes caps` asks: it reads the limits first when `--monthly` or `--daily` is passed.
+const HERMES_CAPS_RAISED: &str = "`--monthly` or `--daily` is passed and raises a cap above the \
+     current limit it reads first, sets a cap where none was recorded, or resets an active cap \
+     with `none`";
+
 /// When `compute runners settings update` asks: it reads the settings in force first.
 const RUNNER_SETTINGS_SPEND_MORE: &str = "against the settings it reads first, `--enabled` \
      or `--allow-public-repos` is `true` where the setting is not, `--max-concurrent` is higher \
@@ -395,6 +405,7 @@ fn spec(path: &[&str]) -> Option<Spec> {
         ["support", rest @ ..] => rows::of_support(rest),
         ["network", rest @ ..] => rows::of_network(rest),
         ["sandbox", rest @ ..] => rows::of_sandbox(rest),
+        ["hermes", rest @ ..] => rows::of_hermes(rest),
         ["api"] => Some(rows::of_api()),
         top => rows::of_top(top),
     }
@@ -886,7 +897,7 @@ mod tests {
     /// The leaves that end in a noun: each reads the thing it names and changes nothing
     /// (tenet 2), or is one of the top-level commands that are not resources. Two can write,
     /// as tenet 2 says: `api` and `kubeconfig`.
-    const NOUN_LEAVES: [&str; 50] = [
+    const NOUN_LEAVES: [&str; 52] = [
         "api",
         "schema",
         "version",
@@ -911,10 +922,12 @@ mod tests {
         "free-tier",
         "history",
         "images",
+        "info",
         "jobs",
         "kubeconfig",
         "logs",
         "metrics",
+        "models",
         "native-quote",
         "options",
         "placement-groups",
@@ -1184,6 +1197,7 @@ mod tests {
                     "network groups update".to_owned(),
                     "the peers given are not the group's peers now"
                 ),
+                ("hermes caps".to_owned(), HERMES_CAPS_RAISED),
                 (
                     "api".to_owned(),
                     "the method is not `GET` or `HEAD`, or the request is a `GET` or `HEAD` of \
@@ -1367,6 +1381,8 @@ mod tests {
             "hub keys create",
             "hub keys rotate",
             "hub namespace robot rotate",
+            "hermes launch",
+            "hermes rotate-password",
         ] {
             expected.push((path.to_owned(), NO_SECRET_FILE));
         }
@@ -1873,7 +1889,7 @@ mod tests {
     /// row lookup splits by.
     #[test]
     fn a_path_that_names_no_command_has_no_row() {
-        let groups: [&[&str]; 18] = [
+        let groups: [&[&str]; 20] = [
             &[],
             &["auth"],
             &["account"],
@@ -1891,6 +1907,8 @@ mod tests {
             &["network"],
             &["sandbox"],
             &["sandbox", "jobs"],
+            &["hermes"],
+            &["hermes", "backup"],
             &["support"],
         ];
         for group in groups {

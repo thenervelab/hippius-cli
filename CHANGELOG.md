@@ -6,6 +6,10 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- `hippius hermes` commands for All-in-One confidential Hermes agent instances (`/api/hermes/`): `models`, `list` (`ls`), `launch` (`create`, with `--name`, `--size`/`--flavor`, `--region`, `--model`, `--monthly-cap`, `--daily-cap`, `--backup-every`, `--restore-from`, `--username`, `--sealed`, `--guardian-pubkey`, `--guardian-endpoint`, and `--reveal` or `--secret-file`), `info` (`get`), `start`, `stop`, `reboot`, `delete`, `model`, `rotate-password`, `usage`, `caps` (converting USD amounts to integer micro-USD `round(usd * 1_000_000)` and confirming raises), `backup list [<vm_id>]`, `backup create`, `restore`, and `tunnel <vm_id> [--bind 127.0.0.1:9119] [--allow-lan]` (refusing non-loopback binds unless `--allow-lan` is passed, minting a fresh single-use 30-second WebSocket ticket per connection, waiting for `{"type":"ready"}` with 30-second `{"type":"ping"}` keepalives, and splicing end-to-end TLS 1.3 directly to `hermes-gate` inside the SEV-SNP CVM).
+
 ### Changed
 
 - `@hippius/mcp` (`sdk/mcp`): the README gives `brew install thenervelab/tap/hippius` again, now that the tap publishes the `hippius` formula, and the launcher's install hint names it after `pip install -U hippius`.

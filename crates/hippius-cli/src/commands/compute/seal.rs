@@ -61,9 +61,7 @@ fn cache_dir_from(state_file: &Path) -> Option<PathBuf> {
     state_file.parent().map(|dir| dir.join("seal_cache"))
 }
 
-pub(in crate::commands::compute) fn load_ovmf_override(
-    ovmf_file: Option<&Path>,
-) -> Result<Option<Vec<u8>>> {
+pub(in crate::commands) fn load_ovmf_override(ovmf_file: Option<&Path>) -> Result<Option<Vec<u8>>> {
     match ovmf_file {
         Some(path) => Input {
             path,

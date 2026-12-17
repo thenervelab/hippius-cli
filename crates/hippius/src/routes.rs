@@ -76,6 +76,7 @@ pub mod compute;
 pub mod databases;
 pub mod dns;
 pub mod drive;
+pub mod hermes;
 pub mod hub;
 pub mod kubernetes;
 pub mod network;
@@ -956,6 +957,7 @@ pub fn all() -> impl Iterator<Item = &'static Endpoint> {
         databases::ALL,
         dns::ALL,
         drive::ALL,
+        hermes::ALL,
         hub::ALL,
         kubernetes::ALL,
         network::ALL,

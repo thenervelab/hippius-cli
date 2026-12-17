@@ -1579,6 +1579,15 @@ confirmation_required|POST|dz_a1b2c3d4e5f6a7b8|{"enabled":true}|dns zones dnssec
 -|POST|dz_a1b2c3d4e5f6a7b8|{"type":"A","name":"@","content":"203.0.113.10"}|dns records create dz_a1b2c3d4e5f6a7b8 --record-type A --name @ --content 203.0.113.10
 -|PATCH|dz_a1b2c3d4e5f6a7b8 dr_1a2b3c4d5e6f7a8b|{"content":"203.0.113.20"}|dns records update dz_a1b2c3d4e5f6a7b8 dr_1a2b3c4d5e6f7a8b --content 203.0.113.20
 confirmation_required|DELETE|dz_a1b2c3d4e5f6a7b8 dr_1a2b3c4d5e6f7a8b|null|dns records delete dz_a1b2c3d4e5f6a7b8 dr_1a2b3c4d5e6f7a8b
+reveal_required|POST|~/instances/|{"flavor":"medium","default_model":"claude-sonnet-5-5","backup_schedule_seconds":21600}|hermes launch
+-|POST|@UUID@|{"action":"start"}|hermes start @UUID@
+confirmation_required|POST|@UUID@|{"action":"stop"}|hermes stop @UUID@
+confirmation_required|POST|@UUID@|{"action":"reboot"}|hermes reboot @UUID@
+confirmation_required|DELETE|@UUID@|null|hermes delete @UUID@
+-|PATCH|@UUID@|{"default_model":"claude-opus-5-5"}|hermes model @UUID@ claude-opus-5-5
+reveal_required|PATCH|@UUID@|{"rotate_dashboard_password":true}|hermes rotate-password @UUID@
+confirmation_required|POST|@UUID@|{}|hermes backup create @UUID@
+confirmation_required|POST|@UUID@|{"snapshot_id":"snap_0123456789abcdef"}|hermes restore @UUID@ snap_0123456789abcdef
 EOF
 }
 
@@ -1914,6 +1923,30 @@ dry_run_checks() {
     dr_1a2b3c4d5e6f7a8b
   expect_requests "dns records get is one GET" \
     "GET $(route "dns records get" GET dz_a1b2c3d4e5f6a7b8 dr_1a2b3c4d5e6f7a8b)"
+  offline "hermes models --dry-run" 0 --dry-run hermes models
+  expect_requests "hermes models is one GET" "GET $(route "hermes models" GET)"
+  offline "hermes list --dry-run" 0 --dry-run hermes list
+  expect_requests "hermes list is one GET" "GET $(route "hermes list" GET)"
+  offline "hermes info --dry-run" 0 --dry-run hermes info "$MISSING_UUID"
+  expect_requests "hermes info is one GET" "GET $(route "hermes info" GET "$MISSING_UUID")"
+  offline "hermes usage --dry-run" 0 --dry-run hermes usage --id "$MISSING_UUID" --window 14
+  expect_requests "hermes usage sends vm_id and days" \
+    "GET $(route "hermes usage" GET)?vm_id=$MISSING_UUID&days=14"
+  offline "hermes caps read --dry-run" 0 --dry-run hermes caps
+  expect_requests "hermes caps without flags is one GET" "GET $(route "hermes caps" GET)"
+  offline "hermes caps write --dry-run" 0 --dry-run hermes caps --monthly 50 --daily 15
+  expect_requests "hermes caps write reads limits first" \
+    "GET $(route "hermes caps" GET)" "PUT $(route "hermes caps" PUT)"
+  offline "hermes backup list --dry-run" 0 --dry-run hermes backup list
+  expect_requests "hermes backup list is one GET" \
+    "GET $(route_ending "hermes backup list" GET /hermes/backups/)"
+  offline "hermes tunnel --dry-run" 0 --dry-run hermes tunnel "$MISSING_UUID"
+  expect_requests "hermes tunnel dry-run fetches instance and mints socket ticket" \
+    "GET $(route "hermes tunnel" GET "$MISSING_UUID")" \
+    "POST $(route "hermes tunnel" POST "$MISSING_UUID")"
+  offline "hermes tunnel non-loopback bind refused" 2 hermes tunnel "$MISSING_UUID" \
+    --bind 0.0.0.0:9119
+  expect_code "hermes tunnel non-loopback bind without --allow-lan is usage" usage
   offline "hub subscribe --replace --dry-run" 0 --dry-run hub subscription subscribe --plan 1 --replace
   expect "replace may cancel first" '.may_cancel_first.method == "DELETE"'
   expect "replace lists every request" \

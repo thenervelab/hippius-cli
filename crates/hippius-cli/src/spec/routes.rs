@@ -6,8 +6,8 @@
 //! is listed.
 
 use hippius::routes::{
-    Endpoint, Route, account, auth, billing, cdn, compute, databases, dns, drive, hub, kubernetes,
-    network, operator, runners, s3, sandboxes, support,
+    Endpoint, Route, account, auth, billing, cdn, compute, databases, dns, drive, hermes, hub,
+    kubernetes, network, operator, runners, s3, sandboxes, support,
 };
 
 /// The endpoints of the route constants given, as `routes` returns them.
@@ -50,6 +50,7 @@ pub(super) fn routes(path: &[&str]) -> Vec<&'static Endpoint> {
         ["support", rest @ ..] => of_support(rest),
         ["network", rest @ ..] => of_network(rest),
         ["sandbox", rest @ ..] => of_sandbox(rest),
+        ["hermes", rest @ ..] => of_hermes(rest),
         _ => Vec::new(),
     }
 }
@@ -586,6 +587,26 @@ fn of_sandbox(path: &[&str]) -> Vec<&'static Endpoint> {
             compute::VM_SSH_TICKET,
         ],
         ["delete"] => sends![sandboxes::SANDBOX_DELETE],
+        _ => Vec::new(),
+    }
+}
+
+/// The routes of `hippius hermes ...`, by the rest of the path.
+fn of_hermes(path: &[&str]) -> Vec<&'static Endpoint> {
+    match path {
+        ["models"] => sends![hermes::MODELS],
+        ["list"] => sends![hermes::INSTANCES],
+        ["launch"] => sends![hermes::INSTANCE_CREATE, hermes::USAGE_LIMITS_UPDATE],
+        ["info"] => sends![hermes::INSTANCE],
+        ["start" | "stop" | "reboot"] => sends![hermes::INSTANCE_POWER],
+        ["delete"] => sends![hermes::INSTANCE_DELETE],
+        ["model" | "rotate-password"] => sends![hermes::INSTANCE_UPDATE],
+        ["usage"] => sends![hermes::USAGE],
+        ["caps"] => sends![hermes::USAGE_LIMITS, hermes::USAGE_LIMITS_UPDATE],
+        ["backup", "list"] => sends![hermes::INSTANCE_BACKUPS, hermes::BACKUPS],
+        ["backup", "create"] => sends![hermes::INSTANCE_BACKUP_CREATE],
+        ["restore"] => sends![hermes::INSTANCE_RESTORE],
+        ["tunnel"] => sends![hermes::INSTANCE, hermes::INSTANCE_SOCKETS],
         _ => Vec::new(),
     }
 }

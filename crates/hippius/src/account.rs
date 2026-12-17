@@ -33,6 +33,7 @@ const SCOPED_PREFIXES: &[&str] = &[
     "/api/accounts/",
     "/api/compute/",
     "/api/agentcore/",
+    "/api/hermes/",
     "/api/databases/",
     "/api/kubernetes/",
     "/api/runners/",

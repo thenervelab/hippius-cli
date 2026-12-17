@@ -49,8 +49,11 @@ pub const WS_ACK_THRESHOLD_BYTES: u64 = 262_144;
 /// Client idle heartbeat interval (`25s`), well below the bridge's `60s` idle timer.
 pub const DEFAULT_WS_HEARTBEAT_INTERVAL: Duration = Duration::from_secs(25);
 
+/// Hermes / Agent Core `{"type":"ping"}` keepalive interval (`30s`), matching `agentcore/tunnel.py`.
+pub const HERMES_WS_HEARTBEAT_INTERVAL: Duration = Duration::from_secs(30);
+
 pub(crate) const OPCODE_TEXT: u8 = 0x01;
-const OPCODE_BINARY: u8 = 0x02;
+pub(crate) const OPCODE_BINARY: u8 = 0x02;
 pub(crate) const OPCODE_CLOSE: u8 = 0x08;
 pub(crate) const OPCODE_PING: u8 = 0x09;
 pub(crate) const OPCODE_PONG: u8 = 0x0a;
@@ -80,7 +83,8 @@ enum StdinMsg {
     Err(String),
 }
 
-enum PollFrame {
+#[derive(Debug)]
+pub(crate) enum PollFrame {
     Idle,
     Eof,
     Frame(u8, Vec<u8>),
@@ -170,6 +174,7 @@ pub struct WsByteStream {
     pending_binary: Vec<u8>,
     pending_offset: usize,
     unacked_down: u64,
+    emit_downlink_acks: bool,
     remote_eof: bool,
 }
 
@@ -275,6 +280,56 @@ impl WsByteStream {
         )
     }
 
+    /// Connects to a Hermes `agentcore/tunnel.py` L4 `WebSocket` tunnel `ws_url`, enforcing scheme
+    /// and host parity against `api_origin_url`, awaiting `{"type":"ready"}`, disabling downlink
+    /// `ack` text frames (since `agentcore/tunnel.py` accepts only `{"type":"ping"}` text frames),
+    /// and sending `{"type":"ping"}` keepalives every 30 seconds.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`Failure::Validation`] error if `ws_url` downgrades `https://` to `ws://` or
+    /// points to a different host than `api_origin_url`, or an auth/rate-limit/timeout/unavailable
+    /// [`Error`] if TLS, HTTP upgrade, or server readiness fails.
+    pub fn connect_hermes_for_api(
+        ws_url: &str,
+        ticket: &str,
+        api_origin_url: &str,
+        deadline: Instant,
+    ) -> Result<Self> {
+        Self::connect_hermes_with_heartbeat(
+            ws_url,
+            ticket,
+            api_origin_url,
+            deadline,
+            HERMES_WS_HEARTBEAT_INTERVAL,
+        )
+    }
+
+    /// Connects to a Hermes `WebSocket` tunnel with a custom `heartbeat_interval` for
+    /// `{"type":"ping"}` text keepalives.
+    ///
+    /// # Errors
+    ///
+    /// Returns an [`Error`] if URL validation, TCP/TLS connection, HTTP `101` upgrade, or awaiting
+    /// `{"type":"ready"}` fails.
+    pub fn connect_hermes_with_heartbeat(
+        ws_url: &str,
+        ticket: &str,
+        api_origin_url: &str,
+        deadline: Instant,
+        heartbeat_interval: Duration,
+    ) -> Result<Self> {
+        let config = tunnel_config(ws_url, proxy_from_env)?;
+        let mut stream = Self::connect_with_config_inner(
+            (ws_url, ticket, Some(api_origin_url), false, true),
+            deadline,
+            &config,
+            heartbeat_interval,
+        )?;
+        stream.emit_downlink_acks = false;
+        Ok(stream)
+    }
+
     #[cfg(test)]
     pub(crate) fn connect_terminal_with_config(
         (ws_url, ticket, api_origin_url): (&str, &str, Option<&str>),
@@ -329,6 +384,7 @@ impl WsByteStream {
             pending_binary: Vec::new(),
             pending_offset: 0,
             unacked_down: 0,
+            emit_downlink_acks: true,
             remote_eof: false,
         };
         stream.perform_ws_upgrade(&parsed)?;
@@ -737,7 +793,7 @@ impl WsByteStream {
         }
     }
 
-    fn try_poll_server_frame(
+    pub(crate) fn try_poll_server_frame(
         &mut self,
         poll_slice: Duration,
         io_timeout: Duration,
@@ -813,9 +869,23 @@ impl WsByteStream {
         }
     }
 
-    fn send_close_best_effort(&mut self, io_timeout: Duration) {
+    pub(crate) fn send_close_best_effort(&mut self, io_timeout: Duration) {
         self.deadline = Instant::now() + io_timeout;
         drop(self.write_masked_frame(OPCODE_CLOSE, &[0x03, 0xe8]));
+    }
+
+    pub(crate) fn arm_io_timeout(&mut self, io_timeout: Duration) {
+        self.deadline = Instant::now() + io_timeout;
+    }
+
+    pub(crate) fn maybe_send_text_ping(&mut self, io_timeout: Duration) -> io::Result<()> {
+        if Instant::now().saturating_duration_since(self.last_activity_sent)
+            >= self.heartbeat_interval
+        {
+            self.deadline = Instant::now() + io_timeout;
+            self.write_masked_frame(OPCODE_TEXT, b"{\"type\":\"ping\"}")?;
+        }
+        Ok(())
     }
 }
 
@@ -975,11 +1045,14 @@ impl Read for WsByteStream {
                     if payload.is_empty() {
                         continue;
                     }
-                    self.unacked_down = self.unacked_down.saturating_add(payload.len() as u64);
-                    if self.unacked_down >= WS_ACK_THRESHOLD_BYTES {
-                        let ack = format!("{{\"type\":\"ack\",\"bytes\":{}}}", self.unacked_down);
-                        self.write_masked_frame(OPCODE_TEXT, ack.as_bytes())?;
-                        self.unacked_down = 0;
+                    if self.emit_downlink_acks {
+                        self.unacked_down = self.unacked_down.saturating_add(payload.len() as u64);
+                        if self.unacked_down >= WS_ACK_THRESHOLD_BYTES {
+                            let ack =
+                                format!("{{\"type\":\"ack\",\"bytes\":{}}}", self.unacked_down);
+                            self.write_masked_frame(OPCODE_TEXT, ack.as_bytes())?;
+                            self.unacked_down = 0;
+                        }
                     }
                     let take = payload.len().min(buf.len());
                     buf[..take].copy_from_slice(&payload[..take]);
@@ -1069,6 +1142,25 @@ fn is_allowed_plain_ws_host(bare_host: &str) -> bool {
     bare_host == "127.0.0.1" || bare_host == "::1" || bare_host.eq_ignore_ascii_case("localhost")
 }
 
+/// Builds the HTTP/1.1 `GET` request target for `base_path`, preserving any query string while
+/// avoiding a duplicate `ticket=` parameter when the server's `ws_url` already includes
+/// `?ticket=<encoded_ticket>`.
+fn build_ws_request_target(base_path: &str, ticket: &str) -> Zeroizing<String> {
+    if let Some((_path_only, query)) = base_path.split_once('?')
+        && query
+            .split('&')
+            .any(|pair| pair.starts_with("ticket=") && pair.len() > "ticket=".len())
+    {
+        return Zeroizing::new(base_path.to_owned());
+    }
+    let sep = if base_path.contains('?') { '&' } else { '?' };
+    let encoded_ticket = Zeroizing::new(percent_encode(ticket));
+    Zeroizing::new(format!(
+        "{base_path}{sep}ticket={}",
+        encoded_ticket.as_str()
+    ))
+}
+
 fn parse_ws_url(ws_url: &str, ticket: &str) -> Result<ParsedWsUrl> {
     if ticket.is_empty() || ticket.chars().any(char::is_control) {
         return Err(Error::new(
@@ -1134,12 +1226,7 @@ fn parse_ws_url(ws_url: &str, ticket: &str) -> Result<ParsedWsUrl> {
     } else {
         format!("/{tail}")
     };
-    let sep = if base_path.contains('?') { '&' } else { '?' };
-    let encoded_ticket = Zeroizing::new(percent_encode(ticket));
-    let request_target = Zeroizing::new(format!(
-        "{base_path}{sep}ticket={}",
-        encoded_ticket.as_str()
-    ));
+    let request_target = build_ws_request_target(&base_path, ticket);
     let https_scheme = if use_tls { "https" } else { "http" };
     let origin_uri = format!("{https_scheme}://{host_header}/");
     Ok(ParsedWsUrl {

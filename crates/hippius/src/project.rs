@@ -42,6 +42,7 @@ use crate::url::{with_trailing_slash, without_query_values};
 const PROJECT_PREFIXES: &[&str] = &[
     "/api/compute/",
     "/api/agentcore/",
+    "/api/hermes/",
     "/api/databases/",
     "/api/kubernetes/",
     "/api/runners/",

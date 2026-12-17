@@ -28,6 +28,7 @@ pub mod download;
 mod encode;
 mod env_file;
 mod error;
+pub mod hermes_tunnel;
 mod ids;
 mod json;
 mod kubernetes;

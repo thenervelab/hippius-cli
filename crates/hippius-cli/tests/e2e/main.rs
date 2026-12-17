@@ -35,6 +35,7 @@ mod expose;
 mod file_inputs;
 mod gamma;
 mod halpha;
+mod hermes;
 mod hub;
 mod hub_keys;
 mod hub_models;

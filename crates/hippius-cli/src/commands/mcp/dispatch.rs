@@ -1734,54 +1734,65 @@ fn validate_cli_run_command_and_args(
     dry_run: bool,
 ) -> Result<(), Value> {
     let words: Vec<&str> = command.iter().map(String::as_str).collect();
-    match words.as_slice() {
-        ["mcp"] => {
-            return Err(tool_err(
+    validate_cli_run_daemon_commands(&words, raw_args, dry_run)?;
+    validate_cli_run_flags(&words, raw_args)
+}
+
+fn validate_cli_run_daemon_commands(
+    words: &[&str],
+    raw_args: &[String],
+    dry_run: bool,
+) -> Result<(), Value> {
+    match words {
+        ["mcp"] => Err(tool_err(
+            "forbidden_command",
+            "cannot invoke `hippius mcp` recursively from `hippius_cli_run`",
+            None,
+        )),
+        ["completions"] => Err(tool_err(
+            "forbidden_command",
+            "`hippius completions` generates interactive shell completion scripts and is not run \
+             via MCP",
+            None,
+        )),
+        ["sandbox", "forward"] => Err(tool_err(
+            "forbidden_command",
+            "`hippius sandbox forward` is a long-lived local port-forwarding daemon",
+            None,
+        )),
+        ["hermes", "tunnel"] if !dry_run && !before_dd_has(raw_args, "--max-connections") => {
+            Err(tool_err(
                 "forbidden_command",
-                "cannot invoke `hippius mcp` recursively from `hippius_cli_run`",
-                None,
-            ));
+                "`hippius hermes tunnel` without `--max-connections` is a long-lived local \
+                 loopback tunnel daemon",
+                Some("have the user run `hippius hermes tunnel <vm_id>` in their own terminal"),
+            ))
         }
-        ["completions"] => {
-            return Err(tool_err(
-                "forbidden_command",
-                "`hippius completions` generates interactive shell completion scripts and is not run \
-                 via MCP",
-                None,
-            ));
-        }
-        ["sandbox", "forward"] => {
-            return Err(tool_err(
-                "forbidden_command",
-                "`hippius sandbox forward` is a long-lived local port-forwarding daemon",
-                None,
-            ));
-        }
-        ["compute", "vms", "ssh-proxy"] => {
-            return Err(tool_err(
-                "forbidden_command",
-                "`hippius compute vms ssh-proxy` is a raw binary OpenSSH ProxyCommand stream",
-                None,
-            ));
-        }
+        ["compute", "vms", "ssh-proxy"] => Err(tool_err(
+            "forbidden_command",
+            "`hippius compute vms ssh-proxy` is a raw binary OpenSSH ProxyCommand stream",
+            None,
+        )),
         ["compute", "vms", "ssh"] if !dry_run && !has_remote_cmd_after_dd(raw_args) => {
-            return Err(tool_err(
+            Err(tool_err(
                 "forbidden_command",
                 "interactive `hippius compute vms ssh` without a remote command after `--` cannot \
                  run over MCP",
                 Some("pass a non-interactive remote command after `\"--\"` in `args`"),
-            ));
+            ))
         }
         ["compute", "seal", "agent"] if !dry_run && !before_dd_has(raw_args, "--once") => {
-            return Err(tool_err(
+            Err(tool_err(
                 "forbidden_command",
                 "`hippius compute seal agent` without `--once` runs an unbounded polling daemon",
                 Some("include `\"--once\"` in `args`"),
-            ));
+            ))
         }
-        _ => {}
+        _ => Ok(()),
     }
+}
 
+fn validate_cli_run_flags(words: &[&str], raw_args: &[String]) -> Result<(), Value> {
     for word in args_before_dd(raw_args) {
         if word.chars().any(char::is_control) {
             return Err(tool_err(
@@ -1799,7 +1810,7 @@ fn validate_cli_run_command_and_args(
                 Some("pass `--secret-file <path>` or `--credentials-dir <dir>` instead"),
             ));
         }
-        if words.as_slice() == ["auth", "login"] && flag_name == "--paste" {
+        if words == ["auth", "login"] && flag_name == "--paste" {
             return Err(tool_err(
                 "forbidden_flag",
                 "`--paste` requires an interactive terminal prompt",

@@ -252,6 +252,14 @@ pub(crate) struct AppTarget {
     pub(crate) vm_id: VmId,
 }
 
+/// The Hermes confidential agent instance a command acts on.
+#[derive(Debug, Args)]
+pub(crate) struct HermesTarget {
+    /// The vm_id from hippius hermes list
+    #[arg(value_parser = VmId::parse)]
+    pub(crate) vm_id: VmId,
+}
+
 /// The CDN zone a command acts on.
 #[derive(Debug, Args)]
 pub(crate) struct ZoneTarget {

@@ -10,10 +10,10 @@ use hippius::Code;
 
 use super::{
     API_CONFIRMATION, API_GUARDS, API_REFUSED_WHEN, API_REVEAL_WHEN, ATTACHMENT_HOLDS_A_TOKEN,
-    Asks, CDN_CAP_RAISED, DNS_APPLY, Effect, Guard, HUB_REPLACE_WHEN, NO_CREDENTIALS_DIR,
-    NO_SECRET_FILE, NOT_DEFAULT_ORIGIN, NOTIFICATION_ALERT_OFF, READ_ONLY, RELOAD_CHARGES_MORE,
-    RUNNER_CAP_RAISED, RUNNER_SETTINGS_SPEND_MORE, SPEND, Spec, TICKET_HOLDS_A_TOKEN, UNDO,
-    UNGATED_WRITE, WAF_CHECK,
+    Asks, CDN_CAP_RAISED, DNS_APPLY, Effect, Guard, HERMES_CAPS_RAISED, HUB_REPLACE_WHEN,
+    NO_CREDENTIALS_DIR, NO_SECRET_FILE, NOT_DEFAULT_ORIGIN, NOTIFICATION_ALERT_OFF, READ_ONLY,
+    RELOAD_CHARGES_MORE, RUNNER_CAP_RAISED, RUNNER_SETTINGS_SPEND_MORE, SPEND, Spec,
+    TICKET_HOLDS_A_TOKEN, UNDO, UNGATED_WRITE, WAF_CHECK,
 };
 
 /// A write that spends nothing and is not gated, whose repeat does the work again.
@@ -711,6 +711,24 @@ pub(super) fn of_sandbox(path: &[&str]) -> Option<Spec> {
         // background job stops its process group and leaves it stopped on repeat; deleting a guest
         // file via `rm` leaves the file absent on repeat.
         ["delete" | "rm"] | ["jobs", "kill"] => Some(UNDO),
+        _ => None,
+    }
+}
+
+/// The rows of `hippius hermes ...`, by the rest of the path.
+pub(super) fn of_hermes(path: &[&str]) -> Option<Spec> {
+    match path {
+        ["models" | "list" | "info" | "usage"] | ["backup", "list"] => Some(READ_ONLY),
+        ["start" | "model"] => Some(UNGATED_WRITE),
+        ["tunnel"] => Some(REPEATS),
+        ["launch" | "rotate-password"] => Some(SPEND_TO_SECRET_FILE),
+        ["reboot" | "restore"] | ["backup", "create"] => Some(SPEND),
+        ["stop"] => Some(CONFIRMED_UNGATED),
+        ["delete"] => Some(UNDO),
+        ["caps"] => Some(Spec {
+            confirmation: Asks::When(HERMES_CAPS_RAISED),
+            ..UNDO
+        }),
         _ => None,
     }
 }
