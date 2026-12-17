@@ -342,7 +342,8 @@ fn launch_and_rotate_password_handle_one_time_secrets_caps_and_sealed_flags() {
 )]
 fn power_model_delete_usage_caps_and_backups_send_exact_wire_contracts() {
     let inst_ok =
-        json!({ "vm_id": VM_ID, "state": "running", "default_model": "gpt-6.2-sol" }).to_string();
+        json!({ "vm_id": VM_ID, "state": "running", "default_model": "openai/gpt-6.2-sol" })
+            .to_string();
     let usage_body = json!({
         "currency": "USD",
         "today_micros": 1_250_000,
@@ -465,9 +466,10 @@ fn power_model_delete_usage_caps_and_backups_send_exact_wire_contracts() {
     run_hermes(&server, &["stop", VM_ID, "--yes"]).ok();
     run_hermes(&server, &["reboot", VM_ID, "--yes"]).ok();
 
-    // Model switch
-    let updated = run_hermes(&server, &["model", VM_ID, "gpt-6.2-sol"]).ok();
-    assert_eq!(updated["default_model"], "gpt-6.2-sol");
+    // Model switch (including provider/model slug and traversal rejection)
+    run_hermes(&server, &["model", VM_ID, "openai/../etc"]).fails(2, "usage");
+    let updated = run_hermes(&server, &["model", VM_ID, "openai/gpt-6.2-sol"]).ok();
+    assert_eq!(updated["default_model"], "openai/gpt-6.2-sol");
 
     // Delete requires --yes and notes snapshot preservation in text mode
     run_hermes(&server, &["delete", VM_ID]).fails(2, "confirmation_required");
@@ -530,7 +532,7 @@ fn power_model_delete_usage_caps_and_backups_send_exact_wire_contracts() {
     );
     assert_eq!(
         serde_json::from_slice::<Value>(&reqs[3].body).unwrap(),
-        json!({"default_model": "gpt-6.2-sol"})
+        json!({"default_model": "openai/gpt-6.2-sol"})
     );
     assert!(
         reqs[5]

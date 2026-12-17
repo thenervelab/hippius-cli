@@ -23,20 +23,40 @@ pub(crate) const MICROS_PER_USD: u64 = 1_000_000;
 /// Maximum integer dollar digits accepted by [`parse_usd_to_micros`] (`12` digits = `$999_999_999_999`).
 const MAX_USD_WHOLE_DIGITS: usize = 12;
 
-/// Validates a `SayGM` model identifier (`1..=128` ASCII `[A-Za-z0-9._:-]`, never starting with `-`).
+/// Validates a `SayGM` model identifier (`1..=128` ASCII characters, matching `hermes-gate`'s
+/// `is_valid_model_slug`: either `<model>` with `[A-Za-z0-9._:-]+` or `<provider>/<model>` with
+/// non-empty `[A-Za-z0-9._-]+` halves, rejecting leading `-`, leading/trailing/double `/`, and
+/// `..`).
 pub(crate) fn hermes_model_id(raw: &str) -> Result<String, String> {
-    if raw.is_empty()
-        || raw.len() > 128
-        || raw.starts_with('-')
-        || !raw
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-' | b':'))
+    let refusal = || {
+        "a model id is 1 to 128 ASCII letters, digits, `.`, `_`, `:`, or `-` (or `provider/model` \
+         with one `/`), without `..` or a leading `-`, such as `claude-sonnet-5-5` or \
+         `anthropic/claude-sonnet-5-5`"
+            .to_owned()
+    };
+    if raw.is_empty() || raw.len() > 128 || raw == "." || raw.starts_with('-') || raw.contains("..")
     {
-        return Err(
-            "a model id is 1 to 128 ASCII letters, digits, `.`, `_`, `:`, or `-`, and cannot \
-             start with `-`, such as `claude-sonnet-5-5`"
-                .to_owned(),
-        );
+        return Err(refusal());
+    }
+    let valid = match raw.split_once('/') {
+        Some((provider, model)) => {
+            let valid_half = |part: &str| {
+                !part.is_empty()
+                    && part != "."
+                    && !part.starts_with('-')
+                    && !part.contains('/')
+                    && part
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+            };
+            valid_half(provider) && valid_half(model)
+        }
+        None => raw
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-' | b':')),
+    };
+    if !valid {
+        return Err(refusal());
     }
     Ok(raw.to_owned())
 }
@@ -597,8 +617,25 @@ mod tests {
         assert!(parse_tunnel_bind("bad-bind").is_err());
 
         assert!(hermes_model_id("claude-sonnet-5-5").is_ok());
-        assert!(hermes_model_id("-bad").is_err());
-        assert!(hermes_model_id("bad/slash").is_err());
+        assert!(hermes_model_id("anthropic/claude-sonnet-5-5").is_ok());
+        assert!(hermes_model_id("openai/gpt-6.2-sol").is_ok());
+        for bad_model in [
+            "",
+            ".",
+            "-bad",
+            "/leading",
+            "trailing/",
+            "double//slash",
+            "a/b/c",
+            "./model",
+            "prov/.",
+            "prov/-bad",
+            "bad..dots",
+            "prov/../model",
+            "prov/bad:colon",
+        ] {
+            assert!(hermes_model_id(bad_model).is_err(), "{bad_model}");
+        }
 
         assert!(hermes_snapshot_id("snap_0123456789abcdef").is_ok());
         assert!(hermes_snapshot_id("-bad").is_err());
