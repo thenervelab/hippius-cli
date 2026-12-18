@@ -95,6 +95,12 @@ pub(crate) enum Sandbox {
     /// code or timeout exits 1 with the full exec document in error.details on stderr. In text
     /// mode, command stdout goes to stdout, command stderr lines are noted on stderr, and a
     /// non-zero exit code or timeout exits 1.
+    ///
+    /// SIGINT (Ctrl-C) or SIGTERM while a foreground command runs does not stop the command: the
+    /// sandbox agent goes on running it until it exits or its --timeout ends it. hippius prints an
+    /// unavailable error with side_effects partial that says so, with a hint naming the hippius
+    /// sandbox exec commands that find the command (ps) and stop it (kill), sends neither, and
+    /// dies by the signal.
     #[command(after_help = examples(&[
         "hippius sandbox exec sbx_0123456789abcdef01234567 -- python3 -V",
         "hippius sandbox exec sbx_0123456789abcdef01234567 --detach --cwd /workspace -- python3 -m http.server 8000",

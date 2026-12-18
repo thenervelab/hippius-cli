@@ -61,7 +61,7 @@ A failure prints one JSON object as the last line of stderr: `{"error":{"code","
 
 When a failed command still printed a document on stdout, keep it: it is what was done, and may hold a new id or a one-time secret. When `side_effects` is `partial`, read the resource before running the write again; it may have happened. `hippius` never retries on its own.
 
-A signal ends `hippius` the default way (exit 130 for Ctrl-C, 143 for SIGTERM). Once its launch may have been sent, `hippius sandbox create` first prints an `unavailable` error with `side_effects` `partial` (no answer yet) or a `partial_failure` with the launch answer on stdout, then dies by the signal. A sandbox may be running and billed: run `hippius sandbox list` before launching again, or repeat with the same `--idempotency-key`, which the API deduplicates on. A stopped `hippius sandbox convert-to-vm` prints no `vm_id`, yet its VM may run, billed: see `hippius compute vms list`, and delete its plaintext archive, `/tmp/hippius-promote-*/`.
+A signal ends `hippius` the default way (exit 130 on Ctrl-C, 143 on SIGTERM). Once its launch may have been sent, `hippius sandbox create` prints `unavailable` with `side_effects` `partial` (no answer yet) or a `partial_failure` with the answer on stdout, then dies by the signal. A sandbox may be billed: run `hippius sandbox list` before a retry, or reuse the same `--idempotency-key`. A stopped `hippius sandbox convert-to-vm` prints no `vm_id`, yet its VM may run, billed: see `hippius compute vms list`, and delete its plaintext archive, `/tmp/hippius-promote-*/`. An interrupted `hippius sandbox exec` says how to stop its command, which may still run.
 
 ## Safety rules
 
