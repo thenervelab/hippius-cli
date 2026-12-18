@@ -389,7 +389,7 @@ pub(crate) struct HermesLaunch {
     #[arg(
         long,
         value_name = "MODEL_ID",
-        default_value = "claude-sonnet-5-5",
+        default_value = "claude-opus-5-5",
         value_parser = hermes_model_id
     )]
     pub(crate) model: String,

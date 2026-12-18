@@ -86,7 +86,7 @@ pub struct HermesCreateBody<'a> {
     /// Optional region code, such as `FR` or `DE`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub region: Option<&'a str>,
-    /// Default `SayGM` model identifier, such as `claude-sonnet-5-5`.
+    /// Default `SayGM` model identifier, such as `claude-opus-5-5`.
     pub default_model: &'a str,
     /// Disk-key custody mode (`customer` when `--sealed` is set; omitted otherwise).
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -202,9 +202,15 @@ pub struct HermesInstanceView {
     /// Alternate model field when `default_model` is absent.
     #[serde(default, deserialize_with = "field")]
     pub model: Option<String>,
+    /// Optional public HTTPS URL (`https://hermes-<id>.<domain>`), when public access is active.
+    #[serde(default, deserialize_with = "field")]
+    pub public_url: Option<String>,
     /// One-time dashboard administrator password, present only on launch or password rotation.
     #[serde(default, deserialize_with = "field")]
     pub dashboard_password: Option<String>,
+    /// One-time dashboard session token, present only on launch or password rotation.
+    #[serde(default, deserialize_with = "field")]
+    pub session_token: Option<String>,
     /// Encrypted S3 snapshot bucket name (`backup_bucket`).
     #[serde(default, deserialize_with = "field")]
     pub backup_bucket: Option<String>,
@@ -228,16 +234,45 @@ pub struct HermesInstanceView {
     pub secret_stripping: Option<HermesSecretStrippingView>,
 }
 
+impl HermesInstanceView {
+    /// Returns the primary one-time credential field name and secret value (`session_token`,
+    /// falling back to `dashboard_password`), ignoring empty strings.
+    #[must_use]
+    pub fn one_time_secret_entry(&self) -> Option<(&'static str, &str)> {
+        if let Some(tok) = self.session_token.as_deref()
+            && !tok.is_empty()
+        {
+            return Some(("session_token", tok));
+        }
+        if let Some(pw) = self.dashboard_password.as_deref()
+            && !pw.is_empty()
+        {
+            return Some(("dashboard_password", pw));
+        }
+        None
+    }
+
+    /// Returns `public_url` when present and non-empty.
+    #[must_use]
+    pub fn non_empty_public_url(&self) -> Option<&str> {
+        match self.public_url.as_deref() {
+            Some(url) if !url.is_empty() => Some(url),
+            _ => None,
+        }
+    }
+}
+
 impl fmt::Debug for HermesInstanceView {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let redacted_pw = self.dashboard_password.is_some().then_some("[REDACTED]");
+        let redacted_tok = self.session_token.is_some().then_some("[REDACTED]");
         f.debug_struct("HermesInstanceView")
             .field("vm_id", &self.vm_id)
             .field("status", &self.status)
             .field("default_model", &self.default_model)
-            .field(
-                "dashboard_password",
-                &self.dashboard_password.as_ref().map(|_| "[REDACTED]"),
-            )
+            .field("public_url", &self.public_url)
+            .field("dashboard_password", &redacted_pw)
+            .field("session_token", &redacted_tok)
             .field("backup_bucket", &self.backup_bucket)
             .field("backup_bucket_name", &self.backup_bucket_name)
             .field("attestation", &self.attestation)
@@ -402,16 +437,46 @@ mod tests {
         let inst: HermesInstanceView = view_of(&json!({
             "vm_id": "vm-h1",
             "status": "running",
-            "default_model": "claude-sonnet-5-5",
+            "default_model": "claude-opus-5-5",
+            "public_url": "https://hermes-a1b2c3.edge.hippius.com",
             "dashboard_password": "super-secret-dashboard-pw",
+            "session_token": "super-secret-session-tok",
             "backup_bucket": "hippius-hermes-vm-h1-backup",
             "attestation": { "verified": true, "status": "verified", "product": "Genoa" },
             "secret_stripping": { "redactions_total": 4 },
         }));
         let inst_dbg = format!("{inst:?}");
         assert!(inst_dbg.contains("vm-h1"));
+        assert!(inst_dbg.contains("https://hermes-a1b2c3.edge.hippius.com"));
         assert!(inst_dbg.contains("[REDACTED]"));
         assert!(!inst_dbg.contains("super-secret-dashboard-pw"));
+        assert!(!inst_dbg.contains("super-secret-session-tok"));
+        assert_eq!(
+            inst.one_time_secret_entry(),
+            Some(("session_token", "super-secret-session-tok"))
+        );
+        assert_eq!(
+            inst.non_empty_public_url(),
+            Some("https://hermes-a1b2c3.edge.hippius.com")
+        );
+
+        let pw_only: HermesInstanceView = view_of(&json!({
+            "vm_id": "vm-h2",
+            "public_url": "",
+            "session_token": "",
+            "dashboard_password": "legacy-only-password",
+        }));
+        assert_eq!(
+            pw_only.one_time_secret_entry(),
+            Some(("dashboard_password", "legacy-only-password"))
+        );
+        assert_eq!(pw_only.non_empty_public_url(), None);
+
+        let empty_inst = HermesInstanceView::default();
+        let empty_dbg = format!("{empty_inst:?}");
+        assert!(empty_dbg.contains("HermesInstanceView"));
+        assert_eq!(empty_inst.one_time_secret_entry(), None);
+        assert_eq!(empty_inst.non_empty_public_url(), None);
 
         let tkt: HermesSocketTicketView = view_of(&json!({
             "ticket": "single-use-secret-ticket-token",
