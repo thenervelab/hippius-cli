@@ -258,6 +258,13 @@ fn launch_and_rotate_password_handle_one_time_secrets_caps_and_sealed_flags() {
         "dashboard_password": "rotated-dual-secret-def",
     })
     .to_string();
+    let rotated_empty_session_legacy_pw = json!({
+        "vm_id": VM_ID,
+        "state": "running",
+        "session_token": "",
+        "dashboard_password": "legacy-secret-empty-tok",
+    })
+    .to_string();
     let rotated_no_secret = json!({
         "vm_id": VM_ID,
         "state": "running",
@@ -279,6 +286,7 @@ fn launch_and_rotate_password_handle_one_time_secrets_caps_and_sealed_flags() {
             vec![
                 Reply::json(200, &rotated_session_only),
                 Reply::json(200, &rotated_both),
+                Reply::json(200, &rotated_empty_session_legacy_pw),
                 Reply::json(200, &rotated_no_secret),
             ],
         ),
@@ -476,6 +484,29 @@ fn launch_and_rotate_password_handle_one_time_secrets_caps_and_sealed_flags() {
         "rotated-dual-secret-def"
     );
 
+    // Rotate password when response carries empty `session_token: ""` alongside `dashboard_password`
+    let rot_empty_tok_file = home.path().join("hermes-rotated-empty-tok-pw.txt");
+    let rot_empty_tok_doc = Hippius::against(&home, &server)
+        .run(&[
+            "hermes",
+            "rotate-password",
+            VM_ID,
+            "--secret-file",
+            rot_empty_tok_file.to_str().unwrap(),
+            "--yes",
+        ])
+        .ok();
+    assert!(rot_empty_tok_doc.get("session_token").is_none());
+    assert!(rot_empty_tok_doc.get("dashboard_password").is_none());
+    assert_eq!(
+        rot_empty_tok_doc["dashboard_password_file"],
+        rot_empty_tok_file.to_string_lossy().as_ref()
+    );
+    assert_eq!(
+        std::fs::read_to_string(&rot_empty_tok_file).unwrap(),
+        "legacy-secret-empty-tok"
+    );
+
     // Rotate password when response omits secret fields still succeeds cleanly
     let rot_empty_doc = Hippius::against(&home, &server)
         .run(&["hermes", "rotate-password", VM_ID, "--reveal", "--yes"])
@@ -483,7 +514,7 @@ fn launch_and_rotate_password_handle_one_time_secrets_caps_and_sealed_flags() {
     assert_eq!(rot_empty_doc["vm_id"], VM_ID);
 
     let reqs = server.requests();
-    assert_eq!(reqs.len(), 5);
+    assert_eq!(reqs.len(), 6);
     let launch_req_1: Value = serde_json::from_slice(&reqs[0].body).unwrap();
     assert_eq!(
         launch_req_1,

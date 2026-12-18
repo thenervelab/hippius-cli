@@ -185,6 +185,17 @@ fn is_hermes_one_time_secret(key: &str) -> bool {
     matches!(key, "dashboard_password" | "session_token")
 }
 
+fn strip_empty_one_time_secrets(mut answer: Value) -> Value {
+    if let Value::Object(ref mut fields) = answer {
+        for key in ["dashboard_password", "session_token"] {
+            if fields.get(key).and_then(Value::as_str) == Some("") {
+                fields.shift_remove(key);
+            }
+        }
+    }
+    answer
+}
+
 /// Moves `session_token` / `dashboard_password` into `secret_file` when provided, and emits
 /// helpful text-mode notes showing `vm_id`, `model`, `status`, optional `public_url`, one-time
 /// credential notice, and the exact `hippius hermes tunnel <vm_id>` command to connect.
@@ -197,7 +208,10 @@ fn finalize_password_document(
     let view: HermesInstanceView = view_of(&answer);
     let secret_entry = view.one_time_secret_entry();
     let (doc, saved) = match secret_file {
-        Some(path) => save_secret(path, answer, &is_hermes_one_time_secret)?,
+        Some(path) => {
+            let cleaned = strip_empty_one_time_secrets(answer);
+            save_secret(path, cleaned, &is_hermes_one_time_secret)?
+        }
         None => (answer, false),
     };
 
@@ -657,5 +671,13 @@ mod tests {
             },
             &unset
         ));
+        assert_eq!(
+            strip_empty_one_time_secrets(json!({
+                "session_token": "",
+                "dashboard_password": "legacy-secret",
+            })),
+            json!({ "dashboard_password": "legacy-secret" })
+        );
+        assert_eq!(strip_empty_one_time_secrets(Value::Null), Value::Null);
     }
 }
