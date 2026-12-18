@@ -25,6 +25,9 @@ use super::{Extension, lookup, probe};
 use crate::commands::{Printed, local_dry_run, object};
 use crate::context::{Context, Question};
 
+/// The drive extension's source repository, which a machine with no frozen build builds from.
+const SOURCE: &str = "https://github.com/thenervelab/hippius-drive-sdk";
+
 /// Where the drive extension's releases are, as a release download URL starts.
 pub(crate) const RELEASES: &str = "https://github.com/thenervelab/hippius-drive-sdk/releases";
 
@@ -145,17 +148,21 @@ fn check_glibc(extension: &Extension, target: &str, found: Option<(u64, u64)>) -
     }
 }
 
-/// The refusal of a machine the extension has no release for (`usage`, exit 2): `what` names
-/// it.
+/// The refusal of a machine the extension has no frozen build for (`usage`, exit 2): `what`
+/// names it. The hint names the source to build from, and no package index: the extension's
+/// Python package is not published.
 fn unsupported(extension: &Extension, what: &str) -> Error {
     Error::usage(
         format!(
-            "the {} extension has no release for this machine ({what}): it ships for Linux on \
-             `x86_64` and `aarch64` with glibc `{}.{}` or later, and for macOS on Apple silicon",
+            "the {} extension has no frozen build for this machine ({what}): builds exist for \
+             Linux on `x86_64` and `aarch64` with glibc `{}.{}` or later, and for macOS on Apple \
+             silicon",
             extension.name, MIN_GLIBC.0, MIN_GLIBC.1
         ),
-        "ask the user to run `pip install hippius-drive`, the extension's Python package, \
-         which runs where Python does",
+        format!(
+            "tell the user that `{}` can be built from its source at {SOURCE}",
+            extension.binary
+        ),
     )
     .with_details(json!({"extension": extension.name, "platform_supported": false}))
 }
@@ -1217,11 +1224,16 @@ mod tests {
         assert!(why.contains("(`windows`)"), "{why}");
         let error = unsupported(&super::super::EXTENSIONS[0], "windows x86_64");
         assert_eq!(error.code(), hippius::Code::Usage);
-        assert!(
-            error
-                .hint()
-                .unwrap()
-                .contains("`pip install hippius-drive`")
+        assert_eq!(
+            error.message(),
+            "the drive extension has no frozen build for this machine (windows x86_64): builds \
+             exist for Linux on `x86_64` and `aarch64` with glibc `2.35` or later, and for macOS \
+             on Apple silicon"
+        );
+        assert_eq!(
+            error.hint().unwrap(),
+            "tell the user that `hippius-drive` can be built from its source at \
+             https://github.com/thenervelab/hippius-drive-sdk"
         );
     }
 
