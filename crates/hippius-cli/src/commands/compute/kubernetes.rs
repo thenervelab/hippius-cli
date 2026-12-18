@@ -50,6 +50,12 @@ const CLUSTERS_LIST_COMMAND: &str = "hippius compute kubernetes clusters list";
 
 pub(super) fn run(ctx: &Context<'_>, command: &Kubernetes) -> Result<Printed> {
     match command {
+        Kubernetes::Versions => print_body(
+            ctx,
+            &ctx.load_authed_client()?,
+            &Request::to(&kubernetes::VERSIONS, []).about("list the supported Kubernetes versions"),
+            Gate::Open,
+        ),
         Kubernetes::Clusters(command) => clusters(ctx, command),
         Kubernetes::Backups(KubernetesBackups::List {
             cluster: ClusterTarget { cluster_id },
@@ -104,6 +110,7 @@ fn clusters(ctx: &Context<'_>, command: &Clusters) -> Result<Printed> {
             &Request::to(&kubernetes::CLUSTERS, []).about("list the Kubernetes clusters"),
         ),
         Clusters::Get(ClusterTarget { cluster_id }) => read(cluster_get(*cluster_id)),
+        Clusters::Create(args) => keyed::create(ctx, args),
         Clusters::Delete(ClusterTarget { cluster_id }) => {
             cluster_delete(ctx, &ctx.load_authed_client()?, *cluster_id)
         }
@@ -117,6 +124,7 @@ fn clusters(ctx: &Context<'_>, command: &Clusters) -> Result<Printed> {
                 .about("list the refused Kubernetes cluster launches"),
         ),
         Clusters::Kubeconfig(args) => keyed::kubeconfig(ctx, args),
+        Clusters::ReissueKubeconfig(args) => keyed::reissue_kubeconfig(ctx, args),
     }
 }
 
@@ -388,6 +396,12 @@ fn operation_action(verb: Verb, op: &Operation, id: u64, op_id: u64) -> String {
         (Verb::Cancel, Some(OperationKind::RemoveNode), _, Some(node)) => {
             format!(", so the node {node} stays")
         }
+        (Verb::Resume, Some(OperationKind::ReissueKubeconfig), _, _) => {
+            ", which rotates and seals a new kubeconfig drop on the masters".to_owned()
+        }
+        (Verb::Cancel, Some(OperationKind::ReissueKubeconfig), _, _) => {
+            ", so the kubeconfig is not re-issued".to_owned()
+        }
         _ => String::new(),
     };
     let kind = kind.map_or("unknown", OperationKind::as_str);
@@ -537,6 +551,25 @@ mod tests {
                 "{op}"
             );
         }
+    }
+
+    #[test]
+    fn reissue_kubeconfig_operation_action_names_rotation_and_cancellation() {
+        let reissue = json!({ "kind": "reissue_kubeconfig", "state": "queued", "params": {} });
+        let tail = "operation `12` of the Kubernetes cluster `7`";
+        assert_eq!(
+            operation_action(Verb::Resume, &view_of(&reissue), 7, 12),
+            format!(
+                "resume the `queued` `reissue_kubeconfig` {tail}, which rotates and seals a new \
+                 kubeconfig drop on the masters"
+            )
+        );
+        assert_eq!(
+            operation_action(Verb::Cancel, &view_of(&reissue), 7, 12),
+            format!(
+                "cancel the `queued` `reissue_kubeconfig` {tail}, so the kubeconfig is not re-issued"
+            )
+        );
     }
 
     #[test]

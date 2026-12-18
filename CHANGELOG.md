@@ -8,6 +8,7 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- `hippius compute kubernetes versions` (`GET /api/kubernetes/versions/`), `hippius compute kubernetes clusters create` (`POST /api/kubernetes/clusters/`, generating a mode-0600 version-1 cluster key file at `--output-file`, supporting control-plane sizes `s`, `m`, `l`, `xl`, and `2xl` via `--cp-size` and optional `--k8s-version`), and `hippius compute kubernetes clusters reissue-kubeconfig` (`POST /api/kubernetes/clusters/{cluster_id}/secrets/reissue/`, signing canonical `reissue_kubeconfig` envelopes); `clusters kubeconfig` now selects the newest signed `kubeconfig` drop, including rotated drops where `operation` is set.
 - `hippius compute databases create` documents and lists `2xl` (`480 GB`) and `4xl` (`960 GB`) alongside `s` (`30 GB`), `m` (`60 GB`), `l` (`120 GB`), and `xl` (`240 GB`) in `--size`, and `hippius compute databases restore` adds optional `--tier`, `--size`, and `--name` flags (`DatabaseRestoreBody::{tier, size, name}`).
 
 ## [0.32.0] - 2026-12-17

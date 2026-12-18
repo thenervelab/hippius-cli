@@ -23,7 +23,7 @@ use crate::cli::api::rules::{self, Voice};
 /// The verb shelf of tenet 2: every word a leaf may end in as a verb, in the order tenet 2
 /// lists them. A test holds every leaf to it.
 #[cfg(test)]
-const VERBS: [&str; 70] = [
+const VERBS: [&str; 71] = [
     "list",
     "get",
     "create",
@@ -94,6 +94,7 @@ const VERBS: [&str; 70] = [
     "rotate-password",
     "caps",
     "tunnel",
+    "reissue-kubeconfig",
 ];
 
 /// The verbs tenet 2 lists after [`VERBS`]: the first-party extensions' words, on the shelf
@@ -897,7 +898,7 @@ mod tests {
     /// The leaves that end in a noun: each reads the thing it names and changes nothing
     /// (tenet 2), or is one of the top-level commands that are not resources. Two can write,
     /// as tenet 2 says: `api` and `kubeconfig`.
-    const NOUN_LEAVES: [&str; 52] = [
+    const NOUN_LEAVES: [&str; 53] = [
         "api",
         "schema",
         "version",
@@ -950,6 +951,7 @@ mod tests {
         "topology",
         "update-status",
         "usage",
+        "versions",
     ];
 
     /// TENETS 2: the verb shelf is closed, so every leaf, and every alias of one, ends in a

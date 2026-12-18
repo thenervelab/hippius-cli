@@ -197,6 +197,7 @@
     "rotate-password",
     "caps",
     "tunnel",
+    "reissue-kubeconfig",
     "upload",
     "download",
     "move",
@@ -255,7 +256,8 @@
     "top-up-status",
     "topology",
     "update-status",
-    "usage"
+    "usage",
+    "versions"
   ],
   "effects": [
     "read",

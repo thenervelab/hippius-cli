@@ -39,14 +39,18 @@ use std::cmp::Ordering;
 use std::collections::HashSet;
 
 use hippius::routes::kubernetes::{
-    self, NodePoolScaleBody, NodeReplaceBody, Operation, OperationKind, Pool,
+    self, ClusterCreateBody, ClusterReissueBody, NodePoolScaleBody, NodeReplaceBody, Operation,
+    OperationKind, Pool,
 };
 use hippius::{
-    Client, ClusterKey, Error, Failure, MatchedKey, Request, Response, Result, phrase, view_of,
+    Client, ClusterKey, Error, Failure, MatchedKey, Request, Response, Result, SideEffects, phrase,
+    view_of,
 };
 use serde_json::{Map, Value, json};
 
-use crate::cli::{ClusterKubeconfig, NodePoolScale, NodeReplace};
+use crate::cli::{
+    ClusterCreate, ClusterKubeconfig, ClusterReissueKubeconfig, NodePoolScale, NodeReplace,
+};
 use crate::commands::Printed;
 use crate::commands::compute::kubernetes::{
     CLUSTERS_LIST_COMMAND, cluster_get, list_request, read_list,
@@ -56,6 +60,111 @@ use crate::context::{Context, Gate, Step, Write, WritePlan};
 
 /// The flag that names the cluster key file.
 const KEY_FILE: &str = "--cluster-key-file";
+
+/// `POST /api/kubernetes/clusters/` with freshly generated Ed25519 signing and X25519 box public
+/// keys. Once confirmed, the private key file is written exclusively to `--output-file` (mode
+/// 0600) before the launch request is sent, so a cluster that starts on the server never lacks its
+/// key file; if the request fails with `SideEffects::None` (such as a 4xx refusal), the unused key
+/// file is removed so a retry can reuse the path.
+pub(super) fn create(ctx: &Context<'_>, args: &ClusterCreate) -> Result<Printed> {
+    let mode = args.mode.as_deref().unwrap_or("compact");
+    let cp_size = args.cp_size.as_deref().unwrap_or("s");
+    let action = format!(
+        "create the {} Kubernetes cluster `{}` (control-plane size {}, region `{}`): three \
+         confidential master VMs with one public IPv4 each, billed to the balance, writing its \
+         new cluster key file to {}",
+        phrase::quote(mode),
+        args.name,
+        phrase::quote(cp_size),
+        args.region,
+        phrase::quote(args.output_file.display())
+    );
+    let post = |sign_pub: &str, box_pub: &str| {
+        Request::to(&kubernetes::CLUSTER_CREATE, [])
+            .json(&ClusterCreateBody {
+                name: &args.name,
+                region: &args.region,
+                api_source_cidrs: &args.api_source_cidrs,
+                client_sign_pubkey: sign_pub,
+                client_box_pubkey: box_pub,
+                mode: args.mode.as_deref(),
+                cp_size: args.cp_size.as_deref(),
+                k8s_version: args.k8s_version.as_deref(),
+                backups: args.backups,
+            })
+            .about(action.clone())
+    };
+    let draft = post(
+        "<Ed25519 public key generated and written to --output-file>",
+        "<X25519 public key generated and written to --output-file>",
+    );
+    let client = ctx.load_authed_client()?;
+    let plan = WritePlan::new(&[], &draft);
+    let checked = match ctx.check_write(&client, &plan)? {
+        Write::DryRun(doc) => return Ok(doc.into()),
+        Write::Checked(checked) => checked,
+    };
+    let confirmed = ctx.confirm_write(checked, &action, None)?;
+    let generated = ClusterKey::generate(&args.name)?;
+    write_output_file(&args.output_file, generated.as_bytes())?;
+    let request = post(generated.sign_public_key(), generated.box_public_key());
+    let created = match ctx.send_confirmed(&client, &request, &confirmed) {
+        Ok(response) => response.document()?,
+        Err(error) => {
+            if matches!(error.side_effects(), SideEffects::None) {
+                drop(std::fs::remove_file(&args.output_file));
+            }
+            return Err(error);
+        }
+    };
+    ctx.note(&format!(
+        "keep the cluster key file {} safe: no other copy exists, and opening the kubeconfig or \
+         adding worker nodes needs it",
+        phrase::quote(args.output_file.display())
+    ));
+    Ok(Printed::Document(created))
+}
+
+/// `GET .../<id>/`, then `POST .../<id>/secrets/reissue/` with `{operation}`, one
+/// `reissue_kubeconfig` signed over `{}` with the cluster's Ed25519 signing key after confirmation.
+pub(super) fn reissue_kubeconfig(
+    ctx: &Context<'_>,
+    args: &ClusterReissueKubeconfig,
+) -> Result<Printed> {
+    let key = ClusterKey::load(&args.key.path, KEY_FILE)?;
+    let id = args.cluster.cluster_id;
+    let client = ctx.load_authed_client()?;
+    let read = cluster_get(id);
+    let post = |action: String| {
+        Request::to(&kubernetes::CLUSTER_SECRETS_REISSUE, [&id])
+            .about(action)
+            .listed_by(CLUSTERS_LIST_COMMAND)
+    };
+    let draft = post(format!(
+        "queue a signed kubeconfig re-issuance on the masters of the Kubernetes cluster `{id}`"
+    ))
+    .json(&ClusterReissueBody {
+        operation: "<a reissue_kubeconfig signed with the cluster key file>",
+    });
+    let plan = WritePlan::new(&[&read], &draft);
+    let checked = match ctx.check_write(&client, &plan)? {
+        Write::DryRun(doc) => return Ok(doc.into()),
+        Write::Checked(checked) => checked,
+    };
+    let answered = ctx.send(&client, &read)?;
+    let cluster = answered.document()?;
+    let matched = key.matched(id, &cluster)?;
+    let action = format!(
+        "queue a signed kubeconfig re-issuance on the masters of the Kubernetes cluster {}",
+        phrase::named(id, &cluster)
+    );
+    let confirmed = ctx.confirm_write(checked, &action, None)?;
+    let operation = matched.sign_reissue_kubeconfig(&answered)?;
+    let request = post(action).json(&ClusterReissueBody { operation });
+    ctx.send_confirmed(&client, &request, &confirmed)?
+        .document()
+        .map(Printed::Document)
+}
 
 /// `GET .../<id>/` and `GET .../<id>/secrets/`, then the kubeconfig, opened with the key file,
 /// written to a new file; prints `{id, name, output_file, bytes}`. Nothing is written unless the

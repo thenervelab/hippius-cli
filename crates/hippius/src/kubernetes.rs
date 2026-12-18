@@ -1,13 +1,14 @@
-//! The cluster key of a managed Kubernetes cluster, read from the key file the console saves
-//! when it creates the cluster (`hippius-cluster-<name>.key`).
+//! The cluster key of a managed Kubernetes cluster (`hippius-cluster-<name>.key`), generated at
+//! cluster creation ([`ClusterKey::generate`]) or read from the key file the console or CLI saved
+//! when it created the cluster ([`ClusterKey::load`]).
 //!
-//! At create the console makes two key pairs in the browser and sends only their public
-//! halves: an Ed25519 signing pair and an X25519 box pair. The cluster's guest seals the
-//! kubeconfig to the box key, as a libsodium sealed box, and signs each such drop with a
-//! signing key of its own, `guest_sign_pubkey`. The masters accept a new node only with an
-//! Ed25519 signature by the client signing key. So this module does two things with the
-//! file: open the kubeconfig, and sign the `add_node` operations of a scale-up or a
-//! replacement. Creating a cluster, and so generating a key, stays in the console.
+//! At create, two key pairs are generated locally and only their public halves are sent: an
+//! Ed25519 signing pair and an X25519 box pair. The cluster's guest seals the kubeconfig to the
+//! box key, as a libsodium sealed box, and signs each such drop with a signing key of its own,
+//! `guest_sign_pubkey`. The masters accept a new node or a kubeconfig rotation only with an
+//! Ed25519 signature by the client signing key. So this module generates new version-1 key files,
+//! opens the newest signed kubeconfig drop, and signs `add_node` and `reissue_kubeconfig`
+//! operations.
 //!
 //! # The console's key file format, version 1
 //!
@@ -62,13 +63,13 @@ use zeroize::Zeroizing;
 use crate::client::Response;
 use crate::encode::hex;
 use crate::error::{Error, Failure, Result};
-use crate::ids::random_uuid;
+use crate::ids::{random_uuid, refused_without_random};
 use crate::phrase::{named, quote, quote_path};
 use crate::private_file::{Guarded, NamedBy};
 use crate::private_object::load_private_object;
 use crate::routes::kubernetes::{ClusterKeys, Sealed};
 use crate::secret::clear_owned;
-use crate::time::{clock_hint, http_date, rfc3339};
+use crate::time::{clock_hint, format_rfc3339_utc, http_date, rfc3339};
 use crate::view::view_of;
 
 /// The `kind` of the key file.
@@ -118,7 +119,102 @@ pub struct ClusterKey {
     flag: &'static str,
 }
 
+/// A newly generated version-1 cluster key file, holding the serialized private key JSON in
+/// zeroized memory alongside the two public keys sent in `POST /api/kubernetes/clusters/`. Its
+/// `Debug` shows the public keys only.
+pub struct GeneratedClusterKey {
+    sign_public_key: String,
+    box_public_key: String,
+    json: Zeroizing<String>,
+}
+
+impl GeneratedClusterKey {
+    /// Builds a version-1 cluster key file document from two 32-byte seeds.
+    fn from_seeds(
+        cluster_name: &str,
+        created_at: &str,
+        sign_seed: &[u8; KEY_BYTES],
+        box_seed: &[u8; KEY_BYTES],
+    ) -> Self {
+        let sign = SigningKey::from_bytes(sign_seed);
+        let sign_public_key = Base64::encode_string(sign.verifying_key().as_bytes());
+        let box_public_key = Base64::encode_string(box_key(box_seed).public_key().as_bytes());
+        let sign_secret_key = Zeroizing::new(Base64::encode_string(sign_seed));
+        let box_secret_key = Zeroizing::new(Base64::encode_string(box_seed));
+        let doc = json!({
+            "version": VERSION,
+            "kind": KIND,
+            "cluster_name": cluster_name,
+            "created_at": created_at,
+            "sign_secret_key": &*sign_secret_key,
+            "sign_public_key": &sign_public_key,
+            "box_secret_key": &*box_secret_key,
+            "box_public_key": &box_public_key,
+        });
+        let mut json = Zeroizing::new(format!("{doc}\n"));
+        clear_owned(doc);
+        Self {
+            sign_public_key,
+            box_public_key,
+            json: std::mem::take(&mut json),
+        }
+    }
+
+    /// The Ed25519 signing public key, standard base64 of 32 bytes (`client_sign_pubkey`).
+    pub fn sign_public_key(&self) -> &str {
+        &self.sign_public_key
+    }
+
+    /// The X25519 box public key, standard base64 of 32 bytes (`client_box_pubkey`).
+    pub fn box_public_key(&self) -> &str {
+        &self.box_public_key
+    }
+
+    /// The UTF-8 bytes of the version-1 cluster key file to write with mode 0600.
+    pub fn as_bytes(&self) -> &[u8] {
+        self.json.as_bytes()
+    }
+}
+
+impl fmt::Debug for GeneratedClusterKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("GeneratedClusterKey")
+            .field("sign_public_key", &self.sign_public_key)
+            .field("box_public_key", &self.box_public_key)
+            .finish_non_exhaustive()
+    }
+}
+
+fn unix_secs_or_zero(now: SystemTime) -> u64 {
+    match now.duration_since(UNIX_EPOCH) {
+        Ok(since) => since.as_secs(),
+        Err(_) => 0,
+    }
+}
+
 impl ClusterKey {
+    /// Generates a fresh version-1 cluster key file (32-byte Ed25519 signing seed and 32-byte
+    /// X25519 box secret from OS CSPRNG) for `cluster_name`.
+    ///
+    /// # Errors
+    ///
+    /// `internal` when the operating system gives no random bytes.
+    pub fn generate(cluster_name: &str) -> Result<GeneratedClusterKey> {
+        let mut random = Zeroizing::new([0_u8; KEY_BYTES * 2]);
+        refused_without_random(getrandom::getrandom(&mut *random), "a cluster key")?;
+        let mut sign_seed = Zeroizing::new([0_u8; KEY_BYTES]);
+        let mut box_seed = Zeroizing::new([0_u8; KEY_BYTES]);
+        sign_seed.copy_from_slice(&random[..KEY_BYTES]);
+        box_seed.copy_from_slice(&random[KEY_BYTES..]);
+        let created_at = format_rfc3339_utc(unix_secs_or_zero(SystemTime::now()));
+        Ok(GeneratedClusterKey::from_seeds(
+            cluster_name,
+            &created_at,
+            &sign_seed,
+            &box_seed,
+        ))
+    }
+
     /// Reads the key file at `path`, named by `flag`, and checks it: the file as the config
     /// file is checked, then its format (module docs). Sends nothing.
     ///
@@ -271,9 +367,9 @@ pub struct MatchedKey<'a> {
 
 impl MatchedKey<'_> {
     /// Opens the cluster's kubeconfig from `secrets`, the answer of `GET
-    /// /api/kubernetes/clusters/<id>/secrets/`, as the console does: the newest kubeconfig drop
-    /// made at launch (no `operation`), its signature verified against the cluster's guest key
-    /// before anything is decrypted.
+    /// /api/kubernetes/clusters/<id>/secrets/`: the newest `kubeconfig` drop (including a rotated
+    /// drop from `reissue_kubeconfig` where `operation` is set), its signature verified against
+    /// the cluster's guest key before anything is decrypted.
     ///
     /// # Errors
     ///
@@ -303,7 +399,7 @@ impl MatchedKey<'_> {
                  between two reads, so nothing was decrypted"
             )));
         }
-        let Some((ciphertext, signature)) = launch_drop(&secrets, "kubeconfig") else {
+        let Some((ciphertext, signature)) = newest_drop(&secrets, "kubeconfig") else {
             return Err(not_yet("handed over its kubeconfig"));
         };
         let refused = |why: &str| {
@@ -348,14 +444,36 @@ impl MatchedKey<'_> {
         params: &Map<String, Value>,
         answered: &Response,
     ) -> Result<SignedOperation> {
-        let request_id = random_uuid("a request id")?;
-        let issued_at = issued_at(answered.date(), SystemTime::now())?;
-        self.add_node_at(params, &request_id, issued_at)
+        self.sign_operation("add_node", params, answered)
     }
 
-    /// [`MatchedKey::sign_add_node`] with its request id and time given.
-    fn add_node_at(
+    /// One `reissue_kubeconfig` operation for the cluster (`params: {}`), signed now with a new
+    /// request id and dated by `answered` (or the local clock: `issued_at`).
+    ///
+    /// # Errors
+    ///
+    /// `internal` when the system gives no random bytes, when `answered` has a `Date` more than
+    /// five minutes from the local clock, or when it has no `Date` and the local clock is set
+    /// before 1970.
+    pub fn sign_reissue_kubeconfig(&self, answered: &Response) -> Result<SignedOperation> {
+        self.sign_operation("reissue_kubeconfig", &Map::new(), answered)
+    }
+
+    fn sign_operation(
         &self,
+        kind: &str,
+        params: &Map<String, Value>,
+        answered: &Response,
+    ) -> Result<SignedOperation> {
+        let request_id = random_uuid("a request id")?;
+        let issued_at = issued_at(answered.date(), SystemTime::now())?;
+        self.operation_at(kind, params, &request_id, issued_at)
+    }
+
+    /// Signs one canonical cluster operation envelope of `kind` and `params`.
+    fn operation_at(
+        &self,
+        kind: &str,
         params: &Map<String, Value>,
         request_uuid: &str,
         issued_at: u64,
@@ -366,7 +484,7 @@ impl MatchedKey<'_> {
             "dom": V1.operation_domain,
             "cluster": self.id.to_string(),
             "req": request_uuid,
-            "kind": "add_node",
+            "kind": kind,
             "params": params,
             "iat": issued_at,
             "exp": expires_at,
@@ -495,16 +613,17 @@ fn decode_key(text: &str) -> Option<Zeroizing<[u8; KEY_BYTES]>> {
     }
 }
 
-/// The ciphertext and signature of the newest drop of `kind` made at launch, the one with no
-/// `operation`, among the drops that have both. Newest is by `created_at` read as a time, so
-/// `...:00Z` and `...:00.5Z` order as the times they are, not as text; a drop whose
-/// `created_at` is not an RFC 3339 time counts as older than any that is.
-fn launch_drop<'a>(secrets: &'a Sealed, kind: &str) -> Option<(&'a str, &'a str)> {
+/// The ciphertext and signature of the newest drop of `kind` among the drops that have both,
+/// including a rotated drop from `reissue_kubeconfig` (`operation` set). Newest is by
+/// `created_at` read as a time, so `...:00Z` and `...:00.5Z` order as the times they are, not
+/// as text; a drop whose `created_at` is not an RFC 3339 time counts as older than any that is,
+/// and `max_by_key` breaks ties in favor of the last drop in the list (`.rfind` order).
+fn newest_drop<'a>(secrets: &'a Sealed, kind: &str) -> Option<(&'a str, &'a str)> {
     secrets
         .drops
         .as_ref()?
         .iter()
-        .filter(|drop| drop.kind.as_deref() == Some(kind) && !drop.operation.is_set())
+        .filter(|drop| drop.kind.as_deref() == Some(kind))
         .filter_map(|drop| {
             let pair = (drop.ciphertext.as_deref()?, drop.signature.as_deref()?);
             Some((drop.created_at.as_deref().and_then(rfc3339), pair))

@@ -67,7 +67,7 @@ pub use crate::env_file::{is_env_name, load_env_file};
 pub use crate::error::{CHECK_FIRST_HINT, Code, Error, Failure, ISSUES_URL, Result, SideEffects};
 pub use crate::ids::new_idempotency_key;
 pub use crate::json::{Next, Page, cursor_page, envelope, envelope_beside, page, page_beside};
-pub use crate::kubernetes::{ClusterKey, MatchedKey, SignedOperation};
+pub use crate::kubernetes::{ClusterKey, GeneratedClusterKey, MatchedKey, SignedOperation};
 pub use crate::method::Method;
 pub use crate::multipart::FileForm;
 pub use crate::private_file::{on_lock_wait, read_private_file, take_split_link_warnings};

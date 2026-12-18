@@ -10487,6 +10487,31 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
       "path": [
         "compute",
         "kubernetes",
+        "versions"
+      ],
+      "about": "The supported Kubernetes (RKE2) versions and the server's default version",
+      "effect": "read_only",
+      "confirmation": false,
+      "reveal": false,
+      "pagination": false,
+      "confirmation_when": null,
+      "reveal_when": null,
+      "refused_when": null,
+      "guards": [],
+      "args": [],
+      "flags": [],
+      "required_groups": [],
+      "routes": [
+        {
+          "method": "GET",
+          "path": "/api/kubernetes/versions/"
+        }
+      ]
+    },
+    {
+      "path": [
+        "compute",
+        "kubernetes",
         "clusters",
         "list"
       ],
@@ -10542,6 +10567,108 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
         {
           "method": "GET",
           "path": "/api/kubernetes/clusters/{cluster_id}/"
+        }
+      ]
+    },
+    {
+      "path": [
+        "compute",
+        "kubernetes",
+        "clusters",
+        "create"
+      ],
+      "about": "Create a three-master confidential Kubernetes cluster and write its new cluster key file; spends money: needs --yes",
+      "effect": "non_idempotent",
+      "confirmation": true,
+      "reveal": false,
+      "pagination": false,
+      "confirmation_when": null,
+      "reveal_when": null,
+      "refused_when": null,
+      "guards": [],
+      "args": [],
+      "flags": [
+        {
+          "name": "--name",
+          "value_name": "NAME",
+          "required": true,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "The cluster's name: 1 to 40 lowercase letters, digits, and -, starting and ending with a letter or digit"
+        },
+        {
+          "name": "--region",
+          "value_name": "CC",
+          "required": true,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "The region: a two-letter country code from hippius compute regions, such as FR"
+        },
+        {
+          "name": "--api-source-cidr",
+          "value_name": "CIDR",
+          "required": true,
+          "repeats": true,
+          "possible_values": [],
+          "default": null,
+          "help": "An IP address or CIDR network allowed to reach TCP port 6443 on the masters' public IPv4 addresses; repeat for more, up to 20"
+        },
+        {
+          "name": "--output-file",
+          "value_name": "PATH",
+          "required": true,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "The file to create for the new cluster key (mode 0600); it must not exist yet"
+        },
+        {
+          "name": "--mode",
+          "value_name": "MODE",
+          "required": false,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "The cluster mode: compact (schedulable masters) or standard (tainted masters for dedicated worker pools)"
+        },
+        {
+          "name": "--cp-size",
+          "value_name": "SIZE",
+          "required": false,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "The control-plane master size: s (medium), m (large), l (xlarge), xl (2xlarge), or 2xl (4xlarge)"
+        },
+        {
+          "name": "--k8s-version",
+          "value_name": "VERSION",
+          "required": false,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "The Kubernetes (RKE2) version from hippius compute kubernetes versions, such as v1.36.7+rke2r1"
+        },
+        {
+          "name": "--backups",
+          "value_name": "BOOL",
+          "required": false,
+          "repeats": false,
+          "possible_values": [
+            "true",
+            "false"
+          ],
+          "default": null,
+          "help": "Enable or disable automatic encrypted etcd and Velero S3 backups"
+        }
+      ],
+      "required_groups": [],
+      "routes": [
+        {
+          "method": "POST",
+          "path": "/api/kubernetes/clusters/"
         }
       ]
     },
@@ -10703,6 +10830,56 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
         {
           "method": "GET",
           "path": "/api/kubernetes/clusters/{cluster_id}/secrets/"
+        }
+      ]
+    },
+    {
+      "path": [
+        "compute",
+        "kubernetes",
+        "clusters",
+        "reissue-kubeconfig"
+      ],
+      "about": "Queue a signed kubeconfig re-issuance on the cluster's masters; needs --yes and --cluster-key-file",
+      "effect": "non_idempotent",
+      "confirmation": true,
+      "reveal": false,
+      "pagination": false,
+      "confirmation_when": null,
+      "reveal_when": null,
+      "refused_when": null,
+      "guards": [],
+      "args": [
+        {
+          "name": "cluster_id",
+          "value_name": "CLUSTER_ID",
+          "required": true,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "The cluster id from hippius compute kubernetes clusters list"
+        }
+      ],
+      "flags": [
+        {
+          "name": "--cluster-key-file",
+          "value_name": "PATH",
+          "required": true,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "The key file the console saved when it created the cluster, hippius-cluster-<name>.key; it must be a regular file only its owner can read (chmod 600)"
+        }
+      ],
+      "required_groups": [],
+      "routes": [
+        {
+          "method": "POST",
+          "path": "/api/kubernetes/clusters/{cluster_id}/secrets/reissue/"
+        },
+        {
+          "method": "GET",
+          "path": "/api/kubernetes/clusters/{cluster_id}/"
         }
       ]
     },

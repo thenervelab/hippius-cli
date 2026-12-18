@@ -61,8 +61,9 @@ pub(crate) use crate::cli::ids::{
     VmTarget, ZoneId, ZoneTarget,
 };
 pub(crate) use crate::cli::kubernetes::{
-    ClusterKubeconfig, Clusters, Kubernetes, KubernetesBackups, NodePoolCreate, NodePoolScale,
-    NodePools, NodeReplace, Nodes, OperationTarget, Operations,
+    ClusterCreate, ClusterKubeconfig, ClusterReissueKubeconfig, Clusters, Kubernetes,
+    KubernetesBackups, NodePoolCreate, NodePoolScale, NodePools, NodeReplace, Nodes,
+    OperationTarget, Operations,
 };
 pub(crate) use crate::cli::network::{
     Groups, Isolation, IsolationMode, Network, Peers, Policies, PolicyAction, PolicyCreate,

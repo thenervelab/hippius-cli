@@ -693,11 +693,17 @@ const WRITTEN_OUT: &[(&str, &str)] = &[
     ("GET", "/api/models/{model..}/"),
     ("GET", "/api/models/{model..}/{reference}/"),
     // kubernetes
+    ("GET", "/api/kubernetes/versions/"),
     ("GET", "/api/kubernetes/clusters/"),
+    ("POST", "/api/kubernetes/clusters/"),
     ("GET", "/api/kubernetes/clusters/{cluster_id}/"),
     ("DELETE", "/api/kubernetes/clusters/{cluster_id}/"),
     ("GET", "/api/kubernetes/clusters/{cluster_id}/events/"),
     ("GET", "/api/kubernetes/clusters/{cluster_id}/secrets/"),
+    (
+        "POST",
+        "/api/kubernetes/clusters/{cluster_id}/secrets/reissue/",
+    ),
     ("GET", "/api/kubernetes/clusters/refusals/"),
     ("GET", "/api/kubernetes/clusters/{cluster_id}/backups/"),
     ("GET", "/api/kubernetes/clusters/{cluster_id}/node-pools/"),

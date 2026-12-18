@@ -1742,3 +1742,314 @@ fn a_signed_post_answered_5xx_or_unreadable_is_partial_with_the_check_first_hint
         }
     }
 }
+
+fn create_args<'a>(name: &'a str, key: &'a str, extra: &[&'a str]) -> Vec<&'a str> {
+    let mut args = vec![
+        "clusters",
+        "create",
+        "--name",
+        name,
+        "--region",
+        "fr",
+        "--api-source-cidr",
+        "203.0.113.7/32",
+        "--output-file",
+        key,
+    ];
+    args.extend_from_slice(extra);
+    args
+}
+
+#[test]
+fn clusters_create_validates_inputs_and_dry_runs_all_cp_sizes_and_optional_k8s_version() {
+    let home = Home::new();
+    let server = Server::start(vec![route_of(
+        &kubernetes::CLUSTER_CREATE,
+        [],
+        answer(202, &cluster(Some(GUEST))),
+    )]);
+    let key_out = home.path().join("bad.key");
+    let key_out_str = key_out.to_string_lossy();
+    for (name, extra) in [
+        ("-bad", &["--yes"][..]),
+        ("bad-", &["--yes"]),
+        ("Prod", &["--yes"]),
+        ("prod", &["--cp-size", "2XL", "--yes"]),
+        ("prod", &["--k8s-version", "-v1.36.7+rke2r1", "--yes"]),
+        ("prod", &["--k8s-version", "v1.36.7 rke2r1", "--yes"]),
+    ] {
+        hippius(&home, &server, &create_args(name, &key_out_str, extra)).fails(2, "usage");
+        assert!(!key_out.exists());
+    }
+    let bad_cp = hippius(
+        &home,
+        &server,
+        &create_args("prod", &key_out_str, &["--cp-size", "2XL", "--dry-run"]),
+    )
+    .fails(2, "usage");
+    assert!(
+        message(&bad_cp).contains("`s`, `m`, `l`, `xl`, or `2xl`"),
+        "{bad_cp}"
+    );
+
+    let unconfirmed_key = home.path().join("unconfirmed.key");
+    let unconfirmed_str = unconfirmed_key.to_string_lossy();
+    hippius(&home, &server, &create_args("prod", &unconfirmed_str, &[]))
+        .fails(2, "confirmation_required");
+    assert!(!unconfirmed_key.exists());
+
+    let dry_min = hippius(
+        &home,
+        &server,
+        &create_args("prod", &unconfirmed_str, &["--dry-run"]),
+    )
+    .ok();
+    let dry_body = &dry_min["requests"][0]["body"];
+    assert_eq!(
+        (&dry_body["name"], &dry_body["region"]),
+        (&json!("prod"), &json!("FR"))
+    );
+    assert_eq!(dry_body["api_source_cidrs"], json!(["203.0.113.7/32"]));
+    for omitted in ["k8s_version", "cp_size", "mode", "backups"] {
+        assert!(dry_body.get(omitted).is_none(), "{omitted}: {dry_body}");
+    }
+
+    for size in ["s", "m", "l", "xl", "2xl"] {
+        let extra = [
+            "--mode",
+            "standard",
+            "--cp-size",
+            size,
+            "--k8s-version",
+            "v1.36.7+rke2r1",
+            "--backups",
+            "false",
+            "--dry-run",
+        ];
+        let dry = hippius(
+            &home,
+            &server,
+            &create_args("prod", &unconfirmed_str, &extra),
+        )
+        .ok();
+        let body = &dry["requests"][0]["body"];
+        assert_eq!(
+            (&body["cp_size"], &body["mode"]),
+            (&json!(size), &json!("standard"))
+        );
+        assert_eq!(
+            (&body["k8s_version"], &body["backups"]),
+            (&json!("v1.36.7+rke2r1"), &json!(false))
+        );
+    }
+    assert!(server.requests().is_empty());
+}
+
+#[test]
+fn clusters_create_writes_mode_0600_key_file_and_cleans_up_only_on_zero_side_effects() {
+    let home = Home::new();
+    let server = Server::start(vec![route_of(
+        &kubernetes::CLUSTER_CREATE,
+        [],
+        answer(202, &cluster(Some(GUEST))),
+    )]);
+
+    let locked = home.path().join("locked");
+    std::fs::create_dir(&locked).unwrap();
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o500)).unwrap();
+    let locked_key = locked.join("cluster.key");
+    hippius(
+        &home,
+        &server,
+        &create_args("prod", &locked_key.to_string_lossy(), &["--yes"]),
+    )
+    .fails(2, "usage");
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(server.requests().is_empty());
+
+    let saved_key = home.path().join("hippius-cluster-created.key");
+    let saved_str = saved_key.to_string_lossy();
+    let mut argv = vec!["--output", "text", "compute", "kubernetes"];
+    argv.extend(create_args(
+        "prod",
+        &saved_str,
+        &[
+            "--cp-size",
+            "2xl",
+            "--k8s-version",
+            "v1.36.7+rke2r1",
+            "--yes",
+        ],
+    ));
+    let run = Hippius::against(&home, &server).run(&argv);
+    assert_eq!(run.code(), Some(0), "{}", run.stderr());
+    assert!(
+        run.stderr().contains("note: keep the cluster key file"),
+        "{}",
+        run.stderr()
+    );
+    assert_eq!(
+        std::fs::metadata(&saved_key).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    let key_json: Value =
+        serde_json::from_str(&std::fs::read_to_string(&saved_key).unwrap()).unwrap();
+    assert_eq!(
+        (&key_json["kind"], &key_json["version"]),
+        (&json!("hippius-k8s-cluster-key"), &json!(1))
+    );
+    for secret_field in ["sign_secret_key", "box_secret_key"] {
+        let secret = key_json[secret_field].as_str().unwrap();
+        assert!(!run.stdout().contains(secret) && !run.stderr().contains(secret));
+    }
+    let sent = server.requests()[0].json();
+    assert_eq!(
+        (&sent["cp_size"], &sent["k8s_version"]),
+        (&json!("2xl"), &json!("v1.36.7+rke2r1"))
+    );
+    assert_eq!(
+        (&sent["client_sign_pubkey"], &sent["client_box_pubkey"]),
+        (&key_json["sign_public_key"], &key_json["box_public_key"])
+    );
+
+    let conflict_server = Server::start(vec![route_of(
+        &kubernetes::CLUSTER_CREATE,
+        [],
+        Reply::json(409, r#"{"error":"no-free-public-ip"}"#),
+    )]);
+    let retry_key = home.path().join("retry.key");
+    hippius(
+        &home,
+        &conflict_server,
+        &create_args("prod", &retry_key.to_string_lossy(), &["--yes"]),
+    )
+    .fails(1, "conflict");
+    assert!(!retry_key.exists(), "unused key file removed on 4xx");
+
+    let gateway_server = Server::start(vec![route_of(
+        &kubernetes::CLUSTER_CREATE,
+        [],
+        Reply::json(502, r#"{"detail":"bad gateway"}"#),
+    )]);
+    let kept_key = home.path().join("kept-on-502.key");
+    let err = hippius(
+        &home,
+        &gateway_server,
+        &create_args("prod", &kept_key.to_string_lossy(), &["--yes"]),
+    )
+    .fails(1, "unavailable");
+    assert_eq!(err["side_effects"], "partial");
+    assert!(
+        kept_key.exists(),
+        "key file preserved when side_effects is partial"
+    );
+}
+
+#[test]
+fn reissue_kubeconfig_signs_envelope_and_kubeconfig_decrypts_newest_rotated_drop() {
+    let home = home();
+    let key = key_path(&home);
+    let queued = json!({ "id": 21, "kind": "reissue_kubeconfig", "state": "queued", "params": {} });
+    let secrets_with_rotated = json!({
+        "guest_sign_pubkey": GUEST,
+        "drops": [
+            { "id": 1, "kind": "kubeconfig", "operation": null, "ciphertext": "AAAA", "signature": "BBBB", "created_at": "2026-10-01T00:00:00Z" },
+            { "id": 2, "kind": "kubeconfig", "operation": 21, "ciphertext": KUBECONFIG_CIPHERTEXT, "signature": KUBECONFIG_SIGNATURE, "created_at": "2026-10-02T00:00:00Z" }
+        ]
+    });
+    let server = Server::start(vec![
+        route_of(
+            &kubernetes::CLUSTER,
+            [&42],
+            answer(200, &cluster(Some(GUEST))).header("Date", &imf_fixdate(unix_now())),
+        ),
+        route_of(
+            &kubernetes::CLUSTER_SECRETS_REISSUE,
+            [&42],
+            answer(202, &queued),
+        ),
+        route_of(
+            &kubernetes::CLUSTER_SECRETS,
+            [&42],
+            answer(200, &secrets_with_rotated),
+        ),
+    ]);
+
+    let dry = hippius(
+        &home,
+        &server,
+        &[
+            "clusters",
+            "reissue-kubeconfig",
+            "42",
+            "--cluster-key-file",
+            &key,
+            "--dry-run",
+        ],
+    )
+    .ok();
+    assert_eq!(dry["requests"].as_array().unwrap().len(), 2);
+    assert!(server.requests().is_empty());
+
+    hippius(
+        &home,
+        &server,
+        &[
+            "clusters",
+            "reissue-kubeconfig",
+            "42",
+            "--cluster-key-file",
+            &key,
+        ],
+    )
+    .fails(2, "confirmation_required");
+    assert_eq!(server.calls(), ["GET /api/kubernetes/clusters/42/"]);
+
+    let res = hippius(
+        &home,
+        &server,
+        &[
+            "clusters",
+            "reissue-kubeconfig",
+            "42",
+            "--cluster-key-file",
+            &key,
+            "--yes",
+        ],
+    )
+    .ok();
+    assert_eq!(res, queued);
+
+    let reqs = server.requests();
+    assert_eq!(
+        (reqs.len(), reqs[2].method.as_str(), reqs[2].path()),
+        (3, "POST", "/api/kubernetes/clusters/42/secrets/reissue/")
+    );
+    let op = &reqs[2].json()["operation"];
+    let (uuid, iat, exp) = (
+        op["request_uuid"].as_str().unwrap(),
+        op["issued_at"].as_u64().unwrap(),
+        op["expires_at"].as_u64().unwrap(),
+    );
+    assert_eq!(exp, iat + 3000);
+    let expected_env = format!(
+        r#"{{"cluster":"42","dom":"hippius-k8s-op","exp":{exp},"iat":{iat},"kind":"reissue_kubeconfig","kv":1,"params":{{}},"req":"{uuid}","v":1}}"#
+    );
+    let (mut public, mut signature) = ([0_u8; 32], [0_u8; 64]);
+    Base64::decode(SIGN_PUBLIC, &mut public).unwrap();
+    Base64::decode(op["signature"].as_str().unwrap(), &mut signature).unwrap();
+    VerifyingKey::from_bytes(&public)
+        .unwrap()
+        .verify_strict(expected_env.as_bytes(), &Signature::from_bytes(&signature))
+        .unwrap();
+
+    let rotated_out = home.path().join("rotated.kubeconfig");
+    let kc_doc = hippius(
+        &home,
+        &server,
+        &kubeconfig_args(&key, &rotated_out.to_string_lossy()),
+    )
+    .ok();
+    assert_eq!(kc_doc["bytes"], KUBECONFIG.len());
+    assert_eq!(std::fs::read_to_string(&rotated_out).unwrap(), KUBECONFIG);
+}
