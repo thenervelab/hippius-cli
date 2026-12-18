@@ -61,21 +61,39 @@ use crate::context::{Context, Gate, Step, Write, WritePlan};
 /// The flag that names the cluster key file.
 const KEY_FILE: &str = "--cluster-key-file";
 
+/// The flag that names a newly written file (`clusters create` key file or `clusters kubeconfig`).
+const OUTPUT_FILE: &str = "--output-file";
+
+/// Maximum `--api-source-cidr` entries accepted by the backend.
+const MAX_API_SOURCE_CIDRS: usize = 20;
+
 /// `POST /api/kubernetes/clusters/` with freshly generated Ed25519 signing and X25519 box public
-/// keys. Once confirmed, the private key file is written exclusively to `--output-file` (mode
-/// 0600) before the launch request is sent, so a cluster that starts on the server never lacks its
-/// key file; if the request fails with `SideEffects::None` (such as a 4xx refusal), the unused key
-/// file is removed so a retry can reuse the path.
+/// keys. `--output-file` is checked against the same strict owner-only directory rules
+/// [`ClusterKey::load`] enforces before `--dry-run` or confirmation. Once confirmed, the private
+/// key file is written exclusively to `--output-file` (mode 0600, data and directory synced)
+/// before the launch request is sent; if the request fails with `SideEffects::None` (such as a 4xx
+/// refusal), the unused key file is removed (warning if removal fails).
 pub(super) fn create(ctx: &Context<'_>, args: &ClusterCreate) -> Result<Printed> {
-    let mode = args.mode.as_deref().unwrap_or("compact");
-    let cp_size = args.cp_size.as_deref().unwrap_or("s");
+    if args.api_source_cidrs.len() > MAX_API_SOURCE_CIDRS {
+        return Err(Error::usage(
+            format!("`--api-source-cidr` takes at most {MAX_API_SOURCE_CIDRS} entries"),
+            format!("pass at most {MAX_API_SOURCE_CIDRS} IP addresses or CIDR networks"),
+        ));
+    }
+    ClusterKey::check_new(&args.output_file, OUTPUT_FILE)?;
+    let mode_desc = args.mode.as_deref().map_or_else(
+        || "server-default mode".to_owned(),
+        |m| format!("mode {}", phrase::quote(m)),
+    );
+    let size_desc = args.cp_size.as_deref().map_or_else(
+        || "server-default control-plane size".to_owned(),
+        |s| format!("control-plane size {}", phrase::quote(s)),
+    );
     let action = format!(
-        "create the {} Kubernetes cluster `{}` (control-plane size {}, region `{}`): three \
+        "create the Kubernetes cluster `{}` ({mode_desc}, {size_desc}, region `{}`): three \
          confidential master VMs with one public IPv4 each, billed to the balance, writing its \
          new cluster key file to {}",
-        phrase::quote(mode),
         args.name,
-        phrase::quote(cp_size),
         args.region,
         phrase::quote(args.output_file.display())
     );
@@ -106,13 +124,21 @@ pub(super) fn create(ctx: &Context<'_>, args: &ClusterCreate) -> Result<Printed>
     };
     let confirmed = ctx.confirm_write(checked, &action, None)?;
     let generated = ClusterKey::generate(&args.name)?;
-    write_output_file(&args.output_file, generated.as_bytes())?;
+    generated.write_exclusive(&args.output_file, OUTPUT_FILE)?;
     let request = post(generated.sign_public_key(), generated.box_public_key());
     let created = match ctx.send_confirmed(&client, &request, &confirmed) {
         Ok(response) => response.document()?,
-        Err(error) => {
-            if matches!(error.side_effects(), SideEffects::None) {
-                drop(std::fs::remove_file(&args.output_file));
+        Err(mut error) => {
+            if matches!(error.side_effects(), SideEffects::None)
+                && let Err(remove_err) = std::fs::remove_file(&args.output_file)
+                && remove_err.kind() != std::io::ErrorKind::NotFound
+            {
+                error = error.with_hint(format!(
+                    "the unused key file {} could not be removed ({}); remove it before running \
+                     this command again",
+                    phrase::quote(args.output_file.display()),
+                    phrase::io_reason(&remove_err)
+                ));
             }
             return Err(error);
         }

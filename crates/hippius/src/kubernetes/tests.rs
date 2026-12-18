@@ -785,21 +785,29 @@ fn an_add_node_is_signed_at_the_server_time_of_the_answer() {
 fn the_issue_time_is_the_server_date_within_five_minutes_then_the_local_clock() {
     let local = clock_at(951_825_600);
     let date = "Tue, 29 Feb 2000 12:00:00 GMT";
-    assert_eq!(issued_at(Some(date), local).unwrap(), 951_825_600);
+    let what = "a node operation";
+    assert_eq!(issued_at(Some(date), local, what).unwrap(), 951_825_600);
     for (date, seconds) in [
         ("Tue, 29 Feb 2000 12:05:00 GMT", 951_825_900),
         ("Tue, 29 Feb 2000 11:55:00 GMT", 951_825_300),
     ] {
-        assert_eq!(issued_at(Some(date), local).unwrap(), seconds, "{date}");
+        assert_eq!(
+            issued_at(Some(date), local, what).unwrap(),
+            seconds,
+            "{date}"
+        );
     }
-    assert_eq!(issued_at(None, local).unwrap(), 951_825_600);
-    assert_eq!(issued_at(Some("yesterday"), local).unwrap(), 951_825_600);
+    assert_eq!(issued_at(None, local, what).unwrap(), 951_825_600);
+    assert_eq!(
+        issued_at(Some("yesterday"), local, what).unwrap(),
+        951_825_600
+    );
     for date in [
         "Tue, 29 Feb 2000 12:06:00 GMT",
         "Tue, 29 Feb 2000 11:54:00 GMT",
         "Sun, 06 Nov 1994 08:49:37 GMT",
     ] {
-        let error = issued_at(Some(date), local).unwrap_err();
+        let error = issued_at(Some(date), local, what).unwrap_err();
         assert_eq!(error.code(), Code::Internal, "{date}");
         assert_eq!(
             error.message(),
@@ -812,9 +820,9 @@ fn the_issue_time_is_the_server_date_within_five_minutes_then_the_local_clock() 
     }
     // A clock before 1970 has no `iat`, and disagrees with any `Date` a server sends.
     let before = UNIX_EPOCH - std::time::Duration::from_secs(1);
-    let error = issued_at(Some(date), before).unwrap_err();
+    let error = issued_at(Some(date), before, what).unwrap_err();
     assert!(error.message().contains("disagree"), "{error}");
-    let error = issued_at(None, before).unwrap_err();
+    let error = issued_at(None, before, what).unwrap_err();
     assert_eq!(error.code(), Code::Internal);
     assert_eq!(
         error.message(),
@@ -1242,4 +1250,78 @@ fn generated_cluster_key_roundtrips_through_load_and_redacts_debug() {
         "guest_sign_pubkey": GUEST,
     });
     assert!(loaded_fresh.matched(99, &fresh_cluster).is_ok());
+
+    let dir = temp_dir("write-exclusive");
+    let ok_path = dir.join("hippius-cluster-fresh.key");
+    ClusterKey::check_new(&ok_path, "--output-file").unwrap();
+    fresh.write_exclusive(&ok_path, "--output-file").unwrap();
+    assert!(ClusterKey::load(&ok_path, "--cluster-key-file").is_ok());
+    assert_eq!(
+        ClusterKey::check_new(&ok_path, "--output-file")
+            .unwrap_err()
+            .code(),
+        Code::Usage
+    );
+    assert_eq!(
+        fresh
+            .write_exclusive(&ok_path, "--output-file")
+            .unwrap_err()
+            .code(),
+        Code::Usage
+    );
+    assert_eq!(
+        ClusterKey::check_new(Path::new("-"), "--output-file")
+            .unwrap_err()
+            .code(),
+        Code::Usage
+    );
+    assert_eq!(
+        ClusterKey::check_new(Path::new("dir/"), "--output-file")
+            .unwrap_err()
+            .code(),
+        Code::Usage
+    );
+    assert_eq!(
+        ClusterKey::check_new(&dir.join("missing-parent/k.key"), "--output-file")
+            .unwrap_err()
+            .code(),
+        Code::Usage
+    );
+    let shared = dir.join("shared");
+    fs::DirBuilder::new().mode(0o775).create(&shared).unwrap();
+    fs::set_permissions(&shared, fs::Permissions::from_mode(0o775)).unwrap();
+    assert_eq!(
+        ClusterKey::check_new(&shared.join("k.key"), "--output-file")
+            .unwrap_err()
+            .code(),
+        Code::Usage
+    );
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn reissue_kubeconfig_clock_errors_name_reissuance() {
+    let key = vector_key();
+    let matched = key.matched(42, &cluster(Some(GUEST))).unwrap();
+    let far = Response::dated(Some("Sun, 06 Nov 1994 08:49:37 GMT"));
+    let err = matched.sign_reissue_kubeconfig(&far).unwrap_err();
+    assert!(
+        err.message()
+            .starts_with("cannot sign a kubeconfig re-issuance:"),
+        "{}",
+        err.message()
+    );
+    let pre_1970 = issued_at(
+        None,
+        UNIX_EPOCH - std::time::Duration::from_secs(1),
+        "a kubeconfig re-issuance",
+    )
+    .unwrap_err();
+    assert!(
+        pre_1970.message().starts_with(
+            "cannot sign a kubeconfig re-issuance: the system clock is set before 1970"
+        ),
+        "{}",
+        pre_1970.message()
+    );
 }

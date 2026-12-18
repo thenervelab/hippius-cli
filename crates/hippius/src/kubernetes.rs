@@ -65,7 +65,7 @@ use crate::encode::hex;
 use crate::error::{Error, Failure, Result};
 use crate::ids::{random_uuid, refused_without_random};
 use crate::phrase::{named, quote, quote_path};
-use crate::private_file::{Guarded, NamedBy};
+use crate::private_file::{Guarded, NamedBy, PrivateFile};
 use crate::private_object::load_private_object;
 use crate::routes::kubernetes::{ClusterKeys, Sealed};
 use crate::secret::clear_owned;
@@ -174,6 +174,66 @@ impl GeneratedClusterKey {
     pub fn as_bytes(&self) -> &[u8] {
         self.json.as_bytes()
     }
+
+    /// Exclusively creates `path` (mode 0600) in a verified private directory (the same owner-only
+    /// directory policy [`ClusterKey::load`] requires), writes the key file, and syncs both the
+    /// file and its parent directory before returning.
+    ///
+    /// # Errors
+    ///
+    /// `usage` when `path` already exists, its directory is missing, a symlink, owned by another
+    /// user, or writable by group or others, or cannot be written; `internal` on an unexpected I/O
+    /// or sync failure.
+    pub fn write_exclusive(&self, path: &Path, flag: &'static str) -> Result<()> {
+        let file = open_new_key_dir(path, flag)?;
+        if std::fs::symlink_metadata(path).is_ok() {
+            return Err(existing_key_refusal(flag));
+        }
+        file.write(self.as_bytes())
+    }
+}
+
+const fn cluster_key_guarded(flag: &'static str) -> Guarded {
+    Guarded {
+        what: "the cluster key file",
+        holds: "the cluster's private keys",
+        included: None,
+        named_by: NamedBy::Flag(flag),
+    }
+}
+
+fn existing_key_refusal(flag: &str) -> Error {
+    Error::usage(
+        format!(
+            "something is already at `{flag}`, and hippius never overwrites a cluster key file"
+        ),
+        format!("pass `{flag}` a new path, or move the existing file away"),
+    )
+}
+
+fn open_new_key_dir(path: &Path, flag: &'static str) -> Result<PrivateFile> {
+    if path == Path::new("-") {
+        return Err(Error::usage(
+            "the cluster key file is written only to a file, never to stdout",
+            format!("pass `{flag}` a new file path, such as `hippius-cluster-<name>.key`"),
+        ));
+    }
+    let raw = path.to_string_lossy();
+    if raw.ends_with('/') || raw.ends_with("/.") || path.file_name().is_none() {
+        return Err(Error::usage(
+            format!("`{flag}` names a directory, not a file"),
+            format!("pass `{flag}` the file to create, such as `hippius-cluster-<name>.key`"),
+        ));
+    }
+    PrivateFile::existing(path, cluster_key_guarded(flag))?.ok_or_else(|| {
+        Error::usage(
+            format!("the directory of `{flag}` does not exist"),
+            format!(
+                "create the directory with `chmod 700`, or pass `{flag}` a path in a private \
+                 directory that exists"
+            ),
+        )
+    })
 }
 
 impl fmt::Debug for GeneratedClusterKey {
@@ -215,6 +275,23 @@ impl ClusterKey {
         ))
     }
 
+    /// Checks that `path`, named by `flag`, can be created exclusively and later loaded by
+    /// [`ClusterKey::load`], without writing anything yet: `path` must not be `-` or a directory,
+    /// nothing may exist at `path` yet (symlinks included), and its parent directory must exist,
+    /// pass the strict owner-only directory check (no symlinks, no sticky `/tmp`, and no group or
+    /// other write bits), and be writable by the current user.
+    ///
+    /// # Errors
+    ///
+    /// `usage` when `path` or its directory violates any of those rules.
+    pub fn check_new(path: &Path, flag: &'static str) -> Result<()> {
+        let file = open_new_key_dir(path, flag)?;
+        if std::fs::symlink_metadata(path).is_ok() {
+            return Err(existing_key_refusal(flag));
+        }
+        file.check_writable()
+    }
+
     /// Reads the key file at `path`, named by `flag`, and checks it: the file as the config
     /// file is checked, then its format (module docs). Sends nothing.
     ///
@@ -224,12 +301,7 @@ impl ClusterKey {
     /// to the group or others, larger than 1 MiB, or not a version-1 key file whose public keys
     /// match its secret keys. No message quotes what the file holds.
     pub fn load(path: &Path, flag: &'static str) -> Result<Self> {
-        let guarded = Guarded {
-            what: "the cluster key file",
-            holds: "the cluster's private keys",
-            included: None,
-            named_by: NamedBy::Flag(flag),
-        };
+        let guarded = cluster_key_guarded(flag);
         let loaded = load_private_object(path, guarded, &key_file_hint(flag))?;
         let not_a_key_file = |problem: &str| {
             Error::usage(
@@ -444,7 +516,7 @@ impl MatchedKey<'_> {
         params: &Map<String, Value>,
         answered: &Response,
     ) -> Result<SignedOperation> {
-        self.sign_operation("add_node", params, answered)
+        self.sign_operation("add_node", "a node operation", params, answered)
     }
 
     /// One `reissue_kubeconfig` operation for the cluster (`params: {}`), signed now with a new
@@ -456,17 +528,23 @@ impl MatchedKey<'_> {
     /// five minutes from the local clock, or when it has no `Date` and the local clock is set
     /// before 1970.
     pub fn sign_reissue_kubeconfig(&self, answered: &Response) -> Result<SignedOperation> {
-        self.sign_operation("reissue_kubeconfig", &Map::new(), answered)
+        self.sign_operation(
+            "reissue_kubeconfig",
+            "a kubeconfig re-issuance",
+            &Map::new(),
+            answered,
+        )
     }
 
     fn sign_operation(
         &self,
         kind: &str,
+        what: &str,
         params: &Map<String, Value>,
         answered: &Response,
     ) -> Result<SignedOperation> {
         let request_id = random_uuid("a request id")?;
-        let issued_at = issued_at(answered.date(), SystemTime::now())?;
+        let issued_at = issued_at(answered.date(), SystemTime::now(), what)?;
         self.operation_at(kind, params, &request_id, issued_at)
     }
 
@@ -547,23 +625,23 @@ const CLOCK_SKEW_SECS: u64 = 300;
 /// it can keep and replay once that time comes, and one that answers with a `Date` in the
 /// past is not the server the backend's own check expects. Which clock is wrong is not
 /// known here, so neither signs.
-fn issued_at(date: Option<&str>, now: SystemTime) -> Result<u64> {
+fn issued_at(date: Option<&str>, now: SystemTime, what: &str) -> Result<u64> {
     let local = now.duration_since(UNIX_EPOCH).map(|since| since.as_secs());
     let server = date.and_then(|text| http_date(text).map(|seconds| (text, seconds)));
     match (server, local) {
         (Some((_, server)), Ok(local)) if server.abs_diff(local) <= CLOCK_SKEW_SECS => Ok(server),
         (Some((text, _)), _) => Err(Error::internal(format!(
-            "cannot sign a node operation: the API's `Date` {} and the local clock disagree \
+            "cannot sign {what}: the API's `Date` {} and the local clock disagree \
              by more than {} minutes, so no signature is dated by either",
             quote(text),
             CLOCK_SKEW_SECS / 60
         ))
         .with_hint(clock_hint())),
         (None, Ok(local)) => Ok(local),
-        (None, Err(_)) => Err(Error::internal(
-            "cannot sign a node operation: the system clock is set before 1970, and the API's \
-             answer had no `Date` to sign by",
-        )
+        (None, Err(_)) => Err(Error::internal(format!(
+            "cannot sign {what}: the system clock is set before 1970, and the API's \
+             answer had no `Date` to sign by"
+        ))
         .with_hint(clock_hint())),
     }
 }

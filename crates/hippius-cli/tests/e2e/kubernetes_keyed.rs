@@ -1791,6 +1791,22 @@ fn clusters_create_validates_inputs_and_dry_runs_all_cp_sizes_and_optional_k8s_v
         message(&bad_cp).contains("`s`, `m`, `l`, `xl`, or `2xl`"),
         "{bad_cp}"
     );
+    let mut too_many_cidrs = vec![
+        "clusters",
+        "create",
+        "--name",
+        "prod",
+        "--region",
+        "FR",
+        "--output-file",
+        &key_out_str,
+        "--dry-run",
+    ];
+    for _ in 0..21 {
+        too_many_cidrs.extend_from_slice(&["--api-source-cidr", "203.0.113.7/32"]);
+    }
+    let cidr_err = hippius(&home, &server, &too_many_cidrs).fails(2, "usage");
+    assert!(message(&cidr_err).contains("at most 20"), "{cidr_err}");
 
     let unconfirmed_key = home.path().join("unconfirmed.key");
     let unconfirmed_str = unconfirmed_key.to_string_lossy();
@@ -1943,6 +1959,38 @@ fn clusters_create_writes_mode_0600_key_file_and_cleans_up_only_on_zero_side_eff
         kept_key.exists(),
         "key file preserved when side_effects is partial"
     );
+}
+
+#[test]
+fn clusters_create_warns_when_unused_key_file_cannot_be_removed_on_4xx() {
+    let home = Home::new();
+    let freeze_dir = home.path().join("freeze");
+    std::fs::create_dir(&freeze_dir).unwrap();
+    std::fs::set_permissions(&freeze_dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let frozen_copy = freeze_dir.clone();
+    let freeze_server = Server::start(vec![route_of(
+        &kubernetes::CLUSTER_CREATE,
+        [],
+        Reply::json(409, r#"{"error":"no-free-public-ip"}"#).before(move || {
+            drop(std::fs::set_permissions(
+                &frozen_copy,
+                std::fs::Permissions::from_mode(0o500),
+            ));
+        }),
+    )]);
+    let frozen_key = freeze_dir.join("stuck.key");
+    let warn_run = hippius(
+        &home,
+        &freeze_server,
+        &create_args("prod", &frozen_key.to_string_lossy(), &["--yes"]),
+    );
+    assert_eq!(warn_run.code(), Some(1));
+    assert!(
+        warn_run.stderr().contains("could not be removed"),
+        "{}",
+        warn_run.stderr()
+    );
+    std::fs::set_permissions(&freeze_dir, std::fs::Permissions::from_mode(0o700)).unwrap();
 }
 
 #[test]

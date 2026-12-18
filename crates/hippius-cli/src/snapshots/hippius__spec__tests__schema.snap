@@ -10622,7 +10622,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The file to create for the new cluster key (mode 0600); it must not exist yet"
+          "help": "The file to create for the new cluster key (mode 0600); it must not exist yet and its parent directory must be private to the current user (chmod 700)"
         },
         {
           "name": "--mode",
@@ -10809,7 +10809,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The key file the console saved when it created the cluster, hippius-cluster-<name>.key; it must be a regular file only its owner can read (chmod 600)"
+          "help": "The key file saved when the cluster was created (by the console or hippius compute kubernetes clusters create), hippius-cluster-<name>.key; it must be a regular file only its owner can read (chmod 600)"
         },
         {
           "name": "--output-file",
@@ -10868,7 +10868,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The key file the console saved when it created the cluster, hippius-cluster-<name>.key; it must be a regular file only its owner can read (chmod 600)"
+          "help": "The key file saved when the cluster was created (by the console or hippius compute kubernetes clusters create), hippius-cluster-<name>.key; it must be a regular file only its owner can read (chmod 600)"
         }
       ],
       "required_groups": [],
@@ -11337,7 +11337,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The key file the console saved when it created the cluster, hippius-cluster-<name>.key; it must be a regular file only its owner can read (chmod 600)"
+          "help": "The key file saved when the cluster was created (by the console or hippius compute kubernetes clusters create), hippius-cluster-<name>.key; it must be a regular file only its owner can read (chmod 600)"
         }
       ],
       "required_groups": [],

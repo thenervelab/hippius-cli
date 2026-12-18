@@ -182,8 +182,9 @@ pub(crate) struct ClusterCreate {
         value_parser = ip_or_cidr
     )]
     pub(crate) api_source_cidrs: Vec<String>,
-    /// The file to create for the new cluster key (mode 0600); it must not exist yet
-    #[arg(long, value_name = "PATH", value_parser = new_cluster_key_file)]
+    /// The file to create for the new cluster key (mode 0600); it must not exist yet and its
+    /// parent directory must be private to the current user (chmod 700)
+    #[arg(long, value_name = "PATH")]
     pub(crate) output_file: PathBuf,
     /// The cluster mode: compact (schedulable masters) or standard (tainted masters for dedicated
     /// worker pools)
@@ -249,11 +250,6 @@ fn k8s_version(text: &str) -> Result<String, String> {
     }
 }
 
-/// The file a newly generated cluster key goes to ([`new_file`]).
-fn new_cluster_key_file(text: &str) -> Result<PathBuf, String> {
-    new_file(text, "the cluster key file")
-}
-
 #[derive(Debug, Args)]
 pub(crate) struct ClusterReissueKubeconfig {
     #[command(flatten)]
@@ -262,12 +258,13 @@ pub(crate) struct ClusterReissueKubeconfig {
     pub(crate) key: ClusterKeyFile,
 }
 
-/// `--cluster-key-file`, which the kubeconfig and a node replacement need and read the same
-/// way, so its help is written once.
+/// `--cluster-key-file`, which kubeconfig, reissue-kubeconfig, and a node replacement need and
+/// read the same way, so its help is written once.
 #[derive(Debug, Args)]
 pub(crate) struct ClusterKeyFile {
-    /// The key file the console saved when it created the cluster, hippius-cluster-<name>.key;
-    /// it must be a regular file only its owner can read (chmod 600)
+    /// The key file saved when the cluster was created (by the console or hippius compute
+    /// kubernetes clusters create), hippius-cluster-<name>.key; it must be a regular file only its
+    /// owner can read (chmod 600)
     ///
     /// It is read only as a regular file of the current user, never through a symlink, with
     /// no bits for the group or others; there is no stdin form.
