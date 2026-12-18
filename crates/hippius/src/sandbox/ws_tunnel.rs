@@ -920,7 +920,11 @@ fn forward_stdin_loop(stdin: &mut dyn Read, tx: &std::sync::mpsc::SyncSender<Std
 /// such a socket returns at once (those bytes, EOF, `ECONNRESET` or `EPIPE`), so it needs no
 /// timeout and the next call reports the socket's real state. std's own refusal of a zero
 /// duration is also `InvalidInput` but carries no OS code, so it still fails.
-fn tolerate_disconnected_sockopt(armed: io::Result<()>) -> io::Result<()> {
+///
+/// # Errors
+///
+/// Returns the original error for any failure other than an OS `EINVAL`.
+pub fn tolerate_disconnected_sockopt(armed: io::Result<()>) -> io::Result<()> {
     match armed {
         Err(err) if err.kind() == io::ErrorKind::InvalidInput && err.raw_os_error().is_some() => {
             Ok(())
