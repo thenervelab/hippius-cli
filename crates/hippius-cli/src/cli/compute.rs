@@ -216,13 +216,12 @@ pub(crate) enum Compute {
         "hippius compute databases get 7",
     ], "/use/compute/databases"))]
     Databases(Databases),
-    /// Managed Kubernetes on three confidential masters, billed by usage from the balance: read
-    /// clusters, delete them, and manage node pools, operations, and nodes
+    /// Managed Kubernetes on three confidential masters, billed by usage from the balance: create,
+    /// read, and delete clusters, rotate kubeconfigs, and manage node pools, operations, and nodes
     ///
-    /// Each cluster runs RKE2, a Kubernetes distribution. Opening a cluster's kubeconfig,
-    /// scaling a node pool up, and replacing a node take the cluster key file the console saved
-    /// when it created the cluster, passed as --cluster-key-file. Creating a cluster, which
-    /// generates that key, stays in the console.
+    /// Each cluster runs RKE2, a Kubernetes distribution. Creating a cluster writes a new mode-0600
+    /// cluster key file to --output-file; opening or re-issuing a cluster's kubeconfig, scaling a
+    /// node pool up, and replacing a node read that key file through --cluster-key-file.
     #[command(subcommand)]
     #[command(after_help = examples_with_guide(&[
         "hippius compute kubernetes clusters list",

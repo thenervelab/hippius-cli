@@ -8,13 +8,25 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- `hippius compute kubernetes versions` (`GET /api/kubernetes/versions/`), `hippius compute kubernetes clusters create` (`POST /api/kubernetes/clusters/`, generating a mode-0600 version-1 cluster key file at `--output-file`, supporting control-plane sizes `s`, `m`, `l`, `xl`, and `2xl` via `--cp-size` and optional `--k8s-version`), and `hippius compute kubernetes clusters reissue-kubeconfig` (`POST /api/kubernetes/clusters/{cluster_id}/secrets/reissue/`, signing canonical `reissue_kubeconfig` envelopes); `clusters kubeconfig` now selects the newest signed `kubeconfig` drop, including rotated drops where `operation` is set.
+- `hippius compute databases create` documents and lists `2xl` (`480 GB`) and `4xl` (`960 GB`) alongside `s` (`30 GB`), `m` (`60 GB`), `l` (`120 GB`), and `xl` (`240 GB`) in `--size`, and `hippius compute databases restore` adds optional `--tier`, `--size`, and `--name` flags (`DatabaseRestoreBody::{tier, size, name}`).
+
+### Changed
+
+- `hippius drive install` on a machine with no frozen build (Windows, Intel macOS, Linux without glibc 2.35) still exits 2 `usage`, but its message says no frozen build exists for this machine and lists the platforms that have one, and its hint names the source to build `hippius-drive` from, https://github.com/thenervelab/hippius-drive-sdk, in place of `pip install hippius-drive`: that package is not published on PyPI. `TENETS.md` tenet 1 and `docs/agents/drive.md` say the same ([#231](https://github.com/thenervelab/hippius-cli/issues/231)).
+
+## [0.32.0] - 2026-12-17
+
+`hippius hermes` adds CLI commands, SDK routes, and end-to-end pinned TLS 1.3 loopback tunneling for All-in-One confidential Hermes agent instances; `hippius sandbox cp` refuses world-writable download directories.
+
+### Added
+
 - `hippius hermes` commands for All-in-One confidential Hermes agent instances (`/api/hermes/`): `models`, `list` (`ls`), `launch` (`create`, with `--name`, `--size`/`--flavor`, `--region`, `--model`, `--monthly-cap`, `--daily-cap`, `--backup-every`, `--restore-from`, `--username`, `--sealed`, `--guardian-pubkey`, `--guardian-endpoint`, and `--reveal` or `--secret-file`), `info` (`get`), `start`, `stop`, `reboot`, `delete`, `model`, `rotate-password`, `usage`, `caps` (converting USD amounts to integer micro-USD `round(usd * 1_000_000)` and confirming raises), `backup list [<vm_id>]`, `backup create`, `restore`, and `tunnel <vm_id> [--bind 127.0.0.1:9119] [--allow-lan]` (refusing non-loopback binds unless `--allow-lan` is passed, minting a fresh single-use 30-second WebSocket ticket per connection, waiting for `{"type":"ready"}` with 30-second `{"type":"ping"}` keepalives, and splicing authenticated end-to-end TLS 1.3 directly to `hermes-gate` inside the SEV-SNP CVM).
 - `hippius drive install` says more about what it did. Its result gains `was`, the version `current` pointed at before (`null` if none), and `changed`, whether `current` now points at another version; a run at the version already installed (`changed: false`) adds a `note` that it re-verified and replaced the files with the same release. Its `--dry-run` gains a `note` that nothing was downloaded: the newest release is chosen at install time, and a pinned version is not checked to exist (a missing one fails the install with 1 `not_found`). `hippius drive install --help` says the same. No exit code or behaviour changes.
 
 ### Changed
 
 - `hippius drive install --dry-run` without `--version` gives `version` `"latest"`, which was `null`.
-- `hippius drive install` on a machine with no frozen build (Windows, Intel macOS, Linux without glibc 2.35) still exits 2 `usage`, but its message says no frozen build exists for this machine and lists the platforms that have one, and its hint names the source to build `hippius-drive` from, https://github.com/thenervelab/hippius-drive-sdk, in place of `pip install hippius-drive`: that package is not published on PyPI. `TENETS.md` tenet 1 and `docs/agents/drive.md` say the same ([#231](https://github.com/thenervelab/hippius-cli/issues/231)).
 - **Breaking:** `hippius sandbox cp` refuses a download into a directory every user can write, such as `/tmp` (mode 1777), which it passed before because the sticky bit keeps others from replacing the file. It exits 2 `usage` before any request; the message names the directory and its mode, and the hint names `~/<name>` in the home directory, or `./<name>` when the current directory is the caller's own. A directory that is only group-writable is held to the same rule as before ([#240](https://github.com/thenervelab/hippius-cli/issues/240)).
 - Documentation, from a live test of 0.31.0: `docs/agents.md` says that an interrupted `hippius sandbox convert-to-vm` prints no `vm_id` but can leave a billed VM, and a plaintext archive in `/tmp/hippius-promote-*/` ([#239](https://github.com/thenervelab/hippius-cli/issues/239)). The `hippius-sandbox` README says a sandbox's ports are not reachable from the internet and how `hippius sandbox forward` reaches them, within its limits, and the docstring of `convert_to_vm` says what moves to the VM, what it costs, and that `wait=False` needs `skip_files=True`. The PyPI README no longer calls `convert-to-vm` lossless.
 

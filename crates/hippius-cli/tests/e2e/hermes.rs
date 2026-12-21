@@ -45,27 +45,29 @@ fn run_hermes(server: &Server, args: &[&str]) -> Run {
 )]
 fn models_list_and_info_support_json_text_aliases_and_selectors() {
     let models_body = json!({
-        "default_model": "claude-sonnet-5-5",
+        "default_model": "claude-opus-5-5",
         "models": [
             {
-                "id": "claude-sonnet-5-5",
-                "name": "Claude Sonnet 5.5",
+                "id": "claude-opus-5-5",
+                "name": "Claude Opus 5.5",
                 "provider": "anthropic",
                 "tier": "frontier",
-                "input_usd_per_1m": "3.00",
-                "output_usd_per_1m": "15.00",
-                "cache_read_usd_per_1m": "0.30",
+                "input_usd_per_1m": "5.00",
+                "output_usd_per_1m": "25.00",
+                "cache_read_usd_per_1m": "0.50",
                 "is_default": true,
             }
         ]
     })
     .to_string();
+    let public_url = "https://hermes-1a2b3c.edge.hippius.com";
     let inst_body = json!({
         "vm_id": VM_ID,
         "name": "research-agent",
         "state": "running",
         "flavor": "medium",
-        "default_model": "claude-sonnet-5-5",
+        "default_model": "claude-opus-5-5",
+        "public_url": public_url,
         "key_mode": "hippius",
         "backup_bucket_name": "hippius-hermes-vm-hermes-1a2b-backup",
         "redactions_total": 7,
@@ -77,7 +79,16 @@ fn models_list_and_info_support_json_text_aliases_and_selectors() {
         }
     })
     .to_string();
-    let list_body = format!("[{inst_body}]");
+    let private_inst_body = json!({
+        "vm_id": "vm-hermes-priv",
+        "name": "private-agent",
+        "state": "running",
+        "flavor": "small",
+        "default_model": "claude-opus-5-5",
+        "public_url": null,
+    })
+    .to_string();
+    let list_body = format!("[{inst_body},{private_inst_body}]");
 
     let server = Server::start(vec![
         route_of(&hermes::MODELS, [], Reply::json(200, &models_body)),
@@ -123,11 +134,12 @@ fn models_list_and_info_support_json_text_aliases_and_selectors() {
             "models",
         ])
         .ok();
-    assert_eq!(models_doc["items"][0]["id"], "claude-sonnet-5-5");
+    assert_eq!(models_doc["items"][0]["id"], "claude-opus-5-5");
 
     // Canonical `list` plus `ls` alias dry-run check (`common::routes` watches canonical paths)
     let list_doc = run_hermes(&server, &["list", "--json"]).ok();
     assert_eq!(list_doc["items"][0]["vm_id"], VM_ID);
+    assert_eq!(list_doc["items"][0]["public_url"], public_url);
     let ls_dry = Hippius::new(&Home::new())
         .run(&["--dry-run", "hermes", "ls"])
         .ok();
@@ -142,12 +154,23 @@ fn models_list_and_info_support_json_text_aliases_and_selectors() {
         Hippius::against(&Home::new(), &server).run(&["--output", "text", "hermes", "list"]);
     assert_eq!(list_text.code(), Some(0), "{}", list_text.stderr());
     assert!(list_text.stdout().contains(VM_ID), "{}", list_text.stdout());
+    assert!(
+        list_text.stdout().contains(public_url)
+            && list_text
+                .stderr()
+                .contains(&format!("instance `{VM_ID}`: public URL `{public_url}`"))
+            && !list_text.stderr().contains("vm-hermes-priv"),
+        "stdout={}\nstderr={}",
+        list_text.stdout(),
+        list_text.stderr()
+    );
 
     let info_doc = run_hermes(&server, &["info", VM_ID]).ok();
     assert_eq!(
         info_doc["backup_bucket_name"],
         "hippius-hermes-vm-hermes-1a2b-backup"
     );
+    assert_eq!(info_doc["public_url"], public_url);
     let get_dry = Hippius::new(&Home::new())
         .run(&["--dry-run", "hermes", "get", VM_ID])
         .ok();
@@ -162,14 +185,19 @@ fn models_list_and_info_support_json_text_aliases_and_selectors() {
         Hippius::against(&Home::new(), &server).run(&["--output", "text", "hermes", "info", VM_ID]);
     assert_eq!(info_text.code(), Some(0));
     assert!(
-        info_text.stderr().contains("SEV-SNP `verified (Genoa)`")
-            && info_text.stderr().contains("secrets redacted `7`"),
+        info_text.stdout().contains(public_url)
+            && info_text.stderr().contains("SEV-SNP `verified (Genoa)`")
+            && info_text.stderr().contains("secrets redacted `7`")
+            && info_text
+                .stderr()
+                .contains(&format!("public URL `{public_url}`")),
         "{}",
         info_text.stderr()
     );
     let info_attesting =
         Hippius::against(&Home::new(), &server).run(&["--output", "text", "hermes", "info", VM_ID]);
     assert!(info_attesting.stderr().contains("SEV-SNP `attesting`"));
+    assert!(!info_attesting.stderr().contains("public URL"));
     let info_no_att =
         Hippius::against(&Home::new(), &server).run(&["--output", "text", "hermes", "info", VM_ID]);
     assert!(info_no_att.stderr().contains("SEV-SNP `pending`"));
@@ -195,20 +223,51 @@ fn models_list_and_info_support_json_text_aliases_and_selectors() {
 )]
 fn launch_and_rotate_password_handle_one_time_secrets_caps_and_sealed_flags() {
     let home = Home::new();
-    let created_body = json!({
+    let launch_public_url = "https://hermes-launch1.edge.hippius.com";
+    let created_with_session_tok = json!({
         "vm_id": VM_ID,
         "name": "research-agent",
         "state": "provisioning",
         "flavor": "large",
         "default_model": "claude-opus-5-5",
+        "public_url": launch_public_url,
+        "session_token": "one-time-launch-pw-xyz",
         "dashboard_password": "one-time-launch-pw-xyz",
     })
     .to_string();
-    let rotated_body = json!({
+    let created_legacy_pw_only = json!({
+        "vm_id": VM_ID,
+        "name": "sealed-agent",
+        "state": "provisioning",
+        "flavor": "medium",
+        "dashboard_password": "one-time-launch-pw-xyz",
+    })
+    .to_string();
+    let rotated_session_only = json!({
         "vm_id": VM_ID,
         "state": "running",
         "default_model": "claude-opus-5-5",
-        "dashboard_password": "rotated-one-time-pw-abc",
+        "session_token": "rotated-one-time-pw-abc",
+    })
+    .to_string();
+    let rotated_both = json!({
+        "vm_id": VM_ID,
+        "state": "running",
+        "default_model": "claude-opus-5-5",
+        "session_token": "rotated-dual-secret-def",
+        "dashboard_password": "rotated-dual-secret-def",
+    })
+    .to_string();
+    let rotated_empty_session_legacy_pw = json!({
+        "vm_id": VM_ID,
+        "state": "running",
+        "session_token": "",
+        "dashboard_password": "legacy-secret-empty-tok",
+    })
+    .to_string();
+    let rotated_no_secret = json!({
+        "vm_id": VM_ID,
+        "state": "running",
     })
     .to_string();
 
@@ -217,14 +276,19 @@ fn launch_and_rotate_password_handle_one_time_secrets_caps_and_sealed_flags() {
             &hermes::INSTANCE_CREATE,
             [],
             vec![
-                Reply::json(201, &created_body),
-                Reply::json(201, &created_body),
+                Reply::json(201, &created_with_session_tok),
+                Reply::json(201, &created_legacy_pw_only),
             ],
         ),
-        route_of(
+        route_each_of(
             &hermes::INSTANCE_UPDATE,
             [&VM_ID],
-            Reply::json(200, &rotated_body),
+            vec![
+                Reply::json(200, &rotated_session_only),
+                Reply::json(200, &rotated_both),
+                Reply::json(200, &rotated_empty_session_legacy_pw),
+                Reply::json(200, &rotated_no_secret),
+            ],
         ),
     ]);
 
@@ -267,10 +331,17 @@ fn launch_and_rotate_password_handle_one_time_secrets_caps_and_sealed_flags() {
     ]);
     assert_eq!(launch_text.code(), Some(0), "{}", launch_text.stderr());
     assert!(launch_text.stdout().contains("one-time-launch-pw-xyz"));
+    assert!(launch_text.stdout().contains(launch_public_url));
     assert!(
         launch_text
             .stderr()
-            .contains(&format!("hermes tunnel {VM_ID}")),
+            .contains(&format!("public URL `{launch_public_url}`"))
+            && launch_text
+                .stderr()
+                .contains("save `session_token` from the output now")
+            && launch_text
+                .stderr()
+                .contains(&format!("hermes tunnel {VM_ID}")),
         "{}",
         launch_text.stderr()
     );
@@ -321,6 +392,10 @@ fn launch_and_rotate_password_handle_one_time_secrets_caps_and_sealed_flags() {
             .unwrap()
             .ends_with("/api/hermes/instances/")
     );
+    assert_eq!(
+        create_dry["requests"][0]["body"]["default_model"],
+        "claude-opus-5-5"
+    );
     let pw_file = home.path().join("hermes-sealed-pw.txt");
     let gk = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
     let sealed_doc = Hippius::against(&home, &server)
@@ -349,29 +424,97 @@ fn launch_and_rotate_password_handle_one_time_secrets_caps_and_sealed_flags() {
     let mode = std::fs::metadata(&pw_file).unwrap().permissions().mode() & 0o777;
     assert_eq!(mode, 0o600);
 
-    // Rotate password into a new mode-0600 secret file
+    // Rotate password (`session_token` response) into a new mode-0600 secret file
     let rot_file = home.path().join("hermes-rotated-pw.txt");
-    let rot_doc = Hippius::against(&home, &server)
-        .run(&[
-            "hermes",
-            "rotate-password",
-            VM_ID,
-            "--secret-file",
-            rot_file.to_str().unwrap(),
-            "--yes",
-        ])
-        .ok();
-    assert_eq!(
-        rot_doc["dashboard_password_file"],
-        rot_file.to_string_lossy().as_ref()
+    let rot_text = Hippius::against(&home, &server).run(&[
+        "--output",
+        "text",
+        "hermes",
+        "rotate-password",
+        VM_ID,
+        "--secret-file",
+        rot_file.to_str().unwrap(),
+        "--yes",
+    ]);
+    assert_eq!(rot_text.code(), Some(0), "{}", rot_text.stderr());
+    assert!(
+        rot_text
+            .stdout()
+            .contains(&format!("session_token_file  {}", rot_file.display())),
+        "{}",
+        rot_text.stdout()
+    );
+    assert!(!rot_text.stdout().contains("rotated-one-time-pw-abc"));
+    assert!(
+        rot_text
+            .stderr()
+            .contains("saved the one-time `session_token`"),
+        "{}",
+        rot_text.stderr()
     );
     assert_eq!(
         std::fs::read_to_string(&rot_file).unwrap(),
         "rotated-one-time-pw-abc"
     );
 
+    // Rotate password when response carries both `session_token` and `dashboard_password` aliases
+    let rot_both_file = home.path().join("hermes-rotated-both-pw.txt");
+    let rot_both_doc = Hippius::against(&home, &server)
+        .run(&[
+            "hermes",
+            "rotate-password",
+            VM_ID,
+            "--secret-file",
+            rot_both_file.to_str().unwrap(),
+            "--yes",
+        ])
+        .ok();
+    assert!(rot_both_doc.get("session_token").is_none());
+    assert!(rot_both_doc.get("dashboard_password").is_none());
+    assert_eq!(
+        rot_both_doc["session_token_file"],
+        rot_both_file.to_string_lossy().as_ref()
+    );
+    assert_eq!(
+        rot_both_doc["dashboard_password_file"],
+        rot_both_file.to_string_lossy().as_ref()
+    );
+    assert_eq!(
+        std::fs::read_to_string(&rot_both_file).unwrap(),
+        "rotated-dual-secret-def"
+    );
+
+    // Rotate password when response carries empty `session_token: ""` alongside `dashboard_password`
+    let rot_empty_tok_file = home.path().join("hermes-rotated-empty-tok-pw.txt");
+    let rot_empty_tok_doc = Hippius::against(&home, &server)
+        .run(&[
+            "hermes",
+            "rotate-password",
+            VM_ID,
+            "--secret-file",
+            rot_empty_tok_file.to_str().unwrap(),
+            "--yes",
+        ])
+        .ok();
+    assert!(rot_empty_tok_doc.get("session_token").is_none());
+    assert!(rot_empty_tok_doc.get("dashboard_password").is_none());
+    assert_eq!(
+        rot_empty_tok_doc["dashboard_password_file"],
+        rot_empty_tok_file.to_string_lossy().as_ref()
+    );
+    assert_eq!(
+        std::fs::read_to_string(&rot_empty_tok_file).unwrap(),
+        "legacy-secret-empty-tok"
+    );
+
+    // Rotate password when response omits secret fields still succeeds cleanly
+    let rot_empty_doc = Hippius::against(&home, &server)
+        .run(&["hermes", "rotate-password", VM_ID, "--reveal", "--yes"])
+        .ok();
+    assert_eq!(rot_empty_doc["vm_id"], VM_ID);
+
     let reqs = server.requests();
-    assert_eq!(reqs.len(), 3);
+    assert_eq!(reqs.len(), 6);
     let launch_req_1: Value = serde_json::from_slice(&reqs[0].body).unwrap();
     assert_eq!(
         launch_req_1,
@@ -388,6 +531,7 @@ fn launch_and_rotate_password_handle_one_time_secrets_caps_and_sealed_flags() {
         })
     );
     let launch_req_2: Value = serde_json::from_slice(&reqs[1].body).unwrap();
+    assert_eq!(launch_req_2["default_model"], "claude-opus-5-5");
     assert_eq!(launch_req_2["key_mode"], "customer");
     assert_eq!(launch_req_2["guardian_pubkey"], gk);
     assert_eq!(launch_req_2["guardian_endpoint"], "100.64.0.10:7443");

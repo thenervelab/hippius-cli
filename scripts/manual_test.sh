@@ -2428,6 +2428,9 @@ scenario_network_kubernetes() {
   step read net "List a VPC's routers" "see its routers and their addresses" \
     -- hippius --output text network vpcs routers list "$vpc"
   block_end
+  step read net/not_found "List the supported Kubernetes versions" \
+    "see the RKE2 versions offered and the server's default" \
+    -- hippius --json compute kubernetes versions
   step read net/not_found "List the Kubernetes clusters" \
     "see the managed clusters and their state" \
     -- hippius --json compute kubernetes clusters list
@@ -2448,6 +2451,10 @@ scenario_network_kubernetes() {
     -- hippius --output text compute kubernetes clusters kubeconfig "$cluster" \
     --cluster-key-file "$key" --output-file "$H/kubeconfig" --dry-run
   check always "the dry run wrote no kubeconfig" -- test ! -e "$H/kubeconfig"
+  step dry-run ok "Preview re-issuing a kubeconfig" \
+    "see the read and the signed reissue request; nothing is rotated" \
+    -- hippius --output text compute kubernetes clusters reissue-kubeconfig "$cluster" \
+    --cluster-key-file "$key" --yes --dry-run
   logout
   end_scenario
 }
@@ -2473,6 +2480,11 @@ cluster_reads() {
 # run reads and never prints.
 cluster_dry_runs() {
   local cluster="$1" key="$2"
+  step dry-run ok "Preview creating a cluster" \
+    "see the request; creating launches three billed masters and writes a new key file" \
+    -- hippius --output text compute kubernetes clusters create --name hippius-manual \
+    --region FR --api-source-cidr 203.0.113.7/32 --output-file "$H/new-cluster.key" --yes \
+    --dry-run
   step dry-run ok "Preview a node pool" "see the request; a pool starts empty" \
     -- hippius --output text compute kubernetes node-pools create "$cluster" --name hippius-manual \
     --flavor small --dry-run
