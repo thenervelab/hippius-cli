@@ -614,6 +614,8 @@ fn finish_post_launch_migration(
             archive_sha256: Some(&sha),
             sandbox_deleted: false,
         };
+        let _restoring =
+            crate::interrupt::report_on_signal(ctx.mode(), vm_interrupted(&pre_restore));
         if let Err(err) = restore_archive_over_ssh(
             ctx,
             client,
@@ -642,6 +644,10 @@ fn finish_post_launch_migration(
     let _migrated = crate::interrupt::report_on_signal(ctx.mode(), vm_interrupted(&migrated));
     let mut sandbox_deleted = false;
     if !args.keep_sandbox {
+        // The delete may erase the sandbox, after which the VM holds the only copy of its files,
+        // so this step's report never suggests deleting the VM.
+        let _deleting =
+            crate::interrupt::report_on_signal(ctx.mode(), delete_interrupted(&migrated));
         let del_req = Request::to(&sandboxes::SANDBOX_DELETE, [&id])
             .listed_by(SANDBOX_LIST_COMMAND)
             .about(format!("destroy the sandbox `{id}` and erase its disk"));
@@ -958,6 +964,27 @@ fn vm_interrupted(progress: &ConversionProgress<'_>) -> Error {
          {vm_id} --yes` to delete it"
     ))
     .after_write(progress.to_json())
+}
+
+/// What a signal prints while the source sandbox's delete is in flight: the sandbox may be gone
+/// already, so `sandbox_deleted` is `null` (not known), and the hint names reads only.
+fn delete_interrupted(progress: &ConversionProgress<'_>) -> Error {
+    let (vm_id, sandbox_id) = (progress.vm_id, progress.sandbox_id);
+    let mut doc = progress.to_json();
+    doc["sandbox_deleted"] = Value::Null;
+    Error::new(
+        Failure::PartialFailure,
+        format!(
+            "the run was interrupted while it deleted the sandbox `{sandbox_id}`, after it \
+             promoted it to the VM `{vm_id}`; the sandbox may have been deleted, so the VM may \
+             hold the only copy of its files"
+        ),
+    )
+    .with_hint(format!(
+        "run `{SANDBOX_LIST_COMMAND}` to see whether the sandbox still exists, and `hippius \
+         compute vms get {vm_id}` to see the VM"
+    ))
+    .after_write(doc)
 }
 
 fn parse_converted_vm_id(vm_doc: &Value) -> Result<VmId> {

@@ -23,7 +23,8 @@
 //! ([`CAUGHT`]), and a guard dropped after that does not discard the report: it prints it and
 //! dies by the signal in the watcher's place ([`release`]). [`ENDING`] lets one thread print.
 //!
-//! Lock order: [`ENDING`], then [`REPORT`]. A thread takes the report only while it holds
+//! Lock order: [`ENDING`] first, then [`REPORT`] or [`REMOVE`], never those two together
+//! ([`finish`] reads [`REMOVE`] while it holds [`ENDING`]). A thread takes the report only while it holds
 //! [`ENDING`] (or after waiting for it in vain, when the holder took it already), so the report
 //! is taken once, by the thread that then prints it or, with no signal caught, discards it.
 

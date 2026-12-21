@@ -510,6 +510,81 @@ fn convert_interrupted_while_waiting_prints_the_new_vm() {
     );
 }
 
+/// Ctrl-C while `convert-to-vm` deletes the source sandbox (#239): the sandbox may be gone, so
+/// the VM may hold the only copy of its files. The report says so, leaves `sandbox_deleted`
+/// unknown (`null`), and never suggests deleting the VM.
+#[test]
+fn convert_interrupted_while_deleting_the_sandbox_never_suggests_deleting_the_vm() {
+    use hippius::routes::compute;
+
+    let home = Home::new();
+    let conv = json!({
+        "sandbox_id": SBX,
+        "sandbox_template": "python-3.12",
+        "converted_at": "2026-12-14T18:00:00Z",
+        "vm": {"vm_id": "vm-conv-del", "status": "provisioning", "key_mode": "hippius"},
+    })
+    .to_string();
+    let srv = Server::start(vec![
+        route_of(
+            &sandboxes::SANDBOX,
+            [&SBX],
+            Reply::json(200, &sandbox_json(SBX, "ready", &"aa".repeat(32), true, "")),
+        ),
+        route_of(
+            &sandboxes::SANDBOX_CONVERT_TO_VM,
+            [&SBX],
+            Reply::json(202, &conv),
+        ),
+        route_of(
+            &compute::VM,
+            [&"vm-conv-del"],
+            Reply::json(
+                200,
+                &json!({"vm_id": "vm-conv-del", "status": "running"}).to_string(),
+            ),
+        ),
+        route_of(&sandboxes::SANDBOX_DELETE, [&SBX], Reply::never()),
+    ]);
+    let args = [
+        "sandbox",
+        "convert-to-vm",
+        SBX,
+        "--ssh-key-id",
+        "1",
+        "--skip-files",
+        "--yes",
+    ];
+    let run =
+        Hippius::against(&home, &srv).run_signalled(&args, &srv, 4, rustix::process::Signal::INT);
+    run.assert_ended_by(rustix::process::Signal::INT);
+    let doc = run.json();
+    assert_eq!(doc["vm_id"], json!("vm-conv-del"));
+    assert_eq!(doc["status"], json!("running"));
+    assert_eq!(doc["sandbox_deleted"], Value::Null);
+    assert!(!run.stdout().contains("vms delete"), "{}", run.stdout());
+    assert!(!run.stderr().contains("vms delete"), "{}", run.stderr());
+    let err: Value = serde_json::from_str(run.stderr()).expect("one JSON error object");
+    let err = &err["error"];
+    assert_eq!(err["code"], json!("partial_failure"));
+    assert_eq!(err["side_effects"], json!("partial"));
+    assert_eq!(
+        err["message"],
+        json!(format!(
+            "the run was interrupted while it deleted the sandbox `{SBX}`, after it promoted it \
+             to the VM `vm-conv-del`; the sandbox may have been deleted, so the VM may hold the \
+             only copy of its files"
+        ))
+    );
+    assert_eq!(
+        err["hint"],
+        json!(
+            "run `hippius sandbox list` to see whether the sandbox still exists, and `hippius \
+             compute vms get vm-conv-del` to see the VM"
+        )
+    );
+}
+
 #[test]
 fn create_auto_generates_owner_key_polls_until_ready_and_gates_setup_notes() {
     let home = Home::new();
