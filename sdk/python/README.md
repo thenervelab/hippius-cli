@@ -23,7 +23,7 @@ Passing `env` needs a `hippius` newer than 0.28.0: the values go to it in a priv
 Install `hippius-sandbox` directly from GitHub:
 
 ```sh
-pip install "git+https://github.com/thenervelab/hippius-cli.git@v0.32.0#subdirectory=sdk/python"
+pip install "git+https://github.com/thenervelab/hippius-cli.git@v0.33.0#subdirectory=sdk/python"
 ```
 
 ## Quick Start
