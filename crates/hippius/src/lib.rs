@@ -47,6 +47,7 @@ mod secret;
 mod selector;
 mod source;
 mod time;
+mod tls;
 mod url;
 mod view;
 mod wallet;

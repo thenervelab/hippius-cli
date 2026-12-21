@@ -262,7 +262,7 @@ fn leaf_spki_for_tls13(der: &[u8]) -> Result<SubjectPublicKeyInfoDer<'_>, rustls
     reason = "public API returns Result for caller compatibility"
 )]
 pub fn app_client_config() -> Result<Arc<ClientConfig>, String> {
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let provider = Arc::new(crate::tls::ring_provider());
     let algs = provider.signature_verification_algorithms;
     let mut cfg = ClientConfig::builder_with_provider(provider)
         .with_protocol_versions(&[&rustls::version::TLS13])
@@ -871,7 +871,7 @@ fn connect_ra_tls_on_sock(
         conn.peer_certificates(),
     );
     let leaf_der = check_handshake_state(proto, kind, certs)?;
-    let algs = rustls::crypto::ring::default_provider().signature_verification_algorithms;
+    let algs = crate::tls::ring_provider().signature_verification_algorithms;
     let leaf = inspect_leaf(leaf_der.as_ref(), &algs)?;
     let evidence_alpn = conn.alpn_protocol() == Some(EVIDENCE_ALPN);
     Ok(KeptSession {
@@ -1449,7 +1449,7 @@ mod tests {
         assert_eq!(decode_cmw_extension(&ext).unwrap(), ev_json);
         assert!(encode_cmw_extension(&vec![b'x'; MAX_EXTENSION_LEN + 1]).is_err());
 
-        let algs = rustls::crypto::ring::default_provider().signature_verification_algorithms;
+        let algs = crate::tls::ring_provider().signature_verification_algorithms;
         let base = CertOpts {
             extn_value: Some(&ext),
             fault: CertFault::None,
@@ -1529,7 +1529,7 @@ mod tests {
     }
 
     fn server_cfg(cert_der: Vec<u8>, pkcs8_der: Vec<u8>, alpn: bool) -> Arc<ServerConfig> {
-        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let provider = Arc::new(crate::tls::ring_provider());
         let key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(pkcs8_der));
         let signing_key = provider.key_provider.load_private_key(key).unwrap();
         let ck = Arc::new(rustls::sign::CertifiedKey::new(
@@ -1842,7 +1842,7 @@ mod tests {
         );
 
         // inspect_leaf + check_webpki_spki + RaTlsVerifier branches.
-        let algs = rustls::crypto::ring::default_provider().signature_verification_algorithms;
+        let algs = crate::tls::ring_provider().signature_verification_algorithms;
         let (no_ext_cert, _, _) = build_p256_cert(CertOpts {
             extn_value: None,
             fault: CertFault::None,
@@ -1923,7 +1923,7 @@ mod tests {
             extn_value: None,
             fault: CertFault::None,
         });
-        let prov12 = Arc::new(rustls::crypto::ring::default_provider());
+        let prov12 = Arc::new(crate::tls::ring_provider());
         let sk12 = prov12
             .key_provider
             .load_private_key(PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(tls12_key)))
