@@ -1603,19 +1603,42 @@ fn connect_terminal_and_pump_stdio_cover_bidirectional_raw_ssh_and_control_paths
             b"SSH-2.0-OpenSSH_9.6\r\n",
         ))
         .unwrap();
-        let mut got_client_bytes = Vec::new();
-        while got_client_bytes != b"SSH-2.0-hippius-test\r\n" {
-            let (op, payload) = read_client_masked_frame(&mut sock).unwrap();
-            if op == OPCODE_BINARY {
-                got_client_bytes.extend_from_slice(&payload);
-            } else {
-                assert!(matches!(op, OPCODE_PONG | OPCODE_PING));
-            }
+        let binary_from_client = |frames: &[(u8, Vec<u8>)]| -> Vec<u8> {
+            frames
+                .iter()
+                .filter(|(op, _)| *op == OPCODE_BINARY)
+                .flat_map(|(_, payload)| payload.clone())
+                .collect()
+        };
+        let mut frames = Vec::new();
+        while binary_from_client(&frames) != b"SSH-2.0-hippius-test\r\n" {
+            frames.push(read_client_masked_frame(&mut sock).expect("the client sends its banner"));
         }
         sock.write_all(&encode_server_frame(OPCODE_BINARY, b"ECHO-OK"))
             .unwrap();
         sock.write_all(&encode_server_frame(OPCODE_CLOSE, &[0x03, 0xe8]))
             .unwrap();
+        // Finish the close handshake before dropping `sock`. The client forwards stdin and
+        // answers the PING above on its own schedule, so its PONG can still be in flight after
+        // the banner arrives. A frame left unread at the close, or arriving after it, makes the
+        // kernel answer with RST, and `pump_stdio` then fails with "Connection reset by peer"
+        // (issue #219). The client sends nothing after its CLOSE, so the drop below is a FIN.
+        while frames.last().map(|(op, _)| *op) != Some(OPCODE_CLOSE) {
+            frames.push(read_client_masked_frame(&mut sock).expect("the client answers CLOSE"));
+        }
+        let ops: Vec<u8> = frames.iter().map(|(op, _)| *op).collect();
+        assert!(
+            ops.contains(&OPCODE_PONG),
+            "no PONG for the server PING: {ops:?}"
+        );
+        assert!(
+            ops.iter().all(|op| matches!(
+                *op,
+                OPCODE_BINARY | OPCODE_PING | OPCODE_PONG | OPCODE_CLOSE
+            )),
+            "{ops:?}"
+        );
+        assert_eq!(frames.last(), Some(&(OPCODE_CLOSE, vec![0x03, 0xe8])));
     });
 
     let mut ws = WsByteStream::connect_terminal_for_api(
