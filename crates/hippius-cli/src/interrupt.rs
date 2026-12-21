@@ -134,7 +134,7 @@ fn install(
 /// Clears the armed report when dropped: a signal from then on ends `hippius` printing nothing,
 /// as the default action does. The command drops it before it returns, so the failure or the
 /// document it returns is printed alone. Dropped after a signal was caught, it ends the run
-/// instead ([`end_if_caught`]).
+/// instead ([`release`]).
 #[derive(Debug)]
 #[must_use = "the report is disarmed when this is dropped"]
 pub(crate) struct Armed;
