@@ -552,4 +552,55 @@ mod tests {
         assert!(!dir.exists(), "{stderr}");
         assert_eq!(stderr, "", "nothing but the signal ends the run");
     }
+
+    /// The child half of [`a_thread_that_cannot_end_the_run_dies_without_printing`]: another
+    /// thread holds [`ENDING`], as one printing the report does, when a real SIGINT comes.
+    #[test]
+    #[ignore = "a child process of the test below runs it"]
+    fn child_signalled_while_another_thread_ends_the_run() {
+        assert!(
+            std::env::var_os(CHILD).is_some(),
+            "only its parent test runs it"
+        );
+        let (held, holding) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ending = ENDING.lock().unwrap();
+            held.send(()).unwrap();
+            loop {
+                std::thread::park();
+            }
+        });
+        holding.recv().unwrap();
+        let error = Error::new(hippius::Failure::Unavailable, "the armed report");
+        let armed = report_on_signal(Mode::Json, error);
+        signal_hook::low_level::raise(SIGINT).unwrap();
+        // Waits `ENDING_WAIT` for the holder, then dies by the signal without printing.
+        drop(armed);
+    }
+
+    /// A thread that finds another one ending the run waits for it, then dies by the signal
+    /// without printing over it, even with a report armed.
+    #[test]
+    fn a_thread_that_cannot_end_the_run_dies_without_printing() {
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "interrupt::tests::child_signalled_while_another_thread_ends_the_run",
+                "--ignored",
+                "--nocapture",
+                "--test-threads=1",
+            ])
+            .env(CHILD, "1")
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        #[cfg(not(coverage))]
+        {
+            use std::os::unix::process::ExitStatusExt as _;
+            assert_eq!(output.status.signal(), Some(SIGINT), "{stderr}");
+        }
+        #[cfg(coverage)]
+        assert_eq!(output.status.code(), Some(128 + SIGINT), "{stderr}");
+        assert_eq!(stderr, "", "only the thread that holds the lock prints");
+    }
 }
