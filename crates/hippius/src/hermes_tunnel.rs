@@ -480,7 +480,7 @@ pub fn build_hermes_tls_client(
 ) -> Result<HermesGateTlsClient> {
     let server_name = hermes_gate_server_name(vm_id)?;
     let expected_dns = format!("{vm_id}.{HERMES_GATE_DOMAIN_SUFFIX}");
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let provider = Arc::new(crate::tls::ring_provider());
     let algs = provider.signature_verification_algorithms;
 
     let mut cfg = match trust {

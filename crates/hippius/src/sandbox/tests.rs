@@ -112,7 +112,7 @@ fn owner_key_auto_generates_0600_reloads_and_builds_valid_x509_client_cert() {
 
     // Self-signed X.509v3 client certificate passes inspect_leaf and webpki.
     let cert_der = created.self_signed_client_cert_der();
-    let algs = rustls::crypto::ring::default_provider().signature_verification_algorithms;
+    let algs = crate::tls::ring_provider().signature_verification_algorithms;
     let leaf = inspect_leaf(cert_der.as_ref(), &algs).unwrap();
     assert_eq!(leaf.spki_sha256.len(), 32);
 
@@ -128,7 +128,7 @@ fn local_attestation_verifies_full_amd_chain_and_rejects_tampering() {
     let owner = SandboxOwnerKey::generate().unwrap();
     let agent = SandboxOwnerKey::generate().unwrap();
     let agent_cert = agent.self_signed_client_cert_der();
-    let algs = rustls::crypto::ring::default_provider().signature_verification_algorithms;
+    let algs = crate::tls::ring_provider().signature_verification_algorithms;
     let agent_leaf = inspect_leaf(agent_cert.as_ref(), &algs).unwrap();
 
     let amd = SyntheticAmd::new(Product::Genoa);
@@ -447,7 +447,7 @@ fn mtls_direct_agent_client_handles_exec_files_and_secrets_and_rejects_wrong_spk
     let agent = SandboxOwnerKey::generate().unwrap();
     let agent_cert = agent.self_signed_client_cert_der();
     let agent_key = agent.pkcs8_private_key_der();
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let provider = Arc::new(crate::tls::ring_provider());
     let algs = provider.signature_verification_algorithms;
     let agent_leaf = inspect_leaf(agent_cert.as_ref(), &algs).unwrap();
 
@@ -540,7 +540,7 @@ fn mtls_direct_agent_client_rejects_wrong_spki_pin() {
     let agent = SandboxOwnerKey::generate().unwrap();
     let agent_cert = agent.self_signed_client_cert_der();
     let agent_key = agent.pkcs8_private_key_der();
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let provider = Arc::new(crate::tls::ring_provider());
     let algs = provider.signature_verification_algorithms;
     let client_verifier = Arc::new(CaptureClientEd25519Verifier {
         algs,
@@ -748,7 +748,7 @@ fn attestation_and_cmdline_and_verifier_edge_cases_are_rejected() {
     let owner = SandboxOwnerKey::generate().unwrap();
     let agent = SandboxOwnerKey::generate().unwrap();
     let agent_cert = agent.self_signed_client_cert_der();
-    let algs = rustls::crypto::ring::default_provider().signature_verification_algorithms;
+    let algs = crate::tls::ring_provider().signature_verification_algorithms;
     let agent_leaf = inspect_leaf(agent_cert.as_ref(), &algs).unwrap();
 
     let amd = SyntheticAmd::new(Product::Genoa);
@@ -1010,7 +1010,7 @@ fn attestation_and_cmdline_and_verifier_edge_cases_are_rejected() {
         signing_key: zero_tcb,
     };
     assert!(check_sandbox_tcb(&low_tcbs, Product::Genoa).is_err());
-    let prov12 = Arc::new(rustls::crypto::ring::default_provider());
+    let prov12 = Arc::new(crate::tls::ring_provider());
     let scfg12 = Arc::new(
         ServerConfig::builder_with_provider(Arc::clone(&prov12))
             .with_protocol_versions(&[&rustls::version::TLS12])
@@ -1271,7 +1271,7 @@ fn client_helpers_ndjson_and_http_error_mapping_cover_every_branch() {
 fn mock_tls_server_cfg(agent: &SandboxOwnerKey) -> (Arc<ServerConfig>, [u8; 32]) {
     let agent_cert = agent.self_signed_client_cert_der();
     let agent_key = agent.pkcs8_private_key_der();
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let provider = Arc::new(crate::tls::ring_provider());
     let algs = provider.signature_verification_algorithms;
     let agent_leaf = inspect_leaf(agent_cert.as_ref(), &algs).unwrap();
     let client_verifier = Arc::new(CaptureClientEd25519Verifier {
