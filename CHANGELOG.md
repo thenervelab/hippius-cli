@@ -11,6 +11,10 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `hippius compute kubernetes versions` (`GET /api/kubernetes/versions/`), `hippius compute kubernetes clusters create` (`POST /api/kubernetes/clusters/`, generating a mode-0600 version-1 cluster key file at `--output-file`, supporting control-plane sizes `s`, `m`, `l`, `xl`, and `2xl` via `--cp-size` and optional `--k8s-version`), and `hippius compute kubernetes clusters reissue-kubeconfig` (`POST /api/kubernetes/clusters/{cluster_id}/secrets/reissue/`, signing canonical `reissue_kubeconfig` envelopes); `clusters kubeconfig` now selects the newest signed `kubeconfig` drop, including rotated drops where `operation` is set.
 - `hippius compute databases create` documents and lists `2xl` (`480 GB`) and `4xl` (`960 GB`) alongside `s` (`30 GB`), `m` (`60 GB`), `l` (`120 GB`), and `xl` (`240 GB`) in `--size`, and `hippius compute databases restore` adds optional `--tier`, `--size`, and `--name` flags (`DatabaseRestoreBody::{tier, size, name}`).
 
+### Changed
+
+- `hippius drive install` on a machine with no frozen build (Windows, Intel macOS, Linux without glibc 2.35) still exits 2 `usage`, but its message says no frozen build exists for this machine and lists the platforms that have one, and its hint names the source to build `hippius-drive` from, https://github.com/thenervelab/hippius-drive-sdk, in place of `pip install hippius-drive`: that package is not published on PyPI. `TENETS.md` tenet 1 and `docs/agents/drive.md` say the same ([#231](https://github.com/thenervelab/hippius-cli/issues/231)).
+
 ## [0.32.0] - 2026-12-17
 
 `hippius hermes` adds CLI commands, SDK routes, and end-to-end pinned TLS 1.3 loopback tunneling for All-in-One confidential Hermes agent instances; `hippius sandbox cp` refuses world-writable download directories.
