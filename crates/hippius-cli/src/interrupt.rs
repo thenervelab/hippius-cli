@@ -141,11 +141,11 @@ fn end(signal: Option<i32>) -> ! {
     let signal = signal.unwrap_or(SIGINT);
     // Held until the process ends, so a second thread never prints over the first.
     let ending = lock_within(&ENDING, ENDING_WAIT);
-    if ending.is_some() {
-        let report = REPORT.lock().unwrap_or_else(PoisonError::into_inner).take();
-        if let Some((mode, error)) = report {
-            output::failure(mode, &error);
-        }
+    let report = ending
+        .as_ref()
+        .and_then(|_| REPORT.lock().unwrap_or_else(PoisonError::into_inner).take());
+    if let Some((mode, error)) = report {
+        output::failure(mode, &error);
     }
     die(signal)
 }
@@ -235,20 +235,16 @@ mod tests {
 
     #[test]
     fn signals_are_recorded_only_once_their_watcher_runs() {
-        let mut recorded = Vec::new();
-        install(
-            &[SIGINT, SIGTERM],
-            |_| Ok(()),
-            |signal| recorded.push(signal),
-        );
-        assert_eq!(recorded, [SIGINT, SIGTERM]);
-        let mut recorded = Vec::new();
-        install(
-            &[SIGINT, SIGTERM],
-            |_| Err(std::io::Error::other("no watcher")),
-            |signal| recorded.push(signal),
-        );
-        assert_eq!(recorded, Vec::<i32>::new());
+        for (runs, expected) in [(true, vec![SIGINT, SIGTERM]), (false, Vec::new())] {
+            let mut recorded = Vec::new();
+            let no_watcher = || std::io::Error::other("no watcher");
+            install(
+                &[SIGINT, SIGTERM],
+                |_| runs.then_some(()).ok_or_else(no_watcher),
+                |signal| recorded.push(signal),
+            );
+            assert_eq!(recorded, expected);
+        }
     }
 
     #[test]
