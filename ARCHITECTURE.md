@@ -41,7 +41,8 @@ crates/hippius-cli   the `hippius` binary: argv, the output mode, every byte of 
                      checks the extension with
   hidden.rs          a secret typed at the terminal, read without echo
   interrupt.rs       the one signal handler: what `hippius sandbox create` prints when SIGINT
-                     or SIGTERM ends it after its launch may have been sent, before it dies by the
+                     or SIGTERM ends it after its launch may have been sent, and a foreground
+                     `hippius sandbox exec` while its command runs, before it dies by the
                      signal (tenet 4)
 crates/hippius       the library: never prints, never reads argv
   client.rs          the HTTP client: origin, headers, limits, redirects, the answer
