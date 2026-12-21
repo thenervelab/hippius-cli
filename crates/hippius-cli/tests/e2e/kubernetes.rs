@@ -1232,3 +1232,50 @@ fn hippius_api_needs_reveal_on_the_backups_route() {
     assert_eq!(run.ok(), backups());
     assert_eq!(server.requests().len(), 1);
 }
+
+#[test]
+fn versions_lists_default_and_supported_rke2_versions_with_account_and_project_headers() {
+    let payload = json!({
+        "default": "v1.36.7+rke2r1",
+        "versions": ["v1.36.7+rke2r1", "v1.34.3+rke2r1"],
+    });
+    let server = Server::start(vec![route_of(
+        &kubernetes::VERSIONS,
+        [],
+        answer(200, &payload),
+    )]);
+    let dry = hippius(&server, &["versions", "--dry-run"]).ok();
+    assert_eq!(draft(&dry)["method"], "GET");
+    assert_eq!(
+        draft(&dry)["url"],
+        format!("{}/api/kubernetes/versions/", server.url())
+    );
+    assert!(server.requests().is_empty());
+
+    assert_eq!(hippius(&server, &["versions"]).ok(), payload);
+
+    let scoped = Hippius::against(&Home::new(), &server).run(&[
+        "--account",
+        MEMBER,
+        "--project",
+        PROJECT,
+        "--output",
+        "text",
+        "compute",
+        "kubernetes",
+        "versions",
+    ]);
+    assert_eq!(scoped.code(), Some(0), "{}", scoped.stderr());
+    assert!(
+        scoped.stdout().contains("v1.36.7+rke2r1"),
+        "{}",
+        scoped.stdout()
+    );
+
+    let recorded = server.requests();
+    assert_eq!(recorded.len(), 2);
+    assert_eq!(recorded[0].path(), "/api/kubernetes/versions/");
+    assert_eq!(recorded[0].header("x-hippius-account"), None);
+    assert_eq!(recorded[1].header("x-hippius-account"), Some(MEMBER));
+    assert_eq!(recorded[1].header("x-hippius-project"), Some(PROJECT));
+}

@@ -628,6 +628,8 @@ fn open_part_file(local_dst: &Path) -> Result<(File, File, String, &std::ffi::Os
 }
 
 fn check_download_target(dst: &Path) -> Result<()> {
+    const HINT: &str =
+        "name a destination directory owned by the current user that no other user can write";
     let text = dst.to_string_lossy();
     if text == "-" {
         return Err(Error::usage(
@@ -657,14 +659,14 @@ fn check_download_target(dst: &Path) -> Result<()> {
         .unwrap_or(dot);
     match std::fs::metadata(parent) {
         Ok(metadata) if metadata.is_dir() => {
-            if let Err(why) = files::private_dir_refusal(parent, &metadata) {
-                return Err(Error::usage(
-                    why,
-                    "name a destination directory owned by the current user that no other user \
-                     can write",
-                ));
+            // The private check runs either way, so both refusals share the one error below.
+            let private = files::private_dir_refusal(parent, &metadata)
+                .err()
+                .zip(Some(HINT.to_owned()));
+            match world_writable_refusal(dst, parent, metadata.permissions().mode()).or(private) {
+                Some((why, hint)) => Err(Error::usage(why, hint)),
+                None => Ok(()),
             }
-            Ok(())
         }
         _ => Err(Error::usage(
             format!(
@@ -674,6 +676,30 @@ fn check_download_target(dst: &Path) -> Result<()> {
             "create the directory first, or name a file in a directory that exists",
         )),
     }
+}
+
+/// Refuses a download into a directory every user can write, the sticky `/tmp` included, which
+/// [`files::private_dir`] passes: a file copied out of a confidential sandbox does not land
+/// where any local user can list it, or race its name with a file or link of their own.
+/// Returns the refusal's message and hint.
+fn world_writable_refusal(dst: &Path, parent: &Path, mode: u32) -> Option<(String, String)> {
+    if mode & 0o002 == 0 {
+        return None;
+    }
+    let name = dst.file_name().unwrap_or_default().to_string_lossy();
+    let name = phrase::shell_word(&name);
+    Some((
+        format!(
+            "the directory {} is writable by every user (mode {:04o}), and `hippius sandbox cp` \
+             never downloads a sandbox file into one",
+            phrase::quote(parent.display()),
+            mode & 0o7777
+        ),
+        format!(
+            "pass `<DST>` a path in a directory only you can write, such as `~/{name}` in your \
+             home directory, or `./{name}` when the current directory is your own"
+        ),
+    ))
 }
 
 fn map_download_write_error(error: NewFileError) -> Error {
@@ -1146,6 +1172,42 @@ mod tests {
             Code::Internal
         );
         std::fs::set_permissions(&ro_sub, Permissions::from_mode(0o700)).unwrap();
+
+        drop(std::fs::remove_dir_all(&dir));
+    }
+
+    /// hippius-cli#240: a download into a directory every user can write is refused, the sticky
+    /// `/tmp` mode included, and the refusal names the mode and a safe path.
+    #[test]
+    fn download_target_in_a_world_writable_directory_is_refused_even_when_sticky() {
+        let dir = std::env::temp_dir().join(format!("hippius-cp-world-{}", std::process::id()));
+        drop(std::fs::remove_dir_all(&dir));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::set_permissions(&dir, Permissions::from_mode(0o700)).unwrap();
+
+        for (mode, shown) in [(0o777, "mode 0777"), (0o1777, "mode 1777")] {
+            let open = dir.join(format!("open-{mode:o}"));
+            std::fs::create_dir(&open).unwrap();
+            std::fs::set_permissions(&open, Permissions::from_mode(mode)).unwrap();
+            let err = check_download_target(&open.join("out.bin")).unwrap_err();
+            assert_eq!(err.code(), Code::Usage);
+            assert!(err.message().contains(shown), "{}", err.message());
+            assert!(err.message().contains("writable by every user"));
+            assert_eq!(
+                err.hint(),
+                Some(
+                    "pass `<DST>` a path in a directory only you can write, such as `~/out.bin` \
+                     in your home directory, or `./out.bin` when the current directory is your \
+                     own"
+                )
+            );
+        }
+
+        // A private directory still passes, and a name that needs quoting is quoted in the hint.
+        assert!(check_download_target(&dir.join("out.bin")).is_ok());
+        let err =
+            world_writable_refusal(Path::new("/tmp/a b"), Path::new("/tmp"), 0o41777).unwrap();
+        assert!(err.1.contains("`~/'a b'`"));
 
         drop(std::fs::remove_dir_all(&dir));
     }

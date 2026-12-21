@@ -180,6 +180,18 @@ const READ_WHOLE: &[(&[&str], &str, &str)] = &[
         "/api/network/networks/11111111-1111-1111-1111-111111111111/routers/",
         "results",
     ),
+    (&["hermes", "models"], "/api/hermes/models/", "models"),
+    (&["hermes", "list"], "/api/hermes/instances/", "instances"),
+    (
+        &["hermes", "backup", "list"],
+        "/api/hermes/backups/",
+        "snapshots",
+    ),
+    (
+        &["hermes", "backup", "list", "vm_1"],
+        "/api/hermes/instances/vm_1/backups/",
+        "snapshots",
+    ),
 ];
 
 /// The lists that take no page flags and follow every `next` page of each route within the

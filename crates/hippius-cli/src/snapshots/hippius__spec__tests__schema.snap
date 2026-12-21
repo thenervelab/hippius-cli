@@ -10109,7 +10109,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The instance size: s, m, l, or xl"
+          "help": "The instance size: s (30 GB), m (60 GB), l (120 GB), xl (240 GB), 2xl (480 GB), or 4xl (960 GB) of usable storage"
         },
         {
           "name": "--engine-version",
@@ -10261,6 +10261,33 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "possible_values": [],
           "default": null,
           "help": "The point in time to restore to, in RFC 3339 such as 2026-10-27T09:30:00Z"
+        },
+        {
+          "name": "--tier",
+          "value_name": "TIER",
+          "required": false,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "The new database's tier: starter or production (the server refuses to restore into ha)"
+        },
+        {
+          "name": "--size",
+          "value_name": "SIZE",
+          "required": false,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "The new database's instance size: s (30 GB), m (60 GB), l (120 GB), xl (240 GB), 2xl (480 GB), or 4xl (960 GB) of usable storage"
+        },
+        {
+          "name": "--name",
+          "value_name": "NAME",
+          "required": false,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "A label for the new database"
         },
         {
           "name": "--reveal",
@@ -10460,6 +10487,31 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
       "path": [
         "compute",
         "kubernetes",
+        "versions"
+      ],
+      "about": "The supported Kubernetes (RKE2) versions and the server's default version",
+      "effect": "read_only",
+      "confirmation": false,
+      "reveal": false,
+      "pagination": false,
+      "confirmation_when": null,
+      "reveal_when": null,
+      "refused_when": null,
+      "guards": [],
+      "args": [],
+      "flags": [],
+      "required_groups": [],
+      "routes": [
+        {
+          "method": "GET",
+          "path": "/api/kubernetes/versions/"
+        }
+      ]
+    },
+    {
+      "path": [
+        "compute",
+        "kubernetes",
         "clusters",
         "list"
       ],
@@ -10515,6 +10567,108 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
         {
           "method": "GET",
           "path": "/api/kubernetes/clusters/{cluster_id}/"
+        }
+      ]
+    },
+    {
+      "path": [
+        "compute",
+        "kubernetes",
+        "clusters",
+        "create"
+      ],
+      "about": "Create a three-master confidential Kubernetes cluster and write its new cluster key file; spends money: needs --yes",
+      "effect": "non_idempotent",
+      "confirmation": true,
+      "reveal": false,
+      "pagination": false,
+      "confirmation_when": null,
+      "reveal_when": null,
+      "refused_when": null,
+      "guards": [],
+      "args": [],
+      "flags": [
+        {
+          "name": "--name",
+          "value_name": "NAME",
+          "required": true,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "The cluster's name: 1 to 40 lowercase letters, digits, and -, starting and ending with a letter or digit"
+        },
+        {
+          "name": "--region",
+          "value_name": "CC",
+          "required": true,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "The region: a two-letter country code from hippius compute regions, such as FR"
+        },
+        {
+          "name": "--api-source-cidr",
+          "value_name": "CIDR",
+          "required": true,
+          "repeats": true,
+          "possible_values": [],
+          "default": null,
+          "help": "An IP address or CIDR network allowed to reach TCP port 6443 on the masters' public IPv4 addresses; repeat for more, up to 20"
+        },
+        {
+          "name": "--output-file",
+          "value_name": "PATH",
+          "required": true,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "The file to create for the new cluster key (mode 0600); it must not exist yet and its parent directory must be private to the current user (chmod 700)"
+        },
+        {
+          "name": "--mode",
+          "value_name": "MODE",
+          "required": false,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "The cluster mode: compact (schedulable masters) or standard (tainted masters for dedicated worker pools)"
+        },
+        {
+          "name": "--cp-size",
+          "value_name": "SIZE",
+          "required": false,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "The control-plane master size: s (medium), m (large), l (xlarge), xl (2xlarge), or 2xl (4xlarge)"
+        },
+        {
+          "name": "--k8s-version",
+          "value_name": "VERSION",
+          "required": false,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "The Kubernetes (RKE2) version from hippius compute kubernetes versions, such as v1.36.7+rke2r1"
+        },
+        {
+          "name": "--backups",
+          "value_name": "BOOL",
+          "required": false,
+          "repeats": false,
+          "possible_values": [
+            "true",
+            "false"
+          ],
+          "default": null,
+          "help": "Enable or disable automatic encrypted etcd and Velero S3 backups"
+        }
+      ],
+      "required_groups": [],
+      "routes": [
+        {
+          "method": "POST",
+          "path": "/api/kubernetes/clusters/"
         }
       ]
     },
@@ -10655,7 +10809,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The key file the console saved when it created the cluster, hippius-cluster-<name>.key; it must be a regular file only its owner can read (chmod 600)"
+          "help": "The key file saved when the cluster was created (by the console or hippius compute kubernetes clusters create), hippius-cluster-<name>.key; it must be a regular file only its owner can read (chmod 600)"
         },
         {
           "name": "--output-file",
@@ -10676,6 +10830,56 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
         {
           "method": "GET",
           "path": "/api/kubernetes/clusters/{cluster_id}/secrets/"
+        }
+      ]
+    },
+    {
+      "path": [
+        "compute",
+        "kubernetes",
+        "clusters",
+        "reissue-kubeconfig"
+      ],
+      "about": "Queue a signed kubeconfig re-issuance on the cluster's masters; needs --yes and --cluster-key-file",
+      "effect": "non_idempotent",
+      "confirmation": true,
+      "reveal": false,
+      "pagination": false,
+      "confirmation_when": null,
+      "reveal_when": null,
+      "refused_when": null,
+      "guards": [],
+      "args": [
+        {
+          "name": "cluster_id",
+          "value_name": "CLUSTER_ID",
+          "required": true,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "The cluster id from hippius compute kubernetes clusters list"
+        }
+      ],
+      "flags": [
+        {
+          "name": "--cluster-key-file",
+          "value_name": "PATH",
+          "required": true,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "The key file saved when the cluster was created (by the console or hippius compute kubernetes clusters create), hippius-cluster-<name>.key; it must be a regular file only its owner can read (chmod 600)"
+        }
+      ],
+      "required_groups": [],
+      "routes": [
+        {
+          "method": "POST",
+          "path": "/api/kubernetes/clusters/{cluster_id}/secrets/reissue/"
+        },
+        {
+          "method": "GET",
+          "path": "/api/kubernetes/clusters/{cluster_id}/"
         }
       ]
     },
@@ -11133,7 +11337,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "The key file the console saved when it created the cluster, hippius-cluster-<name>.key; it must be a regular file only its owner can read (chmod 600)"
+          "help": "The key file saved when the cluster was created (by the console or hippius compute kubernetes clusters create), hippius-cluster-<name>.key; it must be a regular file only its owner can read (chmod 600)"
         }
       ],
       "required_groups": [],
@@ -17627,6 +17831,767 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
         {
           "method": "DELETE",
           "path": "/api/compute/sandboxes/{sandbox_id}/"
+        }
+      ]
+    },
+    {
+      "path": [
+        "hermes",
+        "models"
+      ],
+      "about": "List available SayGM inference models, tiers, and USD per million token pricing",
+      "effect": "read_only",
+      "confirmation": false,
+      "reveal": false,
+      "pagination": false,
+      "confirmation_when": null,
+      "reveal_when": null,
+      "refused_when": null,
+      "guards": [],
+      "args": [],
+      "flags": [],
+      "required_groups": [],
+      "routes": [
+        {
+          "method": "GET",
+          "path": "/api/hermes/models/"
+        }
+      ]
+    },
+    {
+      "path": [
+        "hermes",
+        "list"
+      ],
+      "about": "List the account's Hermes confidential agent instances",
+      "effect": "read_only",
+      "confirmation": false,
+      "reveal": false,
+      "pagination": false,
+      "confirmation_when": null,
+      "reveal_when": null,
+      "refused_when": null,
+      "guards": [],
+      "args": [],
+      "flags": [],
+      "required_groups": [],
+      "routes": [
+        {
+          "method": "GET",
+          "path": "/api/hermes/instances/"
+        }
+      ]
+    },
+    {
+      "path": [
+        "hermes",
+        "launch"
+      ],
+      "about": "Launch a confidential Hermes agent instance; spends money and returns a one-time password: needs --yes and --reveal or --secret-file",
+      "effect": "non_idempotent",
+      "confirmation": true,
+      "reveal": true,
+      "pagination": false,
+      "confirmation_when": null,
+      "reveal_when": "`--secret-file` is not given, so the secret would go to stdout",
+      "refused_when": null,
+      "guards": [],
+      "args": [],
+      "flags": [
+        {
+          "name": "--name",
+          "value_name": "NAME",
+          "required": false,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "Optional human-readable instance label"
+        },
+        {
+          "name": "--size",
+          "value_name": "SIZE",
+          "required": false,
+          "repeats": false,
+          "possible_values": [],
+          "default": "medium",
+          "help": "VM size code (small, medium, or large; also accepted as --flavor)"
+        },
+        {
+          "name": "--region",
+          "value_name": "CC",
+          "required": false,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "Two-letter ISO 3166-1 alpha-2 region code, such as FR or DE"
+        },
+        {
+          "name": "--model",
+          "value_name": "MODEL_ID",
+          "required": false,
+          "repeats": false,
+          "possible_values": [],
+          "default": "claude-opus-5-5",
+          "help": "Default SayGM model identifier from hippius hermes models"
+        },
+        {
+          "name": "--monthly-cap",
+          "value_name": "USD",
+          "required": false,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "Optional monthly SayGM inference spend cap in USD (sent atomically as monthly_cap_micros)"
+        },
+        {
+          "name": "--daily-cap",
+          "value_name": "USD",
+          "required": false,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "Optional daily routine SayGM inference spend cap in USD (sent atomically as routine_daily_cap_micros)"
+        },
+        {
+          "name": "--backup-every",
+          "value_name": "INTERVAL",
+          "required": false,
+          "repeats": false,
+          "possible_values": [
+            "1h",
+            "6h",
+            "24h",
+            "off"
+          ],
+          "default": "6h",
+          "help": "Scheduled encrypted S3 backup interval"
+        },
+        {
+          "name": "--restore-from",
+          "value_name": "SNAPSHOT_ID",
+          "required": false,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "Optional encrypted S3 snapshot identifier to restore state from at launch"
+        },
+        {
+          "name": "--username",
+          "value_name": "LOGIN",
+          "required": false,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "Dashboard administrator username"
+        },
+        {
+          "name": "--sealed",
+          "value_name": null,
+          "required": false,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "Launch in customer-held disk-key mode (key_mode customer) bound to --guardian-pubkey or the local seal vault"
+        },
+        {
+          "name": "--guardian-pubkey",
+          "value_name": "HEX64",
+          "required": false,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "Explicit 64-hex Ed25519 guardian public key for --sealed (defaults to ~/.config/hippius/seal_vault.json)"
+        },
+        {
+          "name": "--guardian-endpoint",
+          "value_name": "HOST:PORT",
+          "required": false,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "Custom guardian endpoint HOST:PORT for --sealed instead of the default zero-secret relay"
+        },
+        {
+          "name": "--ovmf-file",
+          "value_name": "PATH",
+          "required": false,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "Local OVMF firmware image file reserved for sealed first-boot verification"
+        },
+        {
+          "name": "--reveal",
+          "value_name": null,
+          "required": false,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "Print the one-time secret on stdout; without it or --secret-file nothing is sent"
+        },
+        {
+          "name": "--secret-file",
+          "value_name": "PATH",
+          "required": false,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "Write the one-time secret to a new file of mode 0600 at this path instead of stdout; in place of --reveal"
+        }
+      ],
+      "required_groups": [],
+      "routes": [
+        {
+          "method": "POST",
+          "path": "/api/hermes/instances/"
+        }
+      ]
+    },
+    {
+      "path": [
+        "hermes",
+        "info"
+      ],
+      "about": "Inspect one Hermes instance, including status, SEV-SNP attestation, model, backup bucket, and secret redaction counts",
+      "effect": "read_only",
+      "confirmation": false,
+      "reveal": false,
+      "pagination": false,
+      "confirmation_when": null,
+      "reveal_when": null,
+      "refused_when": null,
+      "guards": [],
+      "args": [
+        {
+          "name": "vm_id",
+          "value_name": "VM_ID",
+          "required": true,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "The vm_id from hippius hermes list"
+        }
+      ],
+      "flags": [],
+      "required_groups": [],
+      "routes": [
+        {
+          "method": "GET",
+          "path": "/api/hermes/instances/{vm_id}/"
+        }
+      ]
+    },
+    {
+      "path": [
+        "hermes",
+        "start"
+      ],
+      "about": "Power a stopped Hermes instance on",
+      "effect": "idempotent",
+      "confirmation": false,
+      "reveal": false,
+      "pagination": false,
+      "confirmation_when": null,
+      "reveal_when": null,
+      "refused_when": null,
+      "guards": [],
+      "args": [
+        {
+          "name": "vm_id",
+          "value_name": "VM_ID",
+          "required": true,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "The vm_id from hippius hermes list"
+        }
+      ],
+      "flags": [],
+      "required_groups": [],
+      "routes": [
+        {
+          "method": "POST",
+          "path": "/api/hermes/instances/{vm_id}/power/"
+        }
+      ]
+    },
+    {
+      "path": [
+        "hermes",
+        "stop"
+      ],
+      "about": "Power a running Hermes instance off; needs --yes",
+      "effect": "idempotent",
+      "confirmation": true,
+      "reveal": false,
+      "pagination": false,
+      "confirmation_when": null,
+      "reveal_when": null,
+      "refused_when": null,
+      "guards": [],
+      "args": [
+        {
+          "name": "vm_id",
+          "value_name": "VM_ID",
+          "required": true,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "The vm_id from hippius hermes list"
+        }
+      ],
+      "flags": [],
+      "required_groups": [],
+      "routes": [
+        {
+          "method": "POST",
+          "path": "/api/hermes/instances/{vm_id}/power/"
+        }
+      ]
+    },
+    {
+      "path": [
+        "hermes",
+        "reboot"
+      ],
+      "about": "Reboot a running Hermes instance; needs --yes",
+      "effect": "non_idempotent",
+      "confirmation": true,
+      "reveal": false,
+      "pagination": false,
+      "confirmation_when": null,
+      "reveal_when": null,
+      "refused_when": null,
+      "guards": [],
+      "args": [
+        {
+          "name": "vm_id",
+          "value_name": "VM_ID",
+          "required": true,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "The vm_id from hippius hermes list"
+        }
+      ],
+      "flags": [],
+      "required_groups": [],
+      "routes": [
+        {
+          "method": "POST",
+          "path": "/api/hermes/instances/{vm_id}/power/"
+        }
+      ]
+    },
+    {
+      "path": [
+        "hermes",
+        "delete"
+      ],
+      "about": "Delete a Hermes instance while preserving its encrypted S3 snapshots; needs --yes",
+      "effect": "idempotent",
+      "confirmation": true,
+      "reveal": false,
+      "pagination": false,
+      "confirmation_when": null,
+      "reveal_when": null,
+      "refused_when": null,
+      "guards": [],
+      "args": [
+        {
+          "name": "vm_id",
+          "value_name": "VM_ID",
+          "required": true,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "The vm_id from hippius hermes list"
+        }
+      ],
+      "flags": [],
+      "required_groups": [],
+      "routes": [
+        {
+          "method": "DELETE",
+          "path": "/api/hermes/instances/{vm_id}/"
+        }
+      ]
+    },
+    {
+      "path": [
+        "hermes",
+        "model"
+      ],
+      "about": "Switch a Hermes instance's default SayGM inference model",
+      "effect": "idempotent",
+      "confirmation": false,
+      "reveal": false,
+      "pagination": false,
+      "confirmation_when": null,
+      "reveal_when": null,
+      "refused_when": null,
+      "guards": [],
+      "args": [
+        {
+          "name": "vm_id",
+          "value_name": "VM_ID",
+          "required": true,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "The vm_id from hippius hermes list"
+        },
+        {
+          "name": "model_id",
+          "value_name": "MODEL_ID",
+          "required": true,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "New default SayGM model identifier from hippius hermes models"
+        }
+      ],
+      "flags": [],
+      "required_groups": [],
+      "routes": [
+        {
+          "method": "PATCH",
+          "path": "/api/hermes/instances/{vm_id}/"
+        }
+      ]
+    },
+    {
+      "path": [
+        "hermes",
+        "rotate-password"
+      ],
+      "about": "Rotate a Hermes instance's dashboard password and return the new one-time password; needs --yes and --reveal or --secret-file",
+      "effect": "non_idempotent",
+      "confirmation": true,
+      "reveal": true,
+      "pagination": false,
+      "confirmation_when": null,
+      "reveal_when": "`--secret-file` is not given, so the secret would go to stdout",
+      "refused_when": null,
+      "guards": [],
+      "args": [
+        {
+          "name": "vm_id",
+          "value_name": "VM_ID",
+          "required": true,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "The vm_id from hippius hermes list"
+        }
+      ],
+      "flags": [
+        {
+          "name": "--reveal",
+          "value_name": null,
+          "required": false,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "Print the one-time secret on stdout; without it or --secret-file nothing is sent"
+        },
+        {
+          "name": "--secret-file",
+          "value_name": "PATH",
+          "required": false,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "Write the one-time secret to a new file of mode 0600 at this path instead of stdout; in place of --reveal"
+        }
+      ],
+      "required_groups": [],
+      "routes": [
+        {
+          "method": "PATCH",
+          "path": "/api/hermes/instances/{vm_id}/"
+        }
+      ]
+    },
+    {
+      "path": [
+        "hermes",
+        "usage"
+      ],
+      "about": "Read Hermes SayGM inference spend, token totals, caps, and per-model breakdown",
+      "effect": "read_only",
+      "confirmation": false,
+      "reveal": false,
+      "pagination": false,
+      "confirmation_when": null,
+      "reveal_when": null,
+      "refused_when": null,
+      "guards": [],
+      "args": [],
+      "flags": [
+        {
+          "name": "--id",
+          "value_name": "VM_ID",
+          "required": false,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "Filter inference usage to one Hermes instance VM id"
+        },
+        {
+          "name": "--window",
+          "value_name": "DAYS",
+          "required": false,
+          "repeats": false,
+          "possible_values": [],
+          "default": "30",
+          "help": "Lookback window in UTC days, 1 to 365"
+        }
+      ],
+      "required_groups": [],
+      "routes": [
+        {
+          "method": "GET",
+          "path": "/api/hermes/usage/"
+        }
+      ]
+    },
+    {
+      "path": [
+        "hermes",
+        "caps"
+      ],
+      "about": "Read or update Hermes monthly and daily SayGM spend caps in USD; needs --yes",
+      "effect": "idempotent",
+      "confirmation": true,
+      "reveal": false,
+      "pagination": false,
+      "confirmation_when": "`--monthly` or `--daily` is passed and raises a cap above the current limit it reads first, sets a cap where none was recorded, or resets an active cap with `none`",
+      "reveal_when": null,
+      "refused_when": null,
+      "guards": [],
+      "args": [],
+      "flags": [
+        {
+          "name": "--monthly",
+          "value_name": "USD",
+          "required": false,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "Set the monthly SayGM spend cap in USD (such as 50 or 12.50), or none to reset to default"
+        },
+        {
+          "name": "--daily",
+          "value_name": "USD",
+          "required": false,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "Set the daily routine SayGM spend cap in USD (such as 15 or 2.50), or none to reset to default"
+        }
+      ],
+      "required_groups": [],
+      "routes": [
+        {
+          "method": "GET",
+          "path": "/api/hermes/usage/limits/"
+        },
+        {
+          "method": "PUT",
+          "path": "/api/hermes/usage/limits/"
+        }
+      ]
+    },
+    {
+      "path": [
+        "hermes",
+        "backup",
+        "list"
+      ],
+      "about": "List encrypted S3 snapshots for one Hermes instance, or across all live and deleted instances",
+      "effect": "read_only",
+      "confirmation": false,
+      "reveal": false,
+      "pagination": false,
+      "confirmation_when": null,
+      "reveal_when": null,
+      "refused_when": null,
+      "guards": [],
+      "args": [
+        {
+          "name": "vm_id",
+          "value_name": "VM_ID",
+          "required": false,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "Optional Hermes instance VM id; omit to list snapshots across all live and deleted instances"
+        }
+      ],
+      "flags": [],
+      "required_groups": [],
+      "routes": [
+        {
+          "method": "GET",
+          "path": "/api/hermes/instances/{vm_id}/backups/"
+        },
+        {
+          "method": "GET",
+          "path": "/api/hermes/backups/"
+        }
+      ]
+    },
+    {
+      "path": [
+        "hermes",
+        "backup",
+        "create"
+      ],
+      "about": "Trigger an immediate encrypted S3 snapshot of a running Hermes instance; needs --yes",
+      "effect": "non_idempotent",
+      "confirmation": true,
+      "reveal": false,
+      "pagination": false,
+      "confirmation_when": null,
+      "reveal_when": null,
+      "refused_when": null,
+      "guards": [],
+      "args": [
+        {
+          "name": "vm_id",
+          "value_name": "VM_ID",
+          "required": true,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "The vm_id from hippius hermes list"
+        }
+      ],
+      "flags": [],
+      "required_groups": [],
+      "routes": [
+        {
+          "method": "POST",
+          "path": "/api/hermes/instances/{vm_id}/backups/"
+        }
+      ]
+    },
+    {
+      "path": [
+        "hermes",
+        "restore"
+      ],
+      "about": "Restore a running Hermes instance in place from an encrypted S3 snapshot; needs --yes",
+      "effect": "non_idempotent",
+      "confirmation": true,
+      "reveal": false,
+      "pagination": false,
+      "confirmation_when": null,
+      "reveal_when": null,
+      "refused_when": null,
+      "guards": [],
+      "args": [
+        {
+          "name": "vm_id",
+          "value_name": "VM_ID",
+          "required": true,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "The vm_id from hippius hermes list"
+        },
+        {
+          "name": "snapshot_id",
+          "value_name": "SNAPSHOT_ID",
+          "required": true,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "Encrypted S3 snapshot identifier from hippius hermes backup list"
+        }
+      ],
+      "flags": [],
+      "required_groups": [],
+      "routes": [
+        {
+          "method": "POST",
+          "path": "/api/hermes/instances/{vm_id}/restore/"
+        }
+      ]
+    },
+    {
+      "path": [
+        "hermes",
+        "tunnel"
+      ],
+      "about": "Bind a local loopback listener (127.0.0.1:9119) and splice end-to-end TLS 1.3 over single-use WebSocket tunnel tickets to hermes-gate",
+      "effect": "non_idempotent",
+      "confirmation": false,
+      "reveal": false,
+      "pagination": false,
+      "confirmation_when": null,
+      "reveal_when": null,
+      "refused_when": null,
+      "guards": [],
+      "args": [
+        {
+          "name": "vm_id",
+          "value_name": "VM_ID",
+          "required": true,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "The vm_id from hippius hermes list"
+        }
+      ],
+      "flags": [
+        {
+          "name": "--bind",
+          "value_name": "ADDR",
+          "required": false,
+          "repeats": false,
+          "possible_values": [],
+          "default": "127.0.0.1:9119",
+          "help": "Local TCP address and port to listen on (non-loopback addresses require --allow-lan)"
+        },
+        {
+          "name": "--allow-lan",
+          "value_name": null,
+          "required": false,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "Permit binding the local tunnel listener on a non-loopback LAN or wildcard address"
+        },
+        {
+          "name": "--pin-spki-sha256",
+          "value_name": "HEX64",
+          "required": false,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "Optional 64-hex SHA-256 digest pinning the hermes-gate TLS 1.3 leaf public key"
+        },
+        {
+          "name": "--max-connections",
+          "value_name": "COUNT",
+          "required": false,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "Stop after serving this many local TCP connections (omit to serve until interrupted)"
+        }
+      ],
+      "required_groups": [],
+      "routes": [
+        {
+          "method": "GET",
+          "path": "/api/hermes/instances/{vm_id}/"
+        },
+        {
+          "method": "POST",
+          "path": "/api/hermes/instances/{vm_id}/sockets/"
         }
       ]
     },

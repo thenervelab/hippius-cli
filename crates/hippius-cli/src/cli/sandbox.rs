@@ -95,6 +95,12 @@ pub(crate) enum Sandbox {
     /// code or timeout exits 1 with the full exec document in error.details on stderr. In text
     /// mode, command stdout goes to stdout, command stderr lines are noted on stderr, and a
     /// non-zero exit code or timeout exits 1.
+    ///
+    /// SIGINT (Ctrl-C) or SIGTERM while a foreground command runs does not stop the command: the
+    /// sandbox agent goes on running it until it exits or its --timeout ends it. hippius prints an
+    /// unavailable error with side_effects partial that says so, with a hint naming the hippius
+    /// sandbox exec commands that find the command (ps) and stop it (kill), sends neither, and
+    /// dies by the signal.
     #[command(after_help = examples(&[
         "hippius sandbox exec sbx_0123456789abcdef01234567 -- python3 -V",
         "hippius sandbox exec sbx_0123456789abcdef01234567 --detach --cwd /workspace -- python3 -m http.server 8000",
@@ -186,7 +192,8 @@ pub(crate) enum Sandbox {
     /// POST /v1/files/read, and seamlessly switches to 12 MiB chunked reads up to 512 MiB (after
     /// verifying confinement, no symlink escape, and exact regular-file byte length) into a new
     /// local file of mode 0600, whatever its mode in the sandbox, refusing to overwrite an
-    /// existing file or follow a symbolic link. A
+    /// existing file or follow a symbolic link, and refusing a directory every user can write,
+    /// such as /tmp (mode 1777), with a usage error before any request. A
     /// file that grows during a chunked download, such as the log of a running job, is copied as
     /// long as it was when the download started.
     ///
@@ -238,6 +245,7 @@ pub(crate) enum Sandbox {
     /// POST /api/compute/sandboxes/<sandbox_id>/stop/ stops a ready persistent sandbox, closes
     /// its active CPU billing interval, retains its encrypted disk in status paused, and lets
     /// hippius sandbox start resume it later. Needs --yes because stopping halts running processes.
+    /// A sandbox created without --persistent has no disk to keep, and its stop is refused.
     #[command(after_help = examples(&[
         "hippius sandbox stop sbx_0123456789abcdef01234567 --yes",
     ]))]

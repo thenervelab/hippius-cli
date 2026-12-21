@@ -261,7 +261,7 @@ fn the_vector_kubeconfig_and_server_token_open() {
 }
 
 #[test]
-fn a_box_sealed_here_opens_and_the_newest_launch_drop_is_the_one_opened() {
+fn a_box_sealed_here_opens_and_a_rotated_kubeconfig_drop_supersedes_launch() {
     let key = vector_key();
     let (ciphertext, signature) = guest_drop(b"kind: Config\n", range(1, 33), "kubeconfig");
     let mut later = drop_of(
@@ -271,20 +271,41 @@ fn a_box_sealed_here_opens_and_the_newest_launch_drop_is_the_one_opened() {
         "2026-10-02T00:00:00Z",
     );
     later["id"] = json!(2);
-    // An operation's drop, newer still, and a server token are not the launch kubeconfig.
-    let mut operation = kubeconfig_drop();
-    operation["operation"] = json!(9);
-    operation["created_at"] = json!("2026-10-03T00:00:00Z");
+    let (rotated_ct, rotated_sig) =
+        guest_drop(b"kind: Config\nrotated: true\n", range(1, 33), "kubeconfig");
+    let mut rotated = drop_of(
+        "kubeconfig",
+        &rotated_ct,
+        &rotated_sig,
+        "2026-10-03T00:00:00Z",
+    );
+    rotated["id"] = json!(3);
+    rotated["operation"] = json!(9);
+    // A server token drop, newer still, is not a kubeconfig drop.
     let token = drop_of(
         "server_token",
         SERVER_TOKEN_CIPHERTEXT,
         SERVER_TOKEN_SIGNATURE,
         "2026-10-04T00:00:00Z",
     );
-    let drops = json!([kubeconfig_drop(), later, operation, token]);
+    let drops = json!([kubeconfig_drop(), later, rotated, token]);
     let opened = open(&key, &secrets(GUEST, &drops)).unwrap();
-    assert_eq!(opened.as_str(), "kind: Config\n");
-    // A drop without `operation` is a launch drop too.
+    assert_eq!(opened.as_str(), "kind: Config\nrotated: true\n");
+    // On an equal timestamp (or missing timestamps), the last `kubeconfig` drop in the list wins.
+    let mut same_second = drop_of(
+        "kubeconfig",
+        &rotated_ct,
+        &rotated_sig,
+        "2026-10-01T00:00:00Z",
+    );
+    same_second["operation"] = json!(10);
+    let opened = open(
+        &key,
+        &secrets(GUEST, &json!([kubeconfig_drop(), same_second])),
+    )
+    .unwrap();
+    assert_eq!(opened.as_str(), "kind: Config\nrotated: true\n");
+    // A drop without `operation` opens too.
     let mut bare = kubeconfig_drop();
     bare.as_object_mut().unwrap().shift_remove("operation");
     let opened = open(&key, &secrets(GUEST, &json!([bare]))).unwrap();
@@ -420,13 +441,17 @@ fn a_cluster_without_its_guest_key_or_its_drop_is_not_found_yet() {
          kubeconfig yet"
     );
     assert!(error.hint().unwrap().contains("5 to 10 minutes"));
-    let mut operation = kubeconfig_drop();
-    operation["operation"] = json!(3);
+    let token_only = drop_of(
+        "server_token",
+        SERVER_TOKEN_CIPHERTEXT,
+        SERVER_TOKEN_SIGNATURE,
+        "2026-10-01T00:00:00Z",
+    );
     let no_kubeconfig = [
         json!({ "guest_sign_pubkey": GUEST }),
         secrets(GUEST, &json!([])),
         secrets(GUEST, &json!({})),
-        secrets(GUEST, &json!([operation])),
+        secrets(GUEST, &json!([token_only])),
         secrets(
             GUEST,
             &json!([{ "kind": "kubeconfig", "ciphertext": "AAAA" }]),
@@ -542,7 +567,7 @@ fn sign_vector(id: u64, params: &Map<String, Value>, uuid: &str, iat: u64) -> Va
     let signed = key
         .matched(id, &cluster)
         .unwrap()
-        .add_node_at(params, uuid, iat)
+        .operation_at("add_node", params, uuid, iat)
         .unwrap();
     serde_json::to_value(signed).unwrap()
 }
@@ -760,21 +785,29 @@ fn an_add_node_is_signed_at_the_server_time_of_the_answer() {
 fn the_issue_time_is_the_server_date_within_five_minutes_then_the_local_clock() {
     let local = clock_at(951_825_600);
     let date = "Tue, 29 Feb 2000 12:00:00 GMT";
-    assert_eq!(issued_at(Some(date), local).unwrap(), 951_825_600);
+    let what = "a node operation";
+    assert_eq!(issued_at(Some(date), local, what).unwrap(), 951_825_600);
     for (date, seconds) in [
         ("Tue, 29 Feb 2000 12:05:00 GMT", 951_825_900),
         ("Tue, 29 Feb 2000 11:55:00 GMT", 951_825_300),
     ] {
-        assert_eq!(issued_at(Some(date), local).unwrap(), seconds, "{date}");
+        assert_eq!(
+            issued_at(Some(date), local, what).unwrap(),
+            seconds,
+            "{date}"
+        );
     }
-    assert_eq!(issued_at(None, local).unwrap(), 951_825_600);
-    assert_eq!(issued_at(Some("yesterday"), local).unwrap(), 951_825_600);
+    assert_eq!(issued_at(None, local, what).unwrap(), 951_825_600);
+    assert_eq!(
+        issued_at(Some("yesterday"), local, what).unwrap(),
+        951_825_600
+    );
     for date in [
         "Tue, 29 Feb 2000 12:06:00 GMT",
         "Tue, 29 Feb 2000 11:54:00 GMT",
         "Sun, 06 Nov 1994 08:49:37 GMT",
     ] {
-        let error = issued_at(Some(date), local).unwrap_err();
+        let error = issued_at(Some(date), local, what).unwrap_err();
         assert_eq!(error.code(), Code::Internal, "{date}");
         assert_eq!(
             error.message(),
@@ -787,9 +820,9 @@ fn the_issue_time_is_the_server_date_within_five_minutes_then_the_local_clock() 
     }
     // A clock before 1970 has no `iat`, and disagrees with any `Date` a server sends.
     let before = UNIX_EPOCH - std::time::Duration::from_secs(1);
-    let error = issued_at(Some(date), before).unwrap_err();
+    let error = issued_at(Some(date), before, what).unwrap_err();
     assert!(error.message().contains("disagree"), "{error}");
-    let error = issued_at(None, before).unwrap_err();
+    let error = issued_at(None, before, what).unwrap_err();
     assert_eq!(error.code(), Code::Internal);
     assert_eq!(
         error.message(),
@@ -1138,4 +1171,157 @@ fn a_cluster_key_spelled_another_way_still_matches() {
         let error = key.matched(42, &theirs).unwrap_err();
         assert_eq!(error.code(), Code::Usage, "{not_a_key}");
     }
+}
+
+#[test]
+fn reissue_kubeconfig_signs_canonical_empty_params_envelope() {
+    let key = vector_key();
+    let matched = key.matched(42, &cluster(Some(GUEST))).unwrap();
+    let uuid = "3f2b8c1e-9d4a-4b6f-8e21-5c7a9b0d1e2f";
+    let fixed = matched
+        .operation_at("reissue_kubeconfig", &Map::new(), uuid, 1_790_000_000)
+        .unwrap();
+    let fixed_val = serde_json::to_value(&fixed).unwrap();
+    let expected_envelope = r#"{"cluster":"42","dom":"hippius-k8s-op","exp":1790003000,"iat":1790000000,"kind":"reissue_kubeconfig","kv":1,"params":{},"req":"3f2b8c1e-9d4a-4b6f-8e21-5c7a9b0d1e2f","v":1}"#;
+    let mut public = [0_u8; 32];
+    Base64::decode(SIGN_PUBLIC, &mut public).unwrap();
+    let mut sig = [0_u8; 64];
+    Base64::decode(fixed_val["signature"].as_str().unwrap(), &mut sig).unwrap();
+    VerifyingKey::from_bytes(&public)
+        .unwrap()
+        .verify_strict(expected_envelope.as_bytes(), &Signature::from_bytes(&sig))
+        .unwrap();
+
+    let live = matched
+        .sign_reissue_kubeconfig(&Response::dated(None))
+        .unwrap();
+    let live_val = serde_json::to_value(&live).unwrap();
+    let live_uuid = live_val["request_uuid"].as_str().unwrap();
+    let live_iat = live_val["issued_at"].as_u64().unwrap();
+    let live_exp = live_val["expires_at"].as_u64().unwrap();
+    assert_eq!(live_exp, live_iat + 3000);
+    let live_env = format!(
+        r#"{{"cluster":"42","dom":"hippius-k8s-op","exp":{live_exp},"iat":{live_iat},"kind":"reissue_kubeconfig","kv":1,"params":{{}},"req":"{live_uuid}","v":1}}"#
+    );
+    Base64::decode(live_val["signature"].as_str().unwrap(), &mut sig).unwrap();
+    VerifyingKey::from_bytes(&public)
+        .unwrap()
+        .verify_strict(live_env.as_bytes(), &Signature::from_bytes(&sig))
+        .unwrap();
+}
+
+#[test]
+fn generated_cluster_key_roundtrips_through_load_and_redacts_debug() {
+    assert_eq!(
+        unix_secs_or_zero(UNIX_EPOCH + std::time::Duration::from_secs(42)),
+        42
+    );
+    assert_eq!(
+        unix_secs_or_zero(UNIX_EPOCH - std::time::Duration::from_secs(1)),
+        0
+    );
+    let deterministic = GeneratedClusterKey::from_seeds(
+        "prod",
+        "2026-10-01T00:00:00Z",
+        &range(11, 43),
+        &range(1, 33),
+    );
+    assert_eq!(deterministic.sign_public_key(), SIGN_PUBLIC);
+    assert_eq!(deterministic.box_public_key(), BOX_PUBLIC);
+    let shown = format!("{deterministic:?}");
+    assert!(
+        shown.contains(SIGN_PUBLIC) && shown.contains(BOX_PUBLIC),
+        "{shown}"
+    );
+    for secret in [range(11, 43), range(1, 33)] {
+        assert!(!shown.contains(&b64(&secret)), "{shown}");
+    }
+    let loaded = load_text("generated-det", deterministic.as_bytes(), 0o600).unwrap();
+    assert!(loaded.matched(42, &cluster(Some(GUEST))).is_ok());
+
+    let fresh = ClusterKey::generate("fresh-cluster").unwrap();
+    assert_ne!(fresh.sign_public_key(), fresh.box_public_key());
+    let loaded_fresh = load_text("generated-fresh", fresh.as_bytes(), 0o600).unwrap();
+    let fresh_cluster = json!({
+        "id": 99,
+        "name": "fresh-cluster",
+        "client_sign_pubkey": fresh.sign_public_key(),
+        "client_box_pubkey": fresh.box_public_key(),
+        "guest_sign_pubkey": GUEST,
+    });
+    assert!(loaded_fresh.matched(99, &fresh_cluster).is_ok());
+
+    let dir = temp_dir("write-exclusive");
+    let ok_path = dir.join("hippius-cluster-fresh.key");
+    ClusterKey::check_new(&ok_path, "--output-file").unwrap();
+    fresh.write_exclusive(&ok_path, "--output-file").unwrap();
+    assert!(ClusterKey::load(&ok_path, "--cluster-key-file").is_ok());
+    assert_eq!(
+        ClusterKey::check_new(&ok_path, "--output-file")
+            .unwrap_err()
+            .code(),
+        Code::Usage
+    );
+    assert_eq!(
+        fresh
+            .write_exclusive(&ok_path, "--output-file")
+            .unwrap_err()
+            .code(),
+        Code::Usage
+    );
+    assert_eq!(
+        ClusterKey::check_new(Path::new("-"), "--output-file")
+            .unwrap_err()
+            .code(),
+        Code::Usage
+    );
+    assert_eq!(
+        ClusterKey::check_new(Path::new("dir/"), "--output-file")
+            .unwrap_err()
+            .code(),
+        Code::Usage
+    );
+    assert_eq!(
+        ClusterKey::check_new(&dir.join("missing-parent/k.key"), "--output-file")
+            .unwrap_err()
+            .code(),
+        Code::Usage
+    );
+    let shared = dir.join("shared");
+    fs::DirBuilder::new().mode(0o775).create(&shared).unwrap();
+    fs::set_permissions(&shared, fs::Permissions::from_mode(0o775)).unwrap();
+    assert_eq!(
+        ClusterKey::check_new(&shared.join("k.key"), "--output-file")
+            .unwrap_err()
+            .code(),
+        Code::Usage
+    );
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn reissue_kubeconfig_clock_errors_name_reissuance() {
+    let key = vector_key();
+    let matched = key.matched(42, &cluster(Some(GUEST))).unwrap();
+    let far = Response::dated(Some("Sun, 06 Nov 1994 08:49:37 GMT"));
+    let err = matched.sign_reissue_kubeconfig(&far).unwrap_err();
+    assert!(
+        err.message()
+            .starts_with("cannot sign a kubeconfig re-issuance:"),
+        "{}",
+        err.message()
+    );
+    let pre_1970 = issued_at(
+        None,
+        UNIX_EPOCH - std::time::Duration::from_secs(1),
+        "a kubeconfig re-issuance",
+    )
+    .unwrap_err();
+    assert!(
+        pre_1970.message().starts_with(
+            "cannot sign a kubeconfig re-issuance: the system clock is set before 1970"
+        ),
+        "{}",
+        pre_1970.message()
+    );
 }

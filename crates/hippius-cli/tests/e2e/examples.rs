@@ -516,6 +516,7 @@ const STOP_AT_A_READ: &[&str] = &[
     "compute app-engine apps update",
     // The VM, the cluster, the node pool, or the operation the question names.
     "compute backups restore",
+    "compute kubernetes clusters reissue-kubeconfig",
     "compute kubernetes node-pools scale",
     "compute kubernetes nodes replace",
     "compute kubernetes operations cancel",
@@ -586,7 +587,7 @@ fn every_confirmed_command_refuses_without_yes_and_sends_no_write() {
 /// The commands whose real run always sends more than one request, which a dry run lists
 /// (`TENETS.md` tenet 5). A list replace is told by its `reads_first`, and Hub
 /// `--replace` by its `may_cancel_first`.
-const MORE_THAN_ONE_REQUEST: [&str; 33] = [
+const MORE_THAN_ONE_REQUEST: [&str; 35] = [
     "auth status",
     "auth wallet",
     "billing subscriptions",
@@ -604,6 +605,7 @@ const MORE_THAN_ONE_REQUEST: [&str; 33] = [
     "cdn cap update",
     "compute kubernetes clusters delete",
     "compute kubernetes clusters kubeconfig",
+    "compute kubernetes clusters reissue-kubeconfig",
     "compute kubernetes node-pools scale",
     "compute kubernetes nodes replace",
     "compute kubernetes operations cancel",
@@ -623,6 +625,7 @@ const MORE_THAN_ONE_REQUEST: [&str; 33] = [
     "network topology",
     "network isolation get",
     "sandbox convert-to-vm",
+    "hermes tunnel",
 ];
 
 /// A dry run that would send requests lists every one in `requests`, the request the
@@ -675,8 +678,12 @@ fn assert_one_dry_run_shape(doc: &Value, example: &str, path: &str, confirmation
         && !example.contains("--direct");
     // A live App Engine verify challenges the VM, then may read the VCEK.
     let challenges_the_vm = path == "compute app-engine verify" && example.contains("--url");
+    // Hermes caps with --monthly or --daily reads the current limits before sending PUT.
+    let hermes_sets_caps =
+        path == "hermes caps" && (example.contains("--monthly") || example.contains("--daily"));
     let several = MORE_THAN_ONE_REQUEST.contains(&path)
         || challenges_the_vm
+        || hermes_sets_caps
         || signs_in
         || mints_tunnel_ticket
         || reads_the_intervals

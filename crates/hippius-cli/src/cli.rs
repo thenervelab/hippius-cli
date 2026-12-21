@@ -29,6 +29,7 @@ mod dns;
 mod drive;
 mod exposures;
 mod firewall;
+pub(crate) mod hermes;
 mod hub;
 mod hub_keys;
 mod hub_models;
@@ -56,12 +57,13 @@ pub(crate) use crate::cli::hub_keys::{HubKeys, KeyCreate};
 pub(crate) use crate::cli::hub_models::{HubEvents, HubModels};
 pub(crate) use crate::cli::ids::{
     AppTarget, BillingAccount, BucketName, ClusterTarget, DatabaseTarget, DnsRecordId, DnsZoneId,
-    DnsZoneTarget, Namespace, ProjectTarget, SandboxId, SandboxTarget, TokenId, VmId, VmTarget,
-    ZoneId, ZoneTarget,
+    DnsZoneTarget, HermesTarget, Namespace, ProjectTarget, SandboxId, SandboxTarget, TokenId, VmId,
+    VmTarget, ZoneId, ZoneTarget,
 };
 pub(crate) use crate::cli::kubernetes::{
-    ClusterKubeconfig, Clusters, Kubernetes, KubernetesBackups, NodePoolCreate, NodePoolScale,
-    NodePools, NodeReplace, Nodes, OperationTarget, Operations,
+    ClusterCreate, ClusterKubeconfig, ClusterReissueKubeconfig, Clusters, Kubernetes,
+    KubernetesBackups, NodePoolCreate, NodePoolScale, NodePools, NodeReplace, Nodes,
+    OperationTarget, Operations,
 };
 pub(crate) use crate::cli::network::{
     Groups, Isolation, IsolationMode, Network, Peers, Policies, PolicyAction, PolicyCreate,
@@ -117,6 +119,12 @@ pub(crate) use crate::cli::drive::{
 };
 pub(crate) use crate::cli::exposures::{ExposeMode, ExposeProtocol, ExposureCreate, Exposures};
 pub(crate) use crate::cli::firewall::{Firewall, FirewallUpdate};
+#[cfg(test)]
+use crate::cli::hermes::HermesBackupEvery;
+pub(crate) use crate::cli::hermes::{
+    Hermes, HermesBackup, HermesBackupList, HermesCaps, HermesLaunch, HermesRestore,
+    HermesRotatePassword, HermesSetModel, HermesTunnel, HermesUsage, HermesUsdCap,
+};
 pub(crate) use crate::cli::hub::{
     Hub, HubArtifacts, HubNamespace, HubRepositories, HubRobot, HubSubscribe, HubSubscription,
     Visibility,
@@ -553,6 +561,17 @@ pub(crate) enum Command {
     #[command(subcommand)]
     #[command(after_help = examples_with_guide(SANDBOX_EXAMPLES, "/use/compute/sandboxes"))]
     Sandbox(Sandbox),
+    /// Confidential All-in-One Hermes agent instances: SayGM model catalog, launch, encrypted S3
+    /// snapshots and restore, PAYG inference usage and USD caps, and the local end-to-end TLS 1.3
+    /// tunnel (127.0.0.1:9119)
+    ///
+    /// Each Hermes instance runs inside an AMD SEV-SNP confidential VM with zero public IPv4 and no
+    /// SSH daemon, managed encrypted S3 backups, and SayGM PAYG inference routing. Connect Hermes
+    /// Desktop App or a local browser to http://127.0.0.1:9119 via hippius hermes tunnel <vm_id>
+    /// without installing any VPN client.
+    #[command(subcommand)]
+    #[command(after_help = examples(HERMES_EXAMPLES))]
+    Hermes(Hermes),
     // The help is built from the library's provisioning table ([`api_about`]), as the --reveal
     // help is from the secret table, so a doc comment here would go stale.
     #[command(
@@ -650,6 +669,16 @@ const SANDBOX_EXAMPLES: &[&str] = &[
     "hippius sandbox ls sbx_0123456789abcdef01234567",
     "hippius sandbox rm sbx_0123456789abcdef01234567 /workspace/message.txt --yes",
     "hippius sandbox delete sbx_0123456789abcdef01234567 --yes",
+];
+const HERMES_EXAMPLES: &[&str] = &[
+    "hippius hermes models",
+    "hippius hermes launch --name research-agent --reveal --yes",
+    "hippius hermes list",
+    "hippius hermes info vm-1a2b",
+    "hippius hermes tunnel vm-1a2b",
+    "hippius hermes usage",
+    "hippius hermes caps --monthly 100 --daily 25 --yes",
+    "hippius hermes backup list",
 ];
 const API_EXAMPLES: &[&str] = &[
     "hippius api GET /accounts/",
@@ -1170,6 +1199,7 @@ mod tests {
             ExposeMode,
             ExposeProtocol,
             Funding,
+            HermesBackupEvery,
             SandboxStatusFilter,
             TokenKind,
             TokenStatus,

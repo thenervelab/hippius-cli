@@ -10,10 +10,10 @@ use hippius::Code;
 
 use super::{
     API_CONFIRMATION, API_GUARDS, API_REFUSED_WHEN, API_REVEAL_WHEN, ATTACHMENT_HOLDS_A_TOKEN,
-    Asks, CDN_CAP_RAISED, DNS_APPLY, Effect, Guard, HUB_REPLACE_WHEN, NO_CREDENTIALS_DIR,
-    NO_SECRET_FILE, NOT_DEFAULT_ORIGIN, NOTIFICATION_ALERT_OFF, READ_ONLY, RELOAD_CHARGES_MORE,
-    RUNNER_CAP_RAISED, RUNNER_SETTINGS_SPEND_MORE, SPEND, Spec, TICKET_HOLDS_A_TOKEN, UNDO,
-    UNGATED_WRITE, WAF_CHECK,
+    Asks, CDN_CAP_RAISED, DNS_APPLY, Effect, Guard, HERMES_CAPS_RAISED, HUB_REPLACE_WHEN,
+    NO_CREDENTIALS_DIR, NO_SECRET_FILE, NOT_DEFAULT_ORIGIN, NOTIFICATION_ALERT_OFF, READ_ONLY,
+    RELOAD_CHARGES_MORE, RUNNER_CAP_RAISED, RUNNER_SETTINGS_SPEND_MORE, SPEND, Spec,
+    TICKET_HOLDS_A_TOKEN, UNDO, UNGATED_WRITE, WAF_CHECK,
 };
 
 /// A write that spends nothing and is not gated, whose repeat does the work again.
@@ -438,7 +438,8 @@ pub(super) fn of_compute_databases(path: &[&str]) -> Option<Spec> {
 /// The rows of `hippius compute kubernetes ...`, by the rest of the path.
 pub(super) fn of_compute_kubernetes(path: &[&str]) -> Option<Spec> {
     match path {
-        ["clusters", "list" | "get" | "events" | "refusals"]
+        ["versions"]
+        | ["clusters", "list" | "get" | "events" | "refusals"]
         | ["node-pools" | "operations", "list"] => Some(READ_ONLY),
         // The backups answer holds presigned download links and sealed keys; the read
         // changes nothing.
@@ -452,10 +453,11 @@ pub(super) fn of_compute_kubernetes(path: &[&str]) -> Option<Spec> {
         // A node pool starts empty and spends nothing until it is scaled, which is confirmed;
         // a repeat of one name is refused.
         ["node-pools", "create"] => Some(REPEATS),
-        // A scale up and a replacement launch billed VMs. A scale is to a size, but a repeat
-        // after an add was rejected (its signature expired) adds again, so both count as
-        // spending again.
-        ["node-pools", "scale"] | ["nodes", "replace"] => Some(SPEND),
+        // Creating a cluster launches three billed masters; a scale up and a replacement launch
+        // billed worker VMs; re-issuing a kubeconfig rotates and seals a new drop on the masters.
+        ["clusters", "create" | "reissue-kubeconfig"]
+        | ["node-pools", "scale"]
+        | ["nodes", "replace"] => Some(SPEND),
         // A cluster delete again finds the teardown running or over. A cancel moves the
         // operation out of `queued`, `running`, or `blocked`, and a resume out of `blocked`
         // or `queued`, so a repeat usually finds it moved and refuses before the question. A
@@ -711,6 +713,24 @@ pub(super) fn of_sandbox(path: &[&str]) -> Option<Spec> {
         // background job stops its process group and leaves it stopped on repeat; deleting a guest
         // file via `rm` leaves the file absent on repeat.
         ["delete" | "rm"] | ["jobs", "kill"] => Some(UNDO),
+        _ => None,
+    }
+}
+
+/// The rows of `hippius hermes ...`, by the rest of the path.
+pub(super) fn of_hermes(path: &[&str]) -> Option<Spec> {
+    match path {
+        ["models" | "list" | "info" | "usage"] | ["backup", "list"] => Some(READ_ONLY),
+        ["start" | "model"] => Some(UNGATED_WRITE),
+        ["tunnel"] => Some(REPEATS),
+        ["launch" | "rotate-password"] => Some(SPEND_TO_SECRET_FILE),
+        ["reboot" | "restore"] | ["backup", "create"] => Some(SPEND),
+        ["stop"] => Some(CONFIRMED_UNGATED),
+        ["delete"] => Some(UNDO),
+        ["caps"] => Some(Spec {
+            confirmation: Asks::When(HERMES_CAPS_RAISED),
+            ..UNDO
+        }),
         _ => None,
     }
 }

@@ -61,12 +61,31 @@ pub struct DatabaseCreateBody<'a> {
     pub name: Option<&'a str>,
 }
 
-/// The body of [`DATABASE_RESTORE`] to a point in time; a restore to the end of the backups
-/// sends no body.
-#[derive(Debug, Serialize)]
+/// The body of [`DATABASE_RESTORE`]; a restore that leaves every option to the server sends no
+/// body.
+#[derive(Debug, Default, Serialize)]
 pub struct DatabaseRestoreBody<'a> {
     /// The time restored to, RFC 3339.
-    pub target_time: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub target_time: Option<&'a str>,
+    /// The new database's tier, when changed from the source's.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tier: Option<&'a str>,
+    /// The new database's size, when changed from the source's.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub size: Option<&'a str>,
+    /// The new database's name.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<&'a str>,
+}
+
+impl DatabaseRestoreBody<'_> {
+    /// Whether every field is `None`, in which case [`DATABASE_RESTORE`] sends no body.
+    pub fn is_empty(&self) -> bool {
+        [self.target_time, self.tier, self.size, self.name]
+            .iter()
+            .all(Option::is_none)
+    }
 }
 
 /// The answer of [`DATABASE_CREATE`] and [`DATABASE_RESTORE`], a new database, as far as the
@@ -262,5 +281,41 @@ mod tests {
             "{shown}"
         );
         assert!(shown.contains("id: Some(7)"), "{shown}");
+    }
+
+    /// A restore body serializes only the fields that are set and reports when none are.
+    #[test]
+    fn restore_body_omits_unset_fields_and_knows_when_it_is_empty() {
+        let empty = DatabaseRestoreBody::default();
+        assert!(empty.is_empty());
+        assert_eq!(serde_json::to_value(&empty).unwrap(), json!({}));
+
+        let timed = DatabaseRestoreBody {
+            target_time: Some("2026-10-27T09:30:00Z"),
+            ..DatabaseRestoreBody::default()
+        };
+        assert!(!timed.is_empty());
+        assert_eq!(
+            serde_json::to_value(&timed).unwrap(),
+            json!({ "target_time": "2026-10-27T09:30:00Z" })
+        );
+
+        let full = DatabaseRestoreBody {
+            target_time: Some("2026-10-27T09:30:00Z"),
+            tier: Some("production"),
+            size: Some("2xl"),
+            name: Some("indexer-pitr"),
+        };
+        assert!(!full.is_empty());
+        assert!(format!("{full:?}").contains("2xl"));
+        assert_eq!(
+            serde_json::to_value(&full).unwrap(),
+            json!({
+                "target_time": "2026-10-27T09:30:00Z",
+                "tier": "production",
+                "size": "2xl",
+                "name": "indexer-pitr",
+            })
+        );
     }
 }

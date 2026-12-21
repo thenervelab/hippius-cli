@@ -1043,6 +1043,12 @@ fn restore_archive_over_ssh(
     run_vm_ssh_session(ctx, client, &spec, Some(archive_file))
 }
 
+/// The script the new VM runs to check and unpack the archive from its stdin. The archive's
+/// temporary copy is made under `umask 077`; the unpack runs under `umask 022`, because
+/// `--no-same-permissions` (GNU tar's default for a user who is not root) applies the umask
+/// to each member's mode, and under 077 every file arrived 0600 and every directory 0700
+/// (hippius-cli#240). Under 022 a file keeps its mode from the sandbox, without write for
+/// group or others.
 pub(super) fn build_remote_restore_script(expected_sha256: &str, sandbox_template: &str) -> String {
     debug_assert!(
         expected_sha256.len() == 64
@@ -1079,6 +1085,7 @@ pub(super) fn build_remote_restore_script(expected_sha256: &str, sandbox_templat
          roots=\"$(python3 -I -c {quoted_py} \"$tmp\")\"\n\
          has_ws=\"${{roots%% *}}\"\n\
          has_home=\"${{roots##* }}\"\n\
+         umask 022\n\
          [ ! -L /workspace ]\n\
          sudo install -d -m 0755 -o \"$(id -u)\" -g \"$(id -g)\" /workspace\n\
          [ ! -L /workspace ]\n\
@@ -1232,6 +1239,78 @@ mod tests {
                 "{other_doc}"
             );
         }
+    }
+
+    /// hippius-cli#240: the restore script keeps each file's mode from the sandbox. It runs
+    /// here as the VM runs it, with `sudo` a pass-through and `/workspace` and `$HOME` moved
+    /// under a temporary directory; GNU tar is the VM's, hence Linux only.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn restore_script_keeps_the_modes_files_had_in_the_sandbox() {
+        let root = std::env::temp_dir().join(format!("hippius-restore-{}", std::process::id()));
+        drop(std::fs::remove_dir_all(&root));
+        let src = root.join("src");
+        let vm = root.join("vm");
+        let bin = root.join("bin");
+        for dir in [
+            src.join("workspace/sub"),
+            src.join("home/sandbox"),
+            vm.join("home"),
+            bin.clone(),
+        ] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        let files = [
+            ("workspace/app.py", 0o644),
+            ("workspace/run.sh", 0o755),
+            ("workspace/sub/notes.txt", 0o644),
+            ("workspace/secret.key", 0o600),
+            ("home/sandbox/.bashrc", 0o644),
+        ];
+        for (path, mode) in files {
+            std::fs::write(src.join(path), path).unwrap();
+            std::fs::set_permissions(src.join(path), Permissions::from_mode(mode)).unwrap();
+        }
+        for dir in ["workspace", "workspace/sub", "home/sandbox"] {
+            std::fs::set_permissions(src.join(dir), Permissions::from_mode(0o755)).unwrap();
+        }
+        let sudo = bin.join("sudo");
+        std::fs::write(&sudo, "#!/bin/sh\nexec \"$@\"\n").unwrap();
+        std::fs::set_permissions(&sudo, Permissions::from_mode(0o755)).unwrap();
+
+        let archive = root.join("promote.tgz");
+        let tar = Command::new("tar")
+            .arg("-czf")
+            .arg(&archive)
+            .arg("-C")
+            .arg(&src)
+            .args(["workspace", "home/sandbox"])
+            .status()
+            .unwrap();
+        assert!(tar.success());
+        let sha = sha256_reader_hex(&mut std::fs::File::open(&archive).unwrap()).unwrap();
+        let script = build_remote_restore_script(&sha, "ubuntu-24.04")
+            .replace(" /workspace", &format!(" {}/workspace", vm.display()));
+        let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+        let ran = Command::new("sh")
+            .args(["-c", &script])
+            .env("PATH", path)
+            .env("HOME", vm.join("home"))
+            .stdin(std::fs::File::open(&archive).unwrap())
+            .output()
+            .unwrap();
+        assert!(ran.status.success(), "{ran:?}");
+
+        let mode = |path: PathBuf| std::fs::metadata(path).unwrap().permissions().mode() & 0o7777;
+        for (path, want) in files {
+            let restored = match path.strip_prefix("home/sandbox/") {
+                Some(rest) => vm.join("home").join(rest),
+                None => vm.join(path),
+            };
+            assert_eq!(mode(restored), want, "{path}");
+        }
+        assert_eq!(mode(vm.join("workspace/sub")), 0o755);
+        drop(std::fs::remove_dir_all(&root));
     }
 
     #[test]

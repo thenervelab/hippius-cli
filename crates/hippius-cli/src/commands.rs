@@ -13,6 +13,7 @@ pub(crate) mod drive;
 pub(crate) mod files;
 pub(crate) mod gamma;
 pub(crate) mod halpha;
+pub(crate) mod hermes;
 pub(crate) mod hub;
 pub(crate) mod list;
 pub(crate) mod mcp;

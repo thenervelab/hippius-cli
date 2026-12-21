@@ -838,7 +838,14 @@ fn exec_with_connect(
         max_output_bytes: None,
     };
     ctx.mark_written();
-    let result = agent.exec(&req, &mut noop_sink, &mut noop_sink)?;
+    // Ending this run does not end the command: the agent runs it until it exits or its timeout
+    // ends it (#234), so a signal says so instead of ending the run silently. Disarmed once the
+    // answer is in, so a signal while the receipt is written ends the run the default way.
+    let running =
+        crate::interrupt::report_on_signal(ctx.mode(), exec_interrupted(id, timeout_secs));
+    let result = agent.exec(&req, &mut noop_sink, &mut noop_sink);
+    drop(running);
+    let result = result?;
     if let Some(receipt_path) = args.receipt_out.as_deref() {
         let mut full_argv = Vec::with_capacity(1 + cmd_args.len());
         full_argv.push(cmd_exe);
@@ -855,6 +862,28 @@ fn exec_with_connect(
         }
     }
     finish_exec(ctx, id, &result)
+}
+
+/// What a signal prints while a foreground command runs in the sandbox `id` (#234). The agent
+/// does not stop a command whose caller went away, and `hippius` knows no agent route that stops
+/// it by an id (`POST /v1/exec/{exec_id}/cancel` in the library is unconfirmed on a live agent),
+/// so this claims nothing about the command beyond that it may still run, and names the commands
+/// that find and stop it; it sends none of them, since stopping a process is the caller's call.
+fn exec_interrupted(id: &SandboxId, timeout_secs: u64) -> Error {
+    Error::new(
+        Failure::Unavailable,
+        format!(
+            "the run was interrupted while the command ran in the sandbox `{id}`, which may still \
+             be running it until it exits or its timeout of {} ends it",
+            phrase::count(timeout_secs, "second")
+        ),
+    )
+    .with_side_effects(SideEffects::Partial)
+    .with_hint(format!(
+        "run `hippius sandbox exec {id} -- ps -eo pid,etime,args` to find the command, then \
+         `hippius sandbox exec {id} -- kill <pid>` to stop it"
+    ))
+    .with_details(json!({ "sandbox_id": id.as_str(), "timeout_s": timeout_secs }))
 }
 
 /// The exec document of `result`, printed on success and kept in `error.details` or on stdout
@@ -1044,7 +1073,7 @@ fn stop_sandbox(ctx: &Context<'_>, args: &SandboxStop) -> Result<Printed> {
     let request = Request::to(&sandboxes::SANDBOX_STOP, [&id])
         .listed_by(SANDBOX_LIST_COMMAND)
         .json(&EmptyBody {})
-        .about(format!("pause the persistent sandbox `{id}`"));
+        .about(format!("pause the sandbox `{id}`"));
     let request = match args.idempotency_key.as_deref() {
         Some(key) => request.idempotency_key(key),
         None => request,
@@ -1055,6 +1084,30 @@ fn stop_sandbox(ctx: &Context<'_>, args: &SandboxStop) -> Result<Printed> {
         ),
     };
     map_result(ctx, print_body(ctx, &client, &request, gate))
+        .map_err(|err| not_persistent_stop_error(err, id))
+}
+
+/// Rewords the API's refusal of a stop of a sandbox that is not persistent: only a persistent
+/// sandbox keeps a disk to pause with, so the message says that this one has none. The live API
+/// (2026-12-17) answers 409 `{"error": "sandbox_not_persistent", "code":
+/// "sandbox_not_persistent", "detail": "Only persistent sandboxes can be paused..."}`; the slug
+/// is matched in `error` or `code`, whatever the status that carries it.
+fn not_persistent_stop_error(error: Error, id: &SandboxId) -> Error {
+    let said = error
+        .details()
+        .is_some_and(|details| view_of::<compute::Refusal>(details).is("sandbox_not_persistent"));
+    if !said {
+        return error;
+    }
+    error
+        .with_message(format!(
+            "cannot pause the sandbox `{id}`: it is not persistent, so it has no disk to keep \
+             while paused"
+        ))
+        .with_hint(format!(
+            "end it with `hippius sandbox delete {id} --yes`, or launch a sandbox that can be \
+             paused and resumed with `hippius sandbox create --persistent`"
+        ))
 }
 
 fn start_sandbox(ctx: &Context<'_>, args: &SandboxStart) -> Result<Printed> {
@@ -1564,6 +1617,40 @@ mod tests {
         );
     }
 
+    /// Ctrl-C on a foreground exec (#234): the run says the command may still be running, with
+    /// its timeout, and names the two commands that find and stop it, both of which parse.
+    #[test]
+    fn issue_234_an_interrupted_exec_says_the_command_may_still_run() {
+        let id = SandboxId::parse("sbx_0123456789abcdef01234567").unwrap();
+        let interrupted = exec_interrupted(&id, 90);
+        assert_eq!(interrupted.code(), Code::Unavailable);
+        assert!(matches!(interrupted.side_effects(), SideEffects::Partial));
+        assert!(!interrupted.is_retryable());
+        assert!(interrupted.stdout().is_none());
+        assert_eq!(
+            interrupted.message(),
+            "the run was interrupted while the command ran in the sandbox \
+             `sbx_0123456789abcdef01234567`, which may still be running it until it exits or its \
+             timeout of 90 seconds ends it"
+        );
+        assert_eq!(
+            interrupted.details(),
+            Some(&json!({"sandbox_id": "sbx_0123456789abcdef01234567", "timeout_s": 90}))
+        );
+        let hint = interrupted.hint().unwrap();
+        assert_eq!(
+            hint,
+            "run `hippius sandbox exec sbx_0123456789abcdef01234567 -- ps -eo pid,etime,args` to \
+             find the command, then `hippius sandbox exec sbx_0123456789abcdef01234567 -- kill \
+             <pid>` to stop it"
+        );
+        for command in hint.split('`').skip(1).step_by(2) {
+            let words = command.replace("<pid>", "4242");
+            let parsed = crate::cli::Cli::try_parse_from(words.split(' '));
+            assert!(parsed.is_ok(), "{command}: {parsed:?}");
+        }
+    }
+
     #[test]
     #[expect(
         clippy::too_many_lines,
@@ -1969,6 +2056,7 @@ mod tests {
             persistent: false,
         };
         assert!(create_with_connect(&ctx_yes, &create_args, &connect).is_ok());
+        drop(crate::interrupt::take_armed_here());
 
         // 2. exec_with_connect (--direct) with --shell + --receipt-out (agent req #2)
         let receipt_path = dir.join("exec-receipt.json");
@@ -1990,6 +2078,12 @@ mod tests {
         };
         assert!(exec_with_connect(&ctx_yes, &exec_args, &connect).is_ok());
         assert!(receipt_path.exists());
+        // A signal during the command reports it may still run (#234), and the report is
+        // disarmed before the run returns.
+        assert_eq!(
+            crate::interrupt::take_armed_here(),
+            [Some(exec_interrupted(&id, 10).message().to_owned()), None]
+        );
 
         // 3. ls_with_connect (--direct) (agent req #3)
         let ls_args = SandboxLs {

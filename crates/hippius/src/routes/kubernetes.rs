@@ -7,8 +7,14 @@ use crate::routes::{Guard, Route};
 use crate::view::{Slot, each, field, nested};
 
 routes! {
+    /// The supported Kubernetes (RKE2) versions and the server's default version.
+    VERSIONS: 0 = Route::get("/api/kubernetes/versions/").scoped().project();
+
     /// The clusters.
     CLUSTERS: 0 = Route::get("/api/kubernetes/clusters/").scoped().project();
+
+    /// Creates a cluster.
+    CLUSTER_CREATE: 0 = Route::post("/api/kubernetes/clusters/").scoped().project();
 
     /// One cluster.
     CLUSTER: 1 = Route::get("/api/kubernetes/clusters/{cluster_id}/").scoped().project();
@@ -30,6 +36,11 @@ routes! {
             hint: "run `hippius compute kubernetes clusters kubeconfig`, which opens the kubeconfig \
                    with the cluster key file and writes it to a new file",
         });
+
+    /// Queues a signed kubeconfig re-issuance on the cluster's masters.
+    CLUSTER_SECRETS_REISSUE: 1 = Route::post("/api/kubernetes/clusters/{cluster_id}/secrets/reissue/")
+        .scoped()
+        .project();
 
     /// The refused cluster requests.
     CLUSTER_REFUSALS: 0 = Route::get("/api/kubernetes/clusters/refusals/").scoped().project();
@@ -79,6 +90,53 @@ routes! {
     OPERATION_RESUME: 2 = Route::post("/api/kubernetes/clusters/{cluster_id}/operations/{operation_id}/resume/")
         .scoped()
         .project();
+}
+
+/// The control-plane master sizes known when this `hippius` was built: `s` (`medium`),
+/// `m` (`large`), `l` (`xlarge`), `xl` (`2xlarge`), and `2xl` (`4xlarge`).
+pub const CP_SIZES: [&str; 5] = ["s", "m", "l", "xl", "2xl"];
+
+/// The body of [`CLUSTER_CREATE`]: launches a three-master RKE2 cluster bound to the caller's
+/// Ed25519 signing and X25519 box public keys. Optional fields are omitted when unset so the
+/// server applies its own defaults (`DEFAULT_VERSION` `"v1.36.7+rke2r1"`, `mode` `"compact"`,
+/// `cp_size` `"s"`, `backups` `true`).
+#[derive(Debug, Serialize)]
+pub struct ClusterCreateBody<'a> {
+    /// The cluster's name: 1 to 40 of `a-z`, `0-9`, and `-`, starting and ending with a letter
+    /// or digit.
+    pub name: &'a str,
+    /// The two-letter ISO 3166-1 alpha-2 country code, such as `FR`.
+    pub region: &'a str,
+    /// The IP addresses or CIDRs allowed to reach TCP port 6443 on the masters' public IPv4
+    /// addresses.
+    pub api_source_cidrs: &'a [String],
+    /// The client's Ed25519 public key, standard base64 of 32 bytes.
+    pub client_sign_pubkey: &'a str,
+    /// The client's X25519 public key, standard base64 of 32 bytes.
+    pub client_box_pubkey: &'a str,
+    /// `compact` (schedulable masters) or `standard` (tainted masters).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mode: Option<&'a str>,
+    /// Control-plane size: `s` (`medium`), `m` (`large`), `l` (`xlarge`), `xl` (`2xlarge`), or
+    /// `2xl` (`4xlarge`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cp_size: Option<&'a str>,
+    /// Explicit Kubernetes (RKE2) version, such as `v1.36.7+rke2r1`; omitted when unset so the
+    /// server selects its default version.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub k8s_version: Option<&'a str>,
+    /// Whether automatic encrypted etcd and Velero S3 backups are enabled.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub backups: Option<bool>,
+}
+
+/// The body of [`CLUSTER_SECRETS_REISSUE`]: one `reissue_kubeconfig` operation signed over `{}`
+/// with the cluster's Ed25519 signing key. `T` is the signed operation, or what a dry run shows
+/// in its place.
+#[derive(Debug, Serialize)]
+pub struct ClusterReissueBody<T> {
+    /// The signed `reissue_kubeconfig` operation.
+    pub operation: T,
 }
 
 /// The body of [`NODE_POOL_CREATE`]: the fields the console's form sends; the API documents
@@ -303,6 +361,8 @@ vocabulary! {
         AddNode = "add_node",
         /// Drains a node and decommissions its VM.
         RemoveNode = "remove_node",
+        /// Rotates and seals a fresh kubeconfig drop on the masters.
+        ReissueKubeconfig = "reissue_kubeconfig",
     }
 }
 
@@ -334,7 +394,12 @@ mod tests {
             assert_eq!((read.as_str(), read.is_over()), (state, over));
         }
         assert!(!view_of::<Operation>(&json!({})).is_active());
-        for kind in ["add_node", "remove_node", "revoke_join_token"] {
+        for kind in [
+            "add_node",
+            "remove_node",
+            "reissue_kubeconfig",
+            "revoke_join_token",
+        ] {
             let read: Operation = view_of(&json!({ "kind": kind }));
             let read = read.kind.unwrap();
             assert_eq!(read.as_str(), kind);
@@ -343,6 +408,63 @@ mod tests {
                 kind == "revoke_join_token"
             );
         }
+    }
+
+    /// `ClusterCreateBody` omits unset optional fields and serializes explicit `cp_size` (`xl`,
+    /// `2xl`) and `k8s_version` values.
+    #[test]
+    fn cluster_create_and_reissue_bodies_serialize_cleanly() {
+        assert_eq!(CP_SIZES, ["s", "m", "l", "xl", "2xl"]);
+        let cidrs = vec!["203.0.113.7/32".to_owned()];
+        let minimal = ClusterCreateBody {
+            name: "prod",
+            region: "FR",
+            api_source_cidrs: &cidrs,
+            client_sign_pubkey: "sign",
+            client_box_pubkey: "box",
+            mode: None,
+            cp_size: None,
+            k8s_version: None,
+            backups: None,
+        };
+        assert_eq!(
+            serde_json::to_value(&minimal).unwrap(),
+            json!({
+                "name": "prod",
+                "region": "FR",
+                "api_source_cidrs": ["203.0.113.7/32"],
+                "client_sign_pubkey": "sign",
+                "client_box_pubkey": "box",
+            })
+        );
+        let full = ClusterCreateBody {
+            mode: Some("standard"),
+            cp_size: Some("2xl"),
+            k8s_version: Some("v1.36.7+rke2r1"),
+            backups: Some(false),
+            ..minimal
+        };
+        assert!(format!("{full:?}").contains("2xl"));
+        assert_eq!(
+            serde_json::to_value(&full).unwrap(),
+            json!({
+                "name": "prod",
+                "region": "FR",
+                "api_source_cidrs": ["203.0.113.7/32"],
+                "client_sign_pubkey": "sign",
+                "client_box_pubkey": "box",
+                "mode": "standard",
+                "cp_size": "2xl",
+                "k8s_version": "v1.36.7+rke2r1",
+                "backups": false,
+            })
+        );
+        let reissue = ClusterReissueBody { operation: "op" };
+        assert!(format!("{reissue:?}").contains("op"));
+        assert_eq!(
+            serde_json::to_value(&reissue).unwrap(),
+            json!({ "operation": "op" })
+        );
     }
 
     /// An operation replaces a node only when `params.replaces` names one; a node is removed
