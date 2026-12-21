@@ -3,8 +3,8 @@
 //! over end-to-end encrypted OpenSSH) into a full persistent Ubuntu 24.04 VM.
 
 use std::collections::BTreeMap;
-use std::fs::Permissions;
-use std::os::unix::fs::PermissionsExt as _;
+use std::fs::{DirBuilder, Permissions};
+use std::os::unix::fs::{DirBuilderExt as _, PermissionsExt as _};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -45,6 +45,7 @@ use crate::commands::compute::vms::ssh::{
 };
 use crate::commands::{Printed, failed_part, files};
 use crate::context::{Confirmed, Context, Write, WritePlan};
+use crate::output::Mode;
 
 const MAX_SSH_KEY_IDS: usize = 20;
 const DEFAULT_VM_WAIT_SECS: u64 = 300;
@@ -174,13 +175,20 @@ for hp, hroot in hardlink_roots:
 print(f'{has_ws} {has_home}')
 ";
 
+/// The local directory that holds the sandbox's files, unencrypted, between the export and the
+/// restore. Dropping it removes the directory; a SIGINT or SIGTERM before then removes it too
+/// (#239).
 struct TempArchiveGuard {
     dir: PathBuf,
     archive_path: PathBuf,
+    /// Dropped after [`TempArchiveGuard::drop`] removed the directory, so the signal path
+    /// covers it until then.
+    _on_signal: crate::interrupt::Removal,
 }
 
 impl Drop for TempArchiveGuard {
     fn drop(&mut self) {
+        // Best effort: `Drop` cannot report a failure, and a directory left behind is mode 0700.
         drop(std::fs::remove_file(&self.archive_path));
         drop(std::fs::remove_dir_all(&self.dir));
     }
@@ -509,11 +517,24 @@ fn execute_confirmed_conversion(
         (ssh_pub_key.as_deref(), guardian_pk.as_deref()),
         &action,
     );
+    // From here a signal may end the run after the launch went out (#239), so it reports what
+    // may have been done instead of ending silently, until this returns.
+    let _sent = crate::interrupt::report_on_signal(ctx.mode(), launch_interrupted(id));
     let conv_resp = send_convert_request(ctx, client, &convert_req, &confirmed)?;
     let vm_id = parse_converted_vm_id(&conv_resp.vm)?;
     let default_mode = if args.sealed { "customer" } else { "hippius" };
     let initial_vm: Vm = view_of(&conv_resp.vm);
     let key_mode = initial_vm.key_mode.as_deref().unwrap_or(default_mode);
+    let launched = ConversionProgress {
+        sandbox_id: id,
+        vm_id: &vm_id,
+        status: "provisioning",
+        key_mode,
+        files_migrated: false,
+        archive_sha256: None,
+        sandbox_deleted: false,
+    };
+    let _launched = crate::interrupt::report_on_signal(ctx.mode(), vm_interrupted(&launched));
 
     if args.no_wait {
         let initial_status = initial_vm
@@ -593,6 +614,8 @@ fn finish_post_launch_migration(
             archive_sha256: Some(&sha),
             sandbox_deleted: false,
         };
+        let _restoring =
+            crate::interrupt::report_on_signal(ctx.mode(), vm_interrupted(&pre_restore));
         if let Err(err) = restore_archive_over_ssh(
             ctx,
             client,
@@ -609,21 +632,26 @@ fn finish_post_launch_migration(
     };
 
     let files_migrated = archive_sha.is_some();
+    let migrated = ConversionProgress {
+        sandbox_id: id,
+        vm_id,
+        status: final_status,
+        key_mode,
+        files_migrated,
+        archive_sha256: archive_sha.as_deref(),
+        sandbox_deleted: false,
+    };
+    let _migrated = crate::interrupt::report_on_signal(ctx.mode(), vm_interrupted(&migrated));
     let mut sandbox_deleted = false;
     if !args.keep_sandbox {
+        // The delete may erase the sandbox, after which the VM holds the only copy of its files,
+        // so this step's report never suggests deleting the VM.
+        let _deleting =
+            crate::interrupt::report_on_signal(ctx.mode(), delete_interrupted(&migrated));
         let del_req = Request::to(&sandboxes::SANDBOX_DELETE, [&id])
             .listed_by(SANDBOX_LIST_COMMAND)
             .about(format!("destroy the sandbox `{id}` and erase its disk"));
         if let Err(err) = map_result(ctx, ctx.send_confirmed(client, &del_req, confirmed)) {
-            let partial = ConversionProgress {
-                sandbox_id: id,
-                vm_id,
-                status: final_status,
-                key_mode,
-                files_migrated,
-                archive_sha256: archive_sha.as_deref(),
-                sandbox_deleted: false,
-            };
             let part = failed_part("step", "delete_sandbox", &err);
             return Err(Error::partial_failure(
                 format!(
@@ -631,7 +659,7 @@ fn finish_post_launch_migration(
                      source sandbox: {}",
                     err.message()
                 ),
-                partial.to_json(),
+                migrated.to_json(),
                 Value::Array(vec![part]),
                 SideEffects::Partial,
             )
@@ -641,13 +669,8 @@ fn finish_post_launch_migration(
     }
 
     let done = ConversionProgress {
-        sandbox_id: id,
-        vm_id,
-        status: final_status,
-        key_mode,
-        files_migrated,
-        archive_sha256: archive_sha.as_deref(),
         sandbox_deleted,
+        ..migrated
     };
     ctx.note(&format!(
         "promoted `{id}` to `{vm_id}`; connect with `hippius compute vms ssh {vm_id}`"
@@ -724,7 +747,7 @@ fn export_and_verify_sandbox_archive(
         return Err(err);
     }
     let (guest_sha, guest_dir, guest_archive_path) = parse_sha256sum_export_line(&exec_res.stdout)?;
-    let guard = create_private_temp_archive_dir(&std::env::temp_dir())?;
+    let guard = create_private_temp_archive_dir(ctx.mode(), &std::env::temp_dir())?;
     let dl_res = download_guest_archive(&agent, id, &guest_archive_path, &guard.archive_path);
     cleanup_guest_archive_dir(&agent, &guest_dir);
     dl_res?;
@@ -804,15 +827,23 @@ fn conv_fs_ok<T>(res: std::io::Result<T>, action: &str, path: &Path) -> Result<T
     }
 }
 
-fn create_private_temp_archive_dir(base: &Path) -> Result<TempArchiveGuard> {
+/// Makes the directory the sandbox's archive is downloaded to, removed when the guard drops or a
+/// signal ends the run. It is registered only once made, so a signal never removes a directory
+/// `hippius` did not make, and the guard exists before its mode is set, so a failure there
+/// removes it too.
+fn create_private_temp_archive_dir(mode: Mode, base: &Path) -> Result<TempArchiveGuard> {
     let token = new_idempotency_key()?;
     let dir = base.join(format!("hippius-promote-{token}"));
-    let mk_res = std::fs::create_dir(&dir);
+    let mk_res = DirBuilder::new().mode(0o700).create(&dir);
     conv_fs_ok(mk_res, "create temporary directory", &dir)?;
-    let perm_res = std::fs::set_permissions(&dir, Permissions::from_mode(0o700));
-    conv_fs_ok(perm_res, "set mode `0700` on", &dir)?;
-    let archive_path = dir.join("promote.tgz");
-    Ok(TempArchiveGuard { dir, archive_path })
+    let guard = TempArchiveGuard {
+        archive_path: dir.join("promote.tgz"),
+        _on_signal: crate::interrupt::remove_on_signal(mode, dir.clone()),
+        dir,
+    };
+    let perm_res = std::fs::set_permissions(&guard.dir, Permissions::from_mode(0o700));
+    conv_fs_ok(perm_res, "set mode `0700` on", &guard.dir)?;
+    Ok(guard)
 }
 
 fn map_archive_write_err(res: std::result::Result<(), files::NewFileError>) -> Result<()> {
@@ -898,6 +929,62 @@ fn send_convert_request(
         Ok(parsed) => Ok(parsed),
         Err(_) => Err(resp.refused("a `convert-to-vm` response missing `vm`")),
     }
+}
+
+/// What a signal prints while the launch waits for its answer: a VM may have been launched and
+/// billed, and nothing says its id yet.
+fn launch_interrupted(id: &SandboxId) -> Error {
+    Error::new(
+        Failure::Unavailable,
+        format!(
+            "the run was interrupted after the launch of a VM from the sandbox `{id}` was sent \
+             and before its answer came, so a VM may have been launched and billed"
+        ),
+    )
+    .with_side_effects(SideEffects::Partial)
+    .with_hint(format!(
+        "run `{VMS_LIST_COMMAND}` to see whether it was launched, and `hippius compute vms \
+         delete <vm_id> --yes` to delete it"
+    ))
+}
+
+/// What a signal prints once the launch was answered: `progress` on stdout, so the VM's id is
+/// not lost, and `partial_failure`, as a wait that ends before `running` is.
+fn vm_interrupted(progress: &ConversionProgress<'_>) -> Error {
+    let (vm_id, sandbox_id) = (progress.vm_id, progress.sandbox_id);
+    Error::new(
+        Failure::PartialFailure,
+        format!(
+            "the run was interrupted after it launched the VM `{vm_id}` from the sandbox \
+             `{sandbox_id}`, which runs and is billed until it is deleted"
+        ),
+    )
+    .with_hint(format!(
+        "run `{VMS_LIST_COMMAND}` to see where the VM stands, or `hippius compute vms delete \
+         {vm_id} --yes` to delete it"
+    ))
+    .after_write(progress.to_json())
+}
+
+/// What a signal prints while the source sandbox's delete is in flight: the sandbox may be gone
+/// already, so `sandbox_deleted` is `null` (not known), and the hint names reads only.
+fn delete_interrupted(progress: &ConversionProgress<'_>) -> Error {
+    let (vm_id, sandbox_id) = (progress.vm_id, progress.sandbox_id);
+    let mut doc = progress.to_json();
+    doc["sandbox_deleted"] = Value::Null;
+    Error::new(
+        Failure::PartialFailure,
+        format!(
+            "the run was interrupted while it deleted the sandbox `{sandbox_id}`, after it \
+             promoted it to the VM `{vm_id}`; the sandbox may have been deleted, so the VM may \
+             hold the only copy of its files"
+        ),
+    )
+    .with_hint(format!(
+        "run `{SANDBOX_LIST_COMMAND}` to see whether the sandbox still exists, and `hippius \
+         compute vms get {vm_id}` to see the VM"
+    ))
+    .after_write(doc)
 }
 
 fn parse_converted_vm_id(vm_doc: &Value) -> Result<VmId> {
@@ -1116,8 +1203,10 @@ mod tests {
         assert!(ub_script.ends_with(":\n"));
         assert_eq!(single_quote_posix("a'b"), "'a'\\''b'");
 
-        let guard = create_private_temp_archive_dir(&std::env::temp_dir()).unwrap();
+        let guard = create_private_temp_archive_dir(Mode::Json, &std::env::temp_dir()).unwrap();
         let dir_copy = guard.dir.clone();
+        // A signal removes the plaintext archive until the guard does (#239).
+        assert!(crate::interrupt::removes_on_signal(&dir_copy));
         std::fs::write(&guard.archive_path, b"abc").unwrap();
         assert_eq!(
             hash_archive_file(&guard.archive_path).unwrap(),
@@ -1125,7 +1214,8 @@ mod tests {
         );
         drop(guard);
         assert!(!dir_copy.exists());
-        assert!(create_private_temp_archive_dir(&dir_copy.join("no_parent")).is_err());
+        assert!(!crate::interrupt::removes_on_signal(&dir_copy));
+        assert!(create_private_temp_archive_dir(Mode::Json, &dir_copy.join("no_parent")).is_err());
         assert!(hash_archive_file(&dir_copy.join("missing.tgz")).is_err());
         assert!(open_verified_archive(&dir_copy.join("missing.tgz")).is_err());
         assert!(parse_converted_vm_id(&json!({})).is_err());

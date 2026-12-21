@@ -852,8 +852,9 @@ class Sandbox:
         Moves `/workspace` and `/home/sandbox`, as an archive of at most 512 MiB; not `/tmp`,
         detached jobs, or the sandbox's `env` secrets. Without `flavor`, a `nano` sandbox becomes
         a `small` VM, billed until it is deleted. `wait=False` requires `skip_files=True`.
-        Interrupting the call can leave the VM running, billed, with no `vm_id` returned, and a
-        plaintext archive under `/tmp/hippius-promote-<uuid>/`.
+        If SIGINT or SIGTERM ends `hippius` once the VM launch was sent, it reports the VM (its
+        `vm_id` once the launch was answered) before it dies by the signal, and removes its
+        plaintext archive of the files; the VM runs, billed, until it is deleted.
         """
         args: list[str] = ["sandbox", "convert-to-vm", "--yes", *self._workload_flags()]
         if name is not None:
