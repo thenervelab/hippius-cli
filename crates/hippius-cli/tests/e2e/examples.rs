@@ -516,6 +516,7 @@ const STOP_AT_A_READ: &[&str] = &[
     "compute app-engine apps update",
     // The VM, the cluster, the node pool, or the operation the question names.
     "compute backups restore",
+    "compute kubernetes clusters reissue-kubeconfig",
     "compute kubernetes node-pools scale",
     "compute kubernetes nodes replace",
     "compute kubernetes operations cancel",
@@ -586,7 +587,7 @@ fn every_confirmed_command_refuses_without_yes_and_sends_no_write() {
 /// The commands whose real run always sends more than one request, which a dry run lists
 /// (`TENETS.md` tenet 5). A list replace is told by its `reads_first`, and Hub
 /// `--replace` by its `may_cancel_first`.
-const MORE_THAN_ONE_REQUEST: [&str; 34] = [
+const MORE_THAN_ONE_REQUEST: [&str; 35] = [
     "auth status",
     "auth wallet",
     "billing subscriptions",
@@ -604,6 +605,7 @@ const MORE_THAN_ONE_REQUEST: [&str; 34] = [
     "cdn cap update",
     "compute kubernetes clusters delete",
     "compute kubernetes clusters kubeconfig",
+    "compute kubernetes clusters reissue-kubeconfig",
     "compute kubernetes node-pools scale",
     "compute kubernetes nodes replace",
     "compute kubernetes operations cancel",

@@ -397,12 +397,17 @@ fn of_compute_databases(path: &[&str]) -> Vec<&'static Endpoint> {
 /// The routes of `hippius compute kubernetes ...`, by the rest of the path.
 fn of_compute_kubernetes(path: &[&str]) -> Vec<&'static Endpoint> {
     match path {
+        ["versions"] => sends![kubernetes::VERSIONS],
         ["clusters", "list"] => sends![kubernetes::CLUSTERS],
         ["clusters", "get"] => sends![kubernetes::CLUSTER],
+        ["clusters", "create"] => sends![kubernetes::CLUSTER_CREATE],
         ["clusters", "delete"] => sends![kubernetes::CLUSTER_DELETE, kubernetes::CLUSTER],
         ["clusters", "events"] => sends![kubernetes::CLUSTER_EVENTS],
         ["clusters", "refusals"] => sends![kubernetes::CLUSTER_REFUSALS],
         ["clusters", "kubeconfig"] => sends![kubernetes::CLUSTER, kubernetes::CLUSTER_SECRETS],
+        ["clusters", "reissue-kubeconfig"] => {
+            sends![kubernetes::CLUSTER_SECRETS_REISSUE, kubernetes::CLUSTER]
+        }
         ["backups", "list"] => sends![kubernetes::BACKUPS],
         ["node-pools", "list"] => sends![kubernetes::NODE_POOLS],
         ["node-pools", "create"] => sends![kubernetes::NODE_POOL_CREATE],

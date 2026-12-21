@@ -8,6 +8,15 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- `hippius compute kubernetes versions` (`GET /api/kubernetes/versions/`), `hippius compute kubernetes clusters create` (`POST /api/kubernetes/clusters/`, generating a mode-0600 version-1 cluster key file at `--output-file`, supporting control-plane sizes `s`, `m`, `l`, `xl`, and `2xl` via `--cp-size` and optional `--k8s-version`), and `hippius compute kubernetes clusters reissue-kubeconfig` (`POST /api/kubernetes/clusters/{cluster_id}/secrets/reissue/`, signing canonical `reissue_kubeconfig` envelopes); `clusters kubeconfig` now selects the newest signed `kubeconfig` drop, including rotated drops where `operation` is set.
+- `hippius compute databases create` documents and lists `2xl` (`480 GB`) and `4xl` (`960 GB`) alongside `s` (`30 GB`), `m` (`60 GB`), `l` (`120 GB`), and `xl` (`240 GB`) in `--size`, and `hippius compute databases restore` adds optional `--tier`, `--size`, and `--name` flags (`DatabaseRestoreBody::{tier, size, name}`).
+
+## [0.32.0] - 2026-12-17
+
+`hippius hermes` adds CLI commands, SDK routes, and end-to-end pinned TLS 1.3 loopback tunneling for All-in-One confidential Hermes agent instances; `hippius sandbox cp` refuses world-writable download directories.
+
+### Added
+
 - `hippius hermes` commands for All-in-One confidential Hermes agent instances (`/api/hermes/`): `models`, `list` (`ls`), `launch` (`create`, with `--name`, `--size`/`--flavor`, `--region`, `--model`, `--monthly-cap`, `--daily-cap`, `--backup-every`, `--restore-from`, `--username`, `--sealed`, `--guardian-pubkey`, `--guardian-endpoint`, and `--reveal` or `--secret-file`), `info` (`get`), `start`, `stop`, `reboot`, `delete`, `model`, `rotate-password`, `usage`, `caps` (converting USD amounts to integer micro-USD `round(usd * 1_000_000)` and confirming raises), `backup list [<vm_id>]`, `backup create`, `restore`, and `tunnel <vm_id> [--bind 127.0.0.1:9119] [--allow-lan]` (refusing non-loopback binds unless `--allow-lan` is passed, minting a fresh single-use 30-second WebSocket ticket per connection, waiting for `{"type":"ready"}` with 30-second `{"type":"ping"}` keepalives, and splicing authenticated end-to-end TLS 1.3 directly to `hermes-gate` inside the SEV-SNP CVM).
 - `hippius drive install` says more about what it did. Its result gains `was`, the version `current` pointed at before (`null` if none), and `changed`, whether `current` now points at another version; a run at the version already installed (`changed: false`) adds a `note` that it re-verified and replaced the files with the same release. Its `--dry-run` gains a `note` that nothing was downloaded: the newest release is chosen at install time, and a pinned version is not checked to exist (a missing one fails the install with 1 `not_found`). `hippius drive install --help` says the same. No exit code or behaviour changes.
 

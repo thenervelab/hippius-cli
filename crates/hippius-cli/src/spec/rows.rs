@@ -438,7 +438,8 @@ pub(super) fn of_compute_databases(path: &[&str]) -> Option<Spec> {
 /// The rows of `hippius compute kubernetes ...`, by the rest of the path.
 pub(super) fn of_compute_kubernetes(path: &[&str]) -> Option<Spec> {
     match path {
-        ["clusters", "list" | "get" | "events" | "refusals"]
+        ["versions"]
+        | ["clusters", "list" | "get" | "events" | "refusals"]
         | ["node-pools" | "operations", "list"] => Some(READ_ONLY),
         // The backups answer holds presigned download links and sealed keys; the read
         // changes nothing.
@@ -452,10 +453,11 @@ pub(super) fn of_compute_kubernetes(path: &[&str]) -> Option<Spec> {
         // A node pool starts empty and spends nothing until it is scaled, which is confirmed;
         // a repeat of one name is refused.
         ["node-pools", "create"] => Some(REPEATS),
-        // A scale up and a replacement launch billed VMs. A scale is to a size, but a repeat
-        // after an add was rejected (its signature expired) adds again, so both count as
-        // spending again.
-        ["node-pools", "scale"] | ["nodes", "replace"] => Some(SPEND),
+        // Creating a cluster launches three billed masters; a scale up and a replacement launch
+        // billed worker VMs; re-issuing a kubeconfig rotates and seals a new drop on the masters.
+        ["clusters", "create" | "reissue-kubeconfig"]
+        | ["node-pools", "scale"]
+        | ["nodes", "replace"] => Some(SPEND),
         // A cluster delete again finds the teardown running or over. A cancel moves the
         // operation out of `queued`, `running`, or `blocked`, and a resume out of `blocked`
         // or `queued`, so a repeat usually finds it moved and refuses before the question. A

@@ -1,15 +1,18 @@
 //! The grammar of `hippius compute kubernetes`.
 //!
-//! Opening a kubeconfig, scaling a pool up, and replacing a node take the key file the
-//! console saved when it created the cluster, through `--cluster-key-file`; creating a
-//! cluster, which generates that key, stays in the console.
+//! Creating a cluster generates an Ed25519 signing key pair and an X25519 box key pair locally
+//! and writes the private key file to `--output-file`; opening a kubeconfig, re-issuing a
+//! kubeconfig, scaling a pool up, and replacing a node read that key file through
+//! `--cluster-key-file`.
 
 use std::path::PathBuf;
 
 use clap::{Args, Subcommand};
+use hippius::routes::kubernetes::CP_SIZES;
 
-use crate::cli::values::{Charset, Dash, word};
-use crate::cli::{ClusterTarget, examples, flavor, new_file, number};
+use crate::cli::addresses::ip_or_cidr;
+use crate::cli::values::{Charset, Dash, catalog, is_word, word};
+use crate::cli::{ClusterTarget, examples, flavor, new_file, number, region};
 
 const OPERATION_ID: &str =
     "an operation id is a whole number, from `hippius compute kubernetes operations list`";
@@ -18,11 +21,17 @@ const POOL_ID: &str =
 
 #[derive(Debug, Subcommand)]
 pub(crate) enum Kubernetes {
-    /// The account's clusters: read them, follow their journal, and delete them
+    /// The supported Kubernetes (RKE2) versions and the server's default version
+    #[command(after_help = examples(&["hippius compute kubernetes versions"]))]
+    Versions,
+    /// The account's clusters: create, read, and delete them, follow their journal, and open or
+    /// rotate their kubeconfig
     #[command(subcommand)]
     #[command(after_help = examples(&[
         "hippius compute kubernetes clusters list",
         "hippius compute kubernetes clusters get 7",
+        "hippius compute kubernetes clusters create --name prod --region FR --api-source-cidr \
+         203.0.113.7/32 --output-file hippius-cluster-new.key --yes",
     ]))]
     Clusters(Clusters),
     /// A cluster's etcd snapshots in the account's S3
@@ -82,6 +91,24 @@ pub(crate) enum Clusters {
     /// One cluster
     #[command(after_help = examples(&["hippius compute kubernetes clusters get 7"]))]
     Get(ClusterTarget),
+    /// Create a three-master confidential Kubernetes cluster and write its new cluster key file;
+    /// spends money: needs --yes
+    ///
+    /// Three confidential masters running RKE2 are provisioned in --region with one public IPv4
+    /// each, billed to the balance, with TCP port 6443 opened only to --api-source-cidr. hippius
+    /// generates an Ed25519 signing key pair and an X25519 box key pair on this machine, writes
+    /// the private key file exclusively to --output-file with mode 0600, and sends only the two
+    /// public keys to the server; an existing file is never overwritten. Without --k8s-version the
+    /// field is omitted so the server picks its default version (see hippius compute kubernetes
+    /// versions); without --cp-size the server picks s (medium); without --mode it picks compact.
+    #[command(after_help = examples(&[
+        "hippius compute kubernetes clusters create --name prod --region FR --api-source-cidr \
+         203.0.113.7/32 --output-file hippius-cluster-new.key --yes",
+        "hippius compute kubernetes clusters create --name big --region DE --mode standard \
+         --cp-size xl --k8s-version v1.36.7+rke2r1 --api-source-cidr 203.0.113.0/24 \
+         --output-file hippius-cluster-big.key --yes",
+    ]))]
+    Create(ClusterCreate),
     /// Delete a cluster: every VM in it stops and is decommissioned, with the workloads and the
     /// data on it; needs --yes
     ///
@@ -108,24 +135,136 @@ pub(crate) enum Clusters {
     /// --cluster-key-file
     ///
     /// hippius reads the cluster and its sealed secrets, checks that the key file is the one the
-    /// cluster was created with, verifies that the cluster signed the kubeconfig, and only then
-    /// opens it, all on this machine: neither the key nor the kubeconfig is sent anywhere. The
-    /// kubeconfig goes only to the file --output-file names, created with mode 0600; an
-    /// existing file is never overwritten. stdout is a JSON document that names the file. Only
+    /// cluster was created with, selects the newest kubeconfig drop (including one rotated by
+    /// hippius compute kubernetes clusters reissue-kubeconfig), verifies that the cluster signed
+    /// it, and only then opens it, all on this machine: neither the key nor the kubeconfig is sent
+    /// anywhere. The kubeconfig goes only to the file --output-file names, created with mode 0600;
+    /// an existing file is never overwritten. stdout is a JSON document that names the file. Only
     /// the account owner can read a cluster's secrets.
     #[command(after_help = examples(&[
         "hippius compute kubernetes clusters kubeconfig 7 --cluster-key-file \
          hippius-cluster-prod.key --output-file prod.kubeconfig",
     ]))]
     Kubeconfig(ClusterKubeconfig),
+    /// Queue a signed kubeconfig re-issuance on the cluster's masters; needs --yes and
+    /// --cluster-key-file
+    ///
+    /// hippius reads the cluster, checks that --cluster-key-file is the key the cluster was
+    /// created with, signs a reissue_kubeconfig operation on this machine after confirmation, and
+    /// posts it to the cluster. Once the queued operation reaches done in hippius compute
+    /// kubernetes operations list, hippius compute kubernetes clusters kubeconfig opens the newly
+    /// sealed kubeconfig drop.
+    #[command(after_help = examples(&[
+        "hippius compute kubernetes clusters reissue-kubeconfig 7 --cluster-key-file \
+         hippius-cluster-prod.key --yes",
+    ]))]
+    ReissueKubeconfig(ClusterReissueKubeconfig),
 }
 
-/// `--cluster-key-file`, which the kubeconfig and a node replacement need and read the same
-/// way, so its help is written once.
+/// The cluster modes known when this `hippius` was built.
+const CLUSTER_MODES: &[&str] = &["compact", "standard"];
+
+#[derive(Debug, Args)]
+pub(crate) struct ClusterCreate {
+    /// The cluster's name: 1 to 40 lowercase letters, digits, and -, starting and ending with a
+    /// letter or digit
+    #[arg(long, value_parser = cluster_name)]
+    pub(crate) name: String,
+    /// The region: a two-letter country code from hippius compute regions, such as FR
+    #[arg(long, value_name = "CC", value_parser = region)]
+    pub(crate) region: String,
+    /// An IP address or CIDR network allowed to reach TCP port 6443 on the masters' public IPv4
+    /// addresses; repeat for more, up to 20
+    #[arg(
+        long = "api-source-cidr",
+        value_name = "CIDR",
+        required = true,
+        value_parser = ip_or_cidr
+    )]
+    pub(crate) api_source_cidrs: Vec<String>,
+    /// The file to create for the new cluster key (mode 0600); it must not exist yet and its
+    /// parent directory must be private to the current user (chmod 700)
+    #[arg(long, value_name = "PATH")]
+    pub(crate) output_file: PathBuf,
+    /// The cluster mode: compact (schedulable masters) or standard (tainted masters for dedicated
+    /// worker pools)
+    ///
+    /// Without it the server picks compact. The server owns the list: these are its codes when
+    /// this hippius was built, and any other code is sent as given for the server to judge.
+    #[arg(long, value_parser = catalog("a cluster mode", CLUSTER_MODES))]
+    pub(crate) mode: Option<String>,
+    /// The control-plane master size: s (medium), m (large), l (xlarge), xl (2xlarge), or 2xl
+    /// (4xlarge)
+    ///
+    /// Without it the server picks s (medium). The server owns the list: these are its codes when
+    /// this hippius was built, and any other code is sent as given for the server to judge.
+    #[arg(
+        long = "cp-size",
+        value_name = "SIZE",
+        value_parser = catalog("a control-plane size", &CP_SIZES)
+    )]
+    pub(crate) cp_size: Option<String>,
+    /// The Kubernetes (RKE2) version from hippius compute kubernetes versions, such as
+    /// v1.36.7+rke2r1
+    ///
+    /// Without it the field is omitted so the server picks its default version.
+    #[arg(long = "k8s-version", value_name = "VERSION", value_parser = k8s_version)]
+    pub(crate) k8s_version: Option<String>,
+    /// Enable or disable automatic encrypted etcd and Velero S3 backups
+    ///
+    /// Without it the server enables automatic backups by default.
+    #[arg(long, value_name = "BOOL")]
+    pub(crate) backups: Option<bool>,
+}
+
+/// A cluster `--name`: 1 to 40 of `a-z`, `0-9`, and `-`, starting and ending with a letter or
+/// digit, matching the server's `^[a-z0-9]([a-z0-9-]{0,38}[a-z0-9])?$`.
+fn cluster_name(text: &str) -> Result<String, String> {
+    if is_word(text, 1..=40, Charset::LowerDash, Dash::Refused) && !text.ends_with('-') {
+        Ok(text.to_owned())
+    } else {
+        Err(
+            "a cluster name is 1 to 40 of `a-z`, `0-9`, and `-`, starting and ending with a \
+             letter or digit"
+                .to_owned(),
+        )
+    }
+}
+
+/// A `--k8s-version`, such as `v1.36.7+rke2r1`: 1 to 64 ASCII letters, digits, `.`, `+`, and `-`,
+/// not starting with `-`.
+fn k8s_version(text: &str) -> Result<String, String> {
+    let valid = (1..=64).contains(&text.len())
+        && !text.starts_with('-')
+        && text
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'+' | b'-'));
+    if valid {
+        Ok(text.to_owned())
+    } else {
+        Err(
+            "a Kubernetes version is 1 to 64 letters, digits, `.`, `+`, and `-`, not starting \
+             with `-`, from `hippius compute kubernetes versions`"
+                .to_owned(),
+        )
+    }
+}
+
+#[derive(Debug, Args)]
+pub(crate) struct ClusterReissueKubeconfig {
+    #[command(flatten)]
+    pub(crate) cluster: ClusterTarget,
+    #[command(flatten)]
+    pub(crate) key: ClusterKeyFile,
+}
+
+/// `--cluster-key-file`, which kubeconfig, reissue-kubeconfig, and a node replacement need and
+/// read the same way, so its help is written once.
 #[derive(Debug, Args)]
 pub(crate) struct ClusterKeyFile {
-    /// The key file the console saved when it created the cluster, hippius-cluster-<name>.key;
-    /// it must be a regular file only its owner can read (chmod 600)
+    /// The key file saved when the cluster was created (by the console or hippius compute
+    /// kubernetes clusters create), hippius-cluster-<name>.key; it must be a regular file only its
+    /// owner can read (chmod 600)
     ///
     /// It is read only as a regular file of the current user, never through a symlink, with
     /// no bits for the group or others; there is no stdin form.

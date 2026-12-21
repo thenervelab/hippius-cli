@@ -299,11 +299,12 @@ fn serve_tunnel_connections(
 }
 
 fn try_acquire_session_slot(active: &AtomicUsize, max_active: usize) -> bool {
-    active
-        .try_update(Ordering::AcqRel, Ordering::Acquire, |cur| {
-            (cur < max_active).then_some(cur + 1)
-        })
-        .is_ok()
+    let prev = active.fetch_add(1, Ordering::AcqRel);
+    if prev < max_active {
+        return true;
+    }
+    active.fetch_sub(1, Ordering::AcqRel);
+    false
 }
 
 fn is_fatal_ticket_error(err: &Error) -> bool {

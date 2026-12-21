@@ -563,6 +563,7 @@ scenario network-kubernetes: the private network and Kubernetes; the network sum
   [read] hippius --json network vpcs list
   [read] hippius --output text network vpcs resources list <vpc>
   [read] hippius --output text network vpcs routers list <vpc>
+  [read] hippius --json compute kubernetes versions
   [read] hippius --json compute kubernetes clusters list
   [read] hippius --output text compute kubernetes clusters get <cluster>
   [read] hippius --output text compute kubernetes clusters events <cluster>
@@ -571,6 +572,7 @@ scenario network-kubernetes: the private network and Kubernetes; the network sum
   [read] hippius --output text compute kubernetes operations list <cluster>
   [read] hippius --json compute kubernetes clusters refusals
   [check] the key file is in this scenario's home
+  [dry-run] hippius --output text compute kubernetes clusters create --name hippius-manual --region FR --api-source-cidr 203.0.113.7/32 --output-file ~/new-cluster.key --yes --dry-run
   [dry-run] hippius --output text compute kubernetes node-pools create <cluster> --name hippius-manual --flavor small --dry-run
   [dry-run] hippius --output text compute kubernetes node-pools scale <cluster> 999999999 --count 1 --cluster-key-file ~/hippius-cluster-manual.key --yes --dry-run
   [dry-run] hippius --output text compute kubernetes operations cancel <cluster> 999999999 --yes --dry-run
@@ -580,6 +582,7 @@ scenario network-kubernetes: the private network and Kubernetes; the network sum
   [dry-run] hippius --output text compute kubernetes clusters delete <cluster> --yes --dry-run
   [dry-run] hippius --output text compute kubernetes clusters kubeconfig <cluster> --cluster-key-file ~/hippius-cluster-manual.key --output-file ~/kubeconfig --dry-run
   [check] the dry run wrote no kubeconfig
+  [dry-run] hippius --output text compute kubernetes clusters reissue-kubeconfig <cluster> --cluster-key-file ~/hippius-cluster-manual.key --yes --dry-run
   [local] hippius --output text auth logout --local-only --yes
   [check] the config file no longer holds the token
 ```

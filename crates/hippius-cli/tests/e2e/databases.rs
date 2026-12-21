@@ -418,6 +418,8 @@ fn every_tier_size_and_version_is_sent_as_its_api_code() {
         ("production", "m", "17"),
         ("ha", "l", "18"),
         ("ha", "xl", "16"),
+        ("production", "2xl", "17"),
+        ("ha", "4xl", "18"),
     ] {
         let doc = Hippius::against(&Home::new(), &server)
             .run(&[
@@ -438,6 +440,27 @@ fn every_tier_size_and_version_is_sent_as_its_api_code() {
             json!({ "tier": tier, "size": size, "engine_version": version })
         );
     }
+    let bad_size = Hippius::against(&Home::new(), &server)
+        .run(&[
+            "compute",
+            "databases",
+            "create",
+            "--tier",
+            "production",
+            "--size",
+            "2XL",
+            "--engine-version",
+            "18",
+            "--dry-run",
+        ])
+        .fails(2, "usage");
+    assert!(
+        bad_size["message"]
+            .as_str()
+            .expect("a message")
+            .contains("`s`, `m`, `l`, `xl`, `2xl`, or `4xl`"),
+        "{bad_size}"
+    );
     assert!(server.requests().is_empty());
 }
 
@@ -649,6 +672,113 @@ fn restore_checks_reveal_then_confirmation_and_sends_the_target_time() {
     assert_eq!(requests[0].path(), "/api/databases/7/restore/");
     assert_eq!(requests[0].json(), json!({ "target_time": time }));
     assert!(requests[1].body.is_empty(), "no target time, no body");
+}
+
+#[test]
+fn restore_sends_optional_tier_size_and_name_and_validates_catalog_codes() {
+    let server = Server::start(vec![route_of(
+        &databases::DATABASE_RESTORE,
+        [&7],
+        Reply::json(
+            202,
+            &json!({ "id": 9, "credentials": credentials() }).to_string(),
+        ),
+    )]);
+    for bad in [
+        &["restore", "7", "--tier", "Production", "--reveal", "--yes"][..],
+        &["restore", "7", "--tier", "-ha", "--reveal", "--yes"],
+        &["restore", "7", "--size", "2XL", "--reveal", "--yes"],
+        &["restore", "7", "--size", "4_xl", "--reveal", "--yes"],
+    ] {
+        hippius(&server, bad).fails(2, "usage");
+    }
+    let bad_size =
+        hippius(&server, &["restore", "7", "--size", "4XL", "--dry-run"]).fails(2, "usage");
+    assert!(
+        bad_size["message"]
+            .as_str()
+            .expect("a message")
+            .contains("`s`, `m`, `l`, `xl`, `2xl`, or `4xl`"),
+        "{bad_size}"
+    );
+    let empty_dry = hippius(&server, &["restore", "7", "--dry-run"]).ok();
+    assert_eq!(draft(&empty_dry)["body"], Value::Null, "{empty_dry}");
+
+    let ha_to_prod = hippius(
+        &server,
+        &[
+            "restore",
+            "7",
+            "--tier",
+            "production",
+            "--size",
+            "2xl",
+            "--name",
+            "indexer-pitr",
+            "--dry-run",
+        ],
+    )
+    .ok();
+    assert_eq!(
+        draft(&ha_to_prod)["body"],
+        json!({ "tier": "production", "size": "2xl", "name": "indexer-pitr" })
+    );
+    assert!(server.requests().is_empty());
+
+    let time = "2026-10-27T09:30:00Z";
+    let run = hippius(
+        &server,
+        &[
+            "restore",
+            "7",
+            "--target-time",
+            time,
+            "--tier",
+            "starter",
+            "--size",
+            "4xl",
+            "--name",
+            "archive-4xl",
+            "--reveal",
+            "--yes",
+        ],
+    );
+    assert_eq!(run.ok(), json!({ "id": 9, "credentials": credentials() }));
+    secrets_on_stdout_only(&run);
+
+    hippius(
+        &server,
+        &[
+            "restore",
+            "7",
+            "--tier",
+            "production",
+            "--size",
+            "2xl",
+            "--reveal",
+            "--yes",
+        ],
+    )
+    .ok();
+
+    let requests = server.requests();
+    assert_eq!(requests.len(), 2);
+    assert_eq!(
+        requests[0].json(),
+        json!({
+            "target_time": time,
+            "tier": "starter",
+            "size": "4xl",
+            "name": "archive-4xl",
+        })
+    );
+    assert_eq!(
+        requests[1].json(),
+        json!({
+            "tier": "production",
+            "size": "2xl",
+        })
+    );
 }
 
 /// A 2xx to a create or a restore that is not JSON may hold the only copy of the credentials,

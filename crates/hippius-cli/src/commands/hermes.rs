@@ -87,8 +87,24 @@ fn models(ctx: &Context<'_>, client: &Client) -> Result<Printed> {
 fn list_instances(ctx: &Context<'_>, client: &Client) -> Result<Printed> {
     let request = Request::to(&hermes::INSTANCES, []).about("list Hermes instances");
     print_list_with(ctx, client, &request, |response| {
-        keyed_list(response.json()?, &request, "instances")
+        let doc = keyed_list(response.json()?, &request, "instances")?;
+        note_list_public_urls(ctx, &doc);
+        Ok(doc)
     })
+}
+
+fn note_list_public_urls(ctx: &Context<'_>, envelope: &Value) {
+    for item in envelope["items"].as_array().into_iter().flatten() {
+        let view: HermesInstanceView = view_of(item);
+        if let Some(url) = view.non_empty_public_url() {
+            let vm_label = view.vm_id.as_deref().unwrap_or("<vm_id>");
+            ctx.note(&format!(
+                "instance {}: public URL {}",
+                phrase::quote(vm_label),
+                phrase::quote(url)
+            ));
+        }
+    }
 }
 
 /// `POST /api/hermes/instances/` (atomically carrying `monthly_cap_micros` and
@@ -165,9 +181,24 @@ fn build_launch_request(args: &HermesLaunch, guardian_pk: Option<&str>) -> Reque
         ))
 }
 
-/// Moves `dashboard_password` into `secret_file` when provided, and emits helpful text-mode notes
-/// showing `vm_id`, `model`, `status`, one-time password notice, and the exact
-/// `hippius hermes tunnel <vm_id>` command to connect.
+fn is_hermes_one_time_secret(key: &str) -> bool {
+    matches!(key, "dashboard_password" | "session_token")
+}
+
+fn strip_empty_one_time_secrets(mut answer: Value) -> Value {
+    if let Value::Object(ref mut fields) = answer {
+        for key in ["dashboard_password", "session_token"] {
+            if fields.get(key).and_then(Value::as_str) == Some("") {
+                fields.shift_remove(key);
+            }
+        }
+    }
+    answer
+}
+
+/// Moves `session_token` / `dashboard_password` into `secret_file` when provided, and emits
+/// helpful text-mode notes showing `vm_id`, `model`, `status`, optional `public_url`, one-time
+/// credential notice, and the exact `hippius hermes tunnel <vm_id>` command to connect.
 fn finalize_password_document(
     ctx: &Context<'_>,
     answer: Value,
@@ -175,12 +206,12 @@ fn finalize_password_document(
     is_launch: bool,
 ) -> Result<(Value, bool)> {
     let view: HermesInstanceView = view_of(&answer);
-    let has_pw = view
-        .dashboard_password
-        .as_deref()
-        .is_some_and(|s| !s.is_empty());
+    let secret_entry = view.one_time_secret_entry();
     let (doc, saved) = match secret_file {
-        Some(path) => save_secret(path, answer, &|key| key == "dashboard_password")?,
+        Some(path) => {
+            let cleaned = strip_empty_one_time_secrets(answer);
+            save_secret(path, cleaned, &is_hermes_one_time_secret)?
+        }
         None => (answer, false),
     };
 
@@ -193,27 +224,32 @@ fn finalize_password_document(
         .default_model
         .as_deref()
         .or(view.model.as_deref())
-        .unwrap_or("claude-sonnet-5-5");
+        .unwrap_or("claude-opus-5-5");
     let status = view
         .status
         .as_deref()
         .or(view.state.as_deref())
         .unwrap_or("provisioning");
     if is_launch {
-        ctx.note(&format!(
-            "created Hermes instance `{safe_vm_id}` (status `{status}`, model `{model}`)"
-        ));
+        let mut created =
+            format!("created Hermes instance `{safe_vm_id}` (status `{status}`, model `{model}`)");
+        if let Some(url) = view.non_empty_public_url() {
+            created.push_str(&format!(", public URL {}", phrase::quote(url)));
+        }
+        ctx.note(&created);
     }
-    if saved && let Some(path) = secret_file {
-        ctx.note(&format!(
-            "saved the one-time `dashboard_password` to {} (mode `0600`)",
-            phrase::quote(path.display())
-        ));
-    } else if has_pw {
-        ctx.note(
-            "save `dashboard_password` from the output now; it is shown once and can be rotated \
-             later with `hippius hermes rotate-password`",
-        );
+    if let Some((label, _)) = secret_entry {
+        if saved && let Some(path) = secret_file {
+            ctx.note(&format!(
+                "saved the one-time `{label}` to {} (mode `0600`)",
+                phrase::quote(path.display())
+            ));
+        } else {
+            ctx.note(&format!(
+                "save `{label}` from the output now; it is shown once and can be rotated \
+                 later with `hippius hermes rotate-password`"
+            ));
+        }
     }
     if is_launch && let Some(tunnel_cmd) = ctx.next_command(&format!("hermes tunnel {safe_vm_id}"))
     {
@@ -268,10 +304,14 @@ fn note_instance_summary(ctx: &Context<'_>, vm_id: &VmId, doc: &Value) {
         Some(att) => att.status.as_deref().unwrap_or("pending").to_owned(),
         None => "pending".to_owned(),
     };
-    ctx.note(&format!(
+    let mut summary = format!(
         "instance `{vm_id}`: status `{status}`, SEV-SNP `{att_label}`, model `{model}`, backup \
          bucket `{bucket}`, secrets redacted `{redactions}`"
-    ));
+    );
+    if let Some(url) = view.non_empty_public_url() {
+        summary.push_str(&format!(", public URL {}", phrase::quote(url)));
+    }
+    ctx.note(&summary);
 }
 
 /// `POST /api/hermes/instances/<vm_id>/power/` `{"action": "start" | "stop" | "reboot"}`
@@ -631,5 +671,13 @@ mod tests {
             },
             &unset
         ));
+        assert_eq!(
+            strip_empty_one_time_secrets(json!({
+                "session_token": "",
+                "dashboard_password": "legacy-secret",
+            })),
+            json!({ "dashboard_password": "legacy-secret" })
+        );
+        assert_eq!(strip_empty_one_time_secrets(Value::Null), Value::Null);
     }
 }
