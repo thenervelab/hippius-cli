@@ -114,6 +114,7 @@ const DEPENDS_ON_CONDITIONS: [&str; 3] = [
     "service_healthy",
     "service_completed_successfully",
 ];
+const TLS_ALPN_VALUES: [&str; 2] = ["h2", "http/1.1"];
 
 /// A validated grammar-v1 compose document.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -271,6 +272,8 @@ pub struct Tls {
     pub port: u16,
     /// Upstream `<service>:<port>`.
     pub upstream: String,
+    /// Optional ALPN protocol preference list (`"h2"`, `"http/1.1"`).
+    pub alpn: Option<Vec<String>>,
 }
 
 /// Published TCP port mapping (`<published>:<target>`).
@@ -1324,7 +1327,7 @@ fn parse_guest_socket(node: &Node) -> Result<BTreeMap<String, GuestSocketCap>, S
 fn parse_tls(node: &Node) -> Result<Tls, String> {
     let m = as_map(node, "x-hippius-value", "`x-hippius.tls`")?;
     for (k, _) in m {
-        if k != "port" && k != "upstream" {
+        if k != "port" && k != "upstream" && k != "alpn" {
             return refuse("x-hippius-key", format!("`x-hippius.tls.{k}`"));
         }
     }
@@ -1344,9 +1347,32 @@ fn parse_tls(node: &Node) -> Result<Tls, String> {
     let Some(Node::Str(upstream)) = get("upstream") else {
         return refuse("tls-upstream", "`x-hippius.tls.upstream` is required");
     };
+    let alpn = match get("alpn") {
+        None => None,
+        Some(v) => {
+            let protos = str_list(v, "x-hippius-value", "`x-hippius.tls.alpn`")?;
+            if protos.is_empty() {
+                return refuse(
+                    "x-hippius-value",
+                    "`x-hippius.tls.alpn` needs at least one protocol",
+                );
+            }
+            let mut seen = BTreeSet::new();
+            for p in &protos {
+                if !TLS_ALPN_VALUES.contains(&p.as_str()) || !seen.insert(p.as_str()) {
+                    return refuse(
+                        "x-hippius-value",
+                        "`x-hippius.tls.alpn` entries are distinct values from `\"h2\"`, `\"http/1.1\"`",
+                    );
+                }
+            }
+            Some(protos)
+        }
+    };
     Ok(Tls {
         port,
         upstream: upstream.clone(),
+        alpn,
     })
 }
 
@@ -2461,5 +2487,98 @@ mod tests {
             let full = format!("{hdr}{snippet}");
             assert!(parse(full.as_bytes()).is_err(), "{full}");
         }
+    }
+
+    #[test]
+    fn parses_and_validates_x_hippius_tls_alpn() {
+        let svc = format!("services:\n  web:\n    image: \"x@sha256:{D}\"\n");
+        let without_alpn = format!(
+            "x-hippius:\n  version: 1\n  tls:\n    port: 443\n    upstream: \"web:8080\"\n{svc}"
+        );
+        let parsed = parse(without_alpn.as_bytes()).unwrap();
+        assert_eq!(
+            parsed.x_hippius.tls,
+            Some(Tls {
+                port: 443,
+                upstream: "web:8080".to_owned(),
+                alpn: None,
+            })
+        );
+
+        for protos in [
+            vec!["h2", "http/1.1"],
+            vec!["http/1.1", "h2"],
+            vec!["h2"],
+            vec!["http/1.1"],
+        ] {
+            let mut doc = String::from(
+                "x-hippius:\n  version: 1\n  tls:\n    port: 443\n    upstream: \"web:8080\"\n    alpn:\n",
+            );
+            for p in &protos {
+                doc.push_str(&format!("      - \"{p}\"\n"));
+            }
+            doc.push_str(&svc);
+            let c = parse(doc.as_bytes()).unwrap();
+            let expected: Vec<String> = protos.iter().map(|s| (*s).to_owned()).collect();
+            assert_eq!(
+                c.x_hippius.tls,
+                Some(Tls {
+                    port: 443,
+                    upstream: "web:8080".to_owned(),
+                    alpn: Some(expected),
+                })
+            );
+        }
+
+        // Empty list via Node AST (restricted YAML rejects flow `[]` at tokenization and parses empty block as Null).
+        let empty_alpn_node = Node::Map(vec![
+            ("port".to_owned(), Node::Int(443)),
+            ("upstream".to_owned(), Node::Str("web:8080".to_owned())),
+            ("alpn".to_owned(), Node::List(vec![])),
+        ]);
+        assert_eq!(
+            parse_tls(&empty_alpn_node),
+            Err("x-hippius-value: `x-hippius.tls.alpn` needs at least one protocol".to_owned())
+        );
+
+        for (alpn_yaml, expected_err) in [
+            (
+                "    alpn:\n",
+                "x-hippius-value: `x-hippius.tls.alpn` must be a list, not a null",
+            ),
+            (
+                "    alpn: \"h2\"\n",
+                "x-hippius-value: `x-hippius.tls.alpn` must be a list, not a string",
+            ),
+            (
+                "    alpn:\n      - 1\n",
+                "x-hippius-value: `x-hippius.tls.alpn` must be a quoted string, not a integer",
+            ),
+            (
+                "    alpn:\n      - \"h2\"\n      - \"h2\"\n",
+                "x-hippius-value: `x-hippius.tls.alpn` entries are distinct values from `\"h2\"`, `\"http/1.1\"`",
+            ),
+            (
+                "    alpn:\n      - \"h3\"\n",
+                "x-hippius-value: `x-hippius.tls.alpn` entries are distinct values from `\"h2\"`, `\"http/1.1\"`",
+            ),
+            (
+                "    alpn:\n      - \"hippius-evidence/1\"\n",
+                "x-hippius-value: `x-hippius.tls.alpn` entries are distinct values from `\"h2\"`, `\"http/1.1\"`",
+            ),
+        ] {
+            let doc = format!(
+                "x-hippius:\n  version: 1\n  tls:\n    port: 443\n    upstream: \"web:8080\"\n{alpn_yaml}{svc}"
+            );
+            assert_eq!(parse(doc.as_bytes()), Err(expected_err.to_owned()), "{doc}");
+        }
+
+        let unknown_key = format!(
+            "x-hippius:\n  version: 1\n  tls:\n    port: 443\n    upstream: \"web:8080\"\n    foo: \"bar\"\n{svc}"
+        );
+        assert_eq!(
+            parse(unknown_key.as_bytes()),
+            Err("x-hippius-key: `x-hippius.tls.foo`".to_owned())
+        );
     }
 }
