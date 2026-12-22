@@ -332,31 +332,38 @@ fn init_cmd(ctx: &Context<'_>, args: &SealInit) -> Result<Printed> {
             "write down this 24-word BIP-39 recovery phrase offline; Hippius holds zero copy of \
              customer disk keys",
         );
-        if let Err(err) = output::note_or_fail(&phrase_words) {
-            return Err(Error::internal(format!(
-                "cannot show the 24-word recovery phrase on stderr, so no seal vault was \
-                 created: {}",
-                phrase::io_reason(&err)
-            ))
-            .with_hint(
-                "run the command again with `--mnemonic-out <path>` to save the phrase to a new \
-                 mode-0600 file",
-            ));
-        }
+        output::note_or_fail(&phrase_words).map_err(|err| phrase_not_shown(&err))?;
         let created =
             SealVaultFile::create_exclusive(&vpath, &seed, &passphrase, DEFAULT_PBKDF2_ITERATIONS)
-                .map_err(|err| {
-                    let message = format!(
-                        "{}; the recovery phrase shown above belongs to no vault, so discard it",
-                        err.message()
-                    );
-                    err.with_message(message)
-                })?;
+                .map_err(disown_shown_phrase)?;
         Ok(Printed::Document(json!({
             "vault_path": vpath.display().to_string(),
             "guardian_pubkey": created.header.guardian_pubkey,
         })))
     }
+}
+
+/// The failure of a `seal init` whose phrase could not be written to stderr: no vault exists
+/// yet, so the command can run again with `--mnemonic-out`.
+fn phrase_not_shown(err: &std::io::Error) -> Error {
+    Error::internal(format!(
+        "cannot show the 24-word recovery phrase on stderr, so no seal vault was created: {}",
+        phrase::io_reason(err)
+    ))
+    .with_hint(
+        "run the command again with `--mnemonic-out <path>` to save the phrase to a new \
+         mode-0600 file",
+    )
+}
+
+/// `err`, the failure to create the vault whose phrase was already shown on stderr, telling
+/// the reader that phrase is no backup of anything.
+fn disown_shown_phrase(err: Error) -> Error {
+    let message = format!(
+        "{}; the recovery phrase shown above belongs to no vault, so discard it",
+        err.message()
+    );
+    err.with_message(message)
 }
 
 /// `err`, the failure to create the vault whose phrase was written to `out_path`, after
@@ -750,10 +757,7 @@ pub(in crate::commands) fn auto_unlock_sealed_first_boot(
     vault_and_ovmf: (&UnlockedSealVault, Option<&[u8]>),
     timeout: Duration,
 ) -> Result<(Value, Duration)> {
-    let spath = match state_path() {
-        Ok(spath) => spath,
-        Err(err) => return Err(after_launch(err, launched)),
-    };
+    let spath = state_path().map_err(|err| after_launch(err, launched.clone()))?;
     auto_unlock_sealed_first_boot_with_roots(
         ctx,
         client,
@@ -825,8 +829,9 @@ fn after_launch(err: Error, doc: Value) -> Error {
     if err.code() != Code::Usage {
         return err.after_write(doc);
     }
-    let hint = err.hint().map(str::to_owned);
-    let failed = Error::partial_failure(
+    // Every `usage` failure carries a hint (`Error::usage` takes one), which still names the fix.
+    let hint = err.hint().unwrap_or(UNLOCK_LATER).to_owned();
+    Error::partial_failure(
         format!(
             "the sealed VM was launched, but its first boot was not unlocked: {}",
             err.message()
@@ -834,12 +839,12 @@ fn after_launch(err: Error, doc: Value) -> Error {
         doc,
         Value::Array(vec![failed_part("step", "unlock", &err)]),
         SideEffects::Partial,
-    );
-    match hint {
-        Some(hint) => failed.with_hint(hint),
-        None => failed,
-    }
+    )
+    .with_hint(hint)
 }
+
+/// The next step after a sealed launch whose first boot was not unlocked.
+const UNLOCK_LATER: &str = "run `hippius compute vms unlock <vm_id>` to unlock its first boot";
 
 /// Where the first boot of a sealed launch stands, once [`FirstBootWait`] ends.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1190,6 +1195,56 @@ mod tests {
         assert_eq!(refused.code(), Code::Conflict);
         assert!(matches!(refused.side_effects(), SideEffects::Partial));
         assert_eq!(refused.stdout(), Some(&vm));
+    }
+
+    /// Each way `seal init` can fail after it made the phrase says what became of the phrase.
+    #[test]
+    fn init_failures_say_what_became_of_the_phrase() {
+        let shown = phrase_not_shown(&std::io::Error::other("closed"));
+        assert_eq!(shown.code(), Code::Internal);
+        assert!(
+            shown.message().contains("no seal vault was created"),
+            "{shown:?}"
+        );
+        assert!(
+            shown.hint().unwrap().contains("--mnemonic-out"),
+            "{shown:?}"
+        );
+
+        let disowned = disown_shown_phrase(Error::internal("disk full"));
+        assert!(
+            disowned.message().starts_with("disk full; ")
+                && disowned.message().contains("belongs to no vault"),
+            "{disowned:?}"
+        );
+
+        let dir = std::env::temp_dir().join(format!("hippius-seal-phrase-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let written = dir.join("phrase.txt");
+        std::fs::write(&written, b"words\n").unwrap();
+        let removed = discard_phrase_file(Error::internal("disk full"), &written);
+        assert!(removed.message().contains("was removed"), "{removed:?}");
+        assert!(!written.exists());
+        let kept = discard_phrase_file(Error::internal("disk full"), &written);
+        assert!(kept.message().contains("could not be removed"), "{kept:?}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A poll answer for another VM ends the first-boot wait with the launched VM on stdout,
+    /// and a list that never answers ends the agent's read as a timeout.
+    #[test]
+    fn waits_refuse_another_vm_and_time_out() {
+        let mut wait = FirstBootWait {
+            doc: json!({"vm_id": "vm-1"}),
+            vm_id: "vm-1",
+        };
+        let other = wait.take(json!({"vm_id": "vm-2"})).unwrap_err();
+        assert_eq!(other.code(), Code::Internal);
+        assert_eq!(other.stdout(), Some(&json!({"vm_id": "vm-1"})));
+        assert_eq!(
+            ListRead(None).timed_out().unwrap_err().code(),
+            Code::Timeout
+        );
     }
 
     #[test]
