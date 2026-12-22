@@ -325,6 +325,7 @@ pub fn download_and_verify_artifact(
         ));
     }
 
+    crate::tls::install_default();
     let config = ureq::Agent::config_builder()
         .timeout_global(Some(timeout))
         .http_status_as_error(false)

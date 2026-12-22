@@ -371,6 +371,9 @@ impl WsByteStream {
         tls_ureq_config: &ureq::config::Config,
         heartbeat_interval: Duration,
     ) -> Result<Self> {
+        // Every connection, whatever built its config, reaches ureq's rustls connector through
+        // here, and ureq takes rustls's process-default provider.
+        crate::tls::install_default();
         let parsed =
             parse_ws_url_for_api_inner(ws_url, ticket, api_origin_url, allow_unlock_sibling)?;
         let (transport, raw_sock) = connect_outer(&parsed, deadline, tls_ureq_config)?;

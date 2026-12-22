@@ -35,7 +35,7 @@ where
 {
     let agent_cert = agent.self_signed_client_cert_der();
     let agent_key = agent.pkcs8_private_key_der();
-    let provider = Arc::new(crate::tls::ring_provider());
+    let provider = Arc::new(crate::tls::provider());
     let algs = provider.signature_verification_algorithms;
     let leaf = inspect_leaf(agent_cert.as_ref(), &algs).expect("valid synthetic leaf");
     let server_cfg = Arc::new(
@@ -122,7 +122,7 @@ where
     F: Fn(&str, &[u8]) -> String + Send + 'static,
 {
     let (cert_der, pkcs8_der, cert_pem, spki_sha) = generate_test_hermes_gate_cert(vm_id);
-    let provider = Arc::new(crate::tls::ring_provider());
+    let provider = Arc::new(crate::tls::provider());
     let server_cfg = Arc::new(
         ServerConfig::builder_with_provider(provider)
             .with_protocol_versions(&[&rustls::version::TLS13])
@@ -156,7 +156,7 @@ pub fn test_hermes_gate_cert(vm_id: &str) -> (String, [u8; 32]) {
     (cert_pem, spki_sha)
 }
 
-fn generate_test_hermes_gate_cert(vm_id: &str) -> (Vec<u8>, Vec<u8>, String, [u8; 32]) {
+pub(crate) fn generate_test_hermes_gate_cert(vm_id: &str) -> (Vec<u8>, Vec<u8>, String, [u8; 32]) {
     let rng = SystemRandom::new();
     let pkcs8 = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, &rng)
         .expect("generate p256 key");

@@ -74,6 +74,7 @@ pub fn fetch(url: &str, allowed: &Allowed, max: u64, timeout: Duration) -> Resul
         } else {
             None
         };
+        crate::tls::install_default();
         let config = ureq::Agent::config_builder()
             .proxy(proxy)
             .timeout_global(Some(timeout))

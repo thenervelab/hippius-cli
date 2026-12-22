@@ -164,7 +164,7 @@ fn synthetic_localhost_tls() -> (Vec<u8>, Arc<ServerConfig>) {
         &[leaf_tbs, alg_id, encode_tlv(0x03, &leaf_sig_bits)].concat(),
     );
 
-    let provider = Arc::new(crate::tls::ring_provider());
+    let provider = Arc::new(crate::tls::provider());
     let server_cfg = Arc::new(
         ServerConfig::builder_with_provider(provider)
             .with_safe_default_protocol_versions()

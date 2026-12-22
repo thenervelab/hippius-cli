@@ -27,6 +27,7 @@ mod units;
 use std::process::ExitCode;
 
 fn main() -> ExitCode {
+    hippius::tls::install_default();
     let args: Vec<std::ffi::OsString> = std::env::args_os().collect();
     run::run(&args)
 }

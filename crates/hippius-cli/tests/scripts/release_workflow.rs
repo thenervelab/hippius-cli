@@ -498,9 +498,9 @@ fn the_action_refuses_an_unknown_package() {
     }
 }
 
-/// The action maps the checkout and the cargo home to fixed names and builds ring's C for
-/// musl with musl-gcc, for the build steps after it and for the rest of the job, so the same
-/// commit builds the same bytes on any runner.
+/// The action maps the checkout and the cargo home to fixed names and builds the C of ring and
+/// aws-lc for musl with musl-gcc, for the build steps after it and for the rest of the job, so
+/// the same commit builds the same bytes on any runner.
 #[test]
 fn the_action_remaps_the_build_paths_for_the_rest_of_the_job() {
     let action = workflow::release_build_action();

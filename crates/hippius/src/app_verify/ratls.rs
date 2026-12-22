@@ -251,7 +251,7 @@ fn leaf_spki_for_tls13(der: &[u8]) -> Result<SubjectPublicKeyInfoDer<'_>, rustls
     Ok(SubjectPublicKeyInfoDer::from(parsed.spki_raw))
 }
 
-/// Builds the TLS 1.3 client configuration for the app's `tls.port`: `ring` provider, TLS 1.3
+/// Builds the TLS 1.3 client configuration for the app's `tls.port`: aws-lc-rs provider, TLS 1.3
 /// only, [`RaTlsVerifier`], no client auth, no resumption, no 0-RTT, and no ALPN.
 ///
 /// # Errors
@@ -262,11 +262,12 @@ fn leaf_spki_for_tls13(der: &[u8]) -> Result<SubjectPublicKeyInfoDer<'_>, rustls
     reason = "public API returns Result for caller compatibility"
 )]
 pub fn app_client_config() -> Result<Arc<ClientConfig>, String> {
-    let provider = Arc::new(crate::tls::ring_provider());
+    crate::tls::install_default();
+    let provider = Arc::new(crate::tls::provider());
     let algs = provider.signature_verification_algorithms;
     let mut cfg = ClientConfig::builder_with_provider(provider)
         .with_protocol_versions(&[&rustls::version::TLS13])
-        .expect("ring provider supports TLS 1.3")
+        .expect("the aws-lc-rs provider supports TLS 1.3")
         .dangerous()
         .with_custom_certificate_verifier(Arc::new(RaTlsVerifier::new(algs)))
         .with_no_client_auth();
@@ -871,7 +872,7 @@ fn connect_ra_tls_on_sock(
         conn.peer_certificates(),
     );
     let leaf_der = check_handshake_state(proto, kind, certs)?;
-    let algs = crate::tls::ring_provider().signature_verification_algorithms;
+    let algs = crate::tls::provider().signature_verification_algorithms;
     let leaf = inspect_leaf(leaf_der.as_ref(), &algs)?;
     let evidence_alpn = conn.alpn_protocol() == Some(EVIDENCE_ALPN);
     Ok(KeptSession {
@@ -1449,7 +1450,7 @@ mod tests {
         assert_eq!(decode_cmw_extension(&ext).unwrap(), ev_json);
         assert!(encode_cmw_extension(&vec![b'x'; MAX_EXTENSION_LEN + 1]).is_err());
 
-        let algs = crate::tls::ring_provider().signature_verification_algorithms;
+        let algs = crate::tls::provider().signature_verification_algorithms;
         let base = CertOpts {
             extn_value: Some(&ext),
             fault: CertFault::None,
@@ -1529,7 +1530,7 @@ mod tests {
     }
 
     fn server_cfg(cert_der: Vec<u8>, pkcs8_der: Vec<u8>, alpn: bool) -> Arc<ServerConfig> {
-        let provider = Arc::new(crate::tls::ring_provider());
+        let provider = Arc::new(crate::tls::provider());
         let key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(pkcs8_der));
         let signing_key = provider.key_provider.load_private_key(key).unwrap();
         let ck = Arc::new(rustls::sign::CertifiedKey::new(
@@ -1842,7 +1843,7 @@ mod tests {
         );
 
         // inspect_leaf + check_webpki_spki + RaTlsVerifier branches.
-        let algs = crate::tls::ring_provider().signature_verification_algorithms;
+        let algs = crate::tls::provider().signature_verification_algorithms;
         let (no_ext_cert, _, _) = build_p256_cert(CertOpts {
             extn_value: None,
             fault: CertFault::None,
@@ -1923,7 +1924,7 @@ mod tests {
             extn_value: None,
             fault: CertFault::None,
         });
-        let prov12 = Arc::new(crate::tls::ring_provider());
+        let prov12 = Arc::new(crate::tls::provider());
         let sk12 = prov12
             .key_provider
             .load_private_key(PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(tls12_key)))
@@ -2342,8 +2343,14 @@ mod tests {
         let eof_port = eof_ln.local_addr().unwrap().port();
         let eof_thr = std::thread::spawn(move || {
             let (mut s, _) = eof_ln.accept().unwrap();
-            let mut client_hello = [0_u8; 1024];
-            drop(s.read(&mut client_hello));
+            // The whole ClientHello record is read, so closing sends a FIN and not a reset
+            // for unread data: the client must see a clean EOF mid-handshake. Its size depends
+            // on the key shares offered (about 1.2 KB more with the post-quantum one).
+            let mut header = [0_u8; 5];
+            s.read_exact(&mut header).unwrap();
+            let mut client_hello =
+                vec![0_u8; usize::from(u16::from_be_bytes([header[3], header[4]]))];
+            s.read_exact(&mut client_hello).unwrap();
         });
         assert!(
             connect_ra_tls(

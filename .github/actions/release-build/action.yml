@@ -34,8 +34,8 @@ runs:
             ;;
         esac
 
-    # Linux: each musl target is built natively, so the C in ring compiles with musl-gcc and
-    # no cross toolchain, and the static binary runs on any distribution.
+    # Linux: each musl target is built natively, so the C in ring and aws-lc compiles with
+    # musl-gcc and no cross toolchain, and the static binary runs on any distribution.
     - name: Install musl-gcc
       if: runner.os == 'Linux'
       shell: bash
@@ -51,9 +51,10 @@ runs:
 
     - name: Remap the build paths
       # The checkout and the cargo home are runner paths that would land in the binary's
-      # panic locations; mapped to fixed names, the same commit builds the same bytes. ring's
-      # C goes through musl-gcc for the musl targets: cc-rs reads the variable for the target
-      # it builds, so the macOS targets ignore both. GITHUB_ENV carries all three to the
+      # panic locations; mapped to fixed names, the same commit builds the same bytes. The C
+      # of ring and of aws-lc (aws-lc-sys, rustls's crypto provider) goes through musl-gcc for
+      # the musl targets: cc-rs reads the variable for the target it builds, so the macOS
+      # targets ignore both. GITHUB_ENV carries all three to the
       # build steps below and to any later step of the job, such as the reproducibility
       # rebuild in release-check.yml.
       shell: bash

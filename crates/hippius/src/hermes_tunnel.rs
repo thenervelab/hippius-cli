@@ -215,7 +215,7 @@ pub fn resolve_hermes_gate_trust(cert_pem: Option<&str>, spki_sha256: [u8; 32]) 
 /// Returns a [`Failure::Validation`] error if `cert_pem` is not one valid certificate.
 pub fn hermes_gate_cert_spki_sha256(cert_pem: &str) -> Result<[u8; 32]> {
     let cert_der = decode_single_cert_pem(cert_pem)?;
-    let algs = crate::tls::ring_provider().signature_verification_algorithms;
+    let algs = crate::tls::provider().signature_verification_algorithms;
     inspect_leaf(cert_der.as_ref(), &algs)
         .map(|leaf| leaf.spki_sha256)
         .map_err(|e| {
@@ -588,7 +588,8 @@ pub fn build_hermes_tls_client(
 ) -> Result<HermesGateTlsClient> {
     let server_name = hermes_gate_server_name(vm_id)?;
     let expected_dns = format!("{vm_id}.{HERMES_GATE_DOMAIN_SUFFIX}");
-    let provider = Arc::new(crate::tls::ring_provider());
+    crate::tls::install_default();
+    let provider = Arc::new(crate::tls::provider());
     let algs = provider.signature_verification_algorithms;
 
     let mut cfg = match trust {
@@ -623,7 +624,7 @@ pub fn build_hermes_tls_client(
                 .expect("webpki-verified leaf certificate is valid for RootCertStore");
             ClientConfig::builder_with_provider(provider)
                 .with_protocol_versions(&[&rustls::version::TLS13])
-                .expect("ring provider supports TLS 1.3")
+                .expect("the aws-lc-rs provider supports TLS 1.3")
                 .with_root_certificates(roots)
                 .with_no_client_auth()
         }
@@ -631,7 +632,7 @@ pub fn build_hermes_tls_client(
             let verifier = Arc::new(HermesPinnedSpkiVerifier::new(algs, *pin, vm_id));
             ClientConfig::builder_with_provider(provider)
                 .with_protocol_versions(&[&rustls::version::TLS13])
-                .expect("ring provider supports TLS 1.3")
+                .expect("the aws-lc-rs provider supports TLS 1.3")
                 .dangerous()
                 .with_custom_certificate_verifier(verifier)
                 .with_no_client_auth()

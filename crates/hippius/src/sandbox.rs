@@ -707,7 +707,7 @@ pub(crate) fn verify_attestation_block(
     if let Some(cert_b64) = att.ratls_cert_b64.as_deref().filter(|s| !s.is_empty()) {
         let cert_der = Base64::decode_vec(cert_b64)
             .map_err(|_| attestation_err("`attestation.ratls_cert_b64` is not valid base64"))?;
-        let algs = crate::tls::ring_provider().signature_verification_algorithms;
+        let algs = crate::tls::provider().signature_verification_algorithms;
         let leaf = inspect_leaf(&cert_der, &algs)
             .map_err(|why| attestation_err(format!("invalid `ratls_cert_b64`: {why}")))?;
         if !ct_eq(&leaf.spki_sha256, &expected_spki) {
@@ -1223,7 +1223,8 @@ fn build_mtls_config(
     expected_spki_sha256: [u8; 32],
     owner_key: &SandboxOwnerKey,
 ) -> Arc<ClientConfig> {
-    let provider = Arc::new(crate::tls::ring_provider());
+    crate::tls::install_default();
+    let provider = Arc::new(crate::tls::provider());
     let algs = provider.signature_verification_algorithms;
     let verifier = Arc::new(PinnedRaTlsVerifier {
         algs,
@@ -1233,7 +1234,7 @@ fn build_mtls_config(
     let key = owner_key.pkcs8_private_key_der();
     let mut cfg = ClientConfig::builder_with_provider(provider)
         .with_protocol_versions(&[&rustls::version::TLS13])
-        .expect("ring provider supports TLS 1.3")
+        .expect("the aws-lc-rs provider supports TLS 1.3")
         .dangerous()
         .with_custom_certificate_verifier(verifier)
         .with_client_auth_cert(vec![cert], key)

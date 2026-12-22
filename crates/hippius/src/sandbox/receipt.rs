@@ -529,7 +529,7 @@ mod tests {
         let owner = SandboxOwnerKey::generate().unwrap();
         let agent = SandboxOwnerKey::generate().unwrap();
         let agent_cert = agent.self_signed_client_cert_der();
-        let algs = crate::tls::ring_provider().signature_verification_algorithms;
+        let algs = crate::tls::provider().signature_verification_algorithms;
         let agent_leaf = inspect_leaf(agent_cert.as_ref(), &algs).unwrap();
 
         // The VCEK has expired since: a receipt is a record of a run, and stays valid.
