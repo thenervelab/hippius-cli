@@ -6,6 +6,15 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- `@hippius/mcp` (`sdk/mcp`) pins `hippius` `v0.33.0`, from `v0.30.0`: its four tarball digests are the lines of that release's `SHA256SUMS`, checked against GitHub's own asset digests and, in CI, against the file's Sigstore signature. `downloadHttps` takes the `https.get` and the host allowlist as options, for tests.
+- CI runs the three SDK test suites, which no job ran before: `sdk-node` runs `node --test` for `sdk/mcp` (Node.js 20, 22.20 and 24) and `sdk/typescript` (22.6, 22.20 and 24), and `sdk-python` runs pytest for `sdk/python` (Python 3.10 and 3.14). `mcp-pin` checks the launcher's pinned digests against the pinned release's `SHA256SUMS` and its Sigstore bundle with `cosign`.
+
+### Fixed
+
+- The Python (`hippius-sandbox`) and TypeScript (`@hippius/sandbox`) SDKs ran the first `hippius` on `PATH` with `HIPPIUS_TOKEN` in its environment and checked nothing about it, so the unrelated `hippius` script of the retired IPFS Python SDK (PyPI `hippius` 0.2.x) received the token. Before they run an executable, they now run `hippius --version` with no `HIPPIUS_*` variable in its environment and raise `HippiusBinaryError` unless it reports `hippius` `0.29.0` or newer (`MIN_CLI_VERSION`, as in `@hippius/mcp`). They read the `HIPPIUS_BIN` environment variable when `hippius_bin` / `hippiusBin` is not given; `hippius_bin` now defaults to `None`.
+
 ## [0.33.0] - 2026-12-21
 
 `hippius compute kubernetes` adds `versions`, `clusters create`, and `clusters reissue-kubeconfig`; managed databases add the `2xl` and `4xl` sizes and `restore --tier/--size/--name`; `hippius hermes launch` defaults to `claude-opus-5-5`; a foreground `hippius sandbox exec` and `hippius sandbox convert-to-vm` report an interrupt by SIGINT or SIGTERM before they die by it; and `hippius drive install` names the source to build from where no frozen build exists.
