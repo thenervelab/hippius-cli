@@ -24,13 +24,14 @@
 //! dies by the signal in the watcher's place ([`release`]). [`ENDING`] lets one thread print.
 //!
 //! Lock order: [`ENDING`] first, then [`REPORT`] or [`REMOVE`], never those two together
-//! ([`finish`] reads [`REMOVE`] while it holds [`ENDING`]). A thread takes the report only while it holds
-//! [`ENDING`] (or after waiting for it in vain, when the holder took it already), so the report
-//! is taken once, by the thread that then prints it or, with no signal caught, discards it.
+//! ([`finish`] reads [`REMOVE`] while it holds [`ENDING`]). A thread takes an armed failure only
+//! while it holds [`ENDING`] (or after waiting for it in vain, when the holder took it already),
+//! so each is taken once, by the thread that then prints it or, with no signal caught, discards
+//! it. Guards nest: a signal prints the failure armed last ([`REPORT`]).
 
 use std::io::ErrorKind;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Mutex, MutexGuard, Once, PoisonError, TryLockError};
 use std::time::{Duration, Instant};
 
@@ -40,8 +41,14 @@ use signal_hook::iterator::Signals;
 
 use crate::output::{self, Mode};
 
-/// The failure a signal prints, set by [`report_on_signal`] and cleared when its [`Armed`] drops.
-static REPORT: Mutex<Option<(Mode, Error)>> = Mutex::new(None);
+/// The failures armed by [`report_on_signal`], oldest first, each under the number of its
+/// [`Armed`], which removes it when dropped. A signal prints the last one: guards nest (a
+/// conversion arms one for the launched VM, then one per step inside it), and an inner guard's
+/// drop leaves the outer one's failure armed again.
+static REPORT: Mutex<Vec<(u64, Mode, Error)>> = Mutex::new(Vec::new());
+
+/// The number the next [`Armed`] takes, so each removes its own failure from [`REPORT`].
+static NEXT_ARMED: AtomicU64 = AtomicU64::new(0);
 
 /// The directories a signal removes, set by [`remove_on_signal`], each with the mode a failure
 /// to remove it is printed in; each leaves when its [`Removal`] drops.
@@ -62,17 +69,22 @@ const ENDING_WAIT: Duration = Duration::from_secs(5);
 static WATCH: Once = Once::new();
 
 /// Until the guard it returns is dropped, SIGINT or SIGTERM prints `error` as
-/// [`output::failure`] prints it, then ends `hippius` by the signal. A later call replaces
-/// `error`. Once a signal is caught, dropping the guard ends the run that way too, so an error
+/// [`output::failure`] prints it, then ends `hippius` by the signal. A later call arms its own
+/// failure in its place until that guard drops, after which `error` is armed again. Once a
+/// signal is caught, dropping the guard ends the run that way too, so an error
 /// the signal caused in the command (`EINTR`) is never printed in the report's place. A signal
 /// ignored when `hippius` started is left ignored on Linux; when the handler cannot be
 /// installed, the signals keep their default action, as before.
 pub(crate) fn report_on_signal(mode: Mode, error: Error) -> Armed {
     #[cfg(test)]
     ARMED_HERE.with_borrow_mut(|armed| armed.push(Some(error.message().to_owned())));
-    *REPORT.lock().unwrap_or_else(PoisonError::into_inner) = Some((mode, error));
+    let id = NEXT_ARMED.fetch_add(1, Ordering::Relaxed);
+    REPORT
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .push((id, mode, error));
     watch();
-    Armed
+    Armed { id }
 }
 
 /// Until the guard it returns is dropped, SIGINT or SIGTERM removes `dir` and all it holds
@@ -112,7 +124,11 @@ fn watch() {
             },
             |signal| {
                 let number = usize::try_from(signal).expect("SIGINT and SIGTERM are positive");
-                drop(signal_hook::flag::register_usize(signal, &CAUGHT, number));
+                // `Signals::new` above registered this signal, which installed its handler, so
+                // this only adds an action to it, with no system call: signal-hook-registry
+                // 1.4's `register_unchecked_impl` fails only where it installs a handler.
+                signal_hook::flag::register_usize(signal, &CAUGHT, number)
+                    .expect("the watcher's registration installed the handler of this signal");
             },
         );
     });
@@ -132,19 +148,22 @@ fn install(
     }
 }
 
-/// Clears the armed report when dropped: a signal from then on ends `hippius` printing nothing,
-/// as the default action does. The command drops it before it returns, so the failure or the
-/// document it returns is printed alone. Dropped after a signal was caught, it ends the run
-/// instead ([`release`]).
+/// Removes its failure from the armed ones when dropped: a signal from then on prints the one
+/// armed before it, or, with none, ends `hippius` printing nothing, as the default action does.
+/// The command drops it before it returns, so the failure or the document it returns is
+/// printed alone. Dropped after a signal was caught, it ends the run instead ([`release`]).
 #[derive(Debug)]
 #[must_use = "the report is disarmed when this is dropped"]
-pub(crate) struct Armed;
+pub(crate) struct Armed {
+    /// The number its failure is armed under in [`REPORT`].
+    id: u64,
+}
 
 impl Drop for Armed {
     fn drop(&mut self) {
         #[cfg(test)]
         ARMED_HERE.with_borrow_mut(|armed| armed.push(None));
-        release(Disarm::Report);
+        release(Disarm::Report(self.id));
     }
 }
 
@@ -169,22 +188,23 @@ impl Drop for Removal {
 /// What a dropped guard gives up.
 #[derive(Debug, Clone, Copy)]
 enum Disarm {
-    /// The armed report ([`Armed`]).
-    Report,
+    /// The failure armed under this number ([`Armed`]).
+    Report(u64),
     /// One directory to remove ([`Removal`]), which leaves the report armed.
     Directory,
 }
 
-/// What a guard does when dropped. With no signal caught, an [`Armed`] discards the report and a
-/// [`Removal`] does nothing more. Once one was caught, either ends the run as the watcher thread
-/// would ([`finish`]) and does not return, so an error the signal caused in the command
-/// (`EINTR`) is never printed in the report's place. An [`Armed`] takes the report before it
-/// reads [`CAUGHT`]: read first, a signal landing between the two would let the watcher print
-/// the report while the command goes on to print its success.
+/// What a guard does when dropped. With no signal caught, an [`Armed`] discards its failure and
+/// a [`Removal`] does nothing more. Once one was caught, either ends the run as the watcher
+/// thread would ([`finish`]) and does not return, so an error the signal caused in the command
+/// (`EINTR`) is never printed in the report's place; the failure printed is the one armed last
+/// when the signal came, the dropped guard's own if it was. An [`Armed`] takes its failure
+/// before it reads [`CAUGHT`]: read first, a signal landing between the two would let the
+/// watcher print the failure while the command goes on to print its success.
 fn release(disarm: Disarm) {
     let ending = lock_within(&ENDING, ENDING_WAIT);
     let report = match disarm {
-        Disarm::Report => take_report(),
+        Disarm::Report(id) => disarm_report(id),
         Disarm::Directory => None,
     };
     let caught = CAUGHT.load(Ordering::SeqCst);
@@ -194,9 +214,19 @@ fn release(disarm: Disarm) {
     }
 }
 
-/// Takes the armed report, leaving none.
+/// Takes the failure armed last, the one a signal prints, leaving those armed before it.
 fn take_report() -> Option<(Mode, Error)> {
-    REPORT.lock().unwrap_or_else(PoisonError::into_inner).take()
+    let mut armed = REPORT.lock().unwrap_or_else(PoisonError::into_inner);
+    armed.pop().map(|(_, mode, error)| (mode, error))
+}
+
+/// Removes the failure armed under `id`, and returns it when it was the one armed last, the one
+/// a signal would print.
+fn disarm_report(id: u64) -> Option<(Mode, Error)> {
+    let mut armed = REPORT.lock().unwrap_or_else(PoisonError::into_inner);
+    let at = armed.iter().position(|(armed_id, _, _)| *armed_id == id)?;
+    let (_, mode, error) = armed.remove(at);
+    (at == armed.len()).then_some((mode, error))
 }
 
 #[cfg(test)]
@@ -508,6 +538,52 @@ mod tests {
         assert_eq!(error["error"]["message"], "the armed report");
         assert_eq!(error["error"]["side_effects"], "partial");
         assert!(!stderr.contains("Interrupted system call"), "{stderr}");
+    }
+
+    /// The child half of [`an_inner_guard_dropped_leaves_the_outer_report_armed`]: an outer
+    /// guard and an inner one, as `convert-to-vm` arms for the launched VM and then for one step,
+    /// and a real SIGINT after the inner one is dropped.
+    #[test]
+    #[ignore = "a child process of the test below runs it"]
+    fn child_signalled_after_an_inner_guard_dropped() {
+        assert!(
+            std::env::var_os(CHILD).is_some(),
+            "only its parent test runs it"
+        );
+        let outer = Error::new(hippius::Failure::PartialFailure, "the outer report");
+        let outer = report_on_signal(Mode::Json, outer);
+        let inner = Error::new(hippius::Failure::PartialFailure, "the inner report");
+        drop(report_on_signal(Mode::Json, inner));
+        signal_hook::low_level::raise(SIGINT).unwrap();
+        drop(outer);
+    }
+
+    /// Dropping an inner guard arms the outer guard's report again, so a signal in the rest of
+    /// the outer step still prints what was launched (#268).
+    #[test]
+    fn an_inner_guard_dropped_leaves_the_outer_report_armed() {
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "interrupt::tests::child_signalled_after_an_inner_guard_dropped",
+                "--ignored",
+                "--nocapture",
+                "--test-threads=1",
+            ])
+            .env(CHILD, "1")
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        #[cfg(not(coverage))]
+        {
+            use std::os::unix::process::ExitStatusExt as _;
+            assert_eq!(output.status.signal(), Some(SIGINT), "{stderr}");
+        }
+        #[cfg(coverage)]
+        assert_eq!(output.status.code(), Some(128 + SIGINT), "{stderr}");
+        let error: serde_json::Value =
+            serde_json::from_str(&stderr).expect("one JSON error object");
+        assert_eq!(error["error"]["message"], "the outer report");
     }
 
     /// The child half of [`a_removal_dropped_after_a_real_sigint_removes_the_directory`]: as
