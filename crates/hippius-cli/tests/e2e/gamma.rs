@@ -102,9 +102,11 @@ fn a_hotkey_is_linked_with_its_signature_of_the_challenge() {
     assert_eq!(requests[1].path(), LINK);
     let sent = requests[1].json();
     assert_eq!(sent["nonce"], NONCE);
-    let signature = sent["signature"].as_str().unwrap();
-    assert_eq!(signature.len(), 130, "{signature}");
-    assert!(signature.starts_with("0x"));
+    crate::auth::assert_sr25519_signed(
+        HOTKEY,
+        &message(HOTKEY),
+        sent["signature"].as_str().unwrap(),
+    );
 }
 
 #[test]
@@ -589,7 +591,7 @@ fn the_gamma_refusals_name_what_helps() {
         let body = json!({"code": code, "detail": "refused"}).to_string();
         let server = Server::start(vec![crate::common::any_request(Reply::json(status, &body))]);
         let run = Hippius::against(&Home::new(), &server).run(&args);
-        assert_ne!(run.code(), Some(0), "{args:?}");
+        assert_eq!(run.code(), Some(1), "{args:?}");
         let error = run.error();
         assert_eq!(error["details"]["code"], code, "{args:?}");
         assert!(

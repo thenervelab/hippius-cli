@@ -1244,6 +1244,82 @@ fn the_token_is_checked_after_argv_reveal_and_dry_run_and_before_the_question() 
     assert!(server.requests().is_empty());
 }
 
+/// The 32-byte public key of the SS58 address `ss58`: base58 of the prefix byte 42, the key,
+/// and a two-byte checksum.
+fn ss58_public_key(ss58: &str) -> [u8; 32] {
+    const ALPHABET: &[u8] = b"123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
+    let mut bytes: Vec<u8> = Vec::new();
+    for c in ss58.bytes() {
+        let mut carry = ALPHABET
+            .iter()
+            .position(|&a| a == c)
+            .expect("an SS58 address is base58");
+        for byte in bytes.iter_mut().rev() {
+            carry += usize::from(*byte) * 58;
+            *byte = u8::try_from(carry & 0xff).expect("masked to a byte");
+            carry >>= 8;
+        }
+        while carry > 0 {
+            bytes.insert(0, u8::try_from(carry & 0xff).expect("masked to a byte"));
+            carry >>= 8;
+        }
+    }
+    assert_eq!(
+        bytes.len(),
+        35,
+        "prefix 42, a 32-byte key, a 2-byte checksum"
+    );
+    assert_eq!(bytes[0], 42);
+    bytes[1..33].try_into().expect("32 bytes")
+}
+
+fn unhex(text: &str) -> Vec<u8> {
+    let digits = text.strip_prefix("0x").expect("a signature starts with 0x");
+    (0..digits.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&digits[i..i + 2], 16).expect("hex digits"))
+        .collect()
+}
+
+/// Asserts that `signature` is the raw-bytes sr25519 signature of `message` by the key of the
+/// SS58 address `ss58`, in the `substrate` signing context the API verifies.
+pub(crate) fn assert_sr25519_signed(ss58: &str, message: &str, signature: &str) {
+    let public = schnorrkel::PublicKey::from_bytes(&ss58_public_key(ss58))
+        .expect("an SS58 address holds a public key");
+    let signature = schnorrkel::Signature::from_bytes(&unhex(signature))
+        .expect("`hippius` sends a 64-byte sr25519 signature");
+    assert!(
+        public
+            .verify_simple(b"substrate", message.as_bytes(), &signature)
+            .is_ok(),
+        "the sr25519 signature is not one of {message:?} by {ss58}"
+    );
+}
+
+/// Asserts that `signature` (`r || s || v`) is the EIP-191 signature of `message` by the
+/// Ethereum address `address`, recovered with libsecp256k1.
+fn assert_eip191_signed(address: &str, message: &str, signature: &str) {
+    use sha3::Digest as _;
+
+    let bytes = unhex(signature);
+    assert_eq!(bytes.len(), 65, "r, s and v");
+    let recid =
+        secp256k1::ecdsa::RecoveryId::try_from(i32::from(bytes[64]) - 27).expect("`v` is 27 or 28");
+    let signature = secp256k1::ecdsa::RecoverableSignature::from_compact(&bytes[..64], recid)
+        .expect("`r` and `s` are scalars");
+    let prefixed = format!("\x19Ethereum Signed Message:\n{}{message}", message.len());
+    let digest: [u8; 32] = sha3::Keccak256::digest(prefixed.as_bytes()).into();
+    let public = secp256k1::Secp256k1::new()
+        .recover_ecdsa(secp256k1::Message::from_digest(digest), &signature)
+        .expect("a valid signature recovers a key")
+        .serialize_uncompressed();
+    let hashed: [u8; 32] = sha3::Keccak256::digest(&public[1..]).into();
+    let recovered = hashed[12..]
+        .iter()
+        .fold(String::new(), |hex, b| hex + &format!("{b:02x}"));
+    assert_eq!(format!("0x{recovered}"), address.to_ascii_lowercase());
+}
+
 #[test]
 fn wallet_login_generates_0600_phrase_signs_sr25519_challenge_and_never_leaks_secrets() {
     use std::os::unix::fs::PermissionsExt as _;
@@ -1315,13 +1391,16 @@ fn wallet_login_generates_0600_phrase_signs_sr25519_challenge_and_never_leaks_se
     assert_eq!(reqs[0].json()["substrate_address"], derived.ss58_address());
     assert_eq!(reqs[1].json()["address"], derived.evm_address());
     assert_eq!(reqs[1].json()["challenge"], nonce);
-    assert_eq!(reqs[1].json()["signature"].as_str().unwrap().len(), 132);
-    assert_eq!(
-        reqs[1].json()["substrate_signature"]
-            .as_str()
-            .unwrap()
-            .len(),
-        130
+    let sent = reqs[1].json();
+    assert_eip191_signed(
+        derived.evm_address(),
+        &msg,
+        sent["signature"].as_str().unwrap(),
+    );
+    assert_sr25519_signed(
+        derived.ss58_address(),
+        &msg,
+        sent["substrate_signature"].as_str().unwrap(),
     );
 
     Hippius::tokenless(&home, &server)
@@ -1344,6 +1423,49 @@ fn wallet_login_generates_0600_phrase_signs_sr25519_challenge_and_never_leaks_se
             wallet_str,
         ])
         .fails(2, "usage");
+}
+
+/// A challenge of another site is not signed: an API at another origin, here this machine,
+/// cannot relay the console's sign-in and get it signed.
+#[test]
+fn wallet_login_refuses_a_challenge_of_another_site() {
+    use serde_json::json;
+
+    let phrase_text = crate::common::SEED_PHRASES[0];
+    let key = hippius::WalletKey::from_phrase(phrase_text, &hippius::Source::Default).unwrap();
+    let nonce = "3f9ce21a8b7d4c6e5f0a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0c1d2e";
+    let message = format!(
+        "console.hippius.com wants you to sign in with your Ethereum account:\n{}\n\n\
+         Sign in to Hippius. Sign this only in a Hippius app or on console.hippius.com.\n\n\
+         URI: https://console.hippius.com\nVersion: 1\nChain ID: 1\nNonce: {nonce}\n\
+         Issued At: 2026-12-15T12:00:00Z",
+        key.evm_address()
+    );
+    let challenge = json!({"challenge": nonce, "message": message}).to_string();
+    let server = Server::start(vec![route(
+        "POST",
+        "/api/auth/mnemonic/",
+        Reply::json(200, &challenge),
+    )]);
+    let home = Home::new();
+    let phrase_file = home.file("wallet.key", format!("{phrase_text}\n").as_bytes());
+    let err = Hippius::tokenless(&home, &server)
+        .run(&[
+            "auth",
+            "wallet",
+            "--phrase-file",
+            phrase_file.to_str().unwrap(),
+            "--yes",
+        ])
+        .fails(1, "internal");
+    let text = err["message"].as_str().unwrap();
+    assert!(
+        text.contains("is for a site that is not this API's"),
+        "{err}"
+    );
+    assert!(text.contains("signed nothing"), "{err}");
+    assert_eq!(err["side_effects"], "none");
+    assert_eq!(server.only_request().path(), "/api/auth/mnemonic/");
 }
 
 #[test]
@@ -1455,6 +1577,34 @@ fn wallet_login_overwrite_confirmation_token_redaction_and_side_effects() {
     }
 }
 
+/// Runs `hippius auth wallet` against the four faulty answers `server` queues next (no
+/// challenge, another Substrate address, no token, a malformed token), and checks that each is
+/// refused with its own message and side effects and leaves the stored token as it was.
+fn assert_wallet_refusals_store_nothing(home: &Home, server: &Server, phrase_str: &str) {
+    let stored = home.config_text();
+    assert!(stored.contains("tok_wallet_second_887766"), "{stored}");
+    for (why, side_effects) in [
+        ("cannot request a wallet sign-in challenge", "none"),
+        ("the API verified a different Substrate address", "partial"),
+        ("cannot verify the wallet sign-in signature", "partial"),
+        ("the API returned a malformed token", "partial"),
+    ] {
+        let err = Hippius::tokenless(home, server)
+            .run(&["auth", "wallet", "--phrase-file", phrase_str, "--yes"])
+            .fails(1, "internal");
+        assert!(
+            err["message"]
+                .as_str()
+                .expect("an error has a message")
+                .contains(why),
+            "{err}"
+        );
+        assert_eq!(err["side_effects"], side_effects, "{err}");
+        // A refused answer stores nothing: the profile keeps the token it had.
+        assert_eq!(home.config_text(), stored, "{why}");
+    }
+}
+
 #[test]
 fn wallet_login_covers_existing_file_stdin_env_warning_and_server_error_branches() {
     use serde_json::json;
@@ -1533,12 +1683,9 @@ fn wallet_login_covers_existing_file_stdin_env_warning_and_server_error_branches
     assert_eq!(doc["ss58_address"], ss58);
     assert_eq!(doc["stored"], true);
 
-    for _ in 0..4 {
-        Hippius::tokenless(&home, &server)
-            .run(&["auth", "wallet", "--phrase-file", phrase_str, "--yes"])
-            .fails(1, "internal");
-    }
+    assert_wallet_refusals_store_nothing(&home, &server, phrase_str);
 
+    // Root writes into a directory whose mode forbids it, so the case needs another user.
     if !rustix::process::geteuid().is_root() {
         use std::os::unix::fs::PermissionsExt as _;
         let ro_dir = home.path().join("ro_tok_dir");
