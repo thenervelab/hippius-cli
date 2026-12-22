@@ -37,7 +37,7 @@ export const MIN_CLI_VERSION = "0.29.0";
  * fails on a partial update.
  * @type {string | null}
  */
-export const PINNED_CLI_VERSION = "0.30.0";
+export const PINNED_CLI_VERSION = "0.33.0";
 
 /** Binary name, release tarball prefix and tar member name, kept in one place. */
 export const CLI_BIN_NAME = "hippius";
@@ -53,10 +53,10 @@ export const MAX_METADATA_BYTES = 256 * 1024;
  * @type {Record<string, string>}
  */
 export const PINNED_TARBALL_SHA256 = {
-  "aarch64-apple-darwin": "5a931fefb31916ea98c4abd5ffd41cb089817b1b7d848f1e9cf8207aed2d0ffc",
-  "aarch64-unknown-linux-musl": "3916a56eda48df413215ae5ba3950998beaaf10be471749a22b4e6bc7128a0c3",
-  "x86_64-apple-darwin": "51b85c6b3b5a98889fc797f3ece0b836872cc61c24069744dc8822fc611f4847",
-  "x86_64-unknown-linux-musl": "1e8f197f66073cdb0154864e60e41b933253a619f46ffe19ec5d16c77308351a",
+  "aarch64-apple-darwin": "5882297266251af53ae8e570f3f956f0d0a35c5549dce2df02745b78a97ff687",
+  "aarch64-unknown-linux-musl": "58ae0c7c836b75a065c288173ac383ba410fa2f68a6591f00964d434a4d78038",
+  "x86_64-apple-darwin": "4f1d9f3e9f52ca3cafa707a9a15b16643de2eb6a6bb92951c2eedcafd261f130",
+  "x86_64-unknown-linux-musl": "e639f98f3743f091979263c00c06c5c7860fb594b1b4566ce38aad69538284ed",
 };
 
 export const ALLOWED_DOWNLOAD_HOSTS = new Set([
@@ -318,16 +318,19 @@ function installHint(minVersion, pinnedVersion) {
 /**
  * Download an HTTPS URL to `destFile` using `stream/promises` `pipeline`,
  * enforcing TLS 1.2+, an explicit host allowlist, total byte cap, wall-clock deadline,
- * and `res.complete` truncation check.
+ * and `res.complete` truncation check. Every redirect hop is checked against the same scheme
+ * and host rules. `httpsGet` and `allowedHosts` exist for tests; callers leave them unset.
  * @param {string} urlStr
  * @param {string} destFile
- * @param {{ maxBytes?: number, timeoutMs?: number, maxRedirects?: number }} opts
+ * @param {{ maxBytes?: number, timeoutMs?: number, maxRedirects?: number, httpsGet?: typeof https.get, allowedHosts?: ReadonlySet<string> }} opts
  * @returns {Promise<string>}
  */
 export function downloadHttps(urlStr, destFile, opts = {}) {
   const maxBytes = opts.maxBytes ?? MAX_TARBALL_BYTES;
   const timeoutMs = opts.timeoutMs ?? 90_000;
   const maxRedirects = opts.maxRedirects ?? 5;
+  const httpsGet = opts.httpsGet ?? https.get;
+  const allowedHosts = opts.allowedHosts ?? ALLOWED_DOWNLOAD_HOSTS;
 
   return new Promise((resolve, reject) => {
     const parsed = new URL(urlStr);
@@ -335,7 +338,7 @@ export function downloadHttps(urlStr, destFile, opts = {}) {
       reject(new Error(`refusing non-HTTPS download URL: ${urlStr}`));
       return;
     }
-    if (!ALLOWED_DOWNLOAD_HOSTS.has(parsed.hostname)) {
+    if (!allowedHosts.has(parsed.hostname)) {
       reject(new Error(`refusing untrusted download host: ${parsed.hostname}`));
       return;
     }
@@ -356,7 +359,7 @@ export function downloadHttps(urlStr, destFile, opts = {}) {
       }
     };
 
-    const req = https.get(
+    const req = httpsGet(
       parsed,
       {
         minVersion: "TLSv1.2",
@@ -383,6 +386,8 @@ export function downloadHttps(urlStr, destFile, opts = {}) {
             maxBytes,
             timeoutMs,
             maxRedirects: maxRedirects - 1,
+            httpsGet,
+            allowedHosts,
           }).then(resolve, reject);
           return;
         }
