@@ -9,6 +9,13 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Changed
 
 - Every TLS connection `hippius` makes (the console API, extension downloads, App Engine verification and its RA-TLS ports, backup exports, the sandbox and Hermes tunnels) now uses rustls's aws-lc-rs crypto provider in place of ring, and offers the X25519MLKEM768 hybrid post-quantum key exchange first: a session with a server that accepts it cannot be recorded now and decrypted later by a quantum computer that breaks X25519. The ClientHello grows by about 1.2 KB. A server that does not support the group agrees on a classical one (X25519, P-256 or P-384) as before; nothing reports that yet, and a later change will make it visible. Building from source compiles aws-lc's C, so it needs a C compiler on `PATH`, as ring already did ([#262](https://github.com/thenervelab/hippius-cli/pull/262)).
+- `@hippius/mcp` (`sdk/mcp`) pins `hippius` `v0.33.0`, from `v0.30.0`: its four tarball digests are the lines of that release's `SHA256SUMS`, checked against GitHub's own asset digests and, in CI, against the file's Sigstore signature. `downloadHttps` takes the `https.get` and the host allowlist as options, for tests.
+- The Python and TypeScript sandbox SDKs read the `HIPPIUS_BIN` environment variable when `hippius_bin` / `hippiusBin` is not given (a `null` `hippiusBin` counts as not given); `hippius_bin` now defaults to `None`, where it was `"hippius"`.
+- CI runs the three SDK test suites, which no job ran before: `sdk-node` runs `node --test` for `sdk/mcp` (Node.js 20, 22.20 and 24) and `sdk/typescript` (22.6, 22.20 and 24), and `sdk-python` runs pytest for `sdk/python` (Python 3.10 and 3.14). `mcp-pin` checks the launcher's pinned digests against the pinned release's `SHA256SUMS` and its Sigstore bundle with `cosign`.
+
+### Fixed
+
+- The Python (`hippius-sandbox`) and TypeScript (`@hippius/sandbox`) SDKs ran the first `hippius` on `PATH` with `HIPPIUS_TOKEN` in its environment and checked nothing about it, so the unrelated `hippius` script of the retired IPFS Python SDK (PyPI `hippius` 0.2.x) received the token. Before they run an executable, they now run `hippius --version` with no `HIPPIUS_*` variable in its environment and raise `HippiusBinaryError` unless it reports `hippius` `0.29.0` or newer (`MIN_CLI_VERSION`, as in `@hippius/mcp`). Output without the `hippius ` prefix, and prerelease or dev versions, are refused.
 
 ## [0.33.0] - 2026-12-21
 

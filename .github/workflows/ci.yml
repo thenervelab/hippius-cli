@@ -117,8 +117,9 @@ jobs:
       - run: cargo test --workspace --locked
 
   deny:
-    # The only job that queries a service besides the toolchain and crate downloads: the
-    # RustSec advisory database. No job contacts api.hippius.com.
+    # Queries the RustSec advisory database; mcp-pin, the only other job that fetches anything
+    # besides the toolchains and packages it installs, downloads a release's SHA256SUMS from
+    # github.com. No job contacts api.hippius.com.
     runs-on: ubuntu-latest
     timeout-minutes: 10
     env:
@@ -201,3 +202,107 @@ jobs:
       # none, and the flag keeps the audit set the same whether or not one is present, in
       # CI and in a maintainer's shell alike. CONTRIBUTING.md gives the same command.
       - run: zizmor --offline .github
+
+  sdk-node:
+    # The test suites of the two Node.js packages under sdk/: the `@hippius/mcp` launcher and the
+    # `@hippius/sandbox` SDK. Neither has a dependency, so nothing is installed and no npm
+    # registry is used; the tests run fake `hippius` programs, never the CLI or the API.
+    # Each runs on the line of its `engines` minimum (20; 22.6), 22.20 and 24. On Node.js 20 and 22 before 22.20
+    # (OpenSSL 3.0, no X25519MLKEM768) the launcher's bootstrap download cannot reach a server
+    # that requires the post-quantum key exchange; GitHub does not, and these tests download
+    # nothing, so the minimum is still tested here.
+    name: sdk-node (${{ matrix.package }}, Node ${{ matrix.node }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { package: mcp, node: "20" }
+          - { package: mcp, node: "22.20" }
+          - { package: mcp, node: "24" }
+          - { package: typescript, node: "22.6" }
+          - { package: typescript, node: "22.20" }
+          - { package: typescript, node: "24" }
+    defaults:
+      run:
+        working-directory: sdk/${{ matrix.package }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
+        with:
+          node-version: ${{ matrix.node }}
+      - run: node --version
+      # The `test` script of the package: `node --test` over its test files.
+      - run: npm test
+
+  sdk-python:
+    # The `hippius-sandbox` test suite, against a fake `hippius`, on the oldest and the newest
+    # Python the package supports. The package itself has no dependency; only pytest and its own
+    # dependencies are installed, from PyPI.
+    name: sdk-python (Python ${{ matrix.python }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.10", "3.14"]
+    defaults:
+      run:
+        working-directory: sdk/python
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: ${{ matrix.python }}
+      - run: python -m pip install pytest==9.2.0
+      - run: python -m pytest -v tests
+
+  mcp-pin:
+    # The release the `@hippius/mcp` launcher downloads: its compiled-in tarball digests must be
+    # the lines of that release's SHA256SUMS, and that file must carry a valid Sigstore signature
+    # from this repository's release workflow at the release's tag. Besides Node.js and cosign
+    # (fetched by their setup actions), it downloads the two release files from github.com,
+    # retrying a transient failure.
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
+        with:
+          node-version: "24"
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab  # v4.1.4
+        with:
+          # As release.yml: the installer checks this version against a SHA-256 in the action.
+          cosign-release: v3.1.5
+      - name: Check the pinned digests against the signed SHA256SUMS
+        run: |
+          dir="${RUNNER_TEMP}/mcp-pin"
+          mkdir -p "${dir}"
+          # shellcheck disable=SC2016 # JavaScript template literals, not shell expansions.
+          node --input-type=module -e '
+            const m = await import("./sdk/mcp/lib/launcher.mjs");
+            console.log(m.PINNED_CLI_VERSION);
+            for (const [target, digest] of Object.entries(m.PINNED_TARBALL_SHA256)) {
+              console.log(`${digest}  hippius-${target}.tar.gz`);
+            }' > "${dir}/pin"
+          tag="v$(head -n 1 "${dir}/pin")"
+          release="https://github.com/thenervelab/hippius-cli/releases/download/${tag}"
+          for file in SHA256SUMS SHA256SUMS.sigstore.json; do
+            curl --fail --silent --show-error --location --tlsv1.2 \
+              --proto '=https' --proto-redir '=https' --retry 3 --retry-all-errors \
+              --output "${dir}/${file}" "${release}/${file}"
+          done
+          cosign verify-blob "${dir}/SHA256SUMS" --bundle "${dir}/SHA256SUMS.sigstore.json" \
+            --certificate-identity "https://github.com/thenervelab/hippius-cli/.github/workflows/release.yml@refs/tags/${tag}" \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com
+          tail -n +2 "${dir}/pin" | sort > "${dir}/pinned"
+          grep -E '^[0-9a-f]{64}  hippius-[A-Za-z0-9_-]+\.tar\.gz$' "${dir}/SHA256SUMS" | sort > "${dir}/released"
+          diff -u "${dir}/released" "${dir}/pinned"
+          echo "${tag}: the four pinned digests match the signed SHA256SUMS"
