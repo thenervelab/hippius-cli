@@ -7,8 +7,8 @@ use std::path::Path;
 
 use hippius::routes::{self, auth};
 use hippius::{
-    Client, ConfigFile, Error, Request, Response, Result, SecretValue, SideEffects, Source, Token,
-    TokenMetadata, WalletKey, phrase, view_of, without_field,
+    Client, ConfigFile, Error, PhraseFile, Request, Response, Result, SecretValue, SideEffects,
+    Source, Token, TokenMetadata, WalletKey, phrase, view_of, without_field,
 };
 use serde_json::{Value, json};
 use zeroize::Zeroizing;
@@ -24,6 +24,12 @@ const GENERATED_EVM_PLACEHOLDER: &str =
     "<the Ethereum address of the wallet key hippius generates>";
 const GENERATED_SS58_PLACEHOLDER: &str = "<the SS58 address of the wallet key hippius generates>";
 
+/// The wallet key a sign-in uses: one read from the phrase file, or one generated into it.
+enum Wallet {
+    Existing(Box<WalletKey>),
+    Generate(PhraseFile),
+}
+
 /// Runs `hippius auth wallet`.
 pub(super) fn login_wallet(ctx: &Context<'_>, args: &WalletArgs) -> Result<Printed> {
     if args.generate && args.phrase_file == Path::new("-") {
@@ -33,26 +39,26 @@ pub(super) fn login_wallet(ctx: &Context<'_>, args: &WalletArgs) -> Result<Print
             "pass `--phrase-file <path>`, such as `--phrase-file ~/.config/hippius/wallet.key`",
         ));
     }
-    let (existing_key, overwrites_phrase) = if args.generate {
+    let wallet = if args.generate {
         let input = Input {
             path: &args.phrase_file,
             flag: FLAG,
             what: "wallet phrase",
         };
         input.check_not_secret_store()?;
-        let overwrites = hippius::check_phrase_file_for_generate(&args.phrase_file, FLAG)?;
-        (None, overwrites)
+        Wallet::Generate(PhraseFile::check(&args.phrase_file, FLAG)?)
     } else {
-        (Some(load_wallet_key(&args.phrase_file)?), false)
+        Wallet::Existing(Box::new(load_wallet_key(&args.phrase_file)?))
     };
+    let overwrites_phrase = matches!(&wallet, Wallet::Generate(file) if file.holds_phrase());
 
     let login = Login::new(ctx, None)?;
     let replaces = login.config.has_non_empty_token(&login.profile);
     let client = Client::unauthenticated(&login.target, ctx.request_timeout())?;
-    let (shown_evm, shown_ss58) = existing_key.as_ref().map_or(
-        (GENERATED_EVM_PLACEHOLDER, GENERATED_SS58_PLACEHOLDER),
-        |k| (k.evm_address(), k.ss58_address()),
-    );
+    let (shown_evm, shown_ss58) = match &wallet {
+        Wallet::Existing(key) => (key.evm_address(), key.ss58_address()),
+        Wallet::Generate(_) => (GENERATED_EVM_PLACEHOLDER, GENERATED_SS58_PLACEHOLDER),
+    };
     let draft_challenge =
         Request::to(&routes::auth::WALLET_CHALLENGE, []).json(&routes::auth::WalletChallengeBody {
             address: shown_evm,
@@ -90,12 +96,13 @@ pub(super) fn login_wallet(ctx: &Context<'_>, args: &WalletArgs) -> Result<Print
     }
     ConfigFile::check_writable(&login.path)?;
 
-    let key = if let Some(key) = existing_key {
-        key
-    } else {
-        let generated = generate_and_persist_key(&args.phrase_file, overwrites_phrase)?;
-        ctx.mark_written();
-        generated
+    let key = match wallet {
+        Wallet::Existing(key) => *key,
+        Wallet::Generate(file) => {
+            let generated = generate_and_persist_key(&args.phrase_file, &file)?;
+            ctx.mark_written();
+            generated
+        }
     };
     let evm = key.evm_address().to_owned();
     let ss58 = key.ss58_address().to_owned();
@@ -150,14 +157,14 @@ fn load_wallet_key(path: &Path) -> Result<WalletKey> {
     WalletKey::from_phrase(&words, &source)
 }
 
-fn generate_and_persist_key(path: &Path, allow_overwrite: bool) -> Result<WalletKey> {
+fn generate_and_persist_key(path: &Path, file: &PhraseFile) -> Result<WalletKey> {
     let words = hippius::generate_phrase()?;
     let source = Source::File {
         flag: FLAG,
         path: path.to_path_buf(),
     };
     let key = WalletKey::from_phrase(&words, &source)?;
-    hippius::write_phrase_file(path, &words, FLAG, allow_overwrite)?;
+    file.write(&words)?;
     drop(words);
     Ok(key)
 }
@@ -195,7 +202,7 @@ fn exchange_wallet_challenge(
     else {
         return Err(commands::unreadable("request a wallet sign-in challenge"));
     };
-    let signatures = key.sign_wallet_login(&message, &challenge)?;
+    let signatures = key.sign_wallet_login(&message, &challenge, client.origin_str())?;
     drop(key);
 
     let verify_req = Request::to(&auth::WALLET_VERIFY, [])
