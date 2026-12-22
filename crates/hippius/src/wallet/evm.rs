@@ -90,7 +90,7 @@ const ONE: U256 = U256([1, 0, 0, 0]);
 /// BIP-44 Ethereum account 0 derivation path: `m/44'/60'/0'/0/0` (`44 = 0x2c`, `60 = 0x3c`).
 const BIP44_ETH_PATH: [u32; 5] = [0x8000_002c, 0x8000_003c, 0x8000_0000, 0, 0];
 
-/// Keccak-f[1600] round constants.
+/// Keccak-f\[1600\] round constants.
 const KECCAK_RC: [u64; 24] = [
     0x0000_0000_0000_0001,
     0x0000_0000_0000_8082,
@@ -136,6 +136,12 @@ impl fmt::Debug for EvmKey {
 impl EvmKey {
     /// Derives the BIP-44 `m/44'/60'/0'/0/0` Ethereum key from a normalized English BIP-39
     /// mnemonic string (single ASCII space between words, no passphrase).
+    ///
+    /// One departure from BIP-32: where BIP-32 calls a master or child key invalid (its
+    /// left half `IL` is `n` or more, or the key it gives is zero) and moves to the next index,
+    /// this derivation reduces `IL` modulo `n` and goes on. Each case has a chance of about
+    /// `2^-127` per step, so no phrase anyone holds is known to meet one, and a phrase that did
+    /// would get an address other BIP-32 wallets do not derive.
     pub(crate) fn from_normalized_mnemonic(normalized_words: &str) -> Self {
         let mut seed = Zeroizing::new([0_u8; 64]);
         pbkdf2::pbkdf2_hmac::<Sha512>(
@@ -172,7 +178,7 @@ impl EvmKey {
     /// `0x` + 130 hex digits (`r || s || v`, `v` in `{27, 28}`, EIP-2 low-`s`).
     pub(crate) fn sign_eip191(&self, message: &[u8]) -> String {
         let digest = eip191_hash(message);
-        let (sig_r, sig_s, recid) = sign_recoverable_digest(&self.secret, &digest, false);
+        let (sig_r, sig_s, recid) = sign_recoverable_digest(&self.secret, &digest);
         let r_bytes = to_be_bytes(&sig_r);
         let s_bytes = to_be_bytes(&sig_s);
         format!("0x{}{}{:02x}", hex(&r_bytes), hex(&s_bytes), 27 + recid)
@@ -359,38 +365,58 @@ fn hmac_sha256(key: &[u8; 32], parts: &[&[u8]]) -> Zeroizing<[u8; 32]> {
     out
 }
 
-/// RFC 6979 deterministic ECDSA over `secp256k1` with EIP-2 low-`s` normalization and recovery id.
-fn sign_recoverable_digest(
-    secret: &U256,
-    digest: &[u8; 32],
-    mut skip_first: bool,
-) -> (U256, U256, u8) {
+/// RFC 6979 deterministic ECDSA over `secp256k1` with EIP-2 low-`s` normalization and recovery id:
+/// the first nonce candidate of [`Rfc6979`] that gives a valid signature.
+fn sign_recoverable_digest(secret: &U256, digest: &[u8; 32]) -> (U256, U256, u8) {
     let z_hash = reduce_mod_n(&from_be_slice(digest));
-    let h1_bytes = to_be_bytes(&z_hash);
-    let x_octets = Zeroizing::new(to_be_bytes(secret));
-    let mut v_mac = Zeroizing::new([0x01_u8; 32]);
-    let mut k_mac = Zeroizing::new([0x00_u8; 32]);
-
-    *k_mac = *hmac_sha256(&k_mac, &[&v_mac[..], &[0x00], &x_octets[..], &h1_bytes]);
-    *v_mac = *hmac_sha256(&k_mac, &[&v_mac[..]]);
-    *k_mac = *hmac_sha256(&k_mac, &[&v_mac[..], &[0x01], &x_octets[..], &h1_bytes]);
-    *v_mac = *hmac_sha256(&k_mac, &[&v_mac[..]]);
-
+    let mut nonces = Rfc6979::new(secret, &z_hash);
     loop {
-        *v_mac = *hmac_sha256(&k_mac, &[&v_mac[..]]);
-        let nonce_k = Zeroizing::new(from_be_slice(&v_mac[..]));
-        let candidate = if skip_first {
-            skip_first = false;
-            None
-        } else {
-            try_ecdsa_sign(secret, &z_hash, &nonce_k)
-        };
-        drop(nonce_k);
-        if let Some(sig) = candidate {
+        let nonce_k = nonces.next_candidate();
+        if let Some(sig) = try_ecdsa_sign(secret, &z_hash, &nonce_k) {
             return sig;
         }
-        *k_mac = *hmac_sha256(&k_mac, &[&v_mac[..], &[0x00]]);
+    }
+}
+
+/// The HMAC-SHA256 DRBG of RFC 6979 section 3.2 for a 256-bit order, whose candidates are
+/// `secp256k1` nonces: steps b to f run in [`Rfc6979::new`], and each call of
+/// [`Rfc6979::next_candidate`] is step h, with the reseed of h.3 before every candidate after
+/// the first. A candidate is not checked against the order here; the signer refuses one
+/// outside `[1, n - 1]` and asks for the next, as step h.3 says.
+struct Rfc6979 {
+    v_mac: Zeroizing<[u8; 32]>,
+    k_mac: Zeroizing<[u8; 32]>,
+    started: bool,
+}
+
+impl Rfc6979 {
+    /// The generator for the private key `secret` and the message hash `z_hash`, which is
+    /// already reduced modulo `n` (`bits2octets` of RFC 6979 section 2.3.4).
+    fn new(secret: &U256, z_hash: &U256) -> Self {
+        let h1_bytes = to_be_bytes(z_hash);
+        let x_octets = Zeroizing::new(to_be_bytes(secret));
+        let mut v_mac = Zeroizing::new([0x01_u8; 32]);
+        let mut k_mac = Zeroizing::new([0x00_u8; 32]);
+        *k_mac = *hmac_sha256(&k_mac, &[&v_mac[..], &[0x00], &x_octets[..], &h1_bytes]);
         *v_mac = *hmac_sha256(&k_mac, &[&v_mac[..]]);
+        *k_mac = *hmac_sha256(&k_mac, &[&v_mac[..], &[0x01], &x_octets[..], &h1_bytes]);
+        *v_mac = *hmac_sha256(&k_mac, &[&v_mac[..]]);
+        Self {
+            v_mac,
+            k_mac,
+            started: false,
+        }
+    }
+
+    /// The next nonce candidate.
+    fn next_candidate(&mut self) -> Zeroizing<U256> {
+        if self.started {
+            *self.k_mac = *hmac_sha256(&self.k_mac, &[&self.v_mac[..], &[0x00]]);
+            *self.v_mac = *hmac_sha256(&self.k_mac, &[&self.v_mac[..]]);
+        }
+        self.started = true;
+        *self.v_mac = *hmac_sha256(&self.k_mac, &[&self.v_mac[..]]);
+        Zeroizing::new(from_be_slice(&self.v_mac[..]))
     }
 }
 
@@ -722,6 +748,17 @@ fn pow_mod_n(base: &U256, exp: &U256) -> U256 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use sha3::Digest as _;
+
+    /// The phrase Anvil and Hardhat derive their first test account from.
+    const ANVIL_PHRASE: &str = "test test test test test test test test test test test junk";
+
+    fn unhex(text: &str) -> Vec<u8> {
+        (0..text.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&text[i..i + 2], 16).unwrap())
+            .collect()
+    }
 
     /// Recovers the EIP-55 Ethereum address from an EIP-191 `0x<r||s||v>` signature over `message`.
     /// On `secp256k1` (`p ≡ 3 (mod 4)`), square root is `y = (x^3 + 7)^((p + 1) / 4) mod p`, and
@@ -798,9 +835,7 @@ mod tests {
         assert!(!format!("{abandon:?}").contains("secret"));
         assert!(format!("{abandon:?}").contains("0x9858EfFD232B4033E47d90003D41EC34EcaEda94"));
 
-        let anvil = EvmKey::from_normalized_mnemonic(
-            "test test test test test test test test test test test junk",
-        );
+        let anvil = EvmKey::from_normalized_mnemonic(ANVIL_PHRASE);
         assert_eq!(
             anvil.address(),
             "0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266"
@@ -817,21 +852,109 @@ mod tests {
             }
         }
 
-        let reseed_msg = b"rfc6979-reseed-check";
-        let reseed_digest = eip191_hash(reseed_msg);
-        let (reseed_r, reseed_s, reseed_v) =
-            sign_recoverable_digest(&abandon.secret, &reseed_digest, true);
-        let reseed_sig = format!(
-            "0x{}{}{:02x}",
-            hex(&to_be_bytes(&reseed_r)),
-            hex(&to_be_bytes(&reseed_s)),
-            27 + reseed_v
-        );
-        assert_eq!(ecrecover_eip191(reseed_msg, &reseed_sig), abandon.address());
         assert!(try_ecdsa_sign(&abandon.secret, &ONE, &ZERO).is_none());
         assert!(try_ecdsa_sign(&abandon.secret, &ONE, &N).is_none());
         let neg_gx = sub_with_borrow(&N, &GX).0;
         assert!(try_ecdsa_sign(&ONE, &neg_gx, &ONE).is_none());
+    }
+
+    /// RFC 6979 appendix A.2.5 (P-256, SHA-256): its private key, and its `k` for the
+    /// messages `sample` and `test`. The DRBG does not depend on the curve while the hash and the
+    /// key are below both orders, as these are, so its first candidate is the RFC's `k`. The
+    /// second is what the reseed of step h.3 gives, as Python's `hmac` module computes it.
+    #[test]
+    fn rfc6979_candidates_match_the_rfc_vectors_and_the_reseed() {
+        let secret = from_be_slice(&unhex(
+            "c9afa9d845ba75166b5c215767b1d6934e50c3db36e89b127b8a622b120f6721",
+        ));
+        let cases = [
+            (
+                &b"sample"[..],
+                "a6e3c57dd01abe90086538398355dd4c3b17aa873382b0f24d6129493d8aad60",
+                "8e83dc490bc5fc4d5992bd63cd87f254adffcb930f8a8011702a88870f638fdb",
+            ),
+            (
+                &b"test"[..],
+                "d16b6ae827f17175e040871a1c7ec3500192c4c92677336ec2537acaee0008e0",
+                "ed6fc87dcb558274e84d7d3799f12f8f279c07fa5301a7cd33f0ad9866cd8ca0",
+            ),
+        ];
+        for (message, first, second) in cases {
+            let digest: [u8; 32] = Sha256::digest(message).into();
+            let mut nonces = Rfc6979::new(&secret, &reduce_mod_n(&from_be_slice(&digest)));
+            assert_eq!(hex(&to_be_bytes(&nonces.next_candidate())), first);
+            assert_eq!(hex(&to_be_bytes(&nonces.next_candidate())), second);
+        }
+    }
+
+    /// When the first candidate gives no signature, the signer takes the second: a signature
+    /// made with it still recovers the signer's address.
+    #[test]
+    fn a_refused_first_candidate_signs_with_the_second() {
+        let key = EvmKey::from_normalized_mnemonic(ANVIL_PHRASE);
+        let message = b"rfc6979-reseed-check";
+        let z_hash = reduce_mod_n(&from_be_slice(&eip191_hash(message)));
+        let mut nonces = Rfc6979::new(&key.secret, &z_hash);
+        drop(nonces.next_candidate());
+        let (sig_r, sig_s, recid) =
+            try_ecdsa_sign(&key.secret, &z_hash, &nonces.next_candidate()).unwrap();
+        let signature = format!(
+            "0x{}{}{:02x}",
+            hex(&to_be_bytes(&sig_r)),
+            hex(&to_be_bytes(&sig_s)),
+            27 + recid
+        );
+        assert_ne!(signature, key.sign_eip191(message));
+        assert_eq!(ecrecover_eip191(message, &signature), key.address());
+    }
+
+    /// Keccak-256 against the `sha3` crate's, at every length around the 136-byte block.
+    #[test]
+    fn keccak256_matches_the_reference_at_every_block_edge() {
+        let data: Vec<u8> = (0..=u8::MAX).cycle().take(3 * 136 + 2).collect();
+        for len in 0..data.len() {
+            let reference: [u8; 32] = sha3::Keccak256::digest(&data[..len]).into();
+            assert_eq!(keccak256(&data[..len]), reference, "{len} bytes");
+        }
+    }
+
+    /// For keys derived from generated phrases, the address, the EIP-191 hash and the whole
+    /// signature match libsecp256k1 (Bitcoin Core's library, whose nonce is RFC 6979 too) and
+    /// the `sha3` crate's Keccak-256, byte for byte, `v` and the low-`s` form included.
+    #[test]
+    fn signatures_and_addresses_match_libsecp256k1() {
+        let secp = secp256k1::Secp256k1::new();
+        for case in 0..24_u8 {
+            let seed: [u8; 32] = Sha256::digest([case]).into();
+            let entropy: [u8; 16] = seed[..16].try_into().unwrap();
+            let phrase = bip39::Mnemonic::from_entropy(&entropy).unwrap().to_string();
+            let key = EvmKey::from_normalized_mnemonic(&phrase);
+            let reference_key =
+                secp256k1::SecretKey::from_byte_array(to_be_bytes(&key.secret)).unwrap();
+
+            let public = secp256k1::PublicKey::from_secret_key(&secp, &reference_key)
+                .serialize_uncompressed();
+            let hashed: [u8; 32] = sha3::Keccak256::digest(&public[1..]).into();
+            assert_eq!(
+                key.address().to_ascii_lowercase(),
+                format!("0x{}", hex(&hashed[12..]))
+            );
+
+            let message = format!(
+                "Please sign this message to verify your ownership: {}",
+                hex(&seed[..usize::from(case) + 8])
+            );
+            let prefixed = format!("\x19Ethereum Signed Message:\n{}{message}", message.len());
+            let digest: [u8; 32] = sha3::Keccak256::digest(prefixed.as_bytes()).into();
+            assert_eq!(eip191_hash(message.as_bytes()), digest);
+
+            let (recid, compact) = secp
+                .sign_ecdsa_recoverable(secp256k1::Message::from_digest(digest), &reference_key)
+                .serialize_compact();
+            let v = 27 + i32::from(recid);
+            let expected = format!("0x{}{v:02x}", hex(&compact));
+            assert_eq!(key.sign_eip191(message.as_bytes()), expected, "case {case}");
+        }
     }
 
     #[test]

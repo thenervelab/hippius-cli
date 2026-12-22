@@ -38,6 +38,9 @@ zeroize.workspace = true
 [dev-dependencies]
 # getrandom: the round-trip test seals a box, which takes a random key.
 crypto_box = { workspace = true, features = ["getrandom"] }
+# The wallet signer's tests compare its signatures and hashes with these references.
+secp256k1.workspace = true
+sha3.workspace = true
 
 [lints]
 workspace = true
