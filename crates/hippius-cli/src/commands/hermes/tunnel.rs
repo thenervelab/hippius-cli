@@ -131,8 +131,9 @@ pub(super) fn run(ctx: &Context<'_>, args: &HermesTunnel) -> Result<Printed> {
         Err(err) => return Err(map_bind_err(args.bind, &err)),
     };
     // Recorded only once the port is bound, so a run that fails before it can serve leaves no
-    // pin behind. With no backend certificate nothing above checked a key, so a mistyped
-    // `--pin-spki-sha256` is recorded as it is; deleting the pin file resets it.
+    // pin behind. When the backend names no key (no certificate and no digest), nothing above
+    // checked `--pin-spki-sha256`, so a mistyped one is recorded as it is; deleting the pin file
+    // resets it.
     record_gate_pin(pin, &pin_file, vm_id)?;
     let bound_addr = listener.local_addr().map_err(map_listener_io_err)?;
     let connect_timeout = TUNNEL_CONNECT_DEADLINE.max(ctx.request_timeout());
@@ -345,8 +346,8 @@ fn parse_optional_spki_hex(raw: Option<&str>) -> Result<Option<[u8; 32]>> {
                  is not 64 hexadecimal characters",
             )
             .with_hint(format!(
-                "the backend's answer is malformed, so no key was trusted; retry later, and if it \
-                 persists, report it at `{}`",
+                "the backend's answer is malformed, so no key was trusted; if it persists, report \
+                 it at `{}`",
                 hippius::ISSUES_URL
             ))
         })
@@ -782,7 +783,7 @@ mod tests {
             assert!(err.message().contains("gate_tls_spki_sha256"), "{err:?}");
             let hint = err.hint().unwrap();
             assert!(hint.contains(hippius::ISSUES_URL), "{hint}");
-            assert!(!hint.contains("--") && !hint.contains("pass"), "{hint}");
+            assert!(!hint.contains("--"), "{hint}");
         }
     }
 

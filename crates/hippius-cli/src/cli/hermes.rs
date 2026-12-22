@@ -370,9 +370,11 @@ pub(crate) enum Hermes {
     /// ~/.hippius/hermes-gate-pins/<vm_id> by default), else the key given by --pin-spki-sha256
     /// (64 hex SHA-256 of the key, checked out of band), else, with --trust-backend-pin, the key
     /// the backend names now. Once the port is bound, before any TLS handshake, a new pin is
-    /// printed and recorded for later runs. If the backend sent a certificate, it was checked to
-    /// be valid and to hold the pinned key; if it sent none, no key was checked, so a mistyped
-    /// --pin-spki-sha256 stays pinned until that file is deleted. Pins are keyed by vm_id only
+    /// printed and recorded for later runs. A certificate from the backend was checked to be
+    /// valid and to hold the pinned key; a digest with no certificate was compared with the pin,
+    /// but nothing shows it belongs to a real key. If the backend names no key (no certificate
+    /// and no digest), nothing checks --pin-spki-sha256, so a mistyped one stays pinned until
+    /// that file is deleted. Pins are keyed by vm_id only
     /// and are never replaced: to pin another key, delete that file. A backend key other than
     /// the pin or not 64 hex digits, at start or in any ticket, and a --pin-spki-sha256 other
     /// than the recorded pin, exit 1 validation (a ticket's, HTTP 502 to the local client); with

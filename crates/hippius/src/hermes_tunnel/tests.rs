@@ -900,6 +900,8 @@ fn splice_covers_ws_and_tls_error_paths_eof_drain_and_local_socket_closures() {
     let cfg_rst = Arc::clone(&gate.server_cfg);
     let ws_rst_h = std::thread::spawn(move || {
         let (mut ws_s, _) = ws_rst_l.accept().unwrap();
+        // Bounds every read below, so a client that never sends CLOSE fails the test, not hangs.
+        ws_s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
         drop(ws_upgrade_handshake(&mut ws_s));
         write_unmasked_ws_frame(&mut ws_s, OPCODE_TEXT, br#"{"type":"ready"}"#);
         let mut srv = ServerConnection::new(cfg_rst).unwrap();
@@ -920,16 +922,24 @@ fn splice_covers_ws_and_tls_error_paths_eof_drain_and_local_socket_closures() {
         // (or EOF, bounded by the timeout), instead of sleeping. Dropping this socket with a
         // client frame unread sends a TCP RST, and the client's next WebSocket read then fails
         // with `ECONNRESET` before it reaches the local reset (the race behind issue #219 in the
-        // `ws_tunnel` tests).
-        ws_s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        // `ws_tunnel` tests). TLS frames are fed to the server, so a `close_notify` (sent when
+        // the local socket ends with EOF, not with an error) would show.
         let mut saw_close = false;
-        while let Some((opcode, _)) = read_masked_ws_frame(&mut ws_s) {
-            if opcode == OPCODE_CLOSE {
-                saw_close = true;
-                break;
+        while let Some((opcode, payload)) = read_masked_ws_frame(&mut ws_s) {
+            match opcode {
+                OPCODE_BINARY => {
+                    srv.read_tls(&mut payload.as_slice()).unwrap();
+                    drop(srv.process_new_packets());
+                }
+                OPCODE_CLOSE => {
+                    saw_close = true;
+                    break;
+                }
+                _ => {}
             }
         }
-        saw_close
+        let close_notified = matches!(srv.reader().read(&mut [0_u8; 1]), Ok(0));
+        (saw_close, close_notified)
     });
     let loc_rst_l = TcpListener::bind("127.0.0.1:0").unwrap();
     let c_rst = TcpStream::connect(loc_rst_l.local_addr().unwrap()).unwrap();
@@ -950,9 +960,14 @@ fn splice_covers_ws_and_tls_error_paths_eof_drain_and_local_socket_closures() {
         splice_hermes_tls_stream_with_timings(acc_rst, &mut ws_rst, &tls_client, fast_timings)
             .unwrap();
     rst_drop_h.join().unwrap();
+    let (saw_close, close_notified) = ws_rst_h.join().unwrap();
     assert!(
-        ws_rst_h.join().unwrap(),
+        saw_close,
         "the local reset must end the splice with a WebSocket CLOSE"
+    );
+    assert!(
+        !close_notified,
+        "a local reset is an error, not EOF: no TLS close_notify"
     );
 
     // 7. Malformed JSON control text frame, unsupported opcode `0x03`, invalid masked server WS
