@@ -12,7 +12,9 @@ import {
   writeFileSync,
 } from "node:fs";
 import os from "node:os";
+import { EventEmitter } from "node:events";
 import path from "node:path";
+import { Readable } from "node:stream";
 import test from "node:test";
 
 import {
@@ -22,6 +24,7 @@ import {
   PINNED_TARBALL_SHA256,
   bootstrapCli,
   compareSemver,
+  downloadHttps,
   findInstalledCli,
   parseSemver,
   parseSha256Sums,
@@ -145,6 +148,30 @@ test("bootstrapCli installs hippius only when the tarball matches the pinned dig
     );
     assert.equal(existsSync(cached), false);
 
+    // A tampered tarball served with the genuine SHA256SUMS: refused by the tarball's own digest,
+    // for the pinned release and for another release named in HIPPIUS_MCP_CLI_VERSION (which
+    // has no compiled-in digest and relies on SHA256SUMS alone).
+    const tampered = Buffer.from(tarball);
+    tampered[tampered.length - 1] ^= 0xff;
+    const tamperedDownload = fakeDownload({
+      SHA256SUMS: `${digest}  ${tarballName}\n`,
+      [tarballName]: tampered,
+    }).download;
+    await assert.rejects(
+      bootstrapCli({ ...opts, download: tamperedDownload, pinnedShas: { [target]: digest } }),
+      /SHA-256 mismatch for hippius-/
+    );
+    await assert.rejects(
+      bootstrapCli({
+        ...opts,
+        env: { ...opts.env, HIPPIUS_MCP_CLI_VERSION: "1.2.4" },
+        download: tamperedDownload,
+        pinnedShas: { [target]: digest },
+      }),
+      /SHA-256 mismatch for hippius-/
+    );
+    assert.equal(existsSync(cached), false);
+
     const got = await bootstrapCli({ ...opts, pinnedShas: { [target]: digest } });
     rmSync(got.cleanupDir, { recursive: true, force: true });
     assert.equal(got.version, "1.2.3");
@@ -155,6 +182,86 @@ test("bootstrapCli installs hippius only when the tarball matches the pinned dig
     );
   } finally {
     rmSync(homeDir, { recursive: true, force: true });
+  }
+});
+
+/**
+ * An `https.get` stand-in: `routes` maps a full URL to `{ status, location?, body? }`. Records
+ * each URL it was asked for, so a test can see that a refused hop was never fetched.
+ */
+function fakeHttpsGet(routes) {
+  const fetched = [];
+  const get = (url, _opts, onResponse) => {
+    const req = new EventEmitter();
+    req.destroy = (err) => {
+      if (err) req.emit("error", err);
+    };
+    const href = url.toString();
+    fetched.push(href);
+    process.nextTick(() => {
+      const route = routes[href];
+      if (!route) {
+        req.emit("error", new Error(`unexpected fetch of ${href}`));
+        return;
+      }
+      const res = Readable.from(route.body === undefined ? [] : [Buffer.from(route.body)]);
+      res.statusCode = route.status;
+      res.headers = route.location ? { location: route.location } : {};
+      res.complete = false;
+      res.on("end", () => {
+        res.complete = true;
+      });
+      onResponse(res);
+    });
+    return req;
+  };
+  return { get, fetched };
+}
+
+test("downloadHttps checks scheme and host on every redirect hop", async () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), "hippius-mcp-dl-"));
+  chmodSync(dir, 0o700);
+  const dest = path.join(dir, "out");
+  const start = "https://github.com/thenervelab/hippius-cli/releases/download/v1.2.3/SHA256SUMS";
+  const asset = "https://release-assets.githubusercontent.com/asset/1";
+  try {
+    // The positive control: an allowlisted redirect is followed and the body written.
+    const ok = fakeHttpsGet({
+      [start]: { status: 302, location: asset },
+      [asset]: { status: 200, body: "payload" },
+    });
+    assert.equal(await downloadHttps(start, dest, { httpsGet: ok.get }), asset);
+    assert.equal(readFileSync(dest, "utf8"), "payload");
+    assert.deepEqual(ok.fetched, [start, asset]);
+
+    for (const [location, why] of [
+      ["https://evil.example/hippius.tar.gz", /refusing untrusted download host: evil\.example/],
+      ["http://objects.githubusercontent.com/asset/1", /refusing non-HTTPS download URL: http:/],
+      ["//evil.example/asset", /refusing untrusted download host: evil\.example/],
+    ]) {
+      const bad = fakeHttpsGet({ [start]: { status: 302, location } });
+      await assert.rejects(downloadHttps(start, path.join(dir, "bad"), { httpsGet: bad.get }), why);
+      assert.deepEqual(bad.fetched, [start], `${location} is never fetched`);
+    }
+    assert.equal(existsSync(path.join(dir, "bad")), false);
+
+    // A host taken off the allowlist is refused even as the first URL.
+    const none = fakeHttpsGet({});
+    await assert.rejects(
+      downloadHttps(start, dest, { httpsGet: none.get, allowedHosts: new Set(["example.org"]) }),
+      /refusing untrusted download host: github\.com/
+    );
+    assert.deepEqual(none.fetched, []);
+
+    // Redirect loops end at maxRedirects.
+    const loop = fakeHttpsGet({ [start]: { status: 302, location: start } });
+    await assert.rejects(
+      downloadHttps(start, dest, { httpsGet: loop.get, maxRedirects: 2 }),
+      /too many redirects/
+    );
+    assert.equal(loop.fetched.length, 3);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
 });
 
