@@ -1,6 +1,23 @@
 /// <reference lib="esnext.disposable" />
 
+/** Oldest `hippius` CLI the SDK runs (`"0.29.0"`). */
+export declare const MIN_CLI_VERSION: string;
+
+/**
+ * The `hippius` executable is missing, unusable, or older than `MIN_CLI_VERSION`. Thrown before
+ * the SDK runs any command with it, so no token or secret reached it.
+ */
+export declare class HippiusBinaryError extends Error {
+  constructor(message: string);
+}
+
 export interface SandboxClientOptions {
+  /**
+   * The `hippius` executable to run. Default: the `HIPPIUS_BIN` environment variable if set,
+   * else the first `hippius` on `PATH`. Either way it must answer `--version` with
+   * `MIN_CLI_VERSION` or later, or `HippiusBinaryError` is thrown before any command, token, or
+   * secret is passed to it.
+   */
   readonly hippiusBin?: string;
   readonly apiUrl?: string;
   readonly profile?: string;

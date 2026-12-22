@@ -13,7 +13,9 @@ Official [Model Context Protocol (MCP)](https://modelcontextprotocol.io/) server
 
 The server itself is the `hippius` CLI, run as `hippius mcp` over stdio. This repository holds `@hippius/mcp`, a zero-dependency Node.js (`>= 20`) launcher that finds an installed `hippius`, or downloads a pinned and verified release of it, and starts `hippius mcp`.
 
-The CLI command was renamed from `hipc` to `hippius` in 0.29.0. This launcher needs `hippius` 0.29.0 or later, and without one on `PATH` it downloads the pinned `v0.30.0` release. Homebrew installs the CLI as `thenervelab/tap/hippius`, which replaces the tap's `hipc` formula.
+Node.js 20 and 22 before 22.20 bundle OpenSSL 3.0, which cannot negotiate the post-quantum `X25519MLKEM768` key exchange. The download works on them while GitHub also accepts a classical key exchange; from a server that requires the hybrid one, it needs Node.js 22.20 or later.
+
+The CLI command was renamed from `hipc` to `hippius` in 0.29.0. This launcher needs `hippius` 0.29.0 or later, and without one on `PATH` it downloads the pinned `v0.33.0` release. Homebrew installs the CLI as `thenervelab/tap/hippius`, which replaces the tap's `hipc` formula.
 
 ## MCP or CLI?
 
@@ -36,7 +38,7 @@ claude mcp add hippius -- hippius mcp
 claude mcp add hippius -- npx -y github:thenervelab/hippius-mcp#v0.30.0
 ```
 
-This copy pins `v0.30.0`; the `v0.30.0` tag of [thenervelab/hippius-mcp](https://github.com/thenervelab/hippius-mcp) runs `hippius` and pins the same release. The older `v0.28.0` tag runs `hipc` 0.28.0.
+This copy pins `v0.33.0`. The `v0.30.0` tag of [thenervelab/hippius-mcp](https://github.com/thenervelab/hippius-mcp) runs `hippius` and downloads `v0.30.0` when none is installed; the older `v0.28.0` tag runs `hipc` 0.28.0.
 
 `@hippius/mcp` is not on npm: install it from GitHub, as above.
 
@@ -111,7 +113,7 @@ Keep a file that holds a real token out of git, and never paste a token or key i
 
 ## Tools
 
-`tools/list` on 0.29.0 and 0.30.0 returns these 17 tools, or 16 with `--read-only`, which leaves out `hippius_sandbox_exec`:
+`tools/list` on 0.29.0 through 0.33.0 returns these 17 tools, or 16 with `--read-only`, which leaves out `hippius_sandbox_exec`:
 
 | Area | Tools |
 |---|---|
