@@ -180,7 +180,7 @@ async function runHippiusWithEnvFile(options, args, sandboxEnv) {
  */
 export const MIN_CLI_VERSION = "0.29.0";
 
-const CLI_VERSION_RE = /^(?:hippius\s+)?v?([0-9]+)\.([0-9]+)\.([0-9]+)$/;
+const CLI_VERSION_RE = /^hippius ([0-9]+)\.([0-9]+)\.([0-9]+)$/;
 
 /**
  * The `hippius` executable is missing, unusable, or older than `MIN_CLI_VERSION`. Thrown before
@@ -236,7 +236,7 @@ const probedBins = new Set();
 async function resolveHippiusBin(options) {
   let requested;
   let source;
-  if (options.hippiusBin !== undefined) {
+  if (options.hippiusBin != null) {
     [requested, source] = [options.hippiusBin, "`hippiusBin`"];
   } else if (process.env.HIPPIUS_BIN) {
     [requested, source] = [process.env.HIPPIUS_BIN, "HIPPIUS_BIN"];
@@ -250,7 +250,12 @@ async function resolveHippiusBin(options) {
         "and put it on PATH, or set HIPPIUS_BIN to its path",
     );
   }
-  const st = statSync(resolved);
+  let st;
+  try {
+    st = statSync(resolved);
+  } catch (err) {
+    throw new HippiusBinaryError(`cannot stat hippius executable ${resolved}: ${String(err)}`);
+  }
   const key = [resolved, st.dev, st.ino, st.size, st.mtimeMs].join("\0");
   if (probedBins.has(key)) {
     return resolved;
@@ -268,7 +273,7 @@ async function resolveHippiusBin(options) {
     );
   });
   const version = failure ? null : parseCliVersion(stdout);
-  if (version === null || !versionAtLeast(version, parseCliVersion(MIN_CLI_VERSION))) {
+  if (version === null || !versionAtLeast(version, MIN_CLI_VERSION.split(".").map(Number))) {
     const reported = stdout.trim().slice(0, 80) || String(failure?.message ?? "no output");
     throw new HippiusBinaryError(
       `refusing ${resolved} (${source}): \`--version\` reported ${JSON.stringify(reported)}, but the ` +

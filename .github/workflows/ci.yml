@@ -229,7 +229,8 @@ jobs:
 
   sdk-python:
     # The `hippius-sandbox` test suite, against a fake `hippius`, on the oldest and the newest
-    # Python the package supports. pytest is the only thing installed.
+    # Python the package supports. The package itself has no dependency; only pytest and its own
+    # dependencies are installed, from PyPI.
     name: sdk-python (Python ${{ matrix.python }})
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -253,8 +254,9 @@ jobs:
   mcp-pin:
     # The release the `@hippius/mcp` launcher downloads: its compiled-in tarball digests must be
     # the lines of that release's SHA256SUMS, and that file must carry a valid Sigstore signature
-    # from this repository's release workflow at the release's tag. Downloads the two files from
-    # github.com; nothing else.
+    # from this repository's release workflow at the release's tag. Besides Node.js and cosign
+    # (fetched by their setup actions), it downloads the two release files from github.com,
+    # retrying a transient failure.
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -283,7 +285,7 @@ jobs:
           release="https://github.com/thenervelab/hippius-cli/releases/download/${tag}"
           for file in SHA256SUMS SHA256SUMS.sigstore.json; do
             curl --fail --silent --show-error --location --tlsv1.2 \
-              --proto '=https' --proto-redir '=https' \
+              --proto '=https' --proto-redir '=https' --retry 3 --retry-all-errors \
               --output "${dir}/${file}" "${release}/${file}"
           done
           cosign verify-blob "${dir}/SHA256SUMS" --bundle "${dir}/SHA256SUMS.sigstore.json" \

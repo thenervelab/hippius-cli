@@ -43,7 +43,7 @@ MIN_CLI_VERSION = "0.29.0"
 token or secret reaches it.
 """
 
-_CLI_VERSION_RE = re.compile(r"^(?:hippius\s+)?v?([0-9]+)\.([0-9]+)\.([0-9]+)$")
+_CLI_VERSION_RE = re.compile(r"^hippius ([0-9]+)\.([0-9]+)\.([0-9]+)$")
 
 
 class HippiusBinaryError(RuntimeError):
@@ -361,7 +361,9 @@ def _resolve_hippius_bin(options: SandboxClientOptions) -> str:
         proc = subprocess.run(
             [resolved, "--version"],
             capture_output=True,
-            text=True,
+            # A foreign program may print anything; undecodable bytes must not escape as an error.
+            encoding="utf-8",
+            errors="replace",
             check=False,
             env=probe_env,
             stdin=subprocess.DEVNULL,
@@ -370,8 +372,8 @@ def _resolve_hippius_bin(options: SandboxClientOptions) -> str:
     except (OSError, subprocess.SubprocessError) as exc:
         raise HippiusBinaryError(f"`{resolved} --version` failed: {exc}") from exc
     version = _parse_cli_version(proc.stdout) if proc.returncode == 0 else None
-    minimum = _parse_cli_version(MIN_CLI_VERSION)
-    if version is None or minimum is None or version < minimum:
+    minimum = tuple(int(part) for part in MIN_CLI_VERSION.split("."))
+    if version is None or version < minimum:
         reported = proc.stdout.strip()[:80] or f"exit status {proc.returncode}"
         raise HippiusBinaryError(
             f"refusing {resolved} ({source}): `--version` reported {reported!r}, but the "

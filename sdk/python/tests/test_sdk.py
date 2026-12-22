@@ -570,13 +570,31 @@ class HippiusBinaryProbeTests(unittest.TestCase):
         self.assertTrue(all(c["token"] is None for c in calls), "no token reached it")
 
     def test_unparseable_or_failing_version_is_refused(self) -> None:
-        for name, output in (("garbage", "usage: hippius [-h]"), ("empty", ""), ("rc", "hippius 0.28.0-rc1")):
+        for name, output in (
+            ("garbage", "usage: hippius [-h]"),
+            ("empty", ""),
+            ("rc", "hippius 0.28.0-rc1"),
+            ("bare", "0.33.0"),
+            ("vprefix", "hippius v0.33.0"),
+            ("other", "hipc 0.33.0"),
+        ):
             fake = self._fake(name, output)
             with self.assertRaises(HippiusBinaryError):
                 self._get(hippius_bin=str(fake))
         self.assertTrue(all(c["argv"] == ["--version"] and c["token"] is None for c in self._calls()))
         with self.assertRaises(HippiusBinaryError):
             self._get(hippius_bin=str(self.dir / "missing" / "hippius"))
+
+        # Output that is not UTF-8 is refused as a binary error, not a UnicodeDecodeError.
+        raw = self.dir / "raw" / "hippius"
+        raw.parent.mkdir()
+        raw.write_text(
+            "#!/usr/bin/env python3\nimport sys\nsys.stdout.buffer.write(b'\\xff\\xfe hippius 0.33.0\\n')\n",
+            encoding="utf-8",
+        )
+        raw.chmod(stat.S_IRWXU)
+        with self.assertRaises(HippiusBinaryError):
+            self._get(hippius_bin=str(raw))
 
     def test_a_current_hippius_passes_and_receives_the_token(self) -> None:
         good = self._fake("good", f"hippius {MIN_CLI_VERSION}")

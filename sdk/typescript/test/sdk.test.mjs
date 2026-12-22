@@ -598,7 +598,14 @@ test("the version probe refuses an old or foreign hippius before the token is se
     onlyProbes();
 
     // Unparseable, prerelease, or no output, and a missing path: refused too.
-    for (const [name, out] of [["garbage", "usage: hippius [-h]"], ["rc", "hippius 0.28.0-rc1"], ["empty", ""]]) {
+    for (const [name, out] of [
+      ["garbage", "usage: hippius [-h]"],
+      ["rc", "hippius 0.28.0-rc1"],
+      ["empty", ""],
+      ["bare", "0.33.0"],
+      ["vprefix", "hippius v0.33.0"],
+      ["other", "hipc 0.33.0"],
+    ]) {
       const bin = recordingHippius(path.join(tmpDir, name), out);
       await assert.rejects(get({ hippiusBin: bin }), HippiusBinaryError);
     }
@@ -614,6 +621,14 @@ test("the version probe refuses an old or foreign hippius before the token is se
     assert.deepEqual(probe, { argv: ["--version"], token: null });
     assert.equal(call.token, secret);
     assert.deepEqual(call.argv.slice(-3), ["get", "--", "sbx_probe_1"]);
+
+    // hippiusBin: null falls back like undefined, here to HIPPIUS_BIN.
+    fs.rmSync(logPath);
+    assert.equal((await get({ hippiusBin: null })).sandboxId, "sbx_probe_1");
+    delete process.env.HIPPIUS_BIN;
+    process.env.PATH = [path.dirname(good), saved.PATH].join(path.delimiter);
+    assert.equal((await get({ hippiusBin: null })).sandboxId, "sbx_probe_1");
+    process.env.HIPPIUS_BIN = good;
 
     // An explicit hippiusBin wins over HIPPIUS_BIN, and HIPPIUS_BIN is probed like PATH.
     fs.rmSync(logPath);
