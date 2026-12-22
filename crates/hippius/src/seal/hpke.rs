@@ -1,15 +1,18 @@
-//! Pure-`ring` RFC 9180 Base-mode (`mode = 0x00`) Hybrid Public Key Encryption (HPKE):
+//! RFC 9180 Base-mode (`mode = 0x00`) Hybrid Public Key Encryption (HPKE):
 //! `DHKEM(X25519, HKDF-SHA256)` (`0x0020`) + `HKDF-SHA256` (`0x0001`) + `ChaCha20Poly1305`
 //! (`0x0003`).
 //!
 //! Bit-for-bit compatible with `hpke 0.12` / `kbs_core::crypto::hpke_seal_raw` in
 //! `hippius-compute`, verified against the official RFC 9180 test vector for
 //! `(mode=0x00, kem_id=0x0020, kdf_id=0x0001, aead_id=0x0003)`.
+//!
+//! X25519 is curve25519-dalek's: ring computes it only for a key it generates itself, short of
+//! its deprecated test-only random source. HKDF, HMAC and ChaCha20-Poly1305 are ring's.
 
 #![forbid(unsafe_code)]
 
+use curve25519_dalek::montgomery::MontgomeryPoint;
 use ring::aead::{Aad, CHACHA20_POLY1305, LessSafeKey, Nonce, UnboundKey};
-use ring::agreement::{self, EphemeralPrivateKey, UnparsedPublicKey};
 use ring::hkdf::{HKDF_SHA256, KeyType, Prk};
 use ring::hmac::{self, HMAC_SHA256};
 use zeroize::Zeroizing;
@@ -81,25 +84,9 @@ fn labeled_expand(
         .expect("HPKE LabeledExpand buffer matches ExpandLen");
 }
 
-#[expect(
-    deprecated,
-    reason = "ring exposes no raw 32-byte X25519 scalar constructor; FixedSliceRandom feeds an explicit scalar into EphemeralPrivateKey::generate"
-)]
-fn x25519_key_from_scalar(sk: &[u8; 32]) -> EphemeralPrivateKey {
-    let fixed = ring::test::rand::FixedSliceRandom { bytes: sk };
-    EphemeralPrivateKey::generate(&agreement::X25519, &fixed)
-        .expect("32-byte FixedSliceRandom always satisfies X25519 key generation")
-}
-
 /// Computes the 32-byte X25519 public key corresponding to `sk`.
 pub fn x25519_public_from_secret(sk: &[u8; 32]) -> [u8; 32] {
-    let priv_key = x25519_key_from_scalar(sk);
-    let pub_key = priv_key
-        .compute_public_key()
-        .expect("computing X25519 public key from 32-byte scalar cannot fail");
-    let mut out = [0_u8; 32];
-    out.copy_from_slice(pub_key.as_ref());
-    out
+    MontgomeryPoint::mul_base_clamped(*sk).to_bytes()
 }
 
 /// Deterministically derives an X25519 keypair `(sk, pk)` from `ikm` per RFC 9180 section 7.1.3
@@ -112,18 +99,17 @@ pub fn derive_x25519_keypair(ikm: &[u8]) -> (Zeroizing<[u8; 32]>, [u8; 32]) {
     (sk, pk)
 }
 
-fn x25519_dh_with_ephemeral(
-    ephemeral_priv: EphemeralPrivateKey,
-    peer_pub: &[u8; 32],
-) -> Result<Zeroizing<[u8; 32]>, String> {
-    let peer = UnparsedPublicKey::new(&agreement::X25519, peer_pub);
-    let Ok(dh) = agreement::agree_ephemeral(ephemeral_priv, &peer, |shared| {
-        let mut buf = Zeroizing::new([0_u8; 32]);
-        buf.copy_from_slice(shared);
-        buf
-    }) else {
+/// RFC 7748 `X25519(sk, peer_pub)`, refusing an all-zero result as RFC 9180 section 7.1.4
+/// requires: a low-order `peer_pub` gives it whatever the secret, so the shared secret would
+/// carry no contribution from `sk`.
+fn x25519_dh(sk: &[u8; 32], peer_pub: &[u8; 32]) -> Result<Zeroizing<[u8; 32]>, String> {
+    let dh = Zeroizing::new(MontgomeryPoint(*peer_pub).mul_clamped(*sk).to_bytes());
+    // Whether the result is zero depends only on `peer_pub` (it is zero exactly when
+    // `peer_pub` has low order, for every clamped `sk`), so branching on it reveals nothing of
+    // `sk`.
+    if dh.iter().fold(0_u8, |acc, byte| acc | byte) == 0 {
         return Err("HPKE X25519 key agreement rejected low-order public key".to_owned());
-    };
+    }
     Ok(dh)
 }
 
@@ -173,17 +159,13 @@ fn key_schedule_base(shared_secret: &[u8; 32], info: &[u8]) -> (Zeroizing<[u8; 3
 
 fn seal_with_ephemeral(
     recipient_pub: &[u8; 32],
-    ephemeral_priv: EphemeralPrivateKey,
+    ephemeral_sk: &[u8; 32],
     info: &[u8],
     plaintext: &[u8],
     aad: &[u8],
 ) -> Result<([u8; 32], Vec<u8>), String> {
-    let pub_eph = ephemeral_priv
-        .compute_public_key()
-        .expect("computing X25519 ephemeral public key cannot fail");
-    let mut enc = [0_u8; 32];
-    enc.copy_from_slice(pub_eph.as_ref());
-    let dh = x25519_dh_with_ephemeral(ephemeral_priv, recipient_pub)?;
+    let enc = x25519_public_from_secret(ephemeral_sk);
+    let dh = x25519_dh(ephemeral_sk, recipient_pub)?;
     let shared_secret = dhkem_extract_and_expand(&dh, &enc, recipient_pub);
     let (key, base_nonce) = key_schedule_base(&shared_secret, info);
 
@@ -232,8 +214,7 @@ pub fn single_shot_seal_deterministic(
     plaintext: &[u8],
     aad: &[u8],
 ) -> Result<([u8; 32], Vec<u8>), String> {
-    let ephemeral = x25519_key_from_scalar(ephemeral_sk);
-    seal_with_ephemeral(recipient_pub, ephemeral, info, plaintext, aad)
+    seal_with_ephemeral(recipient_pub, ephemeral_sk, info, plaintext, aad)
 }
 
 /// Opens an RFC 9180 Base-mode `DHKEM(X25519, HKDF-SHA256)` + `HKDF-SHA256` + `ChaCha20Poly1305`
@@ -250,8 +231,7 @@ pub fn single_shot_open(
     aad: &[u8],
 ) -> Result<Zeroizing<Vec<u8>>, String> {
     let pk_rm = x25519_public_from_secret(recipient_sk);
-    let priv_r = x25519_key_from_scalar(recipient_sk);
-    let dh = x25519_dh_with_ephemeral(priv_r, enc)?;
+    let dh = x25519_dh(recipient_sk, enc)?;
     let shared_secret = dhkem_extract_and_expand(&dh, enc, &pk_rm);
     let (key, base_nonce) = key_schedule_base(&shared_secret, info);
 
@@ -322,6 +302,61 @@ mod tests {
 
         let opened = single_shot_open(&sk_r, &enc, &info, &ct, &aad0).unwrap();
         assert_eq!(&*opened, &pt0);
+    }
+
+    /// RFC 9180 A.2.1's intermediate values for the vector above: the DHKEM shared secret, and
+    /// the key and base nonce of the key schedule.
+    #[test]
+    fn rfc9180_base_x25519_intermediate_values() {
+        let info = unhex("4f6465206f6e2061204772656369616e2055726e");
+        let (sk_e, _) = derive_x25519_keypair(&unhex(
+            "909a9b35d3dc4713a5e72a4da274b55d3d3821a37e5d099e74a647db583a904b",
+        ));
+        let (_, pk_r) = derive_x25519_keypair(&unhex(
+            "1ac01f181fdf9f352797655161c58b75c656a6cc2716dcb66372da835542e1df",
+        ));
+        let enc = x25519_public_from_secret(&sk_e);
+        let dh = x25519_dh(&sk_e, &pk_r).unwrap();
+        let shared_secret = dhkem_extract_and_expand(&dh, &enc, &pk_r);
+        assert_eq!(
+            hex(&*shared_secret),
+            "0bbe78490412b4bbea4812666f7916932b828bba79942424abb65244930d69a7"
+        );
+        let (key, base_nonce) = key_schedule_base(&shared_secret, &info);
+        assert_eq!(
+            hex(&*key),
+            "ad2744de8e17f4ebba575b3f5f5a8fa1f69c2a07f6e7500bc60ca6e3e3ec1c91"
+        );
+        assert_eq!(hex(&base_nonce), "5c4d98150661b848853b547f");
+    }
+
+    /// The X25519 points of small order (libsodium's blocklist), each also with the top bit
+    /// set, which X25519 ignores: each gives an all-zero shared secret whatever the scalar, so
+    /// sealing to one and opening one are both refused.
+    #[test]
+    fn every_low_order_point_is_refused() {
+        let points = [
+            "0000000000000000000000000000000000000000000000000000000000000000",
+            "0100000000000000000000000000000000000000000000000000000000000000",
+            "e0eb7a7c3b41b8ae1656e3faf19fc46ada098deb9c32b1fd866205165f49b800",
+            "5f9c95bca3508c24b1d0b1559c83ef5b04445cc4581c8e86d8224eddd09f1157",
+            "ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+            "edffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+            "eeffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+        ];
+        let (sk_r, pk_r) = derive_x25519_keypair(b"recipient-seed-material-for-test");
+        let (_, ct) = single_shot_seal(&pk_r, b"info", b"pt", b"aad").unwrap();
+        for point in points {
+            let low = unhex32(point);
+            let mut high = low;
+            high[31] |= 0x80;
+            for point in [low, high] {
+                let sealed = single_shot_seal(&point, b"info", b"pt", b"aad").unwrap_err();
+                assert!(sealed.contains("low-order"), "{}: {sealed}", hex(&point));
+                let opened = single_shot_open(&sk_r, &point, b"info", &ct, b"aad").unwrap_err();
+                assert!(opened.contains("low-order"), "{}: {opened}", hex(&point));
+            }
+        }
     }
 
     #[test]

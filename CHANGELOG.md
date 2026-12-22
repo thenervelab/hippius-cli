@@ -6,6 +6,10 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- The seal HPKE (`hippius compute seal` and `hippius compute vms unlock`) computes X25519 with curve25519-dalek, already in the tree, in place of ring's `FixedSliceRandom`, a deprecated test-only random source that fed it the secret scalar. Sealed and opened bytes are unchanged: the RFC 9180 test vectors still pass bit for bit, and a low-order public key, which gives an all-zero shared secret, is still refused.
+
 ## [0.33.0] - 2026-12-21
 
 `hippius compute kubernetes` adds `versions`, `clusters create`, and `clusters reissue-kubeconfig`; managed databases add the `2xl` and `4xl` sizes and `restore --tier/--size/--name`; `hippius hermes launch` defaults to `claude-opus-5-5`; a foreground `hippius sandbox exec` and `hippius sandbox convert-to-vm` report an interrupt by SIGINT or SIGTERM before they die by it; and `hippius drive install` names the source to build from where no frozen build exists.
