@@ -17697,7 +17697,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "Keep the source sandbox after promotion instead of deleting it once migration succeeds"
+          "help": "Keep the source sandbox instead of deleting it and erasing its disk once the VM runs and holds its files, or with --skip-files once the VM runs, the files not copied"
         },
         {
           "name": "--skip-files",
@@ -17733,7 +17733,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "Maximum seconds to wait for the new VM to reach running, 1 to 3600, default 300"
+          "help": "Maximum seconds to wait for the new VM to reach running, 1 to 3600, default 300; it also bounds the wait for a paused sandbox to resume, default 180 there"
         },
         {
           "name": "--owner-key-file",

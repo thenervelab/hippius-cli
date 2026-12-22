@@ -18,8 +18,8 @@ use hippius::routes::{
     },
 };
 use hippius::sandbox::{
-    AgentExecRequest, SandboxAgentClient, SandboxOwnerKey, verify_sandbox_attestation,
-    verify_sandbox_tunnel_attestation,
+    AgentExecRequest, AgentExecResult, SandboxAgentClient, SandboxOwnerKey,
+    verify_sandbox_attestation, verify_sandbox_tunnel_attestation,
 };
 use hippius::{
     Client, Code, Error, Failure, Request, Result, SideEffects, new_idempotency_key, open_regular,
@@ -291,7 +291,7 @@ fn run_with_connect_and_ssh(
     };
     let confirm_res = ctx.confirm_write(
         checked,
-        &action,
+        &convert_question(args),
         Some("the new VM is billed per second until it is deleted"),
     );
     let confirmed = confirm_res?;
@@ -378,6 +378,27 @@ fn convert_action(args: &SandboxConvertToVm) -> String {
     action
 }
 
+/// What the question names: the launch ([`convert_action`]) and, unless `--keep-sandbox` or
+/// `--no-wait` keeps the sandbox, its deletion, which erases its disk, with the files left
+/// behind under `--skip-files`. The refusal without `--yes` prints only this, so the delete is
+/// here and not in the consequence.
+fn convert_question(args: &SandboxConvertToVm) -> String {
+    let mut question = convert_action(args);
+    if args.keep_sandbox || args.no_wait {
+        return question;
+    }
+    let id = &args.sandbox.sandbox_id;
+    question.push_str(&format!(
+        ", then destroy the sandbox `{id}` and erase its disk"
+    ));
+    question.push_str(if args.skip_files {
+        " without copying `/workspace` and `/home/sandbox` to the VM"
+    } else {
+        " once `/workspace` and `/home/sandbox` are copied to the VM"
+    });
+    question
+}
+
 /// Maps a source sandbox flavor of `nano` or `sandbox-nano` to the smallest persistent VM flavor
 /// (`small`) when `--flavor` is omitted, leaving any explicit `--flavor` or non-nano sandbox size
 /// unchanged.
@@ -455,10 +476,17 @@ fn build_convert_dry_run(
             planned.push(&del_req);
         }
     }
-    let doc = ctx.dry_run_of(client, &planned)?;
-    Ok(doc
-        .with_placeholder_in_urls(VM_ID_STAND_IN, VM_ID_PLACEHOLDER)
-        .into())
+    let doc = ctx
+        .dry_run_of(client, &planned)?
+        .with_placeholder_in_urls(VM_ID_STAND_IN, VM_ID_PLACEHOLDER);
+    // Only the real run's read says whether the sandbox is paused, so the resume it then sends
+    // before the export stands beside `requests`, as `may_cancel_first` does for a Hub subscribe.
+    if args.skip_files {
+        return Ok(doc.into());
+    }
+    let resume = ctx.describe(client, &resume_request(id))?;
+    let fields = serde_json::Map::from_iter([("may_resume_first".to_owned(), resume)]);
+    Ok(doc.with_fields(fields).into())
 }
 
 fn execute_confirmed_conversion(
@@ -688,14 +716,19 @@ fn resume_paused_sandbox(
     ctx.note(&format!(
         "resuming paused sandbox `{id}` to export `/workspace` and `/home/sandbox`"
     ));
-    let start_req = Request::to(&sandboxes::SANDBOX_START, [&id])
-        .listed_by(SANDBOX_LIST_COMMAND)
-        .json(&EmptyBody {})
-        .about(format!("resume the paused sandbox `{id}` for conversion"));
+    let start_req = resume_request(id);
     let started = map_result(ctx, ctx.send_confirmed(client, &start_req, confirmed))?.document()?;
     check_document_names(&started, id).map_err(|err| err.after_write(started.clone()))?;
     let timeout = Duration::from_secs(wait_timeout.unwrap_or(DEFAULT_WAIT_TIMEOUT_SECS));
     wait_for_ready(ctx, client, started, timeout)
+}
+
+/// The `POST start/` that resumes a paused sandbox so its files can be exported.
+fn resume_request(id: &SandboxId) -> Request {
+    Request::to(&sandboxes::SANDBOX_START, [&id])
+        .listed_by(SANDBOX_LIST_COMMAND)
+        .json(&EmptyBody {})
+        .about(format!("resume the paused sandbox `{id}` for conversion"))
 }
 
 fn export_and_verify_sandbox_archive(
@@ -743,8 +776,8 @@ fn export_and_verify_sandbox_archive(
         &mut noop_sink,
     );
     let exec_res = exec_out?;
-    if let Some(err) = exec_failure(id, &exec_res, &json!({})) {
-        return Err(err);
+    if let Some(err) = exec_failure(id, &exec_res, &export_failure_details(&exec_res)) {
+        return Err(export_failed(id, err));
     }
     let (guest_sha, guest_dir, guest_archive_path) = parse_sha256sum_export_line(&exec_res.stdout)?;
     let guard = create_private_temp_archive_dir(ctx.mode(), &std::env::temp_dir())?;
@@ -763,6 +796,30 @@ fn export_and_verify_sandbox_archive(
         ));
     }
     Ok((guard, local_sha))
+}
+
+/// The `details` of a failed export: how the archive command in the guest ended, and what it
+/// wrote on stderr, such as `tar`'s `No space left on device`.
+fn export_failure_details(res: &AgentExecResult) -> Value {
+    json!({
+        "step": "export_files",
+        "exit_code": res.exit_code,
+        "signal": res.signal,
+        "timed_out": res.timed_out,
+        "stderr": String::from_utf8_lossy(&res.stderr),
+    })
+}
+
+/// `err`, the failure of the archive command, said as the failed export, with a hint to look at
+/// the space it needs in the guest's `/tmp`; `details` holds what the command wrote on stderr.
+fn export_failed(id: &SandboxId, err: Error) -> Error {
+    let message = format!(
+        "cannot export `/workspace` and `/home/sandbox`: {}",
+        err.message()
+    );
+    err.with_message(message).with_hint(format!(
+        "run `hippius sandbox exec {id} -- df -h /tmp` to check the space the archive needs"
+    ))
 }
 
 fn cleanup_guest_archive_dir(agent: &SandboxAgentClient<'_>, guest_dir: &str) {

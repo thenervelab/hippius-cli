@@ -272,9 +272,11 @@ pub(crate) enum Sandbox {
     /// --ssh-identity-file is given, and binding customer-held disk-key custody when --sealed is
     /// passed), waits for running (performing 6-gate local SEV-SNP unlock when --sealed is passed),
     /// streams and SHA-256-verifies the archive into the new VM over encrypted OpenSSH without
-    /// overwriting ~/.ssh/authorized_keys, and deletes the source sandbox unless --keep-sandbox is
-    /// passed. --no-wait requires --skip-files and returns right after convert-to-vm without
-    /// waiting or deleting the source sandbox.
+    /// overwriting ~/.ssh/authorized_keys, and deletes the source sandbox, erasing its disk,
+    /// unless --keep-sandbox is passed. With --skip-files the delete still runs once the VM is
+    /// running, and the files, never copied, are lost with the sandbox. --no-wait requires
+    /// --skip-files and returns right after convert-to-vm without waiting or deleting the source
+    /// sandbox. The question names the delete.
     #[command(after_help = examples(&[
         "hippius sandbox convert-to-vm sbx_0123456789abcdef01234567 --yes",
         "hippius sandbox convert-to-vm sbx_0123456789abcdef01234567 --ssh-identity-file id_ed25519 --keep-sandbox --yes",
@@ -827,7 +829,8 @@ pub(crate) struct SandboxConvertToVm {
     /// Read the local seal vault passphrase from stdin when unlocking first boot of a --sealed VM
     #[arg(long, requires = "sealed")]
     pub(crate) passphrase_stdin: bool,
-    /// Keep the source sandbox after promotion instead of deleting it once migration succeeds
+    /// Keep the source sandbox instead of deleting it and erasing its disk once the VM runs and
+    /// holds its files, or with --skip-files once the VM runs, the files not copied
     #[arg(long)]
     pub(crate) keep_sandbox: bool,
     /// Launch the VM without exporting or transferring /workspace and /home/sandbox from the
@@ -840,7 +843,8 @@ pub(crate) struct SandboxConvertToVm {
     /// Return immediately after convert-to-vm without polling for running (requires --skip-files)
     #[arg(long, conflicts_with = "wait_timeout")]
     pub(crate) no_wait: bool,
-    /// Maximum seconds to wait for the new VM to reach running, 1 to 3600, default 300
+    /// Maximum seconds to wait for the new VM to reach running, 1 to 3600, default 300; it also
+    /// bounds the wait for a paused sandbox to resume, default 180 there
     #[arg(
         long,
         value_name = "SECONDS",
