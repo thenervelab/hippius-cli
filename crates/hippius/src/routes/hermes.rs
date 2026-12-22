@@ -159,7 +159,8 @@ pub struct HermesSocketTicketBody<'a> {
 /// Attestation fields read from a Hermes instance response.
 #[derive(Debug, Default, Deserialize)]
 pub struct HermesAttestationView {
-    /// Whether AMD SEV-SNP boot attestation is verified.
+    /// Whether the backend reports AMD SEV-SNP boot attestation as verified; the CLI receives no
+    /// report and verifies nothing.
     #[serde(default, deserialize_with = "field")]
     pub verified: Option<bool>,
     /// Attestation verdict or status string.
@@ -171,7 +172,8 @@ pub struct HermesAttestationView {
     /// Hex-encoded SEV-SNP launch measurement.
     #[serde(default, deserialize_with = "field")]
     pub measurement: Option<String>,
-    /// Optional 64-hex SHA-256 of the guest `hermes-gate` TLS leaf `SubjectPublicKeyInfo`.
+    /// Optional 64-hex SHA-256 of the `SubjectPublicKeyInfo` the backend says is `hermes-gate`'s TLS
+    /// key: an assertion, never a pin on its own.
     #[serde(default, deserialize_with = "field")]
     pub ratls_spki_sha256: Option<String>,
 }
