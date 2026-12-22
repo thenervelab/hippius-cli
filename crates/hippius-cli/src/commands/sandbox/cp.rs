@@ -31,6 +31,10 @@ pub(super) const UPLOAD_CHUNK_BYTES: usize = 12 * 1024 * 1024;
 /// Maximum total file size accepted by `hippius sandbox cp` for uploads and downloads (`512 MiB`).
 pub(super) const MAX_TRANSFER_BYTES: u64 = 512 * 1024 * 1024;
 
+/// Largest file in bytes read with one `POST /v1/files/read` (`16 MiB`, the agent's documented
+/// single-read cap); a larger one goes straight to chunked reads.
+const SINGLE_READ_BYTES: u64 = 16 * 1024 * 1024;
+
 /// Block size in bytes passed to `dd` during chunked large-file downloads (`1 MiB`).
 const DD_BLOCK_BYTES: u64 = 1_048_576;
 
@@ -291,6 +295,20 @@ fn download(
         AgentStep::DryRun(printed) => return Ok(printed),
         AgentStep::Connected(agent) => agent,
     };
+    // Every download, whatever its size, reads only a regular file inside the allowed roots,
+    // never a symlink out of them.
+    let size = verify_remote_regular_file(&agent, sandbox_id, remote_path)?;
+    let chunked = |agent: &SandboxAgentClient<'_>| {
+        download_chunks(
+            agent,
+            (sandbox_id, remote_path, size),
+            local_dst,
+            UPLOAD_CHUNK_BYTES,
+        )
+    };
+    if size > SINGLE_READ_BYTES {
+        return chunked(&agent);
+    }
     match agent.file_read(remote_path, None) {
         Ok(bytes) => {
             files::write_new(local_dst, &bytes).map_err(map_download_write_error)?;
@@ -303,38 +321,27 @@ fn download(
                 "chunks": 1_u64,
             })))
         }
-        Err(err) if is_file_too_large_error(&err) => download_chunked(
-            &agent,
-            (sandbox_id, remote_path),
-            local_dst,
-            UPLOAD_CHUNK_BYTES,
-        ),
+        Err(err) if is_file_too_large_error(&err) => chunked(&agent),
         Err(err) => Err(with_timeout_hint(err)),
     }
 }
 
-/// Returns `true` when `/v1/files/read` failed because the guest file exceeds the single-read cap
-/// (`code == "too_large"`, HTTP `413`, or `exceeds max_bytes`).
+/// Returns `true` when `/v1/files/read` failed because the guest file exceeds the single-read cap:
+/// the agent answered `413`, or its body's `code` or `error` is `too_large`. The message text is
+/// never read: it is the agent's own words.
 pub(super) fn is_file_too_large_error(err: &Error) -> bool {
-    if err.code() != Code::Validation {
-        return false;
+    if err.http_status() == Some(413) {
+        return true;
     }
-    if let Some(details) = err.details() {
-        for key in ["code", "error"] {
-            if details
-                .get(key)
-                .and_then(Value::as_str)
-                .is_some_and(|v| v.eq_ignore_ascii_case("too_large"))
-            {
-                return true;
-            }
-        }
-    }
-    let lower = err.message().to_ascii_lowercase();
-    lower.contains("too_large")
-        || lower.contains("too large")
-        || lower.contains("max_bytes")
-        || lower.contains("http `413`")
+    err.code() == Code::Validation
+        && err.details().is_some_and(|details| {
+            ["code", "error"].into_iter().any(|key| {
+                details
+                    .get(key)
+                    .and_then(Value::as_str)
+                    .is_some_and(|v| v.eq_ignore_ascii_case("too_large"))
+            })
+        })
 }
 
 fn is_confined_regular_realpath(resolved: &str) -> bool {
@@ -443,21 +450,93 @@ fn verify_remote_regular_file(
     parse_stat_output(&stat_res.stdout, remote_path)
 }
 
+/// Downloads `remote_path` in `dd` chunks once [`verify_remote_regular_file`] finds it a regular
+/// file inside the allowed roots ([`download_chunks`]).
 pub(super) fn download_chunked(
     agent: &SandboxAgentClient<'_>,
     (sandbox_id, remote_path): (&SandboxId, &str),
     local_dst: &Path,
     chunk_bytes: usize,
 ) -> Result<Printed> {
-    let expected_size = verify_remote_regular_file(agent, sandbox_id, remote_path)?;
-    let empty_env = BTreeMap::new();
+    let size = verify_remote_regular_file(agent, sandbox_id, remote_path)?;
+    download_chunks(
+        agent,
+        (sandbox_id, remote_path, size),
+        local_dst,
+        chunk_bytes,
+    )
+}
+
+/// Downloads `remote_path`, which [`verify_remote_regular_file`] found to be a regular file of
+/// `expected_size` bytes, in `dd` chunks into a part file, then gives the synced part file the
+/// name `local_dst`, which must not exist.
+fn download_chunks(
+    agent: &SandboxAgentClient<'_>,
+    (sandbox_id, remote_path, expected_size): (&SandboxId, &str, u64),
+    local_dst: &Path,
+    chunk_bytes: usize,
+) -> Result<Printed> {
     let (dir, mut part_file, part_name, dst_file_name) = open_part_file(local_dst)?;
     let mut guard = PartFileCleanup {
         dir: &dir,
         part_name: part_name.clone(),
         active: true,
     };
+    let chunks = copy_chunks(
+        agent,
+        (sandbox_id, remote_path, expected_size),
+        (&mut part_file, local_dst),
+        chunk_bytes,
+    )?;
+    rustix::fs::linkat(&dir, &part_name, &dir, dst_file_name, AtFlags::empty()).map_err(|e| {
+        Error::usage(
+            format!(
+                "cannot create {}: {}",
+                phrase::quote(local_dst.display()),
+                phrase::io_reason(&e.into())
+            ),
+            "pass `<DST>` a new file path that does not already exist",
+        )
+    })?;
+    let _best_effort = rustix::fs::unlinkat(&dir, &part_name, AtFlags::empty());
+    guard.active = false;
+    // The file's bytes are synced; a failed sync of the directory leaves only the new name at
+    // risk in a crash, and the file is already there under it, so it is not reported.
+    drop(dir.sync_all());
 
+    Ok(Printed::Document(json!({
+        "direction": "download",
+        "sandbox_id": sandbox_id.as_str(),
+        "remote_path": remote_path,
+        "local_path": local_dst.to_string_lossy(),
+        "bytes": expected_size,
+        "chunks": chunks.max(1),
+    })))
+}
+
+/// The part file of a chunked download: written chunk by chunk, then synced before it takes the
+/// destination's name, so a test can fail either step.
+trait PartFile: std::io::Write {
+    /// [`File::sync_all`].
+    fn sync_all(&self) -> std::io::Result<()>;
+}
+
+impl PartFile for File {
+    fn sync_all(&self) -> std::io::Result<()> {
+        Self::sync_all(self)
+    }
+}
+
+/// Copies `expected_size` bytes of `remote_path` into `part` in `dd` chunks of `chunk_bytes`,
+/// then syncs it: a write or a sync that fails is an error, never a short file reported as a
+/// download. Returns the number of chunks.
+fn copy_chunks(
+    agent: &SandboxAgentClient<'_>,
+    (sandbox_id, remote_path, expected_size): (&SandboxId, &str, u64),
+    (part, local_dst): (&mut dyn PartFile, &Path),
+    chunk_bytes: usize,
+) -> Result<u64> {
+    let empty_env = BTreeMap::new();
     let mut offset = 0_u64;
     let mut chunks = 0_u64;
     let bs_bytes = if (chunk_bytes as u64).is_multiple_of(DD_BLOCK_BYTES) {
@@ -512,34 +591,12 @@ pub(super) fn download_chunked(
         dd_res
             .stdout
             .truncate(usize::try_from(want).expect("a chunk is at most `chunk_bytes`, a `usize`"));
-        write_part_chunk(&mut part_file, &dd_res.stdout, local_dst)?;
+        write_part_chunk(part, &dd_res.stdout, local_dst)?;
         offset += want;
         chunks += 1;
     }
-
-    drop(part_file.sync_all());
-    rustix::fs::linkat(&dir, &part_name, &dir, dst_file_name, AtFlags::empty()).map_err(|e| {
-        Error::usage(
-            format!(
-                "cannot create {}: {}",
-                phrase::quote(local_dst.display()),
-                phrase::io_reason(&e.into())
-            ),
-            "pass `<DST>` a new file path that does not already exist",
-        )
-    })?;
-    let _best_effort = rustix::fs::unlinkat(&dir, &part_name, AtFlags::empty());
-    guard.active = false;
-    drop(dir.sync_all());
-
-    Ok(Printed::Document(json!({
-        "direction": "download",
-        "sandbox_id": sandbox_id.as_str(),
-        "remote_path": remote_path,
-        "local_path": local_dst.to_string_lossy(),
-        "bytes": expected_size,
-        "chunks": chunks.max(1),
-    })))
+    part.sync_all().map_err(|e| map_part_io_err(local_dst, e))?;
+    Ok(chunks)
 }
 
 fn write_part_chunk(writer: &mut dyn std::io::Write, bytes: &[u8], dst: &Path) -> Result<()> {
@@ -623,7 +680,11 @@ fn open_part_file(local_dst: &Path) -> Result<(File, File, String, &std::ffi::Os
     let part_file = rustix::fs::openat(&dir, &part_name, flags, Mode::RUSR | Mode::WUSR)
         .map(File::from)
         .map_err(|e| map_part_io_err(local_dst, e.into()))?;
-    drop(part_file.set_permissions(Permissions::from_mode(0o600)));
+    // Created 0600, which a umask only narrows; set again so the mode never depends on it.
+    if let Err(err) = part_file.set_permissions(Permissions::from_mode(0o600)) {
+        let _best_effort = rustix::fs::unlinkat(&dir, &part_name, AtFlags::empty());
+        return Err(map_part_io_err(local_dst, err));
+    }
     Ok((dir, part_file, part_name, dst_file_name))
 }
 
@@ -739,6 +800,28 @@ mod tests {
 
         fn flush(&mut self) -> io::Result<()> {
             Ok(())
+        }
+    }
+
+    /// A part file whose writes land but whose sync fails, as a disk does that reports a delayed
+    /// write error (`EIO`) only at `fsync`.
+    struct UnsyncedPart(Vec<u8>);
+
+    impl std::io::Write for UnsyncedPart {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            self.0.write(buf)
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl PartFile for UnsyncedPart {
+        fn sync_all(&self) -> io::Result<()> {
+            Err(io::Error::from_raw_os_error(
+                rustix::io::Errno::IO.raw_os_error(),
+            ))
         }
     }
 
@@ -860,10 +943,15 @@ mod tests {
             Code::Internal
         );
         std::io::Write::flush(&mut BrokenWriter).unwrap();
-        assert!(is_file_too_large_error(&Error::new(
+        // The agent's words are not read: only its status or its body's slug decide (an agent
+        // `413` sets the status; the mock agent of `commands::sandbox::tests` answers one).
+        assert!(!is_file_too_large_error(&Error::new(
             Failure::Validation,
             "sandbox agent answered HTTP `413`: file exceeds max_bytes"
         )));
+        assert!(!is_file_too_large_error(
+            &Error::new(Failure::Validation, "err").with_details(json!({"code": "other"}))
+        ));
         assert!(!is_file_too_large_error(&Error::new(
             Failure::Validation,
             "bad path"
@@ -998,6 +1086,26 @@ mod tests {
                 let l1 = format!(
                     "{{\"type\":\"stdout\",\"data_b64\":\"{}\"}}\n",
                     to_b64(&out)
+                );
+                let l2 =
+                    "{\"type\":\"done\",\"exit_code\":0,\"timed_out\":false,\"duration_ms\":1}\n";
+                let ndjson = format!("{l1}{l2}");
+                format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{ndjson}",
+                    ndjson.len()
+                )
+            },
+        );
+
+        // A fourth answers one `dd` chunk, for a part file whose sync fails.
+        let agent_key4 = SandboxOwnerKey::generate().unwrap();
+        let (agent_addr4, agent_spki4, handle4) = hippius::sandbox::test_support::spawn_mock_agent(
+            &agent_key4,
+            1,
+            move |_first_line, _body| {
+                let l1 = format!(
+                    "{{\"type\":\"stdout\",\"data_b64\":\"{}\"}}\n",
+                    to_b64(b"8 bytes!")
                 );
                 let l2 =
                     "{\"type\":\"done\",\"exit_code\":0,\"timed_out\":false,\"duration_ms\":1}\n";
@@ -1149,6 +1257,26 @@ mod tests {
             );
         }
         handle3.join().unwrap();
+
+        // Every chunk written, a sync that fails is an error, not a download (#268).
+        let client4 = mk_client(&agent_key4, agent_spki4, agent_addr4);
+        let mut part = UnsyncedPart(Vec::new());
+        let unsynced = copy_chunks(
+            &client4,
+            (&id, "/workspace/eight.bin", 8),
+            (&mut part, Path::new("eight.bin")),
+            8,
+        )
+        .unwrap_err();
+        assert_eq!(part.0, b"8 bytes!");
+        assert_eq!(unsynced.code(), Code::Internal);
+        assert!(
+            unsynced.message().starts_with("cannot write `eight.bin`")
+                && unsynced.message().contains("Input/output error"),
+            "{}",
+            unsynced.message()
+        );
+        handle4.join().unwrap();
 
         // open_part_file missing parent, world-writable parent, and read-only parent errors
         assert_eq!(

@@ -1114,6 +1114,7 @@ fn client_helpers_ndjson_and_http_error_mapping_cover_every_branch() {
     ] {
         let err = agent_http_error(status, br#"{"error":"boom"}"#);
         assert_eq!(err.code(), expected_code);
+        assert_eq!(err.http_status(), Some(status));
         assert!(err.message().contains("boom"));
         assert!(err.details().is_some());
     }

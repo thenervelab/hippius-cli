@@ -1897,24 +1897,24 @@ mod tests {
         let (agent_addr, agent_spki, agent_handle) =
             hippius::sandbox::test_support::spawn_mock_agent(
                 &agent_key,
-                11,
-                move |first_line, _body| {
+                13,
+                move |first_line, body| {
                     let n = req_count_srv.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                    if n == 8 {
+                    if n == 10 {
                         let body = r#"{"error":"agent write failed"}"#;
                         return format!(
                             "HTTP/1.1 500 Internal Server Error\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
                             body.len()
                         );
                     }
-                    if n == 9 {
+                    if n == 11 {
                         let body = r#"{"error":"secrets failed"}"#;
                         return format!(
                             "HTTP/1.1 500 Internal Server Error\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
                             body.len()
                         );
                     }
-                    if n == 10 {
+                    if n == 12 {
                         let body = "[]";
                         return format!(
                             "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
@@ -1922,10 +1922,15 @@ mod tests {
                         );
                     }
                     if first_line.starts_with("POST /v1/exec HTTP/1.1") {
-                        let l1 = format!(
-                            "{{\"type\":\"stdout\",\"data_b64\":\"{}\"}}\n",
-                            to_b64(b"ok\n")
-                        );
+                        // A download first resolves and stats its path (agent req #8, #9).
+                        let cmd = serde_json::from_slice::<Value>(body).unwrap()["cmd"].clone();
+                        let out: &[u8] = match cmd.as_str() {
+                            Some("realpath") => b"/workspace/out.bin\n",
+                            Some("stat") => b"16:regular file\n",
+                            _ => b"ok\n",
+                        };
+                        let l1 =
+                            format!("{{\"type\":\"stdout\",\"data_b64\":\"{}\"}}\n", to_b64(out));
                         let l2 = format!(
                             "{{\"type\":\"stderr\",\"data_b64\":\"{}\"}}\n",
                             to_b64(b"note\n")
@@ -2739,33 +2744,49 @@ mod tests {
                     )
                 },
             );
-        // Add 1 extra agent slot for the final `dd` call (request #21, index 21 -> total 22 requests on a second mini agent or bump count above!)
-        // Wait: spawn_mock_agent above has 21 requests (indices 0..=20), and cp too_large uses 4 agent calls (file_read + realpath + stat + dd = indices 18, 19, 20, 21 = 22 total!). Let's serve cp too_large on its own 4-request mock agent so counts are exact!
+        // The cp downloads run on their own mock agent, so its request count is exact: realpath,
+        // stat, a `413` read and one `dd` for the large file; realpath, stat and a `404` read for
+        // the missing one; realpath alone for the symlink.
         let agent_key_cp = SandboxOwnerKey::generate().unwrap();
         let cp_req_seq = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let cp_req_srv = std::sync::Arc::clone(&cp_req_seq);
         let (cp_addr, cp_spki, cp_handle) = hippius::sandbox::test_support::spawn_mock_agent(
             &agent_key_cp,
-            5,
+            8,
             move |first_line, body| {
                 let k = cp_req_srv.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 if first_line.starts_with("POST /v1/files/read HTTP/1.1") {
-                    if k == 4 {
+                    if k == 6 {
                         let nf = r#"{"error":"missing"}"#;
                         return format!(
                             "HTTP/1.1 404 Not Found\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{nf}",
                             nf.len()
                         );
                     }
-                    let err = r#"{"code":"too_large","error":"file exceeds max_bytes"}"#;
+                    // Read without the check, the symlink would be copied.
+                    if String::from_utf8_lossy(body).contains("/workspace/link.bin") {
+                        let doc = format!("{{\"content_b64\":\"{}\"}}", to_b64(b"root:x:0:0"));
+                        return format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{doc}",
+                            doc.len()
+                        );
+                    }
+                    // No `too_large` slug: the status alone sends the download to chunks.
+                    let err = r#"{"error":"payload rejected"}"#;
                     return format!(
                         "HTTP/1.1 413 Payload Too Large\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{err}",
                         err.len()
                     );
                 }
                 let req: Value = serde_json::from_slice(body).unwrap();
+                // `realpath -e -- <path>` resolves a path to itself, but `link.bin` to a file
+                // outside the allowed roots.
+                let resolved = match req["args"][2].as_str().unwrap_or_default() {
+                    "/workspace/link.bin" => "/etc/passwd\n".to_owned(),
+                    path => format!("{path}\n"),
+                };
                 let out: &[u8] = match req["cmd"].as_str().unwrap_or_default() {
-                    "realpath" => b"/workspace/large.bin\n",
+                    "realpath" => resolved.as_bytes(),
                     "stat" => b"6:regular file\n",
                     _ => b"chunk!",
                 };
@@ -2823,10 +2844,9 @@ mod tests {
         let ready_main = mk_ready_str(&agent_key, agent_spki);
         let ready_cp = mk_ready_str(&agent_key_cp, cp_spki);
         // 25 control-plane GETs on main (16 + 9 error-branch calls; a forward whose port is in
-        // use fails before its GET) + 2 on cp
+        // use fails before its GET) + 3 on cp
         let mut ctrl_replies = vec![ready_main; 25];
-        ctrl_replies.push(ready_cp.clone());
-        ctrl_replies.push(ready_cp);
+        ctrl_replies.extend([ready_cp.clone(), ready_cp.clone(), ready_cp]);
         let (ctrl_port, ctrl_handle) = spawn_mock_control_plane(ctrl_replies);
         let api_url = format!("http://127.0.0.1:{ctrl_port}");
         let cfg_path = dir.join("config.toml");
@@ -3220,7 +3240,7 @@ mod tests {
                     dst: dir.join("missing_dl.bin").to_string_lossy().into_owned(),
                     mode: None,
                     direct: true,
-                    owner_key_file: Some(owner_key_path),
+                    owner_key_file: Some(owner_key_path.clone()),
                 },
                 &connect_cp,
             )
@@ -3228,6 +3248,24 @@ mod tests {
             .code(),
             Code::NotFound
         );
+        // A small file is checked as a large one is: a symlink out of the allowed roots is
+        // refused before its bytes are read (the mock's count holds no `files/read` for it).
+        let link_dst = dir.join("link_dl.bin");
+        let link = cp::run_with_connect(
+            &ctx_yes,
+            &crate::cli::SandboxCp {
+                src: "sbx_lot2:/workspace/link.bin".to_owned(),
+                dst: link_dst.to_string_lossy().into_owned(),
+                mode: None,
+                direct: true,
+                owner_key_file: Some(owner_key_path),
+            },
+            &connect_cp,
+        )
+        .unwrap_err();
+        assert_eq!(link.code(), Code::Validation);
+        assert!(link.message().contains("/etc/passwd"), "{}", link.message());
+        assert!(!link_dst.exists());
         assert_eq!(printed_doc(Printed::Body(b"{}".to_vec())), json!({}));
         cp_handle.join().unwrap();
 
