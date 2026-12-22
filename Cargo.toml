@@ -44,13 +44,14 @@ ring = { version = "0.17.14", default-features = false, features = ["std"] }
 # rustls verifies CertificateVerify with. Already in the tree, through rustls.
 rustls-webpki = { version = "0.103", default-features = false, features = ["alloc", "std"] }
 # HTTPS to api.hippius.com with rustls, bundled roots (rustls-webpki-roots) and no system
-# OpenSSL. rustls-no-provider, not rustls: ureq 3.5's `rustls` feature builds rustls with ring
-# and falls back to it. Without a fallback ureq takes the process-default provider, which
+# OpenSSL. rustls-no-provider, not rustls: since 3.6.0 ureq's `rustls` feature builds rustls
+# with aws-lc-rs and falls back to its own copy of that provider, which ureq may change in a
+# minor release. Without a fallback ureq takes the process-default provider, which
 # `hippius::tls::install_default` installs, and panics if none is installed, so a path that
-# misses the install fails its test instead of going classical. No gzip: the console's JSON
-# answers are small. 3.5.2 at least: the body cap in crates/hippius/src/client.rs relies on its
-# limit reading a body of exactly the limit.
-ureq = { version = "3.5.2", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"] }
+# misses the install fails its test instead of using a provider this crate did not choose. No
+# gzip: the console's JSON answers are small. 3.5.2 at least: the body cap in
+# crates/hippius/src/client.rs relies on its limit reading a body of exactly the limit.
+ureq = { version = "3.6.0", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"] }
 # The Kubernetes cluster key (crates/hippius/src/kubernetes.rs): Ed25519 signatures over node
 # operations and the drop signatures, and libsodium sealed boxes for the kubeconfig. Both are
 # pure Rust and share curve25519-dalek 4, so the curve is built once. ed25519-dalek 3 moved to
