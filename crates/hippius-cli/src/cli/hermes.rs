@@ -1,6 +1,6 @@
 //! The grammar of `hippius hermes`: confidential All-in-One Hermes agent instances (`/api/hermes/`),
 //! `SayGM` model catalog, PAYG inference usage and spending caps, encrypted S3 snapshots and
-//! restore, and the local end-to-end TLS 1.3 loopback tunnel (`127.0.0.1:9119` -> `hermes-gate`).
+//! restore, and the local pinned TLS 1.3 loopback tunnel (`127.0.0.1:9119` -> `hermes-gate`).
 
 use std::fmt;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
@@ -256,7 +256,8 @@ pub(crate) enum Hermes {
     ///
     /// GET /api/hermes/instances/<vm_id>/: prints the full instance document, and in text mode
     /// notes a concise summary of its status, SEV-SNP attestation state, default model, encrypted
-    /// S3 backup bucket, and secret-redaction count.
+    /// S3 backup bucket, and secret-redaction count. The attestation state is what the backend
+    /// reports; hippius receives no attestation report and verifies nothing itself.
     #[command(alias = "get", after_help = examples(&[
         "hippius hermes info vm-1a2b",
     ]))]
@@ -350,7 +351,7 @@ pub(crate) enum Hermes {
         "hippius hermes restore vm-1a2b snap_0123456789abcdef --yes",
     ]))]
     Restore(HermesRestore),
-    /// Bind a local loopback listener (127.0.0.1:9119) and splice end-to-end TLS 1.3 over single-use WebSocket tunnel tickets to hermes-gate
+    /// Bind a local loopback listener (127.0.0.1:9119) and splice TLS 1.3 pinned to the hermes-gate key over single-use WebSocket tunnel tickets; needs --pin-spki-sha256 or --trust-backend-pin the first time
     ///
     /// Listens on 127.0.0.1:9119 by default so Hermes Desktop App or a local browser can connect
     /// to http://127.0.0.1:9119 with zero local VPN client or SSH port opening. Non-loopback bind
@@ -359,10 +360,21 @@ pub(crate) enum Hermes {
     /// For each incoming local TCP connection, hippius mints a fresh 30-second single-use ticket
     /// via POST /api/hermes/instances/<vm_id>/sockets/ with kind tunnel, upgrades the WebSocket,
     /// waits for the ready text control frame, sends ping text keepalives every 30 seconds,
-    /// negotiates TLS 1.3 directly with hermes-gate (:443 inside the SEV-SNP CVM), and splices
-    /// HTTP and WebSocket bytes bidirectionally so zero plaintext is visible to the API or bridge.
+    /// negotiates TLS 1.3 with the server holding the pinned key, and splices HTTP and WebSocket
+    /// bytes bidirectionally through the API's relay.
+    ///
+    /// The relay sees no plaintext only if the pin names hermes-gate's own key. The backend
+    /// supplies the certificate and asserts that its key is in hermes-gate inside the SEV-SNP
+    /// CVM; hippius cannot verify that, so it never trusts that key alone. It pins the key given
+    /// by --pin-spki-sha256 (64 hex SHA-256 of the key, checked out of band), else the key it
+    /// pinned for this vm_id on an earlier run (hermes-gate-pins/<vm_id> beside the config file),
+    /// else, with --trust-backend-pin, the key the backend names now, which it prints and pins
+    /// for later runs. A backend key other than the pin, at start or in any ticket, is refused
+    /// with exit 1 validation; with no pin at all it exits 1 validation naming the backend's key.
     #[command(after_help = examples(&[
-        "hippius hermes tunnel vm-1a2b",
+        "hippius hermes tunnel vm-1a2b --pin-spki-sha256 \
+         0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+        "hippius hermes tunnel vm-1a2b --trust-backend-pin",
         "hippius hermes tunnel vm-1a2b --bind 127.0.0.1:9119",
     ]))]
     Tunnel(HermesTunnel),
@@ -535,9 +547,12 @@ pub(crate) struct HermesTunnel {
     /// Permit binding the local tunnel listener on a non-loopback LAN or wildcard address
     #[arg(long)]
     pub(crate) allow_lan: bool,
-    /// Optional 64-hex SHA-256 digest pinning the hermes-gate TLS 1.3 leaf public key
+    /// SHA-256 digest (64 hex) of the hermes-gate TLS key (SubjectPublicKeyInfo), checked out of band; overrides a stored pin
     #[arg(long, value_name = "HEX64", value_parser = spki_sha256_arg)]
     pub(crate) pin_spki_sha256: Option<String>,
+    /// With no pin stored for this vm_id, trust the key the backend names, print it, and pin it for later runs
+    #[arg(long, conflicts_with = "pin_spki_sha256")]
+    pub(crate) trust_backend_pin: bool,
     /// Stop after serving this many local TCP connections (omit to serve until interrupted)
     #[arg(
         long,

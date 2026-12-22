@@ -277,6 +277,58 @@ fn trust_resolution_fails_closed_when_unpinned_and_validates_pem_and_spki_hex() 
 }
 
 #[test]
+fn gate_pin_file_pins_once_refuses_another_key_and_a_corrupt_file() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let (pem, spki) = crate::sandbox::test_support::test_hermes_gate_cert("vm-1a2b");
+    assert_eq!(hermes_gate_cert_spki_sha256(&pem).unwrap(), spki);
+    assert_eq!(
+        hermes_gate_cert_spki_sha256("not pem").unwrap_err().code(),
+        Code::Validation
+    );
+    let bad_der_pem = "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----";
+    assert_eq!(
+        hermes_gate_cert_spki_sha256(bad_der_pem)
+            .unwrap_err()
+            .code(),
+        Code::Validation
+    );
+
+    let home = std::env::temp_dir().join(format!("hippius-gate-pins-{}", std::process::id()));
+    drop(std::fs::remove_dir_all(&home));
+    std::fs::create_dir(&home).unwrap();
+    std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let config = home.join("config.toml");
+    for bad in ["", "../x", "a/b", "a.b"] {
+        let err = hermes_gate_pin_path(&config, bad).unwrap_err();
+        assert_eq!(err.code(), Code::Validation, "{bad}");
+    }
+    let path = hermes_gate_pin_path(&config, "vm-1a2b").unwrap();
+    assert_eq!(path, home.join("hermes-gate-pins").join("vm-1a2b"));
+
+    assert_eq!(load_hermes_gate_pin(&path).unwrap(), None);
+    store_hermes_gate_pin(&path, spki).unwrap();
+    assert_eq!(load_hermes_gate_pin(&path).unwrap(), Some(spki));
+    let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode, 0o600);
+    store_hermes_gate_pin(&path, spki).unwrap();
+
+    let other = [7_u8; 32];
+    let changed = store_hermes_gate_pin(&path, other).unwrap_err();
+    assert_eq!(changed.code(), Code::Validation);
+    assert!(changed.message().contains(&hex(&spki)), "{changed:?}");
+    assert_eq!(load_hermes_gate_pin(&path).unwrap(), Some(spki));
+
+    std::fs::write(&path, "not a pin\n").unwrap();
+    assert_eq!(load_hermes_gate_pin(&path).unwrap_err().code(), Code::Usage);
+    assert_eq!(
+        store_hermes_gate_pin(&path, spki).unwrap_err().code(),
+        Code::Usage
+    );
+    std::fs::remove_dir_all(&home).unwrap();
+}
+
+#[test]
 fn cert_pem_and_spki_pin_verifiers_enforce_san_cn_validity_eku_spki_and_tls13() {
     let vm_id = "vm-1";
     let san = format!("{vm_id}.{HERMES_GATE_DOMAIN_SUFFIX}");

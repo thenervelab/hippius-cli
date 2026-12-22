@@ -562,7 +562,7 @@ pub(crate) enum Command {
     #[command(after_help = examples_with_guide(SANDBOX_EXAMPLES, "/use/compute/sandboxes"))]
     Sandbox(Sandbox),
     /// Confidential All-in-One Hermes agent instances: SayGM model catalog, launch, encrypted S3
-    /// snapshots and restore, PAYG inference usage and USD caps, and the local end-to-end TLS 1.3
+    /// snapshots and restore, PAYG inference usage and USD caps, and the local pinned TLS 1.3
     /// tunnel (127.0.0.1:9119)
     ///
     /// Each Hermes instance runs inside an AMD SEV-SNP confidential VM with zero public IPv4 and no

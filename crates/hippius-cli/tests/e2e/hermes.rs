@@ -1,7 +1,7 @@
 //! End-to-end tests for `hippius hermes`: `SayGM` model catalog, instance lifecycle (`list`,
 //! `launch` / `create`, `info`, `start`, `stop`, `reboot`, `delete`, `model`, `rotate-password`),
 //! inference `usage` and USD-to-micro-USD `caps`, encrypted S3 `backup` / `restore`, non-loopback
-//! bind refusal on `tunnel`, and end-to-end TLS 1.3 splicing over single-use `WebSocket` tunnel
+//! bind refusal on `tunnel`, its pin of the gate key, and TLS 1.3 splicing over single-use `WebSocket` tunnel
 //! tickets (`{"type":"ready"}` + `{"type":"ping"}`).
 
 use std::io::{Read as _, Write as _};
@@ -13,7 +13,7 @@ use std::time::Duration;
 
 use hippius::routes::hermes;
 use hippius::sandbox::compute_ws_accept;
-use hippius::sandbox::test_support::spawn_mock_hermes_gate;
+use hippius::sandbox::test_support::{spawn_mock_hermes_gate, test_hermes_gate_cert};
 use serde_json::{Value, json};
 
 use crate::common::{
@@ -186,7 +186,9 @@ fn models_list_and_info_support_json_text_aliases_and_selectors() {
     assert_eq!(info_text.code(), Some(0));
     assert!(
         info_text.stdout().contains(public_url)
-            && info_text.stderr().contains("SEV-SNP `verified (Genoa)`")
+            && info_text
+                .stderr()
+                .contains("SEV-SNP `verified (Genoa)` (backend-reported)")
             && info_text.stderr().contains("secrets redacted `7`")
             && info_text
                 .stderr()
@@ -196,11 +198,19 @@ fn models_list_and_info_support_json_text_aliases_and_selectors() {
     );
     let info_attesting =
         Hippius::against(&Home::new(), &server).run(&["--output", "text", "hermes", "info", VM_ID]);
-    assert!(info_attesting.stderr().contains("SEV-SNP `attesting`"));
+    assert!(
+        info_attesting
+            .stderr()
+            .contains("SEV-SNP `attesting` (backend-reported)")
+    );
     assert!(!info_attesting.stderr().contains("public URL"));
     let info_no_att =
         Hippius::against(&Home::new(), &server).run(&["--output", "text", "hermes", "info", VM_ID]);
-    assert!(info_no_att.stderr().contains("SEV-SNP `pending`"));
+    assert!(
+        info_no_att
+            .stderr()
+            .contains("SEV-SNP `pending` (backend-reported)")
+    );
 
     let reqs = server.requests();
     assert_eq!(reqs[0].header("x-hippius-account"), Some(MEMBER));
@@ -786,9 +796,9 @@ fn power_model_delete_usage_caps_and_backups_send_exact_wire_contracts() {
 #[test]
 #[expect(
     clippy::too_many_lines,
-    reason = "end-to-end test exercises non-loopback bind refusal, dry-run, single-use WS ticket minting, ready frame, and TLS 1.3 splicing"
+    reason = "end-to-end test exercises non-loopback bind refusal, dry-run, a backend key that differs from the pin, bind conflicts, a dead relay, and a fatal ticket error"
 )]
-fn tunnel_refuses_non_loopback_without_allow_lan_and_splices_end_to_end_tls13() {
+fn tunnel_refuses_non_loopback_without_allow_lan_and_fails_closed_per_connection() {
     let home = Home::new();
     let empty_server = Server::start(vec![]);
 
@@ -822,227 +832,11 @@ fn tunnel_refuses_non_loopback_without_allow_lan_and_splices_end_to_end_tls13() 
         .ok();
     assert_eq!(dry["requests"].as_array().unwrap().len(), 2);
 
-    // Build mock inner CVM `hermes-gate` ECDSA P-256 TLS 1.3 server (`CN = vm-hermes-1a2b`,
-    // `SAN = vm-hermes-1a2b.hermes.hippius.internal`, `serverAuth` EKU)
-    let (gate_addr, gate_cert_pem, spki_sha, gate_thread) = spawn_mock_hermes_gate(
-        VM_ID,
-        1,
-        |first_line, body| {
-            assert_eq!(first_line, "POST /api/health HTTP/1.1");
-            assert_eq!(body.len(), 5000);
-            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 15\r\nConnection: close\r\n\r\n{\"hermes\":true}".to_owned()
-        },
-    );
+    let (gate_cert_pem, spki_sha) = test_hermes_gate_cert(VM_ID);
     let spki_hex = hex_lower(&spki_sha);
-
-    // Build mock backend `ws/hermes/instances/<vm_id>/tunnel/?ticket=...` relay
-    let ws_listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let ws_port = ws_listener.local_addr().unwrap().port();
-    let saw_plaintext = Arc::new(AtomicBool::new(false));
-    let ws_upgrades = Arc::new(AtomicUsize::new(0));
-    let saw_pt_up = Arc::clone(&saw_plaintext);
-    let saw_pt_down = Arc::clone(&saw_plaintext);
-    let ws_upgrades_bg = Arc::clone(&ws_upgrades);
-
-    let ws_thread = std::thread::spawn(move || {
-        let (mut ws_sock, _) = ws_listener.accept().unwrap();
-        let mut buf = Vec::new();
-        let mut tmp = [0_u8; 1024];
-        let end = loop {
-            if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
-                break pos;
-            }
-            let n = ws_sock.read(&mut tmp).unwrap();
-            assert!(n > 0);
-            buf.extend_from_slice(&tmp[..n]);
-        };
-        let head = std::str::from_utf8(&buf[..end]).unwrap();
-        let first_line = head.lines().next().unwrap();
-        // Verify ticket appears once even when backend ws_url already had `?ticket=`
-        assert_eq!(first_line.matches("ticket=").count(), 1, "{first_line}");
-        assert!(first_line.contains("ticket=tkt_hermes_cli_e2e"));
-        ws_upgrades_bg.fetch_add(1, Ordering::SeqCst);
-
-        let key = head
-            .lines()
-            .find_map(|l| {
-                l.split_once(':')
-                    .filter(|(k, _)| k.trim().eq_ignore_ascii_case("sec-websocket-key"))
-                    .map(|(_, v)| v.trim().to_owned())
-            })
-            .unwrap();
-        let accept = compute_ws_accept(&key);
-        let resp = format!(
-            "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {accept}\r\n\r\n"
-        );
-        ws_sock.write_all(resp.as_bytes()).unwrap();
-        // Send `{"type":"ready"}`
-        let ready = br#"{"type":"ready"}"#;
-        ws_sock
-            .write_all(&[&[0x81, u8::try_from(ready.len()).unwrap()][..], ready].concat())
-            .unwrap();
-
-        let gate_tcp = TcpStream::connect(gate_addr).unwrap();
-        let mut gate_write = gate_tcp.try_clone().unwrap();
-        let mut ws_write = ws_sock.try_clone().unwrap();
-
-        let up = std::thread::spawn(move || {
-            loop {
-                let mut hdr = [0_u8; 2];
-                if ws_sock.read_exact(&mut hdr).is_err() {
-                    break;
-                }
-                let op = hdr[0] & 0x0f;
-                let len7 = (hdr[1] & 0x7f) as usize;
-                let len = if len7 <= 125 {
-                    len7
-                } else {
-                    let mut ext = [0_u8; 2];
-                    if ws_sock.read_exact(&mut ext).is_err() {
-                        break;
-                    }
-                    u16::from_be_bytes(ext) as usize
-                };
-                let mut mask = [0_u8; 4];
-                if ws_sock.read_exact(&mut mask).is_err() {
-                    break;
-                }
-                let mut data = vec![0_u8; len];
-                if ws_sock.read_exact(&mut data).is_err() {
-                    break;
-                }
-                for (i, b) in data.iter_mut().enumerate() {
-                    *b ^= mask[i & 3];
-                }
-                if op == 0x02 {
-                    if data.windows(15).any(|w| w == b"POST /api/healt") {
-                        saw_pt_up.store(true, Ordering::SeqCst);
-                    }
-                    drop(gate_write.write_all(&data));
-                } else if op == 0x08 {
-                    break;
-                }
-            }
-            drop(gate_write.shutdown(Shutdown::Write));
-        });
-
-        let mut down = [0_u8; 8192];
-        let mut gate_read = gate_tcp;
-        while let Ok(n) = gate_read.read(&mut down) {
-            if n == 0 {
-                break;
-            }
-            if down[..n].windows(12).any(|w| w == b"{\"hermes\":tr") {
-                saw_pt_down.store(true, Ordering::SeqCst);
-            }
-            let mut frame = Vec::with_capacity(4 + n);
-            frame.push(0x82);
-            if n <= 125 {
-                frame.push(u8::try_from(n).unwrap());
-            } else {
-                frame.push(126);
-                frame.extend_from_slice(&u16::try_from(n).unwrap().to_be_bytes());
-            }
-            frame.extend_from_slice(&down[..n]);
-            drop(ws_write.write_all(&frame));
-        }
-        let closed = br#"{"type":"closed"}"#;
-        drop(
-            ws_write
-                .write_all(&[&[0x81, u8::try_from(closed.len()).unwrap()][..], closed].concat()),
-        );
-        drop(ws_write.shutdown(Shutdown::Both));
-        up.join().unwrap();
-    });
-
-    let api_server = Server::start(vec![
-        route_of(
-            &hermes::INSTANCE,
-            [&VM_ID],
-            Reply::json(
-                200,
-                &json!({
-                    "vm_id": VM_ID,
-                    "state": "running",
-                    "gate_tls_cert_pem": gate_cert_pem,
-                    "gate_tls_spki_sha256": spki_hex,
-                })
-                .to_string(),
-            ),
-        ),
-        route_of(
-            &hermes::INSTANCE_SOCKETS,
-            [&VM_ID],
-            Reply::json(
-                201,
-                &json!({
-                    "ticket": "tkt_hermes_cli_e2e",
-                    "ws_url": format!("ws://127.0.0.1:{ws_port}/ws/hermes/instances/{VM_ID}/tunnel/?ticket=tkt_hermes_cli_e2e"),
-                    "expires_in": 30,
-                    "gate_tls_cert_pem": gate_cert_pem,
-                    "gate_tls_spki_sha256": spki_hex,
-                })
-                .to_string(),
-            ),
-        ),
-    ]);
-
-    // Reserve a free loopback port, drop it, and spawn `hippius hermes tunnel --max-connections 1`
-    let probe = TcpListener::bind("127.0.0.1:0").unwrap();
-    let local_bind = probe.local_addr().unwrap();
-    drop(probe);
-
-    let bind_str = local_bind.to_string();
-    let mut cmd = crate::common::command(&home);
-    let api_url = api_server.url();
-    cmd.env("HIPPIUS_TOKEN", crate::common::TOKEN)
-        .env("HIPPIUS_TOKEN_ORIGIN", api_url)
-        .args([
-            "--api-url",
-            api_url,
-            "hermes",
-            "tunnel",
-            VM_ID,
-            "--bind",
-            &bind_str,
-            "--max-connections",
-            "1",
-        ])
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped());
-    let child = cmd.spawn().unwrap();
-
-    // Connect as local Hermes Desktop App / browser once listener is bound
-    let mut browser = None;
-    for _ in 0..100 {
-        if let Ok(sock) = TcpStream::connect(local_bind) {
-            browser = Some(sock);
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(20));
-    }
-    let mut browser = browser.expect("connect to local hermes tunnel listener");
-    browser
-        .write_all(b"POST /api/health HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 5000\r\n\r\n")
-        .unwrap();
-    browser.write_all(&vec![b'p'; 5000]).unwrap();
-    let mut http_resp = String::new();
-    browser.read_to_string(&mut http_resp).unwrap();
-    assert!(http_resp.contains("HTTP/1.1 200 OK"), "{http_resp}");
-    assert!(http_resp.ends_with("{\"hermes\":true}"), "{http_resp}");
-
-    let out = child.wait_with_output().unwrap();
-    assert_eq!(
-        out.status.code(),
-        Some(0),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    assert!(!saw_plaintext.load(Ordering::SeqCst));
-    assert_eq!(ws_upgrades.load(Ordering::SeqCst), 1);
-
-    gate_thread.join().unwrap();
-    ws_thread.join().unwrap();
+    let probe_ws = TcpListener::bind("127.0.0.1:0").unwrap();
+    let ws_port = probe_ws.local_addr().unwrap().port();
+    drop(probe_ws);
 
     // Already-occupied local port fails cleanly with `usage` via `map_bind_err`
     let occupied = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -1056,17 +850,30 @@ fn tunnel_refuses_non_loopback_without_allow_lan_and_splices_end_to_end_tls13() 
         ),
     )]);
     Hippius::against(&home, &bind_conflict_api)
-        .run(&["hermes", "tunnel", VM_ID, "--bind", &occupied_bind])
+        .run(&[
+            "hermes",
+            "tunnel",
+            VM_ID,
+            "--bind",
+            &occupied_bind,
+            "--pin-spki-sha256",
+            &spki_hex,
+        ])
         .fails(2, "usage");
     drop(occupied);
 
-    // Unpinned tunnel connection (neither `gate_tls_cert_pem` nor `gate_tls_spki_sha256` nor
-    // `--pin-spki-sha256`) MUST fail closed with HTTP 502 and never connect to the WS bridge.
+    // A ticket whose certificate is not the pinned key MUST fail closed with HTTP 502 and never
+    // connect to the WS bridge, even though the instance answer carried the pinned certificate.
+    let (substituted_pem, _) = test_hermes_gate_cert(VM_ID);
     let unpinned_api = Server::start(vec![
         route_of(
             &hermes::INSTANCE,
             [&VM_ID],
-            Reply::json(200, &json!({ "vm_id": VM_ID, "state": "running" }).to_string()),
+            Reply::json(
+                200,
+                &json!({ "vm_id": VM_ID, "state": "running", "gate_tls_cert_pem": gate_cert_pem })
+                    .to_string(),
+            ),
         ),
         route_of(
             &hermes::INSTANCE_SOCKETS,
@@ -1077,6 +884,7 @@ fn tunnel_refuses_non_loopback_without_allow_lan_and_splices_end_to_end_tls13() 
                     "ticket": "tkt_unpinned_refused",
                     "ws_url": format!("ws://127.0.0.1:{ws_port}/ws/hermes/instances/{VM_ID}/tunnel/?ticket=tkt_unpinned_refused"),
                     "expires_in": 30,
+                    "gate_tls_cert_pem": substituted_pem,
                 })
                 .to_string(),
             ),
@@ -1100,6 +908,8 @@ fn tunnel_refuses_non_loopback_without_allow_lan_and_splices_end_to_end_tls13() 
             &bind_str2,
             "--max-connections",
             "1",
+            "--pin-spki-sha256",
+            &spki_hex,
         ])
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped());
@@ -1122,7 +932,7 @@ fn tunnel_refuses_non_loopback_without_allow_lan_and_splices_end_to_end_tls13() 
         err_resp.starts_with("HTTP/1.1 502 Bad Gateway\r\n"),
         "{err_resp}"
     );
-    assert!(err_resp.contains("gate_tls_cert_pem"), "{err_resp}");
+    assert!(err_resp.contains("does not match"), "{err_resp}");
     let out2 = child2.wait_with_output().unwrap();
     assert_eq!(out2.status.code(), Some(0));
 
@@ -1151,14 +961,14 @@ fn tunnel_refuses_non_loopback_without_allow_lan_and_splices_end_to_end_tls13() 
             VM_ID,
             "--bind",
             &occupied_addr.to_string(),
+            "--pin-spki-sha256",
+            &spki_hex,
         ])
         .fails(2, "usage");
     drop(occupied);
 
     // Closed WS port -> `--output text` announce + `run_one_spliced_connection` 502 Bad Gateway
-    let probe_ws = TcpListener::bind("127.0.0.1:0").unwrap();
-    let closed_ws_port = probe_ws.local_addr().unwrap().port();
-    drop(probe_ws);
+    let closed_ws_port = ws_port;
     let dead_ws_api = Server::start(vec![
         route_each_of(
             &hermes::INSTANCE,
@@ -1213,6 +1023,8 @@ fn tunnel_refuses_non_loopback_without_allow_lan_and_splices_end_to_end_tls13() 
             &local_bind3.to_string(),
             "--max-connections",
             "1",
+            "--pin-spki-sha256",
+            &spki_hex,
         ])
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped());
@@ -1255,6 +1067,8 @@ fn tunnel_refuses_non_loopback_without_allow_lan_and_splices_end_to_end_tls13() 
             VM_ID,
             "--bind",
             &local_bind4.to_string(),
+            "--pin-spki-sha256",
+            &spki_hex,
         ])
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped());
@@ -1269,4 +1083,406 @@ fn tunnel_refuses_non_loopback_without_allow_lan_and_splices_end_to_end_tls13() 
     }
     let out4 = child4.wait_with_output().unwrap();
     assert_ne!(out4.status.code(), Some(0));
+}
+
+/// A mock API whose instance answer carries `gate_tls_cert_pem` and `gate_tls_spki_sha256` for
+/// a gate with key `spki_hex`, and whose tickets point at the relay on `ws_port`.
+fn backend_asserting_gate_key(gate_cert_pem: &str, spki_hex: &str, ws_port: u16) -> Server {
+    Server::start(vec![
+        route_of(
+            &hermes::INSTANCE,
+            [&VM_ID],
+            Reply::json(
+                200,
+                &json!({
+                    "vm_id": VM_ID,
+                    "state": "running",
+                    "gate_tls_cert_pem": gate_cert_pem,
+                    "gate_tls_spki_sha256": spki_hex,
+                })
+                .to_string(),
+            ),
+        ),
+        route_of(
+            &hermes::INSTANCE_SOCKETS,
+            [&VM_ID],
+            Reply::json(
+                201,
+                &json!({
+                    "ticket": "tkt_hermes_cli_e2e",
+                    "ws_url": format!("ws://127.0.0.1:{ws_port}/ws/hermes/instances/{VM_ID}/tunnel/"),
+                    "expires_in": 30,
+                })
+                .to_string(),
+            ),
+        ),
+    ])
+}
+
+/// The tunnel's pin file for [`VM_ID`] under `home`.
+fn gate_pin_file(home: &Home) -> std::path::PathBuf {
+    home.path()
+        .join(".hippius")
+        .join("hermes-gate-pins")
+        .join(VM_ID)
+}
+
+#[test]
+fn tunnel_fails_closed_on_a_backend_supplied_gate_key_without_a_local_pin() {
+    let home = Home::new();
+    let (gate_cert_pem, spki_sha) = test_hermes_gate_cert(VM_ID);
+    let spki_hex = hex_lower(&spki_sha);
+    let relay = TcpListener::bind("127.0.0.1:0").unwrap();
+    let api = backend_asserting_gate_key(
+        &gate_cert_pem,
+        &spki_hex,
+        relay.local_addr().unwrap().port(),
+    );
+
+    let refused = Hippius::against(&home, &api).run(&[
+        "hermes",
+        "tunnel",
+        VM_ID,
+        "--bind",
+        "127.0.0.1:0",
+        "--max-connections",
+        "1",
+    ]);
+    let err = refused.fails(1, "validation");
+    let message = err["message"].as_str().unwrap();
+    assert!(message.contains(&spki_hex), "{err}");
+    let hint = err["hint"].as_str().unwrap();
+    assert!(hint.contains("--pin-spki-sha256"), "{err}");
+    assert!(hint.contains("--trust-backend-pin"), "{err}");
+
+    // Refused before any ticket is minted, so no WebSocket upgrade can reach the relay.
+    assert_eq!(api.requests().len(), 1);
+    relay.set_nonblocking(true).unwrap();
+    assert_eq!(
+        relay.accept().map(drop).unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+    assert!(!gate_pin_file(&home).exists());
+}
+
+#[test]
+fn tunnel_splices_end_to_end_tls13_with_pin_spki_sha256() {
+    let home = Home::new();
+    tunnel_splices_once(&home, |spki_hex| {
+        vec!["--pin-spki-sha256".to_owned(), spki_hex.to_owned()]
+    });
+    assert!(!gate_pin_file(&home).exists());
+}
+
+#[test]
+fn tunnel_trusts_the_backend_gate_key_on_first_use_with_trust_backend_pin_then_refuses_a_change() {
+    let home = Home::new();
+    let (out, spki_hex) = tunnel_splices_once(&home, |_| vec!["--trust-backend-pin".to_owned()]);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains(&spki_hex), "{stderr}");
+    let pin_file = gate_pin_file(&home);
+    assert_eq!(std::fs::read_to_string(&pin_file).unwrap().trim(), spki_hex);
+    assert_eq!(
+        std::fs::metadata(&pin_file).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+
+    // The backend now asserts another key: refused with or without the flag, and the stored
+    // pin is kept.
+    let (rotated_pem, rotated_spki) = test_hermes_gate_cert(VM_ID);
+    let rotated_hex = hex_lower(&rotated_spki);
+    let api = backend_asserting_gate_key(&rotated_pem, &rotated_hex, 9);
+    for extra in [&[][..], &["--trust-backend-pin"][..]] {
+        let mut args = vec![
+            "hermes",
+            "tunnel",
+            VM_ID,
+            "--bind",
+            "127.0.0.1:0",
+            "--max-connections",
+            "1",
+        ];
+        args.extend(extra);
+        let err = Hippius::against(&home, &api)
+            .run(&args)
+            .fails(1, "validation");
+        let message = err["message"].as_str().unwrap();
+        assert!(message.contains(&rotated_hex), "{err}");
+        assert!(message.contains(&spki_hex), "{err}");
+    }
+    assert_eq!(std::fs::read_to_string(&pin_file).unwrap().trim(), spki_hex);
+}
+
+/// Runs `hippius hermes tunnel --max-connections 1` with `pin_args(<gate spki hex>)` against a
+/// mock backend that supplies a fresh mock `hermes-gate`'s certificate and SPKI pin, sends one
+/// request through it, and asserts it spliced end to end: one `WebSocket` upgrade, the gate's
+/// answer, and no plaintext on the relay. Returns the run's output and the gate's SPKI hex.
+#[expect(
+    clippy::too_many_lines,
+    reason = "one splice needs a mock gate, a mock relay, a mock API, and a local client"
+)]
+fn tunnel_splices_once(
+    home: &Home,
+    pin_args: impl Fn(&str) -> Vec<String>,
+) -> (std::process::Output, String) {
+    // Build mock inner CVM `hermes-gate` ECDSA P-256 TLS 1.3 server (`CN = vm-hermes-1a2b`,
+    // `SAN = vm-hermes-1a2b.hermes.hippius.internal`, `serverAuth` EKU)
+    let (gate_addr, gate_cert_pem, spki_sha, gate_thread) = spawn_mock_hermes_gate(
+        VM_ID,
+        1,
+        |first_line, body| {
+            assert_eq!(first_line, "POST /api/health HTTP/1.1");
+            assert_eq!(body.len(), 5000);
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 15\r\nConnection: close\r\n\r\n{\"hermes\":true}".to_owned()
+        },
+    );
+    let spki_hex = hex_lower(&spki_sha);
+
+    // Build mock backend `ws/hermes/instances/<vm_id>/tunnel/?ticket=...` relay
+    let ws_listener = TcpListener::bind("127.0.0.1:0").expect("bind the mock relay");
+    let ws_port = ws_listener
+        .local_addr()
+        .expect("the mock relay's address")
+        .port();
+    let saw_plaintext = Arc::new(AtomicBool::new(false));
+    let ws_upgrades = Arc::new(AtomicUsize::new(0));
+    let saw_pt_up = Arc::clone(&saw_plaintext);
+    let saw_pt_down = Arc::clone(&saw_plaintext);
+    let ws_upgrades_bg = Arc::clone(&ws_upgrades);
+
+    let ws_thread = std::thread::spawn(move || {
+        let (mut ws_sock, _) = ws_listener
+            .accept()
+            .expect("the tunnel connects to the mock relay");
+        let mut buf = Vec::new();
+        let mut tmp = [0_u8; 1024];
+        let end = loop {
+            if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                break pos;
+            }
+            let n = ws_sock.read(&mut tmp).expect("read the WebSocket upgrade");
+            assert!(n > 0);
+            buf.extend_from_slice(&tmp[..n]);
+        };
+        let head = std::str::from_utf8(&buf[..end]).expect("the upgrade request is ASCII");
+        let first_line = head
+            .lines()
+            .next()
+            .expect("the upgrade request has a request line");
+        // Verify ticket appears once even when backend ws_url already had `?ticket=`
+        assert_eq!(first_line.matches("ticket=").count(), 1, "{first_line}");
+        assert!(first_line.contains("ticket=tkt_hermes_cli_e2e"));
+        ws_upgrades_bg.fetch_add(1, Ordering::SeqCst);
+
+        let key = head
+            .lines()
+            .find_map(|l| {
+                l.split_once(':')
+                    .filter(|(k, _)| k.trim().eq_ignore_ascii_case("sec-websocket-key"))
+                    .map(|(_, v)| v.trim().to_owned())
+            })
+            .expect("the upgrade request carries Sec-WebSocket-Key");
+        let accept = compute_ws_accept(&key);
+        let resp = format!(
+            "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {accept}\r\n\r\n"
+        );
+        ws_sock
+            .write_all(resp.as_bytes())
+            .expect("answer the upgrade");
+        // Send `{"type":"ready"}`
+        let ready = br#"{"type":"ready"}"#;
+        ws_sock
+            .write_all(
+                &[
+                    &[
+                        0x81,
+                        u8::try_from(ready.len()).expect("the ready frame is under 126 bytes"),
+                    ][..],
+                    ready,
+                ]
+                .concat(),
+            )
+            .expect("send the ready frame");
+
+        let gate_tcp = TcpStream::connect(gate_addr).expect("connect the relay to the mock gate");
+        let mut gate_write = gate_tcp.try_clone().expect("clone the gate socket");
+        let mut ws_write = ws_sock.try_clone().expect("clone the relay socket");
+
+        let up = std::thread::spawn(move || {
+            loop {
+                let mut hdr = [0_u8; 2];
+                if ws_sock.read_exact(&mut hdr).is_err() {
+                    break;
+                }
+                let op = hdr[0] & 0x0f;
+                let len7 = (hdr[1] & 0x7f) as usize;
+                let len = if len7 <= 125 {
+                    len7
+                } else {
+                    let mut ext = [0_u8; 2];
+                    if ws_sock.read_exact(&mut ext).is_err() {
+                        break;
+                    }
+                    u16::from_be_bytes(ext) as usize
+                };
+                let mut mask = [0_u8; 4];
+                if ws_sock.read_exact(&mut mask).is_err() {
+                    break;
+                }
+                let mut data = vec![0_u8; len];
+                if ws_sock.read_exact(&mut data).is_err() {
+                    break;
+                }
+                for (i, b) in data.iter_mut().enumerate() {
+                    *b ^= mask[i & 3];
+                }
+                if op == 0x02 {
+                    if data.windows(15).any(|w| w == b"POST /api/healt") {
+                        saw_pt_up.store(true, Ordering::SeqCst);
+                    }
+                    drop(gate_write.write_all(&data));
+                } else if op == 0x08 {
+                    break;
+                }
+            }
+            drop(gate_write.shutdown(Shutdown::Write));
+        });
+
+        let mut down = [0_u8; 8192];
+        let mut gate_read = gate_tcp;
+        while let Ok(n) = gate_read.read(&mut down) {
+            if n == 0 {
+                break;
+            }
+            if down[..n].windows(12).any(|w| w == b"{\"hermes\":tr") {
+                saw_pt_down.store(true, Ordering::SeqCst);
+            }
+            let mut frame = Vec::with_capacity(4 + n);
+            frame.push(0x82);
+            if n <= 125 {
+                frame.push(u8::try_from(n).expect("n is at most 125 here"));
+            } else {
+                frame.push(126);
+                frame.extend_from_slice(
+                    &u16::try_from(n)
+                        .expect("n is at most the 8 KiB buffer")
+                        .to_be_bytes(),
+                );
+            }
+            frame.extend_from_slice(&down[..n]);
+            drop(ws_write.write_all(&frame));
+        }
+        let closed = br#"{"type":"closed"}"#;
+        drop(
+            ws_write.write_all(
+                &[
+                    &[
+                        0x81,
+                        u8::try_from(closed.len()).expect("the closed frame is under 126 bytes"),
+                    ][..],
+                    closed,
+                ]
+                .concat(),
+            ),
+        );
+        drop(ws_write.shutdown(Shutdown::Both));
+        up.join().expect("the uplink thread does not panic");
+    });
+
+    let api_server = Server::start(vec![
+        route_of(
+            &hermes::INSTANCE,
+            [&VM_ID],
+            Reply::json(
+                200,
+                &json!({
+                    "vm_id": VM_ID,
+                    "state": "running",
+                    "gate_tls_cert_pem": gate_cert_pem,
+                    "gate_tls_spki_sha256": spki_hex,
+                })
+                .to_string(),
+            ),
+        ),
+        route_of(
+            &hermes::INSTANCE_SOCKETS,
+            [&VM_ID],
+            Reply::json(
+                201,
+                &json!({
+                    "ticket": "tkt_hermes_cli_e2e",
+                    "ws_url": format!("ws://127.0.0.1:{ws_port}/ws/hermes/instances/{VM_ID}/tunnel/?ticket=tkt_hermes_cli_e2e"),
+                    "expires_in": 30,
+                    "gate_tls_cert_pem": gate_cert_pem,
+                    "gate_tls_spki_sha256": spki_hex,
+                })
+                .to_string(),
+            ),
+        ),
+    ]);
+
+    // Reserve a free loopback port, drop it, and spawn `hippius hermes tunnel --max-connections 1`
+    let probe = TcpListener::bind("127.0.0.1:0").expect("bind a probe port");
+    let local_bind = probe.local_addr().expect("the probe port's address");
+    drop(probe);
+
+    let bind_str = local_bind.to_string();
+    let mut cmd = crate::common::command(home);
+    let api_url = api_server.url();
+    cmd.env("HIPPIUS_TOKEN", crate::common::TOKEN)
+        .env("HIPPIUS_TOKEN_ORIGIN", api_url)
+        .args([
+            "--api-url",
+            api_url,
+            "hermes",
+            "tunnel",
+            VM_ID,
+            "--bind",
+            &bind_str,
+            "--max-connections",
+            "1",
+        ])
+        .args(pin_args(&spki_hex))
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    let child = cmd.spawn().expect("spawn hippius hermes tunnel");
+
+    // Connect as local Hermes Desktop App / browser once listener is bound
+    let mut browser = None;
+    for _ in 0..100 {
+        if let Ok(sock) = TcpStream::connect(local_bind) {
+            browser = Some(sock);
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let mut browser = browser.expect("connect to local hermes tunnel listener");
+    browser
+        .write_all(b"POST /api/health HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 5000\r\n\r\n")
+        .expect("send the request head");
+    browser
+        .write_all(&vec![b'p'; 5000])
+        .expect("send the request body");
+    let mut http_resp = String::new();
+    browser
+        .read_to_string(&mut http_resp)
+        .expect("read the gate's answer");
+    assert!(http_resp.contains("HTTP/1.1 200 OK"), "{http_resp}");
+    assert!(http_resp.ends_with("{\"hermes\":true}"), "{http_resp}");
+
+    let out = child
+        .wait_with_output()
+        .expect("wait for hippius hermes tunnel");
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(!saw_plaintext.load(Ordering::SeqCst));
+    assert_eq!(ws_upgrades.load(Ordering::SeqCst), 1);
+
+    gate_thread.join().expect("the mock gate does not panic");
+    ws_thread.join().expect("the mock relay does not panic");
+    (out, spki_hex)
 }

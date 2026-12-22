@@ -6,6 +6,14 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Security
+
+- `hippius hermes tunnel` no longer trusts a `hermes-gate` TLS key that only the backend names. The backend supplies `gate_tls_cert_pem` and `gate_tls_spki_sha256` and asserts the key is inside the SEV-SNP VM, but no attestation report reaches the CLI, so a backend that handed out a key of its own could read the tunnel's traffic. The tunnel now pins a key the user controls: `--pin-spki-sha256 <HEX64>` (checked out of band), else the key pinned for this `vm_id` on an earlier run (`hermes-gate-pins/<vm_id>` beside the config file, mode 0600), else, with the new `--trust-backend-pin`, the key the backend names now, which it prints and pins (trust on first use). A backend key other than the pin, at start or in any ticket, is refused, and a pinned key is never replaced. **Breaking:** a run with none of these exits 1 `validation` before it binds the port, naming the backend's key and both flags in the hint; before, it trusted the backend's key. The listening line and the result gain `gate_spki_sha256`.
+
+### Changed
+
+- `hippius hermes info` labels the SEV-SNP state `(backend-reported)`, and the `hermes tunnel` help and listening note no longer call the tunnel end-to-end: both are the backend's assertions, which `hippius` does not verify.
+
 ## [0.33.0] - 2026-12-21
 
 `hippius compute kubernetes` adds `versions`, `clusters create`, and `clusters reissue-kubeconfig`; managed databases add the `2xl` and `4xl` sizes and `restore --tier/--size/--name`; `hippius hermes launch` defaults to `claude-opus-5-5`; a foreground `hippius sandbox exec` and `hippius sandbox convert-to-vm` report an interrupt by SIGINT or SIGTERM before they die by it; and `hippius drive install` names the source to build from where no frozen build exists.

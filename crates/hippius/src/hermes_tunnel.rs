@@ -1,18 +1,28 @@
-//! End-to-end TLS 1.3 stream encryption and full-duplex TCP splicing over the `agentcore/tunnel.py`
-//! binary `WebSocket` relay for `hippius hermes tunnel`.
+//! TLS 1.3 stream encryption and full-duplex TCP splicing over the `agentcore/tunnel.py` binary
+//! `WebSocket` relay for `hippius hermes tunnel`.
 //!
 //! Each local connection accepted by `hippius hermes tunnel` opens a single-use `WebSocket`
 //! tunnel (`{"type":"ready"}` handshake + 30-second `{"type":"ping"}` text keepalives, with zero
-//! `ack` text frames), negotiates authenticated TLS 1.3 directly with `hermes-gate` (`:443` inside
-//! the SEV-SNP CVM, pinned fail-closed to the instance's `gate_tls_cert_pem` or
-//! `gate_tls_spki_sha256` with `ServerName` `<vm_id>.hermes.hippius.internal`), and splices raw
-//! HTTP/1.1 or `WebSocket` bytes bidirectionally so neither `hippius-backend` nor
-//! `agentcore-bridge` ever sees plaintext.
+//! `ack` text frames), negotiates TLS 1.3 with the server holding the pinned key, and splices raw
+//! HTTP/1.1 or `WebSocket` bytes bidirectionally through the relay.
+//!
+//! # What the pin proves
+//!
+//! The handshake is pinned to one SPKI SHA-256 digest with `ServerName`
+//! `<vm_id>.hermes.hippius.internal`. The relay sees only ciphertext as long as that pin names
+//! `hermes-gate`'s key. Nothing here checks that it does: `hippius-backend` supplies
+//! `gate_tls_cert_pem` and `gate_tls_spki_sha256` and asserts that the key lives in `hermes-gate`
+//! (`:443` inside the SEV-SNP CVM), but no attestation report binding the key reaches the client.
+//! A pin the backend alone supplies therefore protects only against the relay, not against the
+//! backend, which could hand out a key of its own and read the traffic. The caller decides where
+//! the pin comes from: a digest the user checked out of band, or one recorded on first use with
+//! [`store_hermes_gate_pin`] and held to on every later run.
 
 #![forbid(unsafe_code)]
 
 use std::io::{self, Cursor, Read, Write as _};
 use std::net::{Shutdown, TcpStream};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, SyncSender, TryRecvError, sync_channel};
 use std::time::{Duration, Instant};
@@ -31,7 +41,9 @@ use crate::app_verify::amd::ct_eq;
 use crate::app_verify::der::{parse_x509, take_tlv, whole_tlv};
 use crate::app_verify::owner::decode_hex32_lower;
 use crate::app_verify::ratls::inspect_leaf;
+use crate::encode::hex;
 use crate::error::{Error, Failure, Result};
+use crate::private_file::{self, Guarded, NamedBy, PrivateFile};
 use crate::sandbox::map_tunnel_error_code;
 use crate::sandbox::ws_tunnel::{
     MAX_WS_WRITE_CHUNK_BYTES, OPCODE_BINARY, OPCODE_CLOSE, OPCODE_PING, OPCODE_PONG, OPCODE_TEXT,
@@ -211,6 +223,118 @@ pub fn resolve_hermes_gate_trust(
              `--pin-spki-sha256 <HEX64>`",
         )),
     }
+}
+
+/// The SPKI SHA-256 digest of the self-signed `hermes-gate` certificate `cert_pem`, after its
+/// signature and structure are checked. Says nothing about who holds the key.
+///
+/// # Errors
+///
+/// Returns a [`Failure::Validation`] error if `cert_pem` is not one valid certificate.
+pub fn hermes_gate_cert_spki_sha256(cert_pem: &str) -> Result<[u8; 32]> {
+    let cert_der = decode_single_cert_pem(cert_pem)?;
+    let algs = crate::tls::ring_provider().signature_verification_algorithms;
+    inspect_leaf(cert_der.as_ref(), &algs)
+        .map(|leaf| leaf.spki_sha256)
+        .map_err(|e| {
+            Error::new(
+                Failure::Validation,
+                format!("invalid `gate_tls_cert_pem`: {e}"),
+            )
+        })
+}
+
+/// The directory, beside the config file, that holds one pinned `hermes-gate` key per `vm_id`.
+const PIN_DIRECTORY: &str = "hermes-gate-pins";
+
+/// The pin file as messages name it.
+const PIN_FILE: Guarded = Guarded {
+    what: "the Hermes gate pin file",
+    holds: "a pinned TLS key digest",
+    included: None,
+    named_by: NamedBy::Variable("HIPPIUS_CONFIG"),
+};
+
+/// The file that pins `vm_id`'s `hermes-gate` key: `hermes-gate-pins/<vm_id>` in the directory
+/// of the config file `config_path`.
+///
+/// # Errors
+///
+/// Returns a [`Failure::Validation`] error if `vm_id` is empty or holds a character other than
+/// an ASCII letter, a digit, `-`, or `_`, so no `vm_id` can name a path outside the directory.
+pub fn hermes_gate_pin_path(config_path: &Path, vm_id: &str) -> Result<PathBuf> {
+    let safe = !vm_id.is_empty()
+        && vm_id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
+    if !safe {
+        return Err(Error::new(
+            Failure::Validation,
+            format!("invalid Hermes instance `vm_id` `{vm_id}` for a pin file name"),
+        ));
+    }
+    Ok(private_file::directory(config_path)
+        .join(PIN_DIRECTORY)
+        .join(vm_id))
+}
+
+/// The `hermes-gate` key digest pinned in `path`, or `None` when nothing is pinned there. The
+/// file and its directory are held to the config file's checks. Creates nothing.
+///
+/// # Errors
+///
+/// `usage` when a check refuses the file, or when it holds anything but 64 hex digits.
+pub fn load_hermes_gate_pin(path: &Path) -> Result<Option<[u8; 32]>> {
+    let Some(raw) = PrivateFile::load(path, PIN_FILE)? else {
+        return Ok(None);
+    };
+    parse_stored_pin(path, &raw).map(Some)
+}
+
+/// Pins `pin` in `path` when nothing is pinned there yet, creating the file with mode `0600`
+/// and its directories with mode `0700`, under the file's lock. A pin already there is never
+/// replaced: the same pin passes, and another one is refused, so a key the backend changes
+/// after the first use cannot take over.
+///
+/// # Errors
+///
+/// `usage` when a check refuses the file or the write fails; [`Failure::Validation`] when
+/// another pin is already recorded.
+pub fn store_hermes_gate_pin(path: &Path, pin: [u8; 32]) -> Result<()> {
+    let file = PrivateFile::ensure(path, PIN_FILE)?;
+    let _lock = file.lock()?;
+    if let Some(raw) = file.read()? {
+        let stored = parse_stored_pin(path, &raw)?;
+        if !ct_eq(&stored, &pin) {
+            return Err(Error::new(
+                Failure::Validation,
+                format!(
+                    "{} already pins the `hermes-gate` TLS key `{}`, not `{}`",
+                    crate::phrase::quote_path(path),
+                    hex(&stored),
+                    hex(&pin)
+                ),
+            ));
+        }
+        return Ok(());
+    }
+    file.write(format!("{}\n", hex(&pin)).as_bytes())
+}
+
+fn parse_stored_pin(path: &Path, raw: &[u8]) -> Result<[u8; 32]> {
+    std::str::from_utf8(raw)
+        .ok()
+        .and_then(|text| decode_hex32_lower(text.trim()))
+        .ok_or_else(|| {
+            let shown = crate::phrase::quote_path(path);
+            Error::usage(
+                format!("{} {shown} is not 64 lowercase hex digits", PIN_FILE.what),
+                format!(
+                    "remove {shown}, check the instance's key out of band, and pass it with \
+                     `--pin-spki-sha256`"
+                ),
+            )
+        })
 }
 
 /// Decodes a single X.509 certificate from PEM (`-----BEGIN CERTIFICATE-----`).

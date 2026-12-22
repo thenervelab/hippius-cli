@@ -18525,7 +18525,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
         "hermes",
         "tunnel"
       ],
-      "about": "Bind a local loopback listener (127.0.0.1:9119) and splice end-to-end TLS 1.3 over single-use WebSocket tunnel tickets to hermes-gate",
+      "about": "Bind a local loopback listener (127.0.0.1:9119) and splice TLS 1.3 pinned to the hermes-gate key over single-use WebSocket tunnel tickets; needs --pin-spki-sha256 or --trust-backend-pin the first time",
       "effect": "non_idempotent",
       "confirmation": false,
       "reveal": false,
@@ -18571,7 +18571,16 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "Optional 64-hex SHA-256 digest pinning the hermes-gate TLS 1.3 leaf public key"
+          "help": "SHA-256 digest (64 hex) of the hermes-gate TLS key (SubjectPublicKeyInfo), checked out of band; overrides a stored pin"
+        },
+        {
+          "name": "--trust-backend-pin",
+          "value_name": null,
+          "required": false,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "With no pin stored for this vm_id, trust the key the backend names, print it, and pin it for later runs"
         },
         {
           "name": "--max-connections",
