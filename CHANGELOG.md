@@ -12,6 +12,7 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- The seal HPKE (`hippius compute seal` and `hippius compute vms unlock`) computes X25519 with curve25519-dalek, already in the tree, in place of ring's `FixedSliceRandom`, a deprecated test-only random source that fed it the secret scalar. Sealed and opened bytes are unchanged: the RFC 9180 test vectors still pass bit for bit, and a low-order public key, which gives an all-zero shared secret, is still refused ([#263](https://github.com/thenervelab/hippius-cli/pull/263)).
 - `@hippius/mcp` (`sdk/mcp`) pins `hippius` `v0.33.0`, from `v0.30.0`: its four tarball digests are the lines of that release's `SHA256SUMS`, checked against GitHub's own asset digests and, in CI, against the file's Sigstore signature. `downloadHttps` takes the `https.get` and the host allowlist as options, for tests.
 - The Python and TypeScript sandbox SDKs read the `HIPPIUS_BIN` environment variable when `hippius_bin` / `hippiusBin` is not given (a `null` `hippiusBin` counts as not given); `hippius_bin` now defaults to `None`, where it was `"hippius"`.
 - CI runs the three SDK test suites, which no job ran before: `sdk-node` runs `node --test` for `sdk/mcp` (Node.js 20, 22.20 and 24) and `sdk/typescript` (22.6, 22.20 and 24), and `sdk-python` runs pytest for `sdk/python` (Python 3.10 and 3.14). `mcp-pin` checks the launcher's pinned digests against the pinned release's `SHA256SUMS` and its Sigstore bundle with `cosign`.

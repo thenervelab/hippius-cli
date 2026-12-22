@@ -52,6 +52,10 @@ ureq = { version = "3.5.2", default-features = false, features = ["rustls"] }
 # zeroize: the signing key clears its seed when dropped. No std: hippius never uses the signature
 # error as a std::error::Error, only whether verification passed.
 ed25519-dalek = { version = "2.2", default-features = false, features = ["zeroize"] }
+# X25519 for the seal HPKE (crates/hippius/src/seal/hpke.rs): a Diffie-Hellman with a given
+# secret scalar, which ring offers only through its deprecated test-only random source. Already
+# in the tree, through ed25519-dalek, crypto_box and schnorrkel, so the curve is still built once.
+curve25519-dalek = { version = "4.1", default-features = false }
 # salsa20 and seal: `crypto_box_seal_open`, XSalsa20-Poly1305 with a BLAKE2b nonce, as
 # libsodium and PyNaCl `SealedBox` make it. rand_core: 0.9.1's seal module does not compile
 # without it, since it names the RNG trait that sealing takes; hippius only opens. Its SecretKey
