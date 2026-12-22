@@ -192,7 +192,7 @@ fn exchange_wallet_challenge(
             "request a wallet sign-in challenge for {}",
             phrase::quote(ss58)
         ))
-        .changes_nothing();
+        .exchanges_credential();
     let challenge_doc = ctx.send(client, &challenge_req)?.document()?;
     let auth::WalletChallengeAnswer {
         challenge: Some(challenge),

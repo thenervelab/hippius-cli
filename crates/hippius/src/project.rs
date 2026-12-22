@@ -251,10 +251,11 @@ fn header<'a>(
         // header it would act in the Default project the caller did not pick. One named for
         // this run, by a flag or a variable, is refused on any method: the caller asked for
         // it on this run, and a flag wins over the profile (tenet 8). The refusal names
-        // which one (tenet 15).
+        // which one (tenet 15). A sign-in step is left the stored ones as a read is: it acts
+        // on the caller, in no project.
         Take::Refuse
             if matches!(selected.source, Source::Profile { .. })
-                && (access == Access::Read || matches!(selected.selector, Selector::Billing)) =>
+                && (access != Access::Write || matches!(selected.selector, Selector::Billing)) =>
         {
             Ok(None)
         }
