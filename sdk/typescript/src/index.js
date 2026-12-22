@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { rmSync } from "node:fs";
+import { accessSync, constants as fsConstants, rmSync, statSync } from "node:fs";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -173,8 +173,120 @@ async function runHippiusWithEnvFile(options, args, sandboxEnv) {
   }
 }
 
+/**
+ * Oldest `hippius` the SDK runs, as in the `@hippius/mcp` launcher. 0.29.0 is the first release
+ * whose binary is called `hippius`; the check rejects the unrelated `hippius` script that the
+ * retired IPFS Python SDK (PyPI `hippius` 0.2.x) installs, before any token or secret reaches it.
+ */
+export const MIN_CLI_VERSION = "0.29.0";
+
+const CLI_VERSION_RE = /^hippius ([0-9]+)\.([0-9]+)\.([0-9]+)$/;
+
+/**
+ * The `hippius` executable is missing, unusable, or older than `MIN_CLI_VERSION`. Thrown before
+ * the SDK runs any command with it, so no token or secret reached it.
+ */
+export class HippiusBinaryError extends Error {
+  constructor(message) {
+    super(message);
+    this.name = "HippiusBinaryError";
+  }
+}
+
+function parseCliVersion(text) {
+  const m = CLI_VERSION_RE.exec(String(text).trim());
+  return m ? [Number(m[1]), Number(m[2]), Number(m[3])] : null;
+}
+
+function versionAtLeast(version, minimum) {
+  for (let i = 0; i < 3; i += 1) {
+    if (version[i] !== minimum[i]) return version[i] > minimum[i];
+  }
+  return true;
+}
+
+function isExecutableFile(candidate) {
+  try {
+    accessSync(candidate, fsConstants.X_OK);
+    return statSync(candidate).isFile();
+  } catch {
+    return false;
+  }
+}
+
+function which(requested) {
+  if (requested.includes("/") || requested.includes(path.sep)) {
+    const abs = path.resolve(requested);
+    return isExecutableFile(abs) ? abs : null;
+  }
+  for (const dir of (process.env.PATH ?? "").split(path.delimiter)) {
+    if (!dir) continue;
+    const candidate = path.join(dir, requested);
+    if (isExecutableFile(candidate)) return candidate;
+  }
+  return null;
+}
+
+// Executables that passed the probe, keyed by path and file identity, so a replaced file is
+// probed again.
+const probedBins = new Set();
+
+// Returns the path of a `hippius` that answers `--version` with MIN_CLI_VERSION or later. The probe
+// runs with no `HIPPIUS_*` variable in its environment, so a rejected program never sees a token.
+async function resolveHippiusBin(options) {
+  let requested;
+  let source;
+  if (options.hippiusBin != null) {
+    [requested, source] = [options.hippiusBin, "`hippiusBin`"];
+  } else if (process.env.HIPPIUS_BIN) {
+    [requested, source] = [process.env.HIPPIUS_BIN, "HIPPIUS_BIN"];
+  } else {
+    [requested, source] = ["hippius", "PATH"];
+  }
+  const resolved = which(String(requested));
+  if (resolved === null) {
+    throw new HippiusBinaryError(
+      `hippius executable not found (${source}: ${requested}); install hippius >= ${MIN_CLI_VERSION} ` +
+        "and put it on PATH, or set HIPPIUS_BIN to its path",
+    );
+  }
+  let st;
+  try {
+    st = statSync(resolved);
+  } catch (err) {
+    throw new HippiusBinaryError(`cannot stat hippius executable ${resolved}: ${String(err)}`);
+  }
+  const key = [resolved, st.dev, st.ino, st.size, st.mtimeMs].join("\0");
+  if (probedBins.has(key)) {
+    return resolved;
+  }
+
+  const probeEnv = Object.fromEntries(
+    Object.entries(process.env).filter(([name]) => !name.startsWith("HIPPIUS_")),
+  );
+  const { failure, stdout } = await new Promise((resolve) => {
+    execFile(
+      resolved,
+      ["--version"],
+      { env: probeEnv, timeout: 10_000, maxBuffer: 64 * 1024 },
+      (error, out) => resolve({ failure: error, stdout: String(out ?? "") }),
+    );
+  });
+  const version = failure ? null : parseCliVersion(stdout);
+  if (version === null || !versionAtLeast(version, MIN_CLI_VERSION.split(".").map(Number))) {
+    const reported = stdout.trim().slice(0, 80) || String(failure?.message ?? "no output");
+    throw new HippiusBinaryError(
+      `refusing ${resolved} (${source}): \`--version\` reported ${JSON.stringify(reported)}, but the ` +
+        `hippius CLI >= ${MIN_CLI_VERSION} is required (the PyPI \`hippius\` 0.2.x IPFS SDK installs an ` +
+        "unrelated `hippius` script); install the CLI, or set HIPPIUS_BIN to it",
+    );
+  }
+  probedBins.add(key);
+  return resolved;
+}
+
 async function runHippius(options, args, extraEnv = undefined) {
-  const bin = options.hippiusBin ?? "hippius";
+  const bin = await resolveHippiusBin(options);
   const argv = ["--output", "json", "--no-input"];
   if (options.apiUrl) {
     argv.push(`--api-url=${options.apiUrl}`);

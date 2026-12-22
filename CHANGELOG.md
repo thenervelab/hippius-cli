@@ -9,6 +9,13 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Changed
 
 - The seal HPKE (`hippius compute seal` and `hippius compute vms unlock`) computes X25519 with curve25519-dalek, already in the tree, in place of ring's `FixedSliceRandom`, a deprecated test-only random source that fed it the secret scalar. Sealed and opened bytes are unchanged: the RFC 9180 test vectors still pass bit for bit, and a low-order public key, which gives an all-zero shared secret, is still refused.
+- `@hippius/mcp` (`sdk/mcp`) pins `hippius` `v0.33.0`, from `v0.30.0`: its four tarball digests are the lines of that release's `SHA256SUMS`, checked against GitHub's own asset digests and, in CI, against the file's Sigstore signature. `downloadHttps` takes the `https.get` and the host allowlist as options, for tests.
+- The Python and TypeScript sandbox SDKs read the `HIPPIUS_BIN` environment variable when `hippius_bin` / `hippiusBin` is not given (a `null` `hippiusBin` counts as not given); `hippius_bin` now defaults to `None`, where it was `"hippius"`.
+- CI runs the three SDK test suites, which no job ran before: `sdk-node` runs `node --test` for `sdk/mcp` (Node.js 20, 22.20 and 24) and `sdk/typescript` (22.6, 22.20 and 24), and `sdk-python` runs pytest for `sdk/python` (Python 3.10 and 3.14). `mcp-pin` checks the launcher's pinned digests against the pinned release's `SHA256SUMS` and its Sigstore bundle with `cosign`.
+
+### Fixed
+
+- The Python (`hippius-sandbox`) and TypeScript (`@hippius/sandbox`) SDKs ran the first `hippius` on `PATH` with `HIPPIUS_TOKEN` in its environment and checked nothing about it, so the unrelated `hippius` script of the retired IPFS Python SDK (PyPI `hippius` 0.2.x) received the token. Before they run an executable, they now run `hippius --version` with no `HIPPIUS_*` variable in its environment and raise `HippiusBinaryError` unless it reports `hippius` `0.29.0` or newer (`MIN_CLI_VERSION`, as in `@hippius/mcp`). Output without the `hippius ` prefix, and prerelease or dev versions, are refused.
 
 ## [0.33.0] - 2026-12-21
 
