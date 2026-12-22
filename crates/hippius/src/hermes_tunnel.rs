@@ -114,20 +114,19 @@ pub struct HermesSpliceStats {
     pub bytes_down: u64,
 }
 
-/// Authenticated trust material for a `hermes-gate` TLS 1.3 handshake (`vm_id` is always required;
-/// at least one of `cert_pem` or `spki_sha256` must be populated — unpinned certificates are
-/// never accepted).
+/// Trust material for a `hermes-gate` TLS 1.3 handshake. Every variant holds the caller's own
+/// SPKI SHA-256 pin, so a certificate the backend supplies can never be the only anchor: it
+/// is used only when its key matches the pin.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HermesGateTrust {
-    /// Pinned X.509 certificate PEM (`gate_tls_cert_pem`), optionally cross-checked against an
-    /// explicit SPKI SHA-256 pin (`--pin-spki-sha256` or `gate_tls_spki_sha256`).
+    /// A certificate PEM the backend supplied (`gate_tls_cert_pem`), held to the caller's pin.
     CertPem {
-        /// PEM-encoded `hermes-gate` server certificate.
+        /// PEM-encoded certificate, as the backend sent it.
         cert_pem: String,
-        /// Optional expected 32-byte SPKI SHA-256 digest.
-        spki_sha256: Option<[u8; 32]>,
+        /// The caller's 32-byte SPKI SHA-256 pin, which the certificate's key must match.
+        spki_sha256: [u8; 32],
     },
-    /// Pinned 32-byte SHA-256 digest of `hermes-gate`'s DER `SubjectPublicKeyInfo`.
+    /// The caller's 32-byte SHA-256 pin of the server's DER `SubjectPublicKeyInfo`.
     SpkiPin([u8; 32]),
 }
 
@@ -196,32 +195,15 @@ pub fn parse_spki_pin_hex(hex_str: &str, flag_or_field: &str) -> Result<[u8; 32]
     })
 }
 
-/// Resolves fail-closed [`HermesGateTrust`] from optional `cert_pem` (`gate_tls_cert_pem`) and
-/// optional `spki_sha256` (`--pin-spki-sha256` or `gate_tls_spki_sha256`).
-///
-/// # Errors
-///
-/// Returns a [`Failure::Validation`] error when neither `cert_pem` nor `spki_sha256` is available.
-pub fn resolve_hermes_gate_trust(
-    cert_pem: Option<&str>,
-    spki_sha256: Option<[u8; 32]>,
-) -> Result<HermesGateTrust> {
-    let clean_pem = cert_pem.map(str::trim).filter(|s| !s.is_empty());
-    match (clean_pem, spki_sha256) {
-        (Some(pem), pin) => Ok(HermesGateTrust::CertPem {
+/// The [`HermesGateTrust`] for the caller's pin `spki_sha256` (from the user, never from the
+/// backend), with the backend's `cert_pem` (`gate_tls_cert_pem`) when it sent a non-blank one.
+pub fn resolve_hermes_gate_trust(cert_pem: Option<&str>, spki_sha256: [u8; 32]) -> HermesGateTrust {
+    match cert_pem.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(pem) => HermesGateTrust::CertPem {
             cert_pem: pem.to_owned(),
-            spki_sha256: pin,
-        }),
-        (None, Some(pin)) => Ok(HermesGateTrust::SpkiPin(pin)),
-        (None, None) => Err(Error::new(
-            Failure::Validation,
-            "refusing unauthenticated Hermes tunnel TLS handshake: server provided neither \
-             `gate_tls_cert_pem` nor `gate_tls_spki_sha256`, and `--pin-spki-sha256` was not passed",
-        )
-        .with_hint(
-            "wait until the Hermes instance finishes provisioning its TLS certificate, or pass \
-             `--pin-spki-sha256 <HEX64>`",
-        )),
+            spki_sha256,
+        },
+        None => HermesGateTrust::SpkiPin(spki_sha256),
     }
 }
 
@@ -388,8 +370,9 @@ pub fn decode_single_cert_pem(pem: &str) -> Result<CertificateDer<'static>> {
     Ok(CertificateDer::from(der))
 }
 
-/// Custom TLS 1.3 `ServerCertVerifier` used ONLY when authenticating `hermes-gate` via an explicit
-/// 32-byte `gate_tls_spki_sha256` pin without a full `gate_tls_cert_pem`.
+/// Custom TLS 1.3 `ServerCertVerifier` used ONLY when authenticating the server holding the
+/// caller's 32-byte SPKI SHA-256 pin (never one only the backend supplied) without a full
+/// `gate_tls_cert_pem`.
 ///
 /// Requires:
 /// 1. Single self-signed X.509v3 end-entity leaf passing `inspect_leaf` (signature + `webpki` SPKI
@@ -584,9 +567,10 @@ fn eku_has_server_auth(ext_val: &[u8]) -> std::result::Result<bool, rustls::Erro
     Ok(false)
 }
 
-/// Builds an authenticated TLS 1.3 [`HermesGateTlsClient`] for `vm_id` from `trust`:
+/// Builds a TLS 1.3 [`HermesGateTlsClient`] for `vm_id` pinned to `trust`. It authenticates the
+/// server holding the pinned key; that the key is `hermes-gate`'s is only as true as the pin.
 /// - [`HermesGateTrust::CertPem`]: decodes `cert_pem`, verifies its X.509 self-signature,
-///   `CN == vm_id`, SAN `<vm_id>.hermes.hippius.internal`, and optional `spki_sha256` pin, and
+///   `CN == vm_id`, SAN `<vm_id>.hermes.hippius.internal`, and the `spki_sha256` pin, and
 ///   builds a standard `rustls` [`ClientConfig`] with a [`RootCertStore`] containing ONLY that
 ///   certificate (so `rustls-webpki` enforces SAN, validity window, server-auth EKU, and TLS 1.3
 ///   `CertificateVerify` signature).
@@ -610,7 +594,7 @@ pub fn build_hermes_tls_client(
     let mut cfg = match trust {
         HermesGateTrust::CertPem {
             cert_pem,
-            spki_sha256: maybe_pin,
+            spki_sha256: pin,
         } => {
             let cert_der = decode_single_cert_pem(cert_pem)?;
             let leaf = inspect_leaf(cert_der.as_ref(), &algs).map_err(|e| {
@@ -619,9 +603,7 @@ pub fn build_hermes_tls_client(
                     format!("invalid `gate_tls_cert_pem`: {e}"),
                 )
             })?;
-            if let Some(pin) = maybe_pin
-                && !ct_eq(&leaf.spki_sha256, pin)
-            {
+            if !ct_eq(&leaf.spki_sha256, pin) {
                 return Err(Error::new(
                     Failure::Validation,
                     "`gate_tls_cert_pem` SPKI SHA-256 does not match pinned digest",
@@ -664,7 +646,7 @@ pub fn build_hermes_tls_client(
     })
 }
 
-/// Establishes authenticated TLS 1.3 with `hermes-gate` over `ws` (which has already completed its
+/// Establishes TLS 1.3 with the server holding the pinned key over `ws` (which has already completed its
 /// `101` upgrade and received `{"type":"ready"}`) and splices raw HTTP/1.1 or `WebSocket` bytes
 /// bidirectionally with `local_tcp` using default timings.
 ///
@@ -680,7 +662,7 @@ pub fn splice_hermes_tls_stream(
     splice_hermes_tls_stream_with_timings(local_tcp, ws, tls_client, HermesSpliceTimings::default())
 }
 
-/// Establishes authenticated TLS 1.3 with `hermes-gate` over `ws` and splices bytes
+/// Establishes TLS 1.3 with the server holding the pinned key over `ws` and splices bytes
 /// bidirectionally with `local_tcp` using explicit [`HermesSpliceTimings`].
 ///
 /// # Errors

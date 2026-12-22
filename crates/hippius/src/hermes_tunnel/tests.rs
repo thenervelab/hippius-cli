@@ -232,12 +232,19 @@ fn build_p256_gate_tls(spec: TestCertSpec<'_>) -> GeneratedGateTls {
 }
 
 #[test]
-fn trust_resolution_fails_closed_when_unpinned_and_validates_pem_and_spki_hex() {
-    // Missing both cert_pem and spki_sha256 MUST fail closed
-    let unpinned = resolve_hermes_gate_trust(None, None).unwrap_err();
-    assert_eq!(unpinned.code(), Code::Validation);
-    assert!(unpinned.message().contains("neither `gate_tls_cert_pem`"));
-    assert!(resolve_hermes_gate_trust(Some("   "), None).is_err());
+fn trust_resolution_always_holds_the_pin_and_validates_pem_and_spki_hex() {
+    // A blank certificate leaves the pin alone; a certificate is kept with the pin.
+    assert_eq!(
+        resolve_hermes_gate_trust(Some("   "), [1; 32]),
+        HermesGateTrust::SpkiPin([1; 32])
+    );
+    assert_eq!(
+        resolve_hermes_gate_trust(Some(" pem "), [1; 32]),
+        HermesGateTrust::CertPem {
+            cert_pem: "pem".to_owned(),
+            spki_sha256: [1; 32]
+        }
+    );
 
     let valid_hex = "0123456789ABCDEF0123456789abcdef0123456789abcdef0123456789abcdef";
     let parsed = parse_spki_pin_hex(valid_hex, "--pin-spki-sha256").unwrap();
@@ -261,7 +268,7 @@ fn trust_resolution_fails_closed_when_unpinned_and_validates_pem_and_spki_hex() 
         assert!(decode_single_cert_pem(bad_pem).is_err(), "{bad_pem}");
     }
     let bad_der_pem = "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----";
-    let bad_der_trust = resolve_hermes_gate_trust(Some(bad_der_pem), None).unwrap();
+    let bad_der_trust = resolve_hermes_gate_trust(Some(bad_der_pem), [0; 32]);
     assert!(build_hermes_tls_client("vm-1a2b", &bad_der_trust).is_err());
 
     // Malformed DER, subject RDN (non-SET), and ATAV (non-SEQUENCE) fail closed
@@ -335,12 +342,11 @@ fn cert_pem_and_spki_pin_verifiers_enforce_san_cn_validity_eku_spki_and_tls13() 
     let good = build_p256_gate_tls(TestCertSpec::valid_for_vm(vm_id, &san));
 
     // RootCertStore path (`CertPem`) succeeds when cert_pem and optional spki pin match
-    let trust_pem =
-        resolve_hermes_gate_trust(Some(&good.cert_pem), Some(good.spki_sha256)).unwrap();
+    let trust_pem = resolve_hermes_gate_trust(Some(&good.cert_pem), good.spki_sha256);
     assert!(build_hermes_tls_client(vm_id, &trust_pem).is_ok());
 
     // Mismatched SPKI pin against `gate_tls_cert_pem` fails closed
-    let bad_pin_trust = resolve_hermes_gate_trust(Some(&good.cert_pem), Some([0xbb; 32])).unwrap();
+    let bad_pin_trust = resolve_hermes_gate_trust(Some(&good.cert_pem), [0xbb; 32]);
     assert!(build_hermes_tls_client(vm_id, &bad_pin_trust).is_err());
 
     // Wrong vm_id against `gate_tls_cert_pem` fails closed
@@ -352,7 +358,7 @@ fn cert_pem_and_spki_pin_verifiers_enforce_san_cn_validity_eku_spki_and_tls13() 
         not_after_utc: b"210101000000Z",
         ..TestCertSpec::valid_for_vm(vm_id, &san)
     });
-    let exp_trust = resolve_hermes_gate_trust(Some(&expired.cert_pem), None).unwrap();
+    let exp_trust = resolve_hermes_gate_trust(Some(&expired.cert_pem), expired.spki_sha256);
     assert!(build_hermes_tls_client(vm_id, &exp_trust).is_err());
 
     // Wrong EKU (clientAuth OID `1.3.6.1.5.5.7.3.2` instead of serverAuth) fails closed
@@ -360,7 +366,7 @@ fn cert_pem_and_spki_pin_verifiers_enforce_san_cn_validity_eku_spki_and_tls13() 
         eku_oid: Some(&[0x2b, 0x06, 0x01, 0x05, 0x05, 0x07, 0x03, 0x02]),
         ..TestCertSpec::valid_for_vm(vm_id, &san)
     });
-    let eku_trust = resolve_hermes_gate_trust(Some(&client_only.cert_pem), None).unwrap();
+    let eku_trust = resolve_hermes_gate_trust(Some(&client_only.cert_pem), client_only.spki_sha256);
     assert!(build_hermes_tls_client(vm_id, &eku_trust).is_err());
 
     // Missing SAN fails closed
@@ -368,7 +374,7 @@ fn cert_pem_and_spki_pin_verifiers_enforce_san_cn_validity_eku_spki_and_tls13() 
         san_dns: None,
         ..TestCertSpec::valid_for_vm(vm_id, &san)
     });
-    let no_san_trust = resolve_hermes_gate_trust(Some(&no_san.cert_pem), None).unwrap();
+    let no_san_trust = resolve_hermes_gate_trust(Some(&no_san.cert_pem), no_san.spki_sha256);
     assert!(build_hermes_tls_client(vm_id, &no_san_trust).is_err());
 
     // Pinned-SPKI verifier (`HermesPinnedSpkiVerifier`) direct unit checks:
@@ -595,7 +601,7 @@ fn splice_pins_root_cert_pem_bounds_uplink_drain_emits_ping_and_never_emits_ack_
         Duration::from_millis(30),
     )
     .unwrap();
-    let trust = resolve_hermes_gate_trust(Some(&gate.cert_pem), Some(gate.spki_sha256)).unwrap();
+    let trust = resolve_hermes_gate_trust(Some(&gate.cert_pem), gate.spki_sha256);
     let tls_client = build_hermes_tls_client(vm_id, &trust).unwrap();
     let stats = splice_hermes_tls_stream(accepted_local, &mut ws, &tls_client).unwrap();
     assert!(stats.bytes_up >= 384 * 1024);
@@ -693,7 +699,7 @@ fn splice_with_spki_only_pin_succeeds_and_propagates_tunnel_control_errors() {
         Instant::now() + Duration::from_secs(5),
     )
     .unwrap();
-    let spki_trust = resolve_hermes_gate_trust(None, Some(gate.spki_sha256)).unwrap();
+    let spki_trust = resolve_hermes_gate_trust(None, gate.spki_sha256);
     let tls_client = build_hermes_tls_client(vm_id, &spki_trust).unwrap();
     let err = splice_hermes_tls_stream_with_timings(
         accepted_local,
@@ -762,7 +768,7 @@ fn splice_covers_ws_and_tls_error_paths_eof_drain_and_local_socket_closures() {
     let san = format!("{vm_id}.{HERMES_GATE_DOMAIN_SUFFIX}");
     let gate = build_p256_gate_tls(TestCertSpec::valid_for_vm(vm_id, &san));
     let other_gate = build_p256_gate_tls(TestCertSpec::valid_for_vm(vm_id, &san));
-    let trust = resolve_hermes_gate_trust(Some(&gate.cert_pem), None).unwrap();
+    let trust = resolve_hermes_gate_trust(Some(&gate.cert_pem), gate.spki_sha256);
     let tls_client = build_hermes_tls_client(vm_id, &trust).unwrap();
     let fast_timings = HermesSpliceTimings {
         poll_slice: Duration::from_millis(5),

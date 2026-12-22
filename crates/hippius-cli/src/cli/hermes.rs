@@ -235,9 +235,9 @@ pub(crate) enum Hermes {
     List,
     /// Launch a confidential Hermes agent instance; spends money and returns a one-time password: needs --yes and --reveal or --secret-file
     ///
-    /// POST /api/hermes/instances/ launches a hardened AMD SEV-SNP confidential VM with zero
-    /// public IP and no SSH daemon, managed S3 encrypted backup storage, and SayGM PAYG inference
-    /// routing. When --monthly-cap or --daily-cap is passed, monthly_cap_micros and
+    /// POST /api/hermes/instances/ asks the backend to launch what it describes as a hardened AMD
+    /// SEV-SNP confidential VM with zero public IP and no SSH daemon, managed S3 encrypted backup
+    /// storage, and SayGM PAYG inference routing; hippius does not verify the attestation. When --monthly-cap or --daily-cap is passed, monthly_cap_micros and
     /// routine_daily_cap_micros are included atomically in the launch request body.
     ///
     /// Because the answer carries the one-time dashboard_password, pass --reveal to print it on
@@ -365,12 +365,15 @@ pub(crate) enum Hermes {
     ///
     /// The relay sees no plaintext only if the pin names hermes-gate's own key. The backend
     /// supplies the certificate and asserts that its key is in hermes-gate inside the SEV-SNP
-    /// CVM; hippius cannot verify that, so it never trusts that key alone. It pins the key given
-    /// by --pin-spki-sha256 (64 hex SHA-256 of the key, checked out of band), else the key it
+    /// CVM; hippius cannot verify that, so it never trusts that key alone. The pin is the key
     /// pinned for this vm_id on an earlier run (hermes-gate-pins/<vm_id> beside the config file),
-    /// else, with --trust-backend-pin, the key the backend names now, which it prints and pins
-    /// for later runs. A backend key other than the pin, at start or in any ticket, is refused
-    /// with exit 1 validation; with no pin at all it exits 1 validation naming the backend's key.
+    /// else the key given by --pin-spki-sha256 (64 hex SHA-256 of the key, checked out of band),
+    /// else, with --trust-backend-pin, the key the backend names now; once the port is bound,
+    /// a new pin is printed and recorded for later runs. Pins are keyed by vm_id only and are
+    /// never replaced: to pin another key, delete that file. A backend key other than the pin,
+    /// at start or in any ticket, and a --pin-spki-sha256 other than the recorded pin, exit 1
+    /// validation (a ticket's, HTTP 502 to the local client); with no pin at all it exits 2
+    /// usage, naming the backend's key to compare out of band.
     #[command(after_help = examples(&[
         "hippius hermes tunnel vm-1a2b --pin-spki-sha256 \
          0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
@@ -547,7 +550,7 @@ pub(crate) struct HermesTunnel {
     /// Permit binding the local tunnel listener on a non-loopback LAN or wildcard address
     #[arg(long)]
     pub(crate) allow_lan: bool,
-    /// SHA-256 digest (64 hex) of the hermes-gate TLS key (SubjectPublicKeyInfo), checked out of band; overrides a stored pin
+    /// SHA-256 digest (64 hex) of the hermes-gate TLS key (SubjectPublicKeyInfo), checked out of band; recorded for this vm_id when none is, and must match one that is
     #[arg(long, value_name = "HEX64", value_parser = spki_sha256_arg)]
     pub(crate) pin_spki_sha256: Option<String>,
     /// With no pin stored for this vm_id, trust the key the backend names, print it, and pin it for later runs

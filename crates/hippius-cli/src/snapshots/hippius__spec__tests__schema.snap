@@ -18571,7 +18571,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "SHA-256 digest (64 hex) of the hermes-gate TLS key (SubjectPublicKeyInfo), checked out of band; overrides a stored pin"
+          "help": "SHA-256 digest (64 hex) of the hermes-gate TLS key (SubjectPublicKeyInfo), checked out of band; recorded for this vm_id when none is, and must match one that is"
         },
         {
           "name": "--trust-backend-pin",

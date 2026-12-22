@@ -13,7 +13,7 @@
 use std::fmt::Write as _;
 use std::io::{self, Write as _};
 use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
@@ -44,13 +44,13 @@ const TUNNEL_CONNECT_DEADLINE: Duration = Duration::from_secs(30);
 
 /// The trust material for every ticket of one run: the certificate the backend's instance answer
 /// carried, which only the backend vouches for, and the pin it must match.
-#[derive(Clone, Default)]
+#[derive(Clone)]
 struct BaseInstanceTrust {
     /// `gate_tls_cert_pem` from the instance answer, unverified.
     cert_pem: Option<String>,
     /// The SPKI SHA-256 every backend key must match: from `--pin-spki-sha256`, the pin file, or
-    /// recorded this run under `--trust-backend-pin`. `None` refuses every ticket.
-    local_pin: Option<[u8; 32]>,
+    /// recorded this run under `--trust-backend-pin`.
+    local_pin: [u8; 32],
 }
 
 /// The key the backend names for `hermes-gate`, from its certificate when it sent one.
@@ -62,9 +62,9 @@ struct BackendKey {
 /// Where the run's pin came from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum GatePin {
-    /// `--pin-spki-sha256`.
+    /// `--pin-spki-sha256`, with no pin file yet: to be recorded now.
     Flag([u8; 32]),
-    /// The pin file, written by an earlier run.
+    /// The pin file, written by an earlier run (and `--pin-spki-sha256` agrees, if passed).
     Stored([u8; 32]),
     /// The backend's key, under `--trust-backend-pin` with no pin file: to be recorded now.
     FirstUse([u8; 32]),
@@ -115,21 +115,24 @@ pub(super) fn run(ctx: &Context<'_>, args: &HermesTunnel) -> Result<Printed> {
 
     let inst_doc = ctx.send(&client, &instance_req)?.document()?;
     let backend = extract_instance_trust(&inst_doc)?;
-    let pin = resolve_gate_pin(explicit_pin, args.trust_backend_pin, &backend, vm_id)?;
+    let (pin, pin_file) = resolve_gate_pin(explicit_pin, args.trust_backend_pin, &backend, vm_id)?;
     let pin_hex = hex(pin.spki_sha256());
     let base_trust = BaseInstanceTrust {
-        local_pin: Some(pin.spki_sha256()),
+        local_pin: pin.spki_sha256(),
         cert_pem: backend.cert_pem,
     };
     // Check the instance's certificate against the pin before binding the local port; each
     // ticket's certificate is checked again when it is minted.
-    let trust = resolve_hermes_gate_trust(base_trust.cert_pem.as_deref(), base_trust.local_pin)?;
+    let trust = resolve_hermes_gate_trust(base_trust.cert_pem.as_deref(), base_trust.local_pin);
     let _validated = build_hermes_tls_client(vm_id.as_str(), &trust)?;
 
     let listener = match TcpListener::bind(args.bind) {
         Ok(listener) => listener,
         Err(err) => return Err(map_bind_err(args.bind, &err)),
     };
+    // Recorded only once the certificate checked out and the port is bound, so a run that
+    // fails before it can serve leaves no pin behind.
+    record_gate_pin(pin, &pin_file, vm_id)?;
     let bound_addr = listener.local_addr().map_err(map_listener_io_err)?;
     let connect_timeout = TUNNEL_CONNECT_DEADLINE.max(ctx.request_timeout());
     let mut mint_ticket = || mint_connection_ticket(ctx, &client, vm_id, &base_trust);
@@ -171,30 +174,36 @@ pub(super) fn run(ctx: &Context<'_>, args: &HermesTunnel) -> Result<Printed> {
     })))
 }
 
-/// [`choose_gate_pin`] with the pin file of `vm_id`, which it reads only without
-/// `--pin-spki-sha256` and writes only on a first use, printing the key it pinned.
+/// The pin file of `vm_id` and the pin of this run, from [`choose_gate_pin`]. Reads the pin
+/// file; writes nothing.
 fn resolve_gate_pin(
     explicit_pin: Option<[u8; 32]>,
     trust_backend: bool,
     backend: &BackendKey,
     vm_id: &VmId,
-) -> Result<GatePin> {
-    if explicit_pin.is_some() {
-        return choose_gate_pin(explicit_pin, None, trust_backend, backend, None);
-    }
+) -> Result<(GatePin, PathBuf)> {
     let pin_file = hermes_gate_pin_path(&crate::context::config_path()?, vm_id.as_str())?;
     let stored = load_hermes_gate_pin(&pin_file)?;
-    let pin = choose_gate_pin(None, stored, trust_backend, backend, Some(&pin_file))?;
-    if let GatePin::FirstUse(first) = pin {
-        store_hermes_gate_pin(&pin_file, first)?;
-        Context::device_notice(&format!(
-            "pinned the `hermes-gate` TLS key `{}` of `{vm_id}` in {} on the backend's word \
-             (`--trust-backend-pin`); later runs refuse any other key",
-            hex(first),
-            phrase::quote(pin_file.display())
-        ));
-    }
-    Ok(pin)
+    let pin = choose_gate_pin(explicit_pin, stored, trust_backend, backend, &pin_file)?;
+    Ok((pin, pin_file))
+}
+
+/// Records a pin that is not in `pin_file` yet, from `--pin-spki-sha256` or a first use, and
+/// says so on stderr. A pin read from the file is left as it is.
+fn record_gate_pin(pin: GatePin, pin_file: &Path, vm_id: &VmId) -> Result<()> {
+    let (key, source) = match pin {
+        GatePin::Stored(_) => return Ok(()),
+        GatePin::Flag(key) => (key, "from `--pin-spki-sha256`"),
+        GatePin::FirstUse(key) => (key, "on the backend's word (`--trust-backend-pin`)"),
+    };
+    store_hermes_gate_pin(pin_file, key)?;
+    Context::device_notice(&format!(
+        "pinned the `hermes-gate` TLS key `{}` of `{vm_id}` in {} {source}; later runs refuse \
+         any other key until that file is removed",
+        hex(key),
+        phrase::quote(pin_file.display())
+    ));
+    Ok(())
 }
 
 fn hex(bytes: [u8; 32]) -> String {
@@ -204,83 +213,80 @@ fn hex(bytes: [u8; 32]) -> String {
     })
 }
 
-/// The pin of this run, from the first that is set: `explicit` (`--pin-spki-sha256`), `stored`
-/// (read from `pin_file`), or the backend's key when `trust_backend` (`--trust-backend-pin`).
-/// A key the backend names must match the pin; with no pin, the refusal names the backend's
-/// key so the user can check it out of band.
+/// The pin of this run: `explicit` (`--pin-spki-sha256`) or `stored` (read from `pin_file`),
+/// which must agree when both are set, else the backend's key when `trust_backend`
+/// (`--trust-backend-pin`). A key the backend names must match the pin (`validation`). With no
+/// pin, the refusal (`usage`: a flag must change) names the backend's key so the user can
+/// compare it out of band; the hint never pre-fills it.
 fn choose_gate_pin(
     explicit: Option<[u8; 32]>,
     stored: Option<[u8; 32]>,
     trust_backend: bool,
     backend: &BackendKey,
-    pin_file: Option<&Path>,
+    pin_file: &Path,
 ) -> Result<GatePin> {
+    let shown_file = phrase::quote(pin_file.display());
+    if let (Some(flag), Some(kept)) = (explicit, stored)
+        && flag != kept
+    {
+        return Err(Error::new(
+            Failure::Validation,
+            format!(
+                "`--pin-spki-sha256` `{}` does not match the key `{}` pinned in {shown_file}",
+                hex(flag),
+                hex(kept)
+            ),
+        )
+        .with_hint(format!(
+            "if the instance's key changed on purpose, check the new one out of band, remove \
+             {shown_file}, and run again"
+        )));
+    }
     let asserted = backend.spki_sha256;
-    let quoted_file = pin_file.map(|p| phrase::quote(p.display()));
-    let shown_file = quoted_file
-        .as_deref()
-        .map_or_else(String::new, |q| format!(" in {q}"));
     if let Some(pin) = explicit.or(stored) {
         if let Some(other) = asserted.filter(|key| *key != pin) {
-            let (source, hint) = if explicit.is_some() {
-                (
-                    "`--pin-spki-sha256`".to_owned(),
-                    "check the instance's key out of band; a backend that names another key may \
-                     be routing the tunnel to a server other than `hermes-gate`"
-                        .to_owned(),
-                )
-            } else {
-                (
-                    format!("the pin{shown_file}"),
-                    format!(
-                        "if the instance's key changed on purpose, check the new one out of \
-                         band, then pass it with `--pin-spki-sha256`, or remove {} and pass \
-                         `--trust-backend-pin`",
-                        quoted_file.as_deref().unwrap_or("the pin file")
-                    ),
-                )
-            };
             return Err(Error::new(
                 Failure::Validation,
                 format!(
                     "refusing the `hermes-gate` TLS key `{}` the backend names: it does not \
-                     match `{}`, from {source}",
+                     match the pinned key `{}`",
                     hex(other),
                     hex(pin)
                 ),
             )
-            .with_hint(hint));
+            .with_hint(format!(
+                "a backend that names another key may be routing the tunnel to a server other \
+                 than `hermes-gate`; if the instance's key changed on purpose, check the new one \
+                 out of band, remove {shown_file} if it exists, and pass the new key with \
+                 `--pin-spki-sha256`"
+            )));
         }
-        return Ok(if explicit.is_some() {
-            GatePin::Flag(pin)
-        } else {
+        return Ok(if stored.is_some() {
             GatePin::Stored(pin)
+        } else {
+            GatePin::Flag(pin)
         });
     }
     match (asserted, trust_backend) {
         (Some(key), true) => Ok(GatePin::FirstUse(key)),
-        (Some(key), false) => Err(Error::new(
-            Failure::Validation,
+        (Some(key), false) => Err(Error::usage(
             format!(
                 "refusing to trust the `hermes-gate` TLS key `{}` on the backend's word alone: \
                  hippius cannot verify that the key is inside the SEV-SNP VM, and no pin is set \
                  for this instance",
                 hex(key)
             ),
-        )
-        .with_hint(format!(
-            "check the key out of band and pass `--pin-spki-sha256 {}`, or pass \
-             `--trust-backend-pin` to trust it now and pin it{shown_file} for later runs",
-            hex(key)
-        ))),
-        (None, _) => Err(Error::new(
-            Failure::Validation,
+            format!(
+                "compare that key with one obtained out of band, then pass \
+                 `--pin-spki-sha256 <HEX64>`, or pass `--trust-backend-pin` to trust it now; \
+                 either pins it in {shown_file} for later runs"
+            ),
+        )),
+        (None, _) => Err(Error::usage(
             "refusing an unpinned Hermes tunnel: the backend named no `hermes-gate` TLS key, and \
              no pin is set for this instance",
-        )
-        .with_hint(
             "wait until the Hermes instance finishes provisioning its TLS certificate, or pass \
-             `--pin-spki-sha256 <HEX64>`",
+             `--pin-spki-sha256 <HEX64>` with a key obtained out of band",
         )),
     }
 }
@@ -410,14 +416,7 @@ fn parse_ticket_document(
     )?;
     // The certificate and pin in the ticket are the backend's word: they never stand in for the
     // local pin, and must match it.
-    let Some(local_pin) = base_trust.local_pin else {
-        return Err(Error::new(
-            Failure::Validation,
-            "refusing a `hermes-gate` TLS key that only the backend names: no pin is set for \
-             this instance",
-        )
-        .with_hint("pass `--pin-spki-sha256 <HEX64>` or `--trust-backend-pin`"));
-    };
+    let local_pin = base_trust.local_pin;
     if let Some(named) = ticket_pin
         && named != local_pin
     {
@@ -431,7 +430,7 @@ fn parse_ticket_document(
         ));
     }
     // A certificate whose key is not the pin fails here.
-    let trust = resolve_hermes_gate_trust(cert_pem, Some(local_pin))?;
+    let trust = resolve_hermes_gate_trust(cert_pem, local_pin);
     let tls_client = build_hermes_tls_client(vm_id, &trust)?;
 
     Ok(VerifiedTunnelTicket {
@@ -727,7 +726,10 @@ mod tests {
     #[test]
     fn parse_ticket_document_rejects_missing_fields_and_invalid_spki() {
         // `parse_ticket_document` validates `ticket`, `ws_url`, and `gate_tls_spki_sha256`
-        let base = BaseInstanceTrust::default();
+        let base = BaseInstanceTrust {
+            cert_pem: None,
+            local_pin: [0; 32],
+        };
         assert_eq!(
             parse_ticket_document(&json!({}), "http://127.0.0.1:9", "vm-1", &base)
                 .err()
@@ -771,40 +773,26 @@ mod tests {
     }
 
     #[test]
-    fn parse_ticket_document_refuses_a_backend_supplied_key_without_a_local_pin() {
-        let (pem, spki) = hippius::sandbox::test_support::test_hermes_gate_cert("vm-1");
-        let from_instance = BaseInstanceTrust {
-            cert_pem: Some(pem.clone()),
-            local_pin: None,
-        };
-        let err = parse_ticket_document(&ticket(&json!({})), TICKET_ORIGIN, "vm-1", &from_instance)
-            .err()
-            .unwrap();
-        assert_eq!(err.code(), Code::Validation);
-
-        let from_ticket = ticket(&json!({
-            "gate_tls_cert_pem": pem,
-            "gate_tls_spki_sha256": hex(spki),
-        }));
-        let err = parse_ticket_document(
-            &from_ticket,
-            TICKET_ORIGIN,
-            "vm-1",
-            &BaseInstanceTrust::default(),
-        )
-        .err()
-        .unwrap();
-        assert_eq!(err.code(), Code::Validation);
-    }
-
-    #[test]
     fn parse_ticket_document_refuses_a_backend_key_other_than_the_local_pin() {
         let (pinned_pem, pinned) = hippius::sandbox::test_support::test_hermes_gate_cert("vm-1");
         let (other_pem, other) = hippius::sandbox::test_support::test_hermes_gate_cert("vm-1");
         let local = BaseInstanceTrust {
             cert_pem: None,
-            local_pin: Some(pinned),
+            local_pin: pinned,
         };
+        // The instance's certificate, the ticket's certificate, or the ticket's pin: each is
+        // the backend's word and must match the local pin.
+        let from_instance = BaseInstanceTrust {
+            cert_pem: Some(other_pem.clone()),
+            local_pin: pinned,
+        };
+        assert_eq!(
+            parse_ticket_document(&ticket(&json!({})), TICKET_ORIGIN, "vm-1", &from_instance)
+                .err()
+                .unwrap()
+                .code(),
+            Code::Validation
+        );
         for changed in [
             json!({"gate_tls_cert_pem": other_pem}),
             json!({"gate_tls_spki_sha256": hex(other)}),
@@ -831,47 +819,62 @@ mod tests {
             spki_sha256,
         };
 
+        let pin = |explicit, stored, trust, named| {
+            choose_gate_pin(explicit, stored, trust, &names(named), pin_file)
+        };
+
         assert_eq!(
-            choose_gate_pin(Some(key), None, false, &names(Some(key)), None).unwrap(),
+            pin(Some(key), None, false, Some(key)).unwrap(),
             GatePin::Flag(key)
         );
         assert_eq!(
-            choose_gate_pin(Some(key), None, false, &names(None), None).unwrap(),
+            pin(Some(key), None, false, None).unwrap(),
             GatePin::Flag(key)
         );
         assert_eq!(
-            choose_gate_pin(None, Some(key), true, &names(Some(key)), Some(pin_file)).unwrap(),
+            pin(Some(key), Some(key), false, Some(key)).unwrap(),
             GatePin::Stored(key)
         );
         assert_eq!(
-            choose_gate_pin(None, None, true, &names(Some(key)), Some(pin_file)).unwrap(),
+            pin(None, Some(key), true, Some(key)).unwrap(),
+            GatePin::Stored(key)
+        );
+        assert_eq!(
+            pin(None, None, true, Some(key)).unwrap(),
             GatePin::FirstUse(key)
         );
         assert_eq!(GatePin::FirstUse(key).spki_sha256(), key);
 
-        let flag_mismatch =
-            choose_gate_pin(Some(other), None, false, &names(Some(key)), None).unwrap_err();
-        assert_eq!(flag_mismatch.code(), Code::Validation);
-        assert!(flag_mismatch.message().contains("--pin-spki-sha256"));
-        // A stored pin is kept against a new backend key, with or without the flag.
-        for trust in [false, true] {
-            let changed =
-                choose_gate_pin(None, Some(other), trust, &names(Some(key)), Some(pin_file))
-                    .unwrap_err();
+        // A flag that differs from the stored pin, or a backend key that differs from either.
+        let flag_vs_file = pin(Some(other), Some(key), false, Some(key)).unwrap_err();
+        assert_eq!(flag_vs_file.code(), Code::Validation);
+        assert!(flag_vs_file.message().contains("--pin-spki-sha256"));
+        assert!(flag_vs_file.hint().unwrap().contains("hermes-gate-pins"));
+        for (explicit, stored, trust) in [
+            (Some(other), None, false),
+            (None, Some(other), false),
+            (None, Some(other), true),
+        ] {
+            let changed = pin(explicit, stored, trust, Some(key)).unwrap_err();
             assert_eq!(changed.code(), Code::Validation);
             assert!(changed.message().contains(&hex(key)), "{changed:?}");
             assert!(changed.message().contains(&hex(other)), "{changed:?}");
             assert!(changed.hint().unwrap().contains("hermes-gate-pins"));
         }
 
-        let untrusted =
-            choose_gate_pin(None, None, false, &names(Some(key)), Some(pin_file)).unwrap_err();
-        assert_eq!(untrusted.code(), Code::Validation);
+        // No pin: a flag must change (`usage`), and the hint never pre-fills the backend's key.
+        let untrusted = pin(None, None, false, Some(key)).unwrap_err();
+        assert_eq!(untrusted.code(), Code::Usage);
         assert!(untrusted.message().contains(&hex(key)));
-        assert!(untrusted.hint().unwrap().contains("--trust-backend-pin"));
+        let hint = untrusted.hint().unwrap();
+        assert!(hint.contains("--pin-spki-sha256 <HEX64>"), "{hint}");
+        assert!(hint.contains("--trust-backend-pin"), "{hint}");
+        assert!(!hint.contains(&hex(key)), "{hint}");
         for trust in [false, true] {
-            let none = choose_gate_pin(None, None, trust, &names(None), None).unwrap_err();
-            assert_eq!(none.code(), Code::Validation);
+            assert_eq!(
+                pin(None, None, trust, None).unwrap_err().code(),
+                Code::Usage
+            );
         }
 
         let from_cert = extract_instance_trust(&json!({"gate_tls_cert_pem": pem})).unwrap();

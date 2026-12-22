@@ -1148,12 +1148,15 @@ fn tunnel_fails_closed_on_a_backend_supplied_gate_key_without_a_local_pin() {
         "--max-connections",
         "1",
     ]);
-    let err = refused.fails(1, "validation");
+    // A flag must change: exit 2 `usage`. The message names the backend's key to compare out of
+    // band; the hint does not pre-fill it, so copying the hint never re-trusts the backend.
+    let err = refused.fails(2, "usage");
     let message = err["message"].as_str().unwrap();
     assert!(message.contains(&spki_hex), "{err}");
     let hint = err["hint"].as_str().unwrap();
-    assert!(hint.contains("--pin-spki-sha256"), "{err}");
+    assert!(hint.contains("--pin-spki-sha256 <HEX64>"), "{err}");
     assert!(hint.contains("--trust-backend-pin"), "{err}");
+    assert!(!hint.contains(&spki_hex), "{err}");
 
     // Refused before any ticket is minted, so no WebSocket upgrade can reach the relay.
     assert_eq!(api.requests().len(), 1);
@@ -1166,18 +1169,57 @@ fn tunnel_fails_closed_on_a_backend_supplied_gate_key_without_a_local_pin() {
 }
 
 #[test]
-fn tunnel_splices_end_to_end_tls13_with_pin_spki_sha256() {
+fn tunnel_splices_end_to_end_tls13_with_pin_spki_sha256_and_records_the_pin() {
     let home = Home::new();
-    tunnel_splices_once(&home, |spki_hex| {
+    let (out, _, spki_hex) = tunnel_splices_once(&home, |spki_hex| {
         vec!["--pin-spki-sha256".to_owned(), spki_hex.to_owned()]
     });
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("from `--pin-spki-sha256`"), "{stderr}");
+    let pin_file = gate_pin_file(&home);
+    assert_eq!(std::fs::read_to_string(&pin_file).unwrap().trim(), spki_hex);
+
+    // Another flag pin for the same vm_id is refused while the file holds this one.
+    let (other_pem, other_spki) = test_hermes_gate_cert(VM_ID);
+    let other_hex = hex_lower(&other_spki);
+    let api = backend_asserting_gate_key(&other_pem, &other_hex, 9);
+    let err = Hippius::against(&home, &api)
+        .run(&[
+            "hermes",
+            "tunnel",
+            VM_ID,
+            "--bind",
+            "127.0.0.1:0",
+            "--pin-spki-sha256",
+            &other_hex,
+        ])
+        .fails(1, "validation");
+    assert!(
+        err["hint"].as_str().unwrap().contains("hermes-gate-pins"),
+        "{err}"
+    );
+    assert_eq!(std::fs::read_to_string(&pin_file).unwrap().trim(), spki_hex);
+}
+
+#[test]
+fn tunnel_dry_run_needs_no_pin_and_records_none() {
+    let home = Home::new();
+    let dry = Hippius::against(&home, &Server::start(vec![]))
+        .run(&["--dry-run", "hermes", "tunnel", VM_ID])
+        .ok();
+    assert_eq!(dry["requests"].as_array().unwrap().len(), 2);
     assert!(!gate_pin_file(&home).exists());
 }
 
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "first use, a refused key change, and a ticket that substitutes a certificate under the stored pin"
+)]
 fn tunnel_trusts_the_backend_gate_key_on_first_use_with_trust_backend_pin_then_refuses_a_change() {
     let home = Home::new();
-    let (out, spki_hex) = tunnel_splices_once(&home, |_| vec!["--trust-backend-pin".to_owned()]);
+    let (out, gate_cert_pem, spki_hex) =
+        tunnel_splices_once(&home, |_| vec!["--trust-backend-pin".to_owned()]);
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(stderr.contains(&spki_hex), "{stderr}");
     let pin_file = gate_pin_file(&home);
@@ -1211,12 +1253,89 @@ fn tunnel_trusts_the_backend_gate_key_on_first_use_with_trust_backend_pin_then_r
         assert!(message.contains(&spki_hex), "{err}");
     }
     assert_eq!(std::fs::read_to_string(&pin_file).unwrap().trim(), spki_hex);
+
+    // With no flag the stored pin holds: the instance's certificate matches it and the tunnel
+    // listens, but a ticket that substitutes another certificate gets HTTP 502 and never
+    // reaches the relay.
+    let probe_ws = TcpListener::bind("127.0.0.1:0").unwrap();
+    let closed_ws_port = probe_ws.local_addr().unwrap().port();
+    drop(probe_ws);
+    let substituting = Server::start(vec![
+        route_of(
+            &hermes::INSTANCE,
+            [&VM_ID],
+            Reply::json(
+                200,
+                &json!({ "vm_id": VM_ID, "state": "running", "gate_tls_cert_pem": gate_cert_pem })
+                    .to_string(),
+            ),
+        ),
+        route_of(
+            &hermes::INSTANCE_SOCKETS,
+            [&VM_ID],
+            Reply::json(
+                201,
+                &json!({
+                    "ticket": "tkt_substituted",
+                    "ws_url": format!("ws://127.0.0.1:{closed_ws_port}/ws/hermes/instances/{VM_ID}/tunnel/"),
+                    "expires_in": 30,
+                    "gate_tls_cert_pem": rotated_pem,
+                })
+                .to_string(),
+            ),
+        ),
+    ]);
+    let probe = TcpListener::bind("127.0.0.1:0").unwrap();
+    let local_bind = probe.local_addr().unwrap();
+    drop(probe);
+    let mut cmd = crate::common::command(&home);
+    cmd.env("HIPPIUS_TOKEN", crate::common::TOKEN)
+        .env("HIPPIUS_TOKEN_ORIGIN", substituting.url())
+        .args([
+            "--api-url",
+            substituting.url(),
+            "hermes",
+            "tunnel",
+            VM_ID,
+            "--bind",
+            &local_bind.to_string(),
+            "--max-connections",
+            "1",
+        ])
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    let child = cmd.spawn().unwrap();
+    let mut browser = None;
+    for _ in 0..100 {
+        if let Ok(sock) = TcpStream::connect(local_bind) {
+            browser = Some(sock);
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let mut browser = browser.expect("connect to the stored-pin tunnel listener");
+    let mut resp = String::new();
+    browser.read_to_string(&mut resp).unwrap();
+    assert!(resp.starts_with("HTTP/1.1 502 Bad Gateway\r\n"), "{resp}");
+    assert!(resp.contains("does not match"), "{resp}");
+    let out = child.wait_with_output().unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        !String::from_utf8_lossy(&out.stderr).contains("pinned the"),
+        "a stored pin is not recorded again"
+    );
 }
 
 /// Runs `hippius hermes tunnel --max-connections 1` with `pin_args(<gate spki hex>)` against a
 /// mock backend that supplies a fresh mock `hermes-gate`'s certificate and SPKI pin, sends one
 /// request through it, and asserts it spliced end to end: one `WebSocket` upgrade, the gate's
-/// answer, and no plaintext on the relay. Returns the run's output and the gate's SPKI hex.
+/// answer, and no plaintext on the relay. Returns the run's output and the gate's certificate PEM
+/// and SPKI hex.
 #[expect(
     clippy::too_many_lines,
     reason = "one splice needs a mock gate, a mock relay, a mock API, and a local client"
@@ -1224,7 +1343,7 @@ fn tunnel_trusts_the_backend_gate_key_on_first_use_with_trust_backend_pin_then_r
 fn tunnel_splices_once(
     home: &Home,
     pin_args: impl Fn(&str) -> Vec<String>,
-) -> (std::process::Output, String) {
+) -> (std::process::Output, String, String) {
     // Build mock inner CVM `hermes-gate` ECDSA P-256 TLS 1.3 server (`CN = vm-hermes-1a2b`,
     // `SAN = vm-hermes-1a2b.hermes.hippius.internal`, `serverAuth` EKU)
     let (gate_addr, gate_cert_pem, spki_sha, gate_thread) = spawn_mock_hermes_gate(
@@ -1484,5 +1603,5 @@ fn tunnel_splices_once(
 
     gate_thread.join().expect("the mock gate does not panic");
     ws_thread.join().expect("the mock relay does not panic");
-    (out, spki_hex)
+    (out, gate_cert_pem, spki_hex)
 }
