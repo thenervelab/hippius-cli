@@ -2,6 +2,7 @@
 //! it ends with.
 
 use hippius::routes::compute::{self, Vm};
+use hippius::seal::UnlockedSealVault;
 use hippius::{Client, Error, Request, Result, Slot, phrase, view_of};
 use serde_json::{Value, json};
 
@@ -48,6 +49,25 @@ pub(super) fn create(ctx: &Context<'_>, client: &Client, args: &VmCreate) -> Res
         None
     };
     let timeout = launch_wait(ctx, &args.launch);
+    // A wait that unlocks the first boot needs the decrypted vault. It is read here, before
+    // the question and the launch, so a wrong or missing passphrase fails with nothing sent
+    // and nothing billed. A dry run sends nothing, so it asks for no passphrase.
+    let vault =
+        if args.sealed && args.guardian_endpoint.is_none() && timeout.is_some() && !ctx.dry_run() {
+            Some(crate::commands::compute::seal::unlock_local_vault(
+                ctx,
+                args.passphrase_stdin,
+            )?)
+        } else {
+            None
+        };
+    let after_launch = match (timeout, vault.as_ref()) {
+        (None, _) => AfterLaunch::Print,
+        (Some(timeout), None) => AfterLaunch::Wait(timeout),
+        (Some(timeout), Some(vault)) => {
+            AfterLaunch::UnlockAndWait(timeout, vault, ovmf_override.as_deref())
+        }
+    };
     let public_key = args
         .ssh_public_key_file
         .as_deref()
@@ -111,8 +131,20 @@ pub(super) fn create(ctx: &Context<'_>, client: &Client, args: &VmCreate) -> Res
         client,
         args,
         (launched, confirmed),
-        (ports, timeout, ovmf_override.as_deref()),
+        (ports, after_launch),
     )
+}
+
+/// What a launch does once the API took it.
+#[derive(Debug)]
+enum AfterLaunch<'a> {
+    /// `--no-wait`: print the launch answer.
+    Print,
+    /// Wait this long for the VM ([`wait`]).
+    Wait(std::time::Duration),
+    /// Unlock the sealed VM's first boot with the vault decrypted before the launch, with the
+    /// `--ovmf-file` image, then wait for what is left of the time.
+    UnlockAndWait(std::time::Duration, &'a UnlockedSealVault, Option<&'a [u8]>),
 }
 
 fn finish_create_launch(
@@ -120,7 +152,7 @@ fn finish_create_launch(
     client: &Client,
     args: &VmCreate,
     (launched, confirmed): (Value, Confirmed),
-    (ports, timeout, ovmf_override): (Vec<u16>, Option<std::time::Duration>, Option<&[u8]>),
+    (ports, after_launch): (Vec<u16>, AfterLaunch<'_>),
 ) -> Result<Printed> {
     let firewall = (!ports.is_empty()).then(|| open_ports_rules(&ports));
     if firewall.is_some() {
@@ -136,18 +168,12 @@ fn finish_create_launch(
     } else {
         Goal::Running
     };
-    let printed = match timeout {
-        Some(timeout) if args.sealed && args.guardian_endpoint.is_none() => {
-            wait_with_sealed_auto_unlock(
-                ctx,
-                client,
-                launched,
-                (args.passphrase_stdin, ovmf_override),
-                (goal, timeout),
-            )
+    let printed = match after_launch {
+        AfterLaunch::UnlockAndWait(timeout, vault, ovmf) => {
+            wait_with_sealed_auto_unlock(ctx, client, launched, (vault, ovmf), (goal, timeout))
         }
-        Some(timeout) => wait(ctx, client, launched, Kind::Vm(goal), timeout),
-        None => Ok(Printed::Document(launched)),
+        AfterLaunch::Wait(timeout) => wait(ctx, client, launched, Kind::Vm(goal), timeout),
+        AfterLaunch::Print => Ok(Printed::Document(launched)),
     };
     let printed = with_launch_firewall(printed, firewall.as_ref())?;
     if args.public_ip
@@ -462,36 +488,20 @@ fn launch_action(args: &VmCreate, dedicated: Option<Dedicated>, ports: &[u16]) -
     }
 }
 
+/// The wait of a sealed launch: the first boot unlocked with `vault`, read before the launch,
+/// then the launch wait for what is left of `timeout`.
 fn wait_with_sealed_auto_unlock(
     ctx: &Context<'_>,
     client: &Client,
     launched: Value,
-    (passphrase_stdin, ovmf_override): (bool, Option<&[u8]>),
+    vault_and_ovmf: (&UnlockedSealVault, Option<&[u8]>),
     (goal, timeout): (Goal, std::time::Duration),
 ) -> Result<Printed> {
-    let vault = match crate::commands::compute::seal::unlock_local_vault(ctx, passphrase_stdin) {
-        Ok(v) => v,
-        Err(err) => {
-            let parsed = view_of::<Vm>(&launched);
-            let hint_id = match parsed.vm_id.as_deref() {
-                Some(id) => {
-                    crate::cli::as_argument(id, crate::cli::VmId::parse).unwrap_or("<vm_id>")
-                }
-                None => "<vm_id>",
-            };
-            return Err(err
-                .with_hint(format!(
-                    "the sealed VM was launched; run `hippius compute vms unlock {hint_id}` to unlock \
-                     its first boot"
-                ))
-                .after_write(launched));
-        }
-    };
     let (after_unlock, remaining) = crate::commands::compute::seal::auto_unlock_sealed_first_boot(
         ctx,
         client,
         launched,
-        (&vault, ovmf_override),
+        vault_and_ovmf,
         timeout,
     )?;
     wait(ctx, client, after_unlock, Kind::Vm(goal), remaining)

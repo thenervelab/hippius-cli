@@ -291,7 +291,8 @@ pub(crate) enum Vms {
     /// POST /api/compute/vms/<vm_id>/unlock-ticket/ WebSocket session, verifies all 6 local AMD
     /// SEV-SNP attestation, closed cmdline grammar v2, launch digest, REPORT_DATA, and
     /// anti-rollback volume stamp gates, and wraps share_C directly to the attested guest's
-    /// ephemeral X25519 key under RFC 9180 Base-mode HPKE.
+    /// ephemeral X25519 key under RFC 9180 Base-mode HPKE. Refuses a VM whose guardian_pubkey is
+    /// missing or is not this vault's.
     #[command(after_help = examples(&[
         "hippius compute vms unlock vm-1a2b --passphrase-stdin",
         "hippius compute vms unlock vm-1a2b --timeout 180 --passphrase-stdin --ovmf-file ovmf.fd",
@@ -548,7 +549,8 @@ pub(crate) struct VmCreate {
     /// awaiting_guardian until hippius compute vms unlock (or hippius compute seal agent, or an
     /// explicit --guardian-endpoint) verifies all 6 local AMD SEV-SNP and anti-rollback gates and
     /// releases share_C. When waiting at a terminal (or with --wait) without --guardian-endpoint,
-    /// hippius automatically unlocks first boot once awaiting_guardian is reached.
+    /// hippius automatically unlocks first boot once awaiting_guardian is reached; it reads and
+    /// decrypts the seal vault before the launch, so a wrong passphrase sends nothing.
     #[arg(long)]
     pub(crate) sealed: bool,
     /// Custom guardian endpoint HOST:PORT for a sealed VM instead of the default zero-secret relay

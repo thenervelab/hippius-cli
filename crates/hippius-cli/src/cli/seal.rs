@@ -33,7 +33,9 @@ pub(crate) enum Seal {
     ///
     /// At a terminal without --mnemonic-out, the 24-word recovery phrase is shown once on stderr
     /// and never written to stdout. In automation or when stderr is not a terminal, pass
-    /// --mnemonic-out to write the phrase exclusively to a new mode-0600 file.
+    /// --mnemonic-out to write the phrase exclusively to a new mode-0600 file. The phrase is
+    /// written or shown before the vault is created, and the file is removed when the vault
+    /// cannot be, so no vault exists without its phrase.
     #[command(after_help = examples(&[
         "hippius compute seal init --passphrase-stdin --mnemonic-out new-recovery-phrase.txt",
     ]))]
@@ -90,7 +92,10 @@ pub(crate) enum Seal {
     /// Unlocks the local seal vault once in memory, polls GET /api/compute/vms/ every --interval
     /// seconds (or once with --once), and for each sealed VM bound to this vault's guardian_pubkey
     /// that is waiting in awaiting_guardian, opens an unlock-ticket WebSocket session and releases
-    /// share_C only after all 6 local AMD SEV-SNP and anti-rollback gates pass.
+    /// share_C only after all 6 local AMD SEV-SNP and anti-rollback gates pass. Each list read
+    /// goes on through up to three retryable failures in a row; a list answer it cannot read
+    /// is 1 internal. With --once, a sweep in which an unlock failed exits 1 partial_failure
+    /// with the sweep document on stdout.
     #[command(after_help = examples(&[
         "hippius compute seal agent --once --passphrase-stdin",
         "hippius compute seal agent --interval 10 --passphrase-stdin --ovmf-file ovmf.fd",

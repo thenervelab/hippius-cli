@@ -290,6 +290,19 @@ pub(crate) fn note(text: &str) {
     stderr(&format!("{}{end}", text::escape(body)));
 }
 
+/// Writes `text` as one `note: ` line on stderr and says whether it got there, where [`note`]
+/// drops a failed write: for text that exists nowhere else, such as a new recovery phrase,
+/// whose caller must not go on as if it was shown. `text` is written as it is, without the
+/// escaping of [`note`] and without a copy, so it must be printable text of one line.
+pub(crate) fn note_or_fail(text: &str) -> io::Result<()> {
+    let mut stderr = io::stderr().lock();
+    stderr
+        .write_all(b"note: ")
+        .and_then(|()| stderr.write_all(text.as_bytes()))
+        .and_then(|()| stderr.write_all(b"\n"))
+        .and_then(|()| stderr.flush())
+}
+
 /// Prints a failure and returns its exit code.
 pub(crate) fn failure(mode: Mode, error: &Error) -> ExitCode {
     failure_warned(mode, error, &[])

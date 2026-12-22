@@ -16,7 +16,7 @@ use hippius::seal::{
 use serde_json::{Value, json};
 
 use crate::common::terminal::{Screen, pty};
-use crate::common::{self, Hippius, Home, Reply, Server, route_of};
+use crate::common::{self, Hippius, Home, Reply, Server, route_each_of, route_of};
 
 const PASS: &str = "correct-horse-battery-staple-42";
 
@@ -55,15 +55,11 @@ fn seal_vault_full_lifecycle_backup_check_restore_derive_luks_and_approve_reinit
     // Status before init.
     let before = Hippius::against(&home, &srv)
         .run(&["compute", "seal", "status"])
-        .json();
+        .ok();
     assert_eq!(before["initialized"], false);
     assert!(before["guardian_pubkey"].is_null());
 
-    // Without --mnemonic-out on non-TTY stderr, init refuses before creating the vault.
-    Hippius::against(&home, &srv)
-        .stdin(format!("{PASS}\n").as_bytes())
-        .run(&["compute", "seal", "init", "--passphrase-stdin"])
-        .fails(2, "usage");
+    init_refusals_leave_no_vault(&home, &srv);
 
     // Init with --passphrase-stdin and --mnemonic-out writes vault (0600) and 24-word phrase (0600).
     let phrase_path = home.path().join("my-recovery.txt");
@@ -77,7 +73,7 @@ fn seal_vault_full_lifecycle_backup_check_restore_derive_luks_and_approve_reinit
             "--mnemonic-out",
             phrase_path.to_str().expect("utf8 path"),
         ])
-        .json();
+        .ok();
     let pubkey = init_doc["guardian_pubkey"]
         .as_str()
         .expect("guardian_pubkey")
@@ -115,7 +111,7 @@ fn seal_vault_full_lifecycle_backup_check_restore_derive_luks_and_approve_reinit
             "--phrase-file",
             phrase_path.to_str().expect("utf8 path"),
         ])
-        .json();
+        .ok();
     assert_eq!(checked["verified"], true);
     assert_eq!(checked["guardian_pubkey"], pubkey);
 
@@ -149,7 +145,7 @@ fn seal_vault_full_lifecycle_backup_check_restore_derive_luks_and_approve_reinit
             "1",
             "--passphrase-stdin",
         ])
-        .json();
+        .ok();
     assert_eq!(derive_doc["key_bytes"], 32);
     assert_eq!(derive_doc["guardian_pubkey"], pubkey);
     let raw_key = std::fs::read(&key_out).expect("read derived key");
@@ -160,7 +156,107 @@ fn seal_vault_full_lifecycle_backup_check_restore_derive_luks_and_approve_reinit
         .derive_luks_keyslot_kek("vm-1a2b", 1)
         .expect("derive expected kek");
     assert_eq!(raw_key.as_slice(), &*expected_kek);
+    derive_luks_key_is_private_and_never_overwritten(&home, &srv, &key_out, &*expected_kek);
     verify_restore_status_and_approve_reinit(&home, &srv, &phrase_path, &pubkey);
+}
+
+fn init_refusals_leave_no_vault(home: &Home, srv: &Server) {
+    // Without --mnemonic-out on non-TTY stderr, init refuses before creating the vault.
+    Hippius::against(home, srv)
+        .stdin(format!("{PASS}\n").as_bytes())
+        .run(&["compute", "seal", "init", "--passphrase-stdin"])
+        .fails(2, "usage");
+
+    // An existing `--mnemonic-out` file is refused, left as it was, and no vault is created.
+    // (The flag's parser refuses it before the command runs; a write that fails later is
+    // `seal_init_removes_the_phrase_file_when_the_vault_cannot_be_created`'s order.)
+    let taken = home.file("taken-recovery.txt", b"not a phrase\n");
+    Hippius::against(home, srv)
+        .stdin(format!("{PASS}\n").as_bytes())
+        .run(&[
+            "compute",
+            "seal",
+            "init",
+            "--passphrase-stdin",
+            "--mnemonic-out",
+            taken.to_str().expect("utf8 path"),
+        ])
+        .fails(2, "usage");
+    assert_eq!(
+        std::fs::read(&taken).expect("read taken file"),
+        b"not a phrase\n"
+    );
+    let after_refusal = Hippius::against(home, srv)
+        .run(&["compute", "seal", "status"])
+        .ok();
+    assert_eq!(after_refusal["initialized"], false);
+}
+
+/// The key `derive-luks-key` wrote to `key_out` is mode 0600, and a second derive to the same
+/// path is refused and leaves it as it was.
+fn derive_luks_key_is_private_and_never_overwritten(
+    home: &Home,
+    srv: &Server,
+    key_out: &std::path::Path,
+    expected_kek: &[u8],
+) {
+    assert_eq!(
+        std::fs::metadata(key_out)
+            .expect("key metadata")
+            .permissions()
+            .mode()
+            & 0o777,
+        0o600
+    );
+    // A second derive to the same `--out` is refused and leaves the key file as it was.
+    Hippius::against(home, srv)
+        .stdin(format!("{PASS}\n").as_bytes())
+        .run(&[
+            "compute",
+            "seal",
+            "derive-luks-key",
+            "vm-other",
+            "--out",
+            key_out.to_str().expect("utf8 path"),
+            "--share-version",
+            "1",
+            "--passphrase-stdin",
+        ])
+        .fails(2, "usage");
+    assert_eq!(
+        std::fs::read(key_out).expect("reread key").as_slice(),
+        expected_kek
+    );
+}
+
+fn unlock_refuses_a_vm_without_a_guardian_key(home: &Home) {
+    // A VM the API names no `guardian_pubkey` for is refused before a ticket is minted, as the
+    // agent refuses it.
+    let srv_no_pk = Server::start(vec![
+        route_of(
+            &compute::VM,
+            [&"vm-nopk"],
+            Reply::json(
+                200,
+                &json!({"vm_id": "vm-nopk", "status": "provisioning", "key_mode": "customer"})
+                    .to_string(),
+            ),
+        ),
+        route_of(
+            &compute::VM_UNLOCK_TICKET,
+            [&"vm-nopk"],
+            Reply::json(
+                200,
+                &json!({"ticket": "tkt_np", "ws_url": "ws://127.0.0.1:9/ws", "expires_in": 60})
+                    .to_string(),
+            ),
+        ),
+    ]);
+    Hippius::against(home, &srv_no_pk)
+        .stdin(format!("{PASS}\n").as_bytes())
+        .run(&["compute", "vms", "unlock", "vm-nopk", "--passphrase-stdin"])
+        .fails(1, "validation");
+    assert_eq!(srv_no_pk.requests().len(), 1, "{:#?}", srv_no_pk.requests());
 }
 
 fn verify_restore_status_and_approve_reinit(
@@ -191,7 +287,7 @@ fn verify_restore_status_and_approve_reinit(
             phrase_path.to_str().expect("utf8 path"),
             "--passphrase-stdin",
         ])
-        .json();
+        .ok();
     assert_eq!(restored["restored"], true);
     assert_eq!(restored["guardian_pubkey"], pubkey);
 
@@ -222,7 +318,7 @@ fn verify_restore_status_and_approve_reinit(
 
     let status = Hippius::against(home, srv)
         .run(&["compute", "seal", "status"])
-        .json();
+        .ok();
     assert_eq!(status["initialized"], true);
     assert_eq!(status["vms"][0]["vm_id"], "vm-1a2b");
     assert_eq!(status["vms"][0]["verity_root_hash"], pinned_verity);
@@ -233,10 +329,47 @@ fn verify_restore_status_and_approve_reinit(
 
     let approved = Hippius::against(home, srv)
         .run(&["compute", "seal", "approve-reinit", "vm-1a2b", "--yes"])
-        .json();
+        .ok();
     assert_eq!(approved["reinit_allowed"], true);
     assert_eq!(approved["confirmed_stamp"], 0);
     assert_eq!(approved["stamp_epoch"], 1);
+}
+
+#[test]
+fn seal_init_removes_the_phrase_file_when_the_vault_cannot_be_created() {
+    if !common::permission_bits_apply() {
+        return;
+    }
+    let home = Home::new();
+    let srv = Server::start(vec![]);
+    let vault_dir = home.path().join(".config").join("hippius");
+    std::fs::create_dir_all(&vault_dir).expect("create the vault directory");
+    std::fs::set_permissions(&vault_dir, std::fs::Permissions::from_mode(0o500))
+        .expect("make the vault directory read-only");
+    let phrase_path = home.path().join("orphan-recovery.txt");
+    let error = Hippius::against(&home, &srv)
+        .stdin(format!("{PASS}\n").as_bytes())
+        .run(&[
+            "compute",
+            "seal",
+            "init",
+            "--passphrase-stdin",
+            "--mnemonic-out",
+            phrase_path.to_str().expect("utf8 path"),
+        ])
+        .error();
+    std::fs::set_permissions(&vault_dir, std::fs::Permissions::from_mode(0o700))
+        .expect("restore the vault directory");
+    let message = error["message"].as_str().expect("message");
+    assert!(message.contains("was removed"), "{error}");
+    assert!(
+        !phrase_path.exists(),
+        "a phrase of no vault was left: {error}"
+    );
+    assert!(
+        !vault_dir.join("seal_vault.json").exists(),
+        "a vault was created: {error}"
+    );
 }
 
 #[test]
@@ -320,10 +453,10 @@ fn seal_interactive_pty_init_and_passphrase_mismatch() {
     let srv_empty = Server::start(vec![]);
     Hippius::against(&home, &srv_empty)
         .run(&["--dry-run", "compute", "seal", "restore"])
-        .json();
+        .ok();
     Hippius::against(&home, &srv_empty)
         .run(&["--dry-run", "compute", "seal", "backup-check"])
-        .json();
+        .ok();
     Hippius::against(&home, &srv_empty)
         .run(&[
             "--dry-run",
@@ -334,7 +467,7 @@ fn seal_interactive_pty_init_and_passphrase_mismatch() {
             "--ovmf-file",
             ovmf_tmp.to_str().unwrap(),
         ])
-        .json();
+        .ok();
 }
 
 #[test]
@@ -378,7 +511,7 @@ fn sealed_vm_create_unlock_and_agent_error_and_payload_paths() {
             "--mnemonic-out",
             phrase_path.to_str().expect("utf8"),
         ])
-        .json();
+        .ok();
     let pk = init["guardian_pubkey"].as_str().expect("pk").to_owned();
 
     // Sealed VM create sends key_mode="customer", guardian_pubkey, and optional guardian_endpoint.
@@ -412,7 +545,7 @@ fn sealed_vm_create_unlock_and_agent_error_and_payload_paths() {
             "--no-wait",
             "--yes",
         ])
-        .json();
+        .ok();
     assert_eq!(created["vm_id"], "vm-sealed-1");
     let req_body: Value = serde_json::from_slice(&srv.requests()[0].body).expect("json body");
     assert_eq!(req_body["key_mode"], "customer");
@@ -456,6 +589,9 @@ fn verify_unlock_refusals_and_agent_sweep(home: &Home, pk: &str) {
         .run(&["compute", "vms", "unlock", "vm-other", "--passphrase-stdin"])
         .fails(1, "validation");
 
+    unlock_refuses_a_vm_without_a_guardian_key(home);
+    verify_agent_list_reads(home, pk);
+
     // `seal agent --once` with no awaiting_guardian VMs exits 0 cleanly.
     let srv_agent = Server::start(vec![route_of(
         &compute::VMS,
@@ -472,7 +608,7 @@ fn verify_unlock_refusals_and_agent_sweep(home: &Home, pk: &str) {
     let sweep = Hippius::against(home, &srv_agent)
         .stdin(format!("{PASS}\n").as_bytes())
         .run(&["compute", "seal", "agent", "--once", "--passphrase-stdin"])
-        .json();
+        .ok();
     assert_eq!(sweep["checked_vms"], 2);
     assert_eq!(sweep["unlocked"].as_array().expect("arr").len(), 0);
 
@@ -508,7 +644,60 @@ fn verify_unlock_refusals_and_agent_sweep(home: &Home, pk: &str) {
         .fails(1, "unavailable");
 
     verify_sealed_create_wait_flows(home);
-    exercise_extra_unlock_and_create_error_branches(home);
+    exercise_extra_unlock_and_create_error_branches(home, pk);
+}
+
+/// The agent reads the VM list through a passing outage, refuses a list it cannot read, and
+/// `--once` exits 1 when a VM it found waiting stays locked.
+fn verify_agent_list_reads(home: &Home, pk: &str) {
+    let awaiting = json!([{
+        "vm_id": "vm-locked",
+        "status": "provisioning",
+        "boot_phase": "awaiting_guardian",
+        "key_mode": "customer",
+        "guardian_pubkey": pk,
+    }]);
+    let srv_outage = Server::start(vec![route_each_of(
+        &compute::VMS,
+        [],
+        vec![
+            Reply::json(503, r#"{"detail":"restarting"}"#),
+            Reply::json(200, "[]"),
+        ],
+    )]);
+    let swept = Hippius::against(home, &srv_outage)
+        .stdin(format!("{PASS}\n").as_bytes())
+        .run(&["compute", "seal", "agent", "--once", "--passphrase-stdin"])
+        .ok();
+    assert_eq!(swept["checked_vms"], 0);
+    assert_eq!(srv_outage.requests().len(), 2);
+
+    let srv_shape = Server::start(vec![route_of(
+        &compute::VMS,
+        [],
+        Reply::json(200, r#"{"vms":[]}"#),
+    )]);
+    Hippius::against(home, &srv_shape)
+        .stdin(format!("{PASS}\n").as_bytes())
+        .run(&["compute", "seal", "agent", "--once", "--passphrase-stdin"])
+        .fails(1, "internal");
+
+    let srv_locked = Server::start(vec![
+        route_of(&compute::VMS, [], Reply::json(200, &awaiting.to_string())),
+        route_of(
+            &compute::VM_UNLOCK_TICKET,
+            [&"vm-locked"],
+            Reply::json(409, r#"{"detail":"not awaiting"}"#),
+        ),
+    ]);
+    let run = Hippius::against(home, &srv_locked)
+        .stdin(format!("{PASS}\n").as_bytes())
+        .run(&["compute", "seal", "agent", "--once", "--passphrase-stdin"]);
+    let error = run.fails_keeping_stdout(1, "partial_failure");
+    assert_eq!(error["details"][0]["vm_id"], "vm-locked", "{error}");
+    let sweep = run.json();
+    assert_eq!(sweep["checked_vms"], 1);
+    assert_eq!(sweep["errors"][0]["vm_id"], "vm-locked");
 }
 
 fn verify_sealed_create_wait_flows(home: &Home) {
@@ -536,8 +725,13 @@ fn verify_sealed_create_wait_flows(home: &Home) {
             "--passphrase-stdin",
             "--yes",
         ]);
-    assert_eq!(wrong_run.code(), Some(1));
-    assert!(wrong_run.stdout().contains("vm-w1"));
+    // The vault is decrypted before the launch, so a wrong passphrase sends nothing.
+    wrong_run.fails(1, "auth");
+    assert!(
+        srv_wait_wrong.requests().is_empty(),
+        "a sealed launch with a wrong passphrase sent {:#?}",
+        srv_wait_wrong.requests()
+    );
 
     let srv_wait_ok = Server::start(vec![route_of(
         &compute::VM_CREATE,
@@ -562,11 +756,11 @@ fn verify_sealed_create_wait_flows(home: &Home) {
             "--passphrase-stdin",
             "--yes",
         ])
-        .json();
+        .ok();
     assert_eq!(ok_doc["vm_id"], "vm-w2");
 }
 
-fn exercise_extra_unlock_and_create_error_branches(home: &Home) {
+fn exercise_extra_unlock_and_create_error_branches(home: &Home, pk: &str) {
     let srv_empty = Server::start(vec![]);
     // Non-TTY prompt refusal without --passphrase-stdin, and non-UTF8 stdin refusal.
     Hippius::against(home, &srv_empty)
@@ -577,26 +771,31 @@ fn exercise_extra_unlock_and_create_error_branches(home: &Home) {
         .run(&["compute", "vms", "unlock", "vm-1", "--passphrase-stdin"])
         .fails(2, "usage");
 
-    // `vms create --sealed --wait` with `{}` (no vm_id) + wrong passphrase, and with awaiting_guardian + 503 ticket.
+    // `vms create --sealed --wait` with `{}` (no vm_id), and with awaiting_guardian + a
+    // refused ticket: both fail after the launch and keep its answer on stdout.
     let srv_noid = Server::start(vec![route_of(
         &compute::VM_CREATE,
         [],
         Reply::json(202, "{}"),
     )]);
-    let r_noid = Hippius::against(home, &srv_noid).stdin(b"wrong\n").run(&[
-        "compute",
-        "vms",
-        "create",
-        "--flavor",
-        "small",
-        "--ssh-key-id",
-        "1",
-        "--sealed",
-        "--wait",
-        "--passphrase-stdin",
-        "--yes",
-    ]);
-    assert_eq!(r_noid.code(), Some(1));
+    let r_noid = Hippius::against(home, &srv_noid)
+        .stdin(format!("{PASS}\n").as_bytes())
+        .run(&[
+            "compute",
+            "vms",
+            "create",
+            "--flavor",
+            "small",
+            "--ssh-key-id",
+            "1",
+            "--sealed",
+            "--wait",
+            "--passphrase-stdin",
+            "--yes",
+        ]);
+    let noid = r_noid.fails_keeping_stdout(1, "internal");
+    assert_eq!(noid["side_effects"], "partial");
+    assert_eq!(r_noid.json(), json!({}));
 
     let srv_503 = Server::start(vec![
         route_of(
@@ -604,8 +803,14 @@ fn exercise_extra_unlock_and_create_error_branches(home: &Home) {
             [],
             Reply::json(
                 202,
-                &json!({"vm_id":"vm-w3","status":"provisioning","boot_phase":"awaiting_guardian"})
-                    .to_string(),
+                &json!({
+                    "vm_id": "vm-w3",
+                    "status": "provisioning",
+                    "boot_phase": "awaiting_guardian",
+                    "key_mode": "customer",
+                    "guardian_pubkey": pk,
+                })
+                .to_string(),
             ),
         ),
         route_of(
@@ -629,8 +834,9 @@ fn exercise_extra_unlock_and_create_error_branches(home: &Home) {
             "--passphrase-stdin",
             "--yes",
         ]);
-    assert_eq!(r_503.code(), Some(1));
-    assert!(r_503.stdout().contains("vm-w3"));
+    let refused = r_503.fails_keeping_stdout(1, "conflict");
+    assert_eq!(refused["side_effects"], "partial");
+    assert_eq!(r_503.json()["vm_id"], "vm-w3");
 }
 
 #[test]
@@ -642,23 +848,11 @@ fn backup_export_downloads_verifies_sha256_and_reconstructs_qcow2_luks_image() {
     let manifest_sha = hippius::sha256_hex(&manifest_bytes);
 
     // Local loopback HTTP server serving the 2 artifacts.
-    let art_listener = TcpListener::bind("127.0.0.1:0").expect("bind artifact server");
-    let art_addr = art_listener.local_addr().expect("local addr");
-    let full_cl = full_bytes.clone();
-    let man_cl = manifest_bytes.clone();
-    let art_thread = std::thread::spawn(move || {
-        for body in [full_cl, man_cl] {
-            let (mut sock, _) = art_listener.accept().expect("accept");
-            let mut req_buf = [0_u8; 1024];
-            drop(sock.read(&mut req_buf));
-            let head = format!(
-                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                body.len()
-            );
-            sock.write_all(head.as_bytes()).expect("write head");
-            sock.write_all(&body).expect("write body");
-        }
-    });
+    let artifacts = ArtifactServer::start(vec![
+        ("/full.raw", full_bytes.clone()),
+        ("/manifest.json", manifest_bytes.clone()),
+    ]);
+    let art_addr = artifacts.addr;
 
     let export_reply = json!({
         "vm_id": "vm-exp-1",
@@ -701,8 +895,8 @@ fn backup_export_downloads_verifies_sha256_and_reconstructs_qcow2_luks_image() {
         "--reconstruct-luks-image",
         luks_img.to_str().expect("utf8"),
     ]);
-    let doc = run.json();
-    art_thread.join().expect("artifact server thread");
+    let doc = run.ok();
+    assert_eq!(artifacts.stop(), 2, "each artifact is downloaded once");
 
     assert_eq!(doc["vm_id"], "vm-exp-1");
     assert_eq!(doc["run_id"], "run-42");
@@ -760,21 +954,8 @@ fn exercise_extra_backup_export_branches(home: &Home) {
     // with `--reconstruct-luks-image` because `full.raw` is absent.
     let inc_bytes = b"qcow2-bytes".to_vec();
     let inc_sha = hippius::sha256_hex(&inc_bytes);
-    let art_l = TcpListener::bind("127.0.0.1:0").expect("bind");
-    let art_a = art_l.local_addr().expect("addr");
-    let art_t = std::thread::spawn(move || {
-        for _ in 0..2 {
-            let (mut s, _) = art_l.accept().expect("accept");
-            let mut b = [0_u8; 512];
-            drop(s.read(&mut b));
-            let h = format!(
-                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                inc_bytes.len()
-            );
-            s.write_all(h.as_bytes()).expect("head");
-            s.write_all(&inc_bytes).expect("body");
-        }
-    });
+    let artifacts = ArtifactServer::start(vec![("/inc.qcow2", inc_bytes)]);
+    let art_a = artifacts.addr;
     let reply = json!({
         "format": "hippius-vm-backup/1",
         "artifacts": [{
@@ -783,18 +964,11 @@ fn exercise_extra_backup_export_branches(home: &Home) {
         }],
     })
     .to_string();
-    let srv_inc = Server::start(vec![
-        route_of(
-            &compute::BACKUP_EXPORT,
-            [&"vm-exp-1", &"r-inc"],
-            Reply::json(200, &reply),
-        ),
-        route_of(
-            &compute::BACKUP_EXPORT,
-            [&"vm-exp-1", &"r-inc"],
-            Reply::json(200, &reply),
-        ),
-    ]);
+    let srv_inc = Server::start(vec![route_of(
+        &compute::BACKUP_EXPORT,
+        [&"vm-exp-1", &"r-inc"],
+        Reply::json(200, &reply),
+    )]);
     let d1 = home.path().join("inc-only-ok");
     let ok_inc = Hippius::against(home, &srv_inc)
         .run(&[
@@ -806,7 +980,7 @@ fn exercise_extra_backup_export_branches(home: &Home) {
             "--out-dir",
             d1.to_str().expect("utf8"),
         ])
-        .json();
+        .ok();
     assert!(ok_inc["reconstructed_luks_image"].is_null());
 
     let d2 = home.path().join("inc-only-fail");
@@ -824,5 +998,122 @@ fn exercise_extra_backup_export_branches(home: &Home) {
             out_img.to_str().expect("utf8"),
         ])
         .fails(1, "validation");
-    art_t.join().expect("join");
+    // The second run downloads `inc.qcow2` before it finds no `full.raw` to rebuild from.
+    assert_eq!(artifacts.stop(), 2);
+    export_refuses_a_digest_mismatch(home);
+}
+
+/// An artifact whose bytes do not hash to its `sha256_hex` is refused, and not kept under its
+/// name in `--out-dir`.
+fn export_refuses_a_digest_mismatch(home: &Home) {
+    let artifacts = ArtifactServer::start(vec![("/full.raw", b"tampered bytes".to_vec())]);
+    let reply = json!({
+        "format": "hippius-vm-backup/1",
+        "artifacts": [{
+            "seq": 1, "kind": "full.raw", "bytes": 14,
+            "sha256_hex": hippius::sha256_hex(b"original bytes"),
+            "url": format!("http://{}/full.raw", artifacts.addr),
+        }],
+    })
+    .to_string();
+    let srv = Server::start(vec![route_of(
+        &compute::BACKUP_EXPORT,
+        [&"vm-exp-1", &"r-bad-digest"],
+        Reply::json(200, &reply),
+    )]);
+    let out_dir = home.path().join("bad-digest");
+    Hippius::against(home, &srv)
+        .run(&[
+            "compute",
+            "backups",
+            "export",
+            "vm-exp-1",
+            "r-bad-digest",
+            "--out-dir",
+            out_dir.to_str().expect("utf8"),
+        ])
+        .fails(1, "validation");
+    assert_eq!(artifacts.stop(), 1);
+    assert!(
+        !out_dir.join("full.raw").exists(),
+        "an artifact that failed its digest was kept"
+    );
+}
+
+/// A loopback server for presigned artifact URLs: answers `GET <path>` with the bytes listed
+/// for `path`, and a 404 for any other path. It accepts without blocking and polls a stop
+/// flag, so a run that downloads less than a test expects fails that test's count instead of
+/// leaving the test blocked in `accept`.
+struct ArtifactServer {
+    addr: std::net::SocketAddr,
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    thread: std::thread::JoinHandle<usize>,
+}
+
+impl ArtifactServer {
+    fn start(files: Vec<(&'static str, Vec<u8>)>) -> Self {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind artifact server");
+        listener
+            .set_nonblocking(true)
+            .expect("a non-blocking artifact listener");
+        let addr = listener.local_addr().expect("artifact server address");
+        let stop = std::sync::Arc::new(AtomicBool::new(false));
+        let stopped = std::sync::Arc::clone(&stop);
+        let thread = std::thread::spawn(move || {
+            let mut served = 0;
+            // Relaxed: the flag carries no data; the join after it orders everything else.
+            while !stopped.load(Ordering::Relaxed) {
+                match listener.accept() {
+                    Ok((sock, _)) => {
+                        serve_artifact(sock, &files);
+                        served += 1;
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(std::time::Duration::from_millis(5));
+                    }
+                    Err(e) => panic!("artifact server accept: {e}"),
+                }
+            }
+            served
+        });
+        Self { addr, stop, thread }
+    }
+
+    /// Stops the server and returns how many requests it answered.
+    fn stop(self) -> usize {
+        self.stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        self.thread.join().expect("artifact server thread")
+    }
+}
+
+fn serve_artifact(mut sock: std::net::TcpStream, files: &[(&'static str, Vec<u8>)]) {
+    sock.set_nonblocking(false)
+        .expect("a blocking artifact socket");
+    sock.set_read_timeout(Some(std::time::Duration::from_secs(10)))
+        .expect("an artifact read timeout");
+    let mut head = Vec::new();
+    let mut chunk = [0_u8; 1024];
+    while !head.windows(4).any(|w| w == b"\r\n\r\n") {
+        let n = sock.read(&mut chunk).expect("read an artifact request");
+        assert_ne!(n, 0, "the artifact request ended before its headers");
+        head.extend_from_slice(&chunk[..n]);
+    }
+    let line = String::from_utf8_lossy(&head);
+    let target = line.split(' ').nth(1).unwrap_or_default();
+    let path = target.split('?').next().unwrap_or_default();
+    let (status, body): (&str, &[u8]) = files
+        .iter()
+        .find(|(name, _)| *name == path)
+        .map_or(("404 Not Found", b"".as_slice()), |(_, bytes)| {
+            ("200 OK", bytes.as_slice())
+        });
+    let reply = format!(
+        "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        body.len()
+    );
+    sock.write_all(reply.as_bytes())
+        .expect("write artifact head");
+    sock.write_all(body).expect("write artifact body");
 }

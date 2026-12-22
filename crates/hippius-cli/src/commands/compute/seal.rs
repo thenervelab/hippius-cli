@@ -15,7 +15,7 @@ use hippius::seal::{
     default_state_path, default_vault_path, generate_master_seed_and_mnemonic,
     master_seed_from_mnemonic, run_unlock_ws_session, validate_passphrase_for_seal,
 };
-use hippius::{Client, Error, Failure, Request, Result, phrase, view_of};
+use hippius::{Client, Code, Error, Failure, Request, Result, SideEffects, phrase, view_of};
 use serde_json::{Value, json};
 use zeroize::Zeroizing;
 
@@ -24,7 +24,8 @@ use crate::cli::{
     VmUnlock,
 };
 use crate::commands::files::{NewFileError, write_new};
-use crate::commands::{Input, Printed, local_dry_run, object};
+use crate::commands::poll::{Schedule, Turn, Wait, poll_until};
+use crate::commands::{Input, Printed, failed_part, local_dry_run, object};
 use crate::context::{self, Context, Question};
 use crate::hidden::{self, Typed};
 use crate::output;
@@ -310,13 +311,17 @@ fn init_cmd(ctx: &Context<'_>, args: &SealInit) -> Result<Printed> {
     let passphrase = read_passphrase(ctx, args.passphrase_stdin, !args.passphrase_stdin)?;
     validate_passphrase_for_seal(&passphrase)?;
     let (seed, phrase_words) = generate_master_seed_and_mnemonic()?;
-    let created =
-        SealVaultFile::create_exclusive(&vpath, &seed, &passphrase, DEFAULT_PBKDF2_ITERATIONS)?;
+    // The phrase is the vault's only backup, and `ensure_vault_absent` refuses a second vault
+    // once one exists. So the phrase is stored or shown first, and the vault is created only
+    // once that worked: a failure then leaves no vault behind, and the command can run again.
     if let Some(out_path) = args.mnemonic_out.as_deref() {
         let mut line = Zeroizing::new(Vec::with_capacity(phrase_words.len() + 1));
         line.extend_from_slice(phrase_words.as_bytes());
         line.push(b'\n');
         write_exclusive_secret_file(out_path, "--mnemonic-out", &line)?;
+        let created =
+            SealVaultFile::create_exclusive(&vpath, &seed, &passphrase, DEFAULT_PBKDF2_ITERATIONS)
+                .map_err(|err| discard_phrase_file(err, out_path))?;
         Ok(Printed::Document(json!({
             "vault_path": vpath.display().to_string(),
             "guardian_pubkey": created.header.guardian_pubkey,
@@ -327,12 +332,51 @@ fn init_cmd(ctx: &Context<'_>, args: &SealInit) -> Result<Printed> {
             "write down this 24-word BIP-39 recovery phrase offline; Hippius holds zero copy of \
              customer disk keys",
         );
-        Context::device_notice(&phrase_words);
+        if let Err(err) = output::note_or_fail(&phrase_words) {
+            return Err(Error::internal(format!(
+                "cannot show the 24-word recovery phrase on stderr, so no seal vault was \
+                 created: {}",
+                phrase::io_reason(&err)
+            ))
+            .with_hint(
+                "run the command again with `--mnemonic-out <path>` to save the phrase to a new \
+                 mode-0600 file",
+            ));
+        }
+        let created =
+            SealVaultFile::create_exclusive(&vpath, &seed, &passphrase, DEFAULT_PBKDF2_ITERATIONS)
+                .map_err(|err| {
+                    let message = format!(
+                        "{}; the recovery phrase shown above belongs to no vault, so discard it",
+                        err.message()
+                    );
+                    err.with_message(message)
+                })?;
         Ok(Printed::Document(json!({
             "vault_path": vpath.display().to_string(),
             "guardian_pubkey": created.header.guardian_pubkey,
         })))
     }
+}
+
+/// `err`, the failure to create the vault whose phrase was written to `out_path`, after
+/// removing that file: a phrase that belongs to no vault would later pass for a backup. When
+/// the file cannot be removed, the message says so and names it.
+fn discard_phrase_file(err: Error, out_path: &Path) -> Error {
+    let outcome = match std::fs::remove_file(out_path) {
+        Ok(()) => format!(
+            "the recovery phrase file {} was removed",
+            phrase::quote(out_path.display())
+        ),
+        Err(remove) => format!(
+            "the recovery phrase file {} belongs to no vault and could not be removed ({}); \
+             delete it",
+            phrase::quote(out_path.display()),
+            phrase::io_reason(&remove)
+        ),
+    };
+    let message = format!("{}; {outcome}", err.message());
+    err.with_message(message)
 }
 
 fn restore_cmd(ctx: &Context<'_>, args: &SealRestore) -> Result<Printed> {
@@ -585,21 +629,34 @@ fn verify_vm_matches_vault(vm_id: &str, vm: &Vm, vault: &UnlockedSealVault) -> R
             ));
         }
     }
-    if let Some(vm_pk) = vm.guardian_pubkey.as_deref().filter(|s| !s.is_empty()) {
-        let local_pk = vault.guardian_pubkey_hex();
-        if !ct_eq(vm_pk.as_bytes(), local_pk.as_bytes()) {
-            return Err(Error::new(
-                Failure::Validation,
-                format!(
-                    "the VM `{vm_id}` is bound to guardian public key `{vm_pk}`, while the local \
-                     seal vault holds `{local_pk}`"
-                ),
-            )
-            .with_hint(
-                "unlock this VM from the machine holding its 24-word recovery phrase, or restore \
-                 that phrase into a dedicated `$HOME`",
-            ));
-        }
+    // A VM that names no guardian key is refused, as `seal agent` refuses it: the key is
+    // released only to a VM the API says is bound to this vault.
+    let Some(vm_pk) = vm.guardian_pubkey.as_deref().filter(|s| !s.is_empty()) else {
+        return Err(Error::new(
+            Failure::Validation,
+            format!(
+                "the API names no `guardian_pubkey` for the VM `{vm_id}`, so it cannot be checked \
+                 against the local seal vault"
+            ),
+        )
+        .with_hint(format!(
+            "run `hippius compute vms get {vm_id}` and check that `guardian_pubkey` is set before \
+             unlocking"
+        )));
+    };
+    let local_pk = vault.guardian_pubkey_hex();
+    if !ct_eq(vm_pk.as_bytes(), local_pk.as_bytes()) {
+        return Err(Error::new(
+            Failure::Validation,
+            format!(
+                "the VM `{vm_id}` is bound to guardian public key `{vm_pk}`, while the local \
+                 seal vault holds `{local_pk}`"
+            ),
+        )
+        .with_hint(
+            "unlock this VM from the machine holding its 24-word recovery phrase, or restore \
+             that phrase into a dedicated `$HOME`",
+        ));
     }
     Ok(())
 }
@@ -693,7 +750,10 @@ pub(in crate::commands) fn auto_unlock_sealed_first_boot(
     vault_and_ovmf: (&UnlockedSealVault, Option<&[u8]>),
     timeout: Duration,
 ) -> Result<(Value, Duration)> {
-    let spath = state_path()?;
+    let spath = match state_path() {
+        Ok(spath) => spath,
+        Err(err) => return Err(after_launch(err, launched)),
+    };
     auto_unlock_sealed_first_boot_with_roots(
         ctx,
         client,
@@ -718,53 +778,125 @@ fn auto_unlock_sealed_first_boot_with_roots(
         return Ok((launched, timeout));
     };
     let poll_req = super::of_vm(&compute::VM, "get", &vm_id);
-    let mut latest = launched;
-    loop {
-        let vm: Vm = view_of(&latest);
-        if matches!(
-            vm.status,
-            Some(VmStatus::Running | VmStatus::Decommissioning | VmStatus::Decommissioned)
-        ) || (vm.status == Some(VmStatus::Failed) && vm.boot_stalled != Some(true))
-        {
-            break;
-        }
-        if is_vm_awaiting_guardian(&vm) {
-            let rem = timeout
-                .saturating_sub(start.elapsed())
-                .max(Duration::from_secs(5));
-            let outcome = match unlock_single_vm_ws_with_roots(
-                ctx,
-                client,
-                (&vm_id, spath),
-                (vault, ovmf_override),
-                (roots, rem),
-            ) {
-                Ok(v) => v,
-                Err(e) => return Err(e.after_write(latest)),
-            };
-            ctx.note(&format!(
-                "verified AMD SEV-SNP measurement `{}` on `{}` and unlocked `{vm_id}`",
-                outcome.measurement, outcome.product
-            ));
-            break;
-        }
-        if start.elapsed() >= timeout {
-            break;
-        }
-        std::thread::sleep(LAUNCH_POLL_INTERVAL.min(timeout.saturating_sub(start.elapsed())));
-        let resp = match ctx.send(client, &poll_req) {
-            Ok(r) => r,
-            Err(e) => return Err(e.after_write(latest)),
+    let schedule = Schedule {
+        first: LAUNCH_POLL_INTERVAL,
+        interval: LAUNCH_POLL_INTERVAL,
+        deadline: start + timeout,
+    };
+    let first_boot = FirstBootWait {
+        doc: launched,
+        vm_id: &vm_id,
+    };
+    let (latest, phase) = poll_until(ctx, client, &poll_req, schedule, first_boot)?;
+    if phase == FirstBoot::AwaitingGuardian {
+        let rem = timeout
+            .saturating_sub(start.elapsed())
+            .max(Duration::from_secs(5));
+        let unlocked =
+            verify_vm_matches_vault(&vm_id, &view_of::<Vm>(&latest), vault).and_then(|()| {
+                unlock_single_vm_ws_with_roots(
+                    ctx,
+                    client,
+                    (&vm_id, spath),
+                    (vault, ovmf_override),
+                    (roots, rem),
+                )
+            });
+        let outcome = match unlocked {
+            Ok(outcome) => outcome,
+            Err(err) => return Err(after_launch(err, latest)),
         };
-        latest = match resp.document() {
-            Ok(doc) => doc,
-            Err(e) => return Err(e.after_write(latest)),
-        };
+        ctx.note(&format!(
+            "verified AMD SEV-SNP measurement `{}` on `{}` and unlocked `{vm_id}`",
+            outcome.measurement, outcome.product
+        ));
     }
     let remaining = timeout
         .saturating_sub(start.elapsed())
         .max(Duration::from_secs(1));
     Ok((latest, remaining))
+}
+
+/// `err`, a failure after the launch went through, with the launched VM `doc` on stdout and
+/// `side_effects` `partial` ([`Error::after_write`]). A `usage` failure becomes
+/// `partial_failure`: its exit 2 would say that nothing was sent, and the VM was launched and
+/// is billed.
+fn after_launch(err: Error, doc: Value) -> Error {
+    if err.code() != Code::Usage {
+        return err.after_write(doc);
+    }
+    let hint = err.hint().map(str::to_owned);
+    let failed = Error::partial_failure(
+        format!(
+            "the sealed VM was launched, but its first boot was not unlocked: {}",
+            err.message()
+        ),
+        doc,
+        Value::Array(vec![failed_part("step", "unlock", &err)]),
+        SideEffects::Partial,
+    );
+    match hint {
+        Some(hint) => failed.with_hint(hint),
+        None => failed,
+    }
+}
+
+/// Where the first boot of a sealed launch stands, once [`FirstBootWait`] ends.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FirstBoot {
+    /// The VM waits in its initramfs for the guardian to release its disk key.
+    AwaitingGuardian,
+    /// The VM is past the point of a key release (running, failed, or going away), or the
+    /// deadline passed first: the launch wait that follows reports which.
+    NotAwaiting,
+}
+
+/// The wait of a sealed launch until its first boot asks the guardian for its key: the last
+/// document of the VM `vm_id` seen.
+struct FirstBootWait<'a> {
+    doc: Value,
+    vm_id: &'a str,
+}
+
+impl Wait for FirstBootWait<'_> {
+    type Output = (Value, FirstBoot);
+
+    fn next(&mut self) -> Turn<Self::Output> {
+        let vm: Vm = view_of(&self.doc);
+        let ended = matches!(
+            vm.status,
+            Some(VmStatus::Running | VmStatus::Decommissioning | VmStatus::Decommissioned)
+        ) || (vm.status == Some(VmStatus::Failed) && vm.boot_stalled != Some(true));
+        let phase = if ended {
+            FirstBoot::NotAwaiting
+        } else if is_vm_awaiting_guardian(&vm) {
+            FirstBoot::AwaitingGuardian
+        } else {
+            return Turn::Poll;
+        };
+        Turn::Stop(Ok((std::mem::take(&mut self.doc), phase)))
+    }
+
+    fn take(&mut self, answer: Value) -> Result<()> {
+        // A document of another VM, or of none, says nothing of this launch's boot.
+        if view_of::<Vm>(&answer).vm_id.as_deref() != Some(self.vm_id) {
+            return Err(Error::internal(format!(
+                "the poll of the VM `{}` answered with the document of another VM",
+                self.vm_id
+            ))
+            .after_write(std::mem::take(&mut self.doc)));
+        }
+        self.doc = answer;
+        Ok(())
+    }
+
+    fn timed_out(self) -> Result<Self::Output> {
+        Ok((self.doc, FirstBoot::NotAwaiting))
+    }
+
+    fn failed(self, error: Error) -> Error {
+        after_launch(error, self.doc)
+    }
 }
 
 fn agent_cmd(ctx: &Context<'_>, args: &SealAgent) -> Result<Printed> {
@@ -796,9 +928,100 @@ fn run_agent_loop_with_roots(
     loop {
         let sweep = run_agent_sweep_with_roots(ctx, client, list_and_spath, vault_and_ovmf, roots)?;
         if should_stop_agent_loop(once, interval) {
-            return Ok(Printed::Document(sweep));
+            return finish_agent_sweep(ctx, sweep);
         }
     }
+}
+
+/// The result of `seal agent --once`: the sweep document, or `partial_failure` with it on
+/// stdout when an unlock failed, so the exit status tells a sweep that left a VM locked from
+/// one that did not.
+fn finish_agent_sweep(ctx: &Context<'_>, sweep: Value) -> Result<Printed> {
+    let failed = sweep["errors"].as_array().map_or(0, Vec::len);
+    if failed == 0 {
+        return Ok(Printed::Document(sweep));
+    }
+    let tried = failed + sweep["unlocked"].as_array().map_or(0, Vec::len);
+    let details = sweep["errors"].clone();
+    Err(Error::partial_failure(
+        format!(
+            "{} of {} awaiting the guardian failed to unlock",
+            phrase::count(failed as u64, "sealed VM"),
+            tried
+        ),
+        sweep,
+        details,
+        ctx.side_effects(),
+    )
+    .with_hint(
+        "run `hippius compute vms unlock <vm_id>` for each VM in `error.details` to see why it \
+         failed",
+    ))
+}
+
+/// How long the agent reads the VM list through retryable failures before it gives up
+/// (arbitrary: room for the retries of
+/// [`MAX_POLL_FAILURES`](crate::commands::poll::MAX_POLL_FAILURES) and a `Retry-After` of
+/// the length a restarting API asks for).
+const AGENT_LIST_PATIENCE: Duration = Duration::from_secs(60);
+
+/// The VM list, read through up to
+/// [`MAX_POLL_FAILURES`](crate::commands::poll::MAX_POLL_FAILURES) retryable failures in a
+/// row, as every poll loop reads (tenet 4). The first read is sent at once.
+fn read_vm_list(ctx: &Context<'_>, client: &Client, list_req: &Request) -> Result<Value> {
+    let schedule = Schedule {
+        first: Duration::ZERO,
+        interval: LAUNCH_POLL_INTERVAL,
+        deadline: Instant::now() + AGENT_LIST_PATIENCE,
+    };
+    poll_until(ctx, client, list_req, schedule, ListRead(None))
+}
+
+/// The wait of [`read_vm_list`]: over at the first answer.
+struct ListRead(Option<Value>);
+
+impl Wait for ListRead {
+    type Output = Value;
+
+    fn next(&mut self) -> Turn<Value> {
+        match self.0.take() {
+            Some(answer) => Turn::Stop(Ok(answer)),
+            None => Turn::Poll,
+        }
+    }
+
+    fn take(&mut self, answer: Value) -> Result<()> {
+        self.0 = Some(answer);
+        Ok(())
+    }
+
+    fn timed_out(self) -> Result<Value> {
+        Err(Error::new(
+            Failure::Timeout,
+            format!(
+                "the VM list did not answer within {}",
+                phrase::count(AGENT_LIST_PATIENCE.as_secs(), "second")
+            ),
+        ))
+    }
+
+    fn failed(self, error: Error) -> Error {
+        error
+    }
+}
+
+/// The VMs of a list answer: a bare array, or one under `items` or `results`. Any other shape
+/// is `internal`, since reading it as no VMs would leave every waiting VM locked with exit 0.
+fn vm_list_items(raw: &Value) -> Result<&[Value]> {
+    raw.as_array()
+        .or_else(|| raw.get("items").and_then(Value::as_array))
+        .or_else(|| raw.get("results").and_then(Value::as_array))
+        .map(Vec::as_slice)
+        .ok_or_else(|| {
+            Error::internal(
+                "the API answered the VM list with a document that holds no list of VMs",
+            )
+        })
 }
 
 fn should_stop_agent_loop(once: bool, interval: Duration) -> bool {
@@ -816,17 +1039,12 @@ fn run_agent_sweep_with_roots(
     (vault, ovmf_override): (&UnlockedSealVault, Option<&[u8]>),
     roots: &TrustRoots,
 ) -> Result<Value> {
-    let raw = ctx.send(client, list_req)?.json()?;
-    let items = raw
-        .as_array()
-        .or_else(|| raw.get("items").and_then(Value::as_array))
-        .or_else(|| raw.get("results").and_then(Value::as_array))
-        .cloned()
-        .unwrap_or_default();
+    let raw = read_vm_list(ctx, client, list_req)?;
+    let items = vm_list_items(&raw)?;
     let local_pk = vault.guardian_pubkey_hex();
     let mut unlocked = Vec::new();
     let mut errors = Vec::new();
-    for entry in &items {
+    for entry in items {
         let vm: Vm = view_of(entry);
         let Some(vm_id) = vm.vm_id.as_deref().filter(|id| VmId::parse(id).is_ok()) else {
             continue;
@@ -878,6 +1096,8 @@ fn run_agent_sweep_with_roots(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    use clap::Parser as _;
 
     #[test]
     fn parse_typed_secret_covers_every_hidden_terminal_outcome() {
@@ -953,6 +1173,81 @@ mod tests {
         ));
     }
 
+    /// A failure after a sealed launch keeps the VM on stdout, and is never `usage`: exit 2
+    /// says nothing was sent.
+    #[test]
+    fn a_failure_after_the_launch_keeps_the_vm_and_is_never_usage() {
+        let vm = json!({"vm_id": "vm-1"});
+        let usage = after_launch(Error::usage("no HOME", "set HOME"), vm.clone());
+        assert_eq!(usage.code(), Code::PartialFailure);
+        assert!(matches!(usage.side_effects(), SideEffects::Partial));
+        assert_eq!(usage.stdout(), Some(&vm));
+        assert_eq!(usage.hint(), Some("set HOME"));
+        assert_eq!(usage.details().unwrap()[0]["code"], "usage");
+        assert!(usage.message().contains("no HOME"), "{usage:?}");
+
+        let refused = after_launch(Error::new(Failure::Conflict, "busy"), vm.clone());
+        assert_eq!(refused.code(), Code::Conflict);
+        assert!(matches!(refused.side_effects(), SideEffects::Partial));
+        assert_eq!(refused.stdout(), Some(&vm));
+    }
+
+    #[test]
+    fn the_vm_list_is_an_array_or_items_or_results_and_nothing_else() {
+        let vm = json!({"vm_id": "vm-1"});
+        for list in [
+            json!([vm]),
+            json!({"items": [vm]}),
+            json!({"results": [vm]}),
+        ] {
+            assert_eq!(
+                vm_list_items(&list).unwrap(),
+                std::slice::from_ref(&vm),
+                "{list}"
+            );
+        }
+        for odd in [
+            json!({"vms": [vm]}),
+            json!({}),
+            json!("text"),
+            json!({"items": {}}),
+        ] {
+            assert_eq!(
+                vm_list_items(&odd).unwrap_err().code(),
+                Code::Internal,
+                "{odd}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_sweep_with_a_failed_unlock_is_a_partial_failure() {
+        let cli =
+            crate::cli::Cli::try_parse_from(["hippius", "--output", "text", "version"]).unwrap();
+        let term = crate::output::Terminal::detect();
+        let ctx = Context::new(
+            &cli.global,
+            &term,
+            crate::output::Mode::Text,
+            &[],
+            crate::spec::Asks::Never,
+        );
+        let clean = json!({"unlocked": [{"vm_id": "vm-1"}], "errors": []});
+        assert!(matches!(
+            finish_agent_sweep(&ctx, clean.clone()).unwrap(),
+            Printed::Document(doc) if doc == clean
+        ));
+        let failed = json!({
+            "unlocked": [{"vm_id": "vm-1"}],
+            "errors": [{"vm_id": "vm-2", "code": "conflict", "message": "busy"}],
+        });
+        let err = finish_agent_sweep(&ctx, failed.clone()).unwrap_err();
+        assert_eq!(err.code(), Code::PartialFailure);
+        assert_eq!(err.stdout(), Some(&failed));
+        assert_eq!(err.details(), Some(&failed["errors"]));
+        assert!(err.message().starts_with("1 sealed VM of 2 "), "{err:?}");
+    }
+
     #[test]
     fn ws_unlock_auto_unlock_and_agent_sweep_cover_all_branches() {
         use std::net::TcpListener;
@@ -1013,7 +1308,6 @@ mod tests {
         (srv, ws_url, api_url): (&std::net::TcpListener, &str, &str),
         cmd_for: &dyn Fn(&str) -> String,
     ) {
-        use clap::Parser as _;
         use hippius::seal::{LaunchRecipe, derive_x25519_keypair};
 
         let pk_hex = vault.guardian_pubkey_hex();
@@ -1094,10 +1388,25 @@ mod tests {
 
         let (g_sk, _) = derive_x25519_keypair(b"unit-ws-guest");
         let bind1 = GuardianBinding::from_cmdline(cmd1).unwrap().unwrap();
+        let unbound = verify_vm_matches_vault(
+            "vm-1",
+            &Vm {
+                key_mode: Some("customer".to_owned()),
+                ..Vm::default()
+            },
+            vault,
+        )
+        .unwrap_err();
+        assert_eq!(unbound.code(), hippius::Code::Validation);
+        assert!(
+            unbound.message().contains("no `guardian_pubkey`"),
+            "{unbound:?}"
+        );
         verify_vm_matches_vault(
             "vm-1",
             &Vm {
                 key_mode: Some("customer".to_owned()),
+                guardian_pubkey: Some(vault.guardian_pubkey_hex()),
                 ..Vm::default()
             },
             vault,
@@ -1129,7 +1438,8 @@ mod tests {
             for init_doc in [
                 json!({"vm_id":"vm-1","status":"provisioning"}),
                 json!({"vm_id":"vm-1","status":"provisioning"}),
-                json!({"vm_id":"vm-1","status":"provisioning","boot_phase":"awaiting_guardian"}),
+                json!({"vm_id":"vm-1","status":"provisioning","boot_phase":"awaiting_guardian",
+                       "key_mode":"customer","guardian_pubkey":vault.guardian_pubkey_hex()}),
             ] {
                 assert!(
                     auto_unlock_sealed_first_boot_with_roots(
@@ -1233,7 +1543,8 @@ mod tests {
         reply_http_json(
             srv,
             "200 OK",
-            &json!({"vm_id":"vm-1","status":"provisioning","guardian_wait":{"boot":"awaiting-guardian","terminal":false}}).to_string(),
+            &json!({"vm_id":"vm-1","status":"provisioning","key_mode":"customer","guardian_pubkey":pk_hex,
+                    "guardian_wait":{"boot":"awaiting-guardian","terminal":false}}).to_string(),
         );
         reply_http_json(srv, "200 OK", &tkt_ok);
         drive_unit_ws_m2_guest(srv, att, guest_env, guest_keys, None);
@@ -1252,7 +1563,7 @@ mod tests {
         reply_http_json(
             srv,
             "200 OK",
-            &json!({"vm_id":"vm-1","key_mode":"customer"}).to_string(),
+            &json!({"vm_id":"vm-1","key_mode":"customer","guardian_pubkey":pk_hex}).to_string(),
         );
         reply_http_json(srv, "200 OK", &tkt_ok);
         drive_unit_ws_m2_guest(srv, att, guest_env, guest_keys, Some(1));
