@@ -916,7 +916,20 @@ fn splice_covers_ws_and_tls_error_paths_eof_drain_and_local_socket_closures() {
             srv.read_tls(&mut cf.as_slice()).unwrap();
             drop(srv.process_new_packets());
         }
-        std::thread::sleep(Duration::from_millis(60));
+        // Read every client frame until the CLOSE the client sends once its local socket resets
+        // (or EOF, bounded by the timeout), instead of sleeping. Dropping this socket with a
+        // client frame unread sends a TCP RST, and the client's next WebSocket read then fails
+        // with `ECONNRESET` before it reaches the local reset (the race behind issue #219 in the
+        // `ws_tunnel` tests).
+        ws_s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let mut saw_close = false;
+        while let Some((opcode, _)) = read_masked_ws_frame(&mut ws_s) {
+            if opcode == OPCODE_CLOSE {
+                saw_close = true;
+                break;
+            }
+        }
+        saw_close
     });
     let loc_rst_l = TcpListener::bind("127.0.0.1:0").unwrap();
     let c_rst = TcpStream::connect(loc_rst_l.local_addr().unwrap()).unwrap();
@@ -937,7 +950,10 @@ fn splice_covers_ws_and_tls_error_paths_eof_drain_and_local_socket_closures() {
         splice_hermes_tls_stream_with_timings(acc_rst, &mut ws_rst, &tls_client, fast_timings)
             .unwrap();
     rst_drop_h.join().unwrap();
-    ws_rst_h.join().unwrap();
+    assert!(
+        ws_rst_h.join().unwrap(),
+        "the local reset must end the splice with a WebSocket CLOSE"
+    );
 
     // 7. Malformed JSON control text frame, unsupported opcode `0x03`, invalid masked server WS
     // frame (`try_poll_server_frame` Err), and corrupted post-handshake TLS 1.3 ciphertext
