@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
 import subprocess
 import tempfile
 from dataclasses import dataclass, field
@@ -32,6 +33,24 @@ def _validate_job_id(job_id: object) -> str:
             "invalid `job_id`: expected `job_` followed by 1..60 ASCII letters, digits, `_`, or `-`"
         )
     return job_id
+
+
+MIN_CLI_VERSION = "0.29.0"
+"""Oldest `hippius` the SDK runs, as in the `@hippius/mcp` launcher.
+
+0.29.0 is the first release whose binary is called `hippius`. The check rejects the unrelated
+`hippius` script that the retired IPFS Python SDK (PyPI `hippius` 0.2.x) installs, before any
+token or secret reaches it.
+"""
+
+_CLI_VERSION_RE = re.compile(r"^(?:hippius\s+)?v?([0-9]+)\.([0-9]+)\.([0-9]+)$")
+
+
+class HippiusBinaryError(RuntimeError):
+    """The `hippius` executable is missing, unusable, or older than `MIN_CLI_VERSION`.
+
+    Raised before the SDK runs any command with it, so no token or secret reached it.
+    """
 
 
 class HippiusError(RuntimeError):
@@ -64,9 +83,15 @@ class HippiusError(RuntimeError):
 
 @dataclass(frozen=True)
 class SandboxClientOptions:
-    """Connection and profile options shared across `hippius sandbox` invocations."""
+    """Connection and profile options shared across `hippius sandbox` invocations.
 
-    hippius_bin: str = "hippius"
+    `hippius_bin` is the `hippius` executable to run. When it is `None`, the SDK uses the
+    `HIPPIUS_BIN` environment variable if set, else the first `hippius` on `PATH`. Either way it
+    must answer `--version` with `MIN_CLI_VERSION` or later, or `HippiusBinaryError` is raised
+    before any command, token, or secret is passed to it.
+    """
+
+    hippius_bin: str | None = None
     api_url: str | None = None
     profile: str | None = None
     account: str | None = None
@@ -293,13 +318,77 @@ def _run_hippius_with_env_file(
         return _run_hippius(options, [*args[:2], f"--env-file={path}", *args[2:]])
 
 
+def _parse_cli_version(text: str) -> tuple[int, int, int] | None:
+    match = _CLI_VERSION_RE.fullmatch(text.strip())
+    if match is None:
+        return None
+    return (int(match[1]), int(match[2]), int(match[3]))
+
+
+# Executables that passed the probe, keyed by path and file identity, so a replaced file is
+# probed again.
+_probed_bins: dict[tuple[str, int, int, int, int], str] = {}
+
+
+def _resolve_hippius_bin(options: SandboxClientOptions) -> str:
+    """Returns the path of a `hippius` that answers `--version` with `MIN_CLI_VERSION` or later.
+
+    The probe runs with no `HIPPIUS_*` variable in its environment, so a rejected program never
+    sees a token. Raises `HippiusBinaryError` otherwise.
+    """
+    if options.hippius_bin is not None:
+        requested, source = options.hippius_bin, "`hippius_bin`"
+    elif os.environ.get("HIPPIUS_BIN"):
+        requested, source = os.environ["HIPPIUS_BIN"], "HIPPIUS_BIN"
+    else:
+        requested, source = "hippius", "PATH"
+    resolved = shutil.which(requested)
+    if resolved is None:
+        raise HippiusBinaryError(
+            f"hippius executable not found ({source}: {requested}); install hippius "
+            f">= {MIN_CLI_VERSION} and put it on PATH, or set HIPPIUS_BIN to its path"
+        )
+    try:
+        st = os.stat(resolved)
+    except OSError as exc:
+        raise HippiusBinaryError(f"cannot stat hippius executable {resolved}: {exc}") from exc
+    key = (resolved, st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns)
+    if key in _probed_bins:
+        return resolved
+
+    probe_env = {k: v for k, v in os.environ.items() if not k.startswith("HIPPIUS_")}
+    try:
+        proc = subprocess.run(
+            [resolved, "--version"],
+            capture_output=True,
+            text=True,
+            check=False,
+            env=probe_env,
+            stdin=subprocess.DEVNULL,
+            timeout=10,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise HippiusBinaryError(f"`{resolved} --version` failed: {exc}") from exc
+    version = _parse_cli_version(proc.stdout) if proc.returncode == 0 else None
+    minimum = _parse_cli_version(MIN_CLI_VERSION)
+    if version is None or minimum is None or version < minimum:
+        reported = proc.stdout.strip()[:80] or f"exit status {proc.returncode}"
+        raise HippiusBinaryError(
+            f"refusing {resolved} ({source}): `--version` reported {reported!r}, but the "
+            f"hippius CLI >= {MIN_CLI_VERSION} is required (the PyPI `hippius` 0.2.x IPFS SDK "
+            "installs an unrelated `hippius` script); install the CLI, or set HIPPIUS_BIN to it"
+        )
+    _probed_bins[key] = resolved
+    return resolved
+
+
 def _run_hippius(
     options: SandboxClientOptions,
     args: Sequence[str],
     *,
     extra_env: Mapping[str, str] | None = None,
 ) -> Any:
-    argv: list[str] = [options.hippius_bin, "--output", "json", "--no-input"]
+    argv: list[str] = [_resolve_hippius_bin(options), "--output", "json", "--no-input"]
     if options.api_url:
         argv.extend(["--api-url", options.api_url])
     if options.profile:
@@ -482,7 +571,7 @@ class Sandbox:
         wait: bool = True,
         wait_timeout: int | None = None,
         options: SandboxClientOptions | None = None,
-        hippius_bin: str = "hippius",
+        hippius_bin: str | None = None,
         api_url: str | None = None,
         profile: str | None = None,
         account: str | None = None,
@@ -533,7 +622,7 @@ class Sandbox:
         sandbox_id: str,
         *,
         options: SandboxClientOptions | None = None,
-        hippius_bin: str = "hippius",
+        hippius_bin: str | None = None,
         api_url: str | None = None,
         profile: str | None = None,
         account: str | None = None,
@@ -565,7 +654,7 @@ class Sandbox:
         status: str | None = None,
         limit: int | None = None,
         options: SandboxClientOptions | None = None,
-        hippius_bin: str = "hippius",
+        hippius_bin: str | None = None,
         api_url: str | None = None,
         profile: str | None = None,
         account: str | None = None,
@@ -601,7 +690,7 @@ class Sandbox:
         *,
         expected_owner_pk: str,
         expected_measurement: str | None = None,
-        hippius_bin: str = "hippius",
+        hippius_bin: str | None = None,
     ) -> ReceiptVerification:
         """Verify offline that the owner of `expected_owner_pk` signed the receipt.
 

@@ -6,12 +6,17 @@ import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { HippiusError, Sandbox } from "../src/index.js";
+import { HippiusBinaryError, HippiusError, MIN_CLI_VERSION, Sandbox } from "../src/index.js";
 
 const SDK_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
 const FAKE_HIPPIUS = `#!/usr/bin/env node
 const fs = require("node:fs");
+// The SDK's version probe, which runs before every new executable and is not logged.
+if (process.argv.length === 3 && process.argv[2] === "--version") {
+  process.stdout.write("hippius 0.33.0\\n");
+  process.exit(0);
+}
 const logPath = process.env.FAKE_HIPPIUS_LOG;
 const args = process.argv.slice(2);
 const envFile = args.find((a) => a.startsWith("--env-file="))?.slice("--env-file=".length) ?? null;
@@ -487,7 +492,11 @@ test("a signal removes the environment files and leaves the end to the program's
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "hippius-ts-signal-"));
   try {
     const bin = path.join(tmpDir, "hippius");
-    fs.writeFileSync(bin, "#!/bin/sh\nexec sleep 5\n", { mode: 0o755 });
+    fs.writeFileSync(
+      bin,
+      '#!/bin/sh\nif [ "$1" = --version ]; then echo "hippius 0.33.0"; exit 0; fi\nexec sleep 5\n',
+      { mode: 0o755 },
+    );
     const temp = path.join(tmpDir, "tmp");
     fs.mkdirSync(temp);
     const calls = 12;
@@ -526,6 +535,98 @@ test("a signal removes the environment files and leaves the end to the program's
       assert.deepEqual(fs.readdirSync(temp), []);
     }
   } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+// Records every call and whether it saw the token, and answers `--version` with `version`, as
+// the `hippius` script of the retired PyPI `hippius` 0.2.x answers with its own version.
+function recordingHippius(dir, version) {
+  fs.mkdirSync(dir, { recursive: true });
+  const bin = path.join(dir, "hippius");
+  fs.writeFileSync(
+    bin,
+    `#!/usr/bin/env node
+const fs = require("node:fs");
+fs.appendFileSync(process.env.FAKE_HIPPIUS_LOG, JSON.stringify({
+  argv: process.argv.slice(2),
+  token: process.env.HIPPIUS_TOKEN ?? null,
+}) + "\\n");
+if (process.argv[2] === "--version") {
+  process.stdout.write(${JSON.stringify(`${version}\n`)});
+  process.exit(0);
+}
+process.stdout.write(JSON.stringify({ sandbox_id: "sbx_probe_1", status: "ready" }));
+`,
+    { mode: 0o700 },
+  );
+  return bin;
+}
+
+test("the version probe refuses an old or foreign hippius before the token is sent, and honours HIPPIUS_BIN", async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "hippius-ts-probe-"));
+  const logPath = path.join(tmpDir, "calls.jsonl");
+  const saved = { PATH: process.env.PATH, HIPPIUS_BIN: process.env.HIPPIUS_BIN, HIPPIUS_TOKEN: process.env.HIPPIUS_TOKEN };
+  const secret = "SECRET-TOKEN-probe";
+  const calls = () =>
+    fs.existsSync(logPath)
+      ? fs.readFileSync(logPath, "utf8").trim().split("\n").map((l) => JSON.parse(l))
+      : [];
+  const onlyProbes = () => {
+    for (const call of calls()) {
+      assert.deepEqual(call, { argv: ["--version"], token: null });
+    }
+  };
+  const get = (opts = {}) => Sandbox.get("sbx_probe_1", { token: secret, ...opts });
+  process.env.FAKE_HIPPIUS_LOG = logPath;
+  delete process.env.HIPPIUS_BIN;
+  // A token inherited from the parent environment must not reach the probe either.
+  process.env.HIPPIUS_TOKEN = secret;
+  try {
+    const legacy = recordingHippius(path.join(tmpDir, "legacy"), "hippius 0.2.77");
+    const good = recordingHippius(path.join(tmpDir, "good"), `hippius ${MIN_CLI_VERSION}`);
+
+    // The legacy PyPI `hippius` first on PATH: refused, and only the token-free probe ran.
+    process.env.PATH = [path.dirname(legacy), saved.PATH].join(path.delimiter);
+    await assert.rejects(get(), (err) => {
+      assert.ok(err instanceof HippiusBinaryError);
+      assert.match(err.message, /0\.2\.77/);
+      assert.match(err.message, new RegExp(MIN_CLI_VERSION.replaceAll(".", "\\.")));
+      return true;
+    });
+    assert.equal(calls().length, 1);
+    onlyProbes();
+
+    // Unparseable, prerelease, or no output, and a missing path: refused too.
+    for (const [name, out] of [["garbage", "usage: hippius [-h]"], ["rc", "hippius 0.28.0-rc1"], ["empty", ""]]) {
+      const bin = recordingHippius(path.join(tmpDir, name), out);
+      await assert.rejects(get({ hippiusBin: bin }), HippiusBinaryError);
+    }
+    await assert.rejects(get({ hippiusBin: path.join(tmpDir, "missing", "hippius") }), HippiusBinaryError);
+    onlyProbes();
+
+    // HIPPIUS_BIN wins over PATH, and a current hippius gets the token after the probe.
+    fs.rmSync(logPath);
+    process.env.HIPPIUS_BIN = good;
+    const sbx = await get();
+    assert.equal(sbx.sandboxId, "sbx_probe_1");
+    const [probe, call] = calls();
+    assert.deepEqual(probe, { argv: ["--version"], token: null });
+    assert.equal(call.token, secret);
+    assert.deepEqual(call.argv.slice(-3), ["get", "--", "sbx_probe_1"]);
+
+    // An explicit hippiusBin wins over HIPPIUS_BIN, and HIPPIUS_BIN is probed like PATH.
+    fs.rmSync(logPath);
+    await assert.rejects(get({ hippiusBin: legacy }), HippiusBinaryError);
+    process.env.HIPPIUS_BIN = legacy;
+    await assert.rejects(get(), /HIPPIUS_BIN/);
+    onlyProbes();
+  } finally {
+    for (const [key, value] of Object.entries(saved)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+    delete process.env.FAKE_HIPPIUS_LOG;
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
