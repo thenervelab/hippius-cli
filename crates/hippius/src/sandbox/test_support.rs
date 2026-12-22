@@ -145,6 +145,17 @@ where
     (addr, cert_pem, spki_sha, handle)
 }
 
+/// A fresh `hermes-gate` server certificate for `vm_id`, as [`spawn_mock_hermes_gate`] presents
+/// one, with no server: `(gate_tls_cert_pem, gate_tls_spki_sha256)`. Each call draws a new key.
+///
+/// # Panics
+///
+/// Panics if generating the test ECDSA P-256 certificate fails.
+pub fn test_hermes_gate_cert(vm_id: &str) -> (String, [u8; 32]) {
+    let (_, _, cert_pem, spki_sha) = generate_test_hermes_gate_cert(vm_id);
+    (cert_pem, spki_sha)
+}
+
 pub(crate) fn generate_test_hermes_gate_cert(vm_id: &str) -> (Vec<u8>, Vec<u8>, String, [u8; 32]) {
     let rng = SystemRandom::new();
     let pkcs8 = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, &rng)

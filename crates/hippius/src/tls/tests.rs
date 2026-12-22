@@ -280,7 +280,7 @@ fn the_ra_tls_and_hermes_configs_negotiate_the_hybrid_group() {
         PQ_SERVER_VM_ID,
         &crate::hermes_tunnel::HermesGateTrust::CertPem {
             cert_pem: server.cert_pem.clone(),
-            spki_sha256: None,
+            spki_sha256: server.spki_sha256,
         },
     )
     .expect("the test certificate passes the hermes checks");
