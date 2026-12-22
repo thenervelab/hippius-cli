@@ -562,11 +562,12 @@ pub(crate) enum Command {
     #[command(after_help = examples_with_guide(SANDBOX_EXAMPLES, "/use/compute/sandboxes"))]
     Sandbox(Sandbox),
     /// Confidential All-in-One Hermes agent instances: SayGM model catalog, launch, encrypted S3
-    /// snapshots and restore, PAYG inference usage and USD caps, and the local end-to-end TLS 1.3
+    /// snapshots and restore, PAYG inference usage and USD caps, and the local pinned TLS 1.3
     /// tunnel (127.0.0.1:9119)
     ///
-    /// Each Hermes instance runs inside an AMD SEV-SNP confidential VM with zero public IPv4 and no
-    /// SSH daemon, managed encrypted S3 backups, and SayGM PAYG inference routing. Connect Hermes
+    /// The backend runs each Hermes instance, by its own account, inside an AMD SEV-SNP
+    /// confidential VM with zero public IPv4 and no SSH daemon, with managed encrypted S3 backups
+    /// and SayGM PAYG inference routing; hippius receives no attestation report to check that. Connect Hermes
     /// Desktop App or a local browser to http://127.0.0.1:9119 via hippius hermes tunnel <vm_id>
     /// without installing any VPN client.
     #[command(subcommand)]

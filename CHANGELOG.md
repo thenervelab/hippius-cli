@@ -6,11 +6,16 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Security
+
+- `hippius hermes tunnel` no longer trusts a `hermes-gate` TLS key that only the backend names. The backend supplies `gate_tls_cert_pem` and `gate_tls_spki_sha256` and asserts the key is inside the SEV-SNP VM, but no attestation report reaches the CLI, so a backend that handed out a key of its own could read the tunnel's traffic. The tunnel now pins a key the user controls: the key pinned for this `vm_id` on an earlier run (`hermes-gate-pins/<vm_id>` beside the config file, mode 0600), else `--pin-spki-sha256 <HEX64>` (checked out of band), else, with the new `--trust-backend-pin`, the key the backend names now (trust on first use). A new pin is printed and recorded once its certificate checks out and the port is bound. Pins are keyed by `vm_id` only and never replaced; there is no reset command, so delete the file to pin another key. A backend key other than the pin, at start or in any ticket, and a `--pin-spki-sha256` other than the recorded pin, exit 1 `validation`. **Breaking:** a run with no pin exits 2 `usage` before it binds the port; its message names the backend's key to compare out of band, and its hint names both flags without pre-filling the key. Before, it trusted the backend's key. The listening line and the result gain `gate_spki_sha256`.
+
 ### Changed
 
 - `@hippius/mcp` (`sdk/mcp`) pins `hippius` `v0.33.0`, from `v0.30.0`: its four tarball digests are the lines of that release's `SHA256SUMS`, checked against GitHub's own asset digests and, in CI, against the file's Sigstore signature. `downloadHttps` takes the `https.get` and the host allowlist as options, for tests.
 - The Python and TypeScript sandbox SDKs read the `HIPPIUS_BIN` environment variable when `hippius_bin` / `hippiusBin` is not given (a `null` `hippiusBin` counts as not given); `hippius_bin` now defaults to `None`, where it was `"hippius"`.
 - CI runs the three SDK test suites, which no job ran before: `sdk-node` runs `node --test` for `sdk/mcp` (Node.js 20, 22.20 and 24) and `sdk/typescript` (22.6, 22.20 and 24), and `sdk-python` runs pytest for `sdk/python` (Python 3.10 and 3.14). `mcp-pin` checks the launcher's pinned digests against the pinned release's `SHA256SUMS` and its Sigstore bundle with `cosign`.
+- `hippius hermes info` labels the SEV-SNP state `(backend-reported)`; the `hermes tunnel` help and listening note no longer call the tunnel end-to-end, and the `hippius hermes` and `hermes launch` help say the SEV-SNP VM is the backend's account: all are the backend's assertions, which `hippius` does not verify.
 
 ### Fixed
 

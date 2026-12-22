@@ -1,6 +1,6 @@
 //! `hippius hermes`: confidential All-in-One Hermes agent instances (`/api/hermes/`), `SayGM`
 //! model catalog, PAYG inference usage and micro-USD spend caps, encrypted S3 snapshots and
-//! restore, and the local end-to-end TLS 1.3 loopback tunnel (`127.0.0.1:9119` -> `hermes-gate`).
+//! restore, and the local pinned TLS 1.3 loopback tunnel (`127.0.0.1:9119` -> `hermes-gate`).
 
 mod tunnel;
 
@@ -305,8 +305,8 @@ fn note_instance_summary(ctx: &Context<'_>, vm_id: &VmId, doc: &Value) {
         None => "pending".to_owned(),
     };
     let mut summary = format!(
-        "instance `{vm_id}`: status `{status}`, SEV-SNP `{att_label}`, model `{model}`, backup \
-         bucket `{bucket}`, secrets redacted `{redactions}`"
+        "instance `{vm_id}`: status `{status}`, SEV-SNP `{att_label}` (backend-reported), model \
+         `{model}`, backup bucket `{bucket}`, secrets redacted `{redactions}`"
     );
     if let Some(url) = view.non_empty_public_url() {
         summary.push_str(&format!(", public URL {}", phrase::quote(url)));
