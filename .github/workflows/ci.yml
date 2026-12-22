@@ -137,8 +137,8 @@ jobs:
           fallback: none
       - run: cargo deny --locked check
       # rustls must build only its aws-lc-rs provider (crates/hippius/src/tls.rs). Its `ring`
-      # feature, turned on by any crate through feature unification, would also bring back
-      # ureq's silent fallback to ring, which has no post-quantum key exchange. Every target
+      # feature, turned on by any crate through feature unification, would build ring's
+      # provider, which has no post-quantum key exchange, beside aws-lc-rs. Every target
       # and feature, so a platform-only dependency cannot hide it.
       - name: rustls is built without ring
         run: |
