@@ -8,7 +8,7 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
-- Every TLS connection `hippius` makes (the console API, extension downloads, App Engine verification and its RA-TLS ports, backup exports, the sandbox and Hermes tunnels) now uses rustls's aws-lc-rs crypto provider in place of ring, and offers the X25519MLKEM768 hybrid post-quantum key exchange first: a session with a server that accepts it cannot be recorded now and decrypted later by a quantum computer that breaks X25519. The ClientHello grows by about 1.2 KB. A server that does not support the group agrees on a classical one (X25519, P-256 or P-384) as before; nothing reports that yet, and a later change will make it visible. Building from source compiles aws-lc's C, so it needs a C compiler on `PATH`, as ring already did.
+- Every TLS connection `hippius` makes (the console API, extension downloads, App Engine verification and its RA-TLS ports, backup exports, the sandbox and Hermes tunnels) now uses rustls's aws-lc-rs crypto provider in place of ring, and offers the X25519MLKEM768 hybrid post-quantum key exchange first: a session with a server that accepts it cannot be recorded now and decrypted later by a quantum computer that breaks X25519. The ClientHello grows by about 1.2 KB. A server that does not support the group agrees on a classical one (X25519, P-256 or P-384) as before; nothing reports that yet, and a later change will make it visible. Building from source compiles aws-lc's C, so it needs a C compiler on `PATH`, as ring already did ([#262](https://github.com/thenervelab/hippius-cli/pull/262)).
 
 ## [0.33.0] - 2026-12-21
 
