@@ -34,6 +34,8 @@ pub(crate) struct PqOnlyServer {
     pub(crate) addr: SocketAddr,
     /// Its certificate as PEM, for the hermes trust.
     pub(crate) cert_pem: String,
+    /// The SHA-256 of its certificate's `SubjectPublicKeyInfo`, for the hermes pin.
+    pub(crate) spki_sha256: [u8; 32],
     /// One entry per accepted connection: the group its handshake agreed on, `None` when the
     /// handshake failed before one was chosen.
     groups: mpsc::Receiver<Option<NamedGroup>>,
@@ -43,7 +45,8 @@ pub(crate) struct PqOnlyServer {
 impl PqOnlyServer {
     /// Starts the server for `connections` connections, one after the other.
     pub(crate) fn spawn(connections: usize) -> Self {
-        let (cert_der, pkcs8_der, cert_pem, _) = generate_test_hermes_gate_cert(PQ_SERVER_VM_ID);
+        let (cert_der, pkcs8_der, cert_pem, spki_sha256) =
+            generate_test_hermes_gate_cert(PQ_SERVER_VM_ID);
         let mut provider = provider();
         provider.kx_groups = vec![rustls::crypto::aws_lc_rs::kx_group::X25519MLKEM768];
         let config = Arc::new(
@@ -82,6 +85,7 @@ impl PqOnlyServer {
         Self {
             addr,
             cert_pem,
+            spki_sha256,
             groups,
             thread,
         }
@@ -252,7 +256,7 @@ fn one_ureq_entry_point() {
 
 #[test]
 fn the_ra_tls_and_hermes_configs_negotiate_the_hybrid_group() {
-    let server = PqOnlyServer::spawn(3);
+    let server = PqOnlyServer::spawn(4);
 
     let app = crate::app_verify::ratls::app_client_config().expect("the app config builds");
     assert_eq!(
@@ -284,6 +288,19 @@ fn the_ra_tls_and_hermes_configs_negotiate_the_hybrid_group() {
         client_handshake_group(hermes.config, hermes.server_name, &server),
         Some(NamedGroup::X25519MLKEM768),
         "hermes"
+    );
+    assert_eq!(server.next_group(), Some(NamedGroup::X25519MLKEM768));
+
+    // The pinned-SPKI arm, which checks the server with its own verifier.
+    let pinned = crate::hermes_tunnel::build_hermes_tls_client(
+        PQ_SERVER_VM_ID,
+        &crate::hermes_tunnel::HermesGateTrust::SpkiPin(server.spki_sha256),
+    )
+    .expect("a pin builds a config");
+    assert_eq!(
+        client_handshake_group(pinned.config, pinned.server_name, &server),
+        Some(NamedGroup::X25519MLKEM768),
+        "hermes pinned SPKI"
     );
     assert_eq!(server.next_group(), Some(NamedGroup::X25519MLKEM768));
 

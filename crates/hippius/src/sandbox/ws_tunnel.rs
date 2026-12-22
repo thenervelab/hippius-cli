@@ -371,6 +371,9 @@ impl WsByteStream {
         tls_ureq_config: &ureq::config::Config,
         heartbeat_interval: Duration,
     ) -> Result<Self> {
+        // Every connection, whatever built its config, reaches ureq's rustls connector through
+        // here, and ureq takes rustls's process-default provider.
+        crate::tls::install_default();
         let parsed =
             parse_ws_url_for_api_inner(ws_url, ticket, api_origin_url, allow_unlock_sibling)?;
         let (transport, raw_sock) = connect_outer(&parsed, deadline, tls_ureq_config)?;
@@ -1464,7 +1467,6 @@ fn tunnel_config(
         .get(..5)
         .is_some_and(|scheme| scheme.eq_ignore_ascii_case("ws://"));
     let proxy = if is_plain { None } else { proxy_from_env()? };
-    crate::tls::install_default();
     Ok(ureq::config::Config::builder()
         .proxy(proxy)
         .user_agent(concat!("hipc/", env!("CARGO_PKG_VERSION")))
