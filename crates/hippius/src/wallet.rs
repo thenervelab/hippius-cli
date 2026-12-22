@@ -189,7 +189,9 @@ impl WalletKey {
     /// Signs `message`, which the API at `api_origin` sent, with both EIP-191 `personal_sign`
     /// (`secp256k1` recoverable ECDSA) and raw-bytes Substrate `sr25519` (never
     /// `<Bytes>`-wrapped), once it reads as a Hippius wallet sign-in challenge of this wallet
-    /// key for that API (see [`check_wallet_login`]).
+    /// key for that API: the domain-less legacy form only from `https://api.hippius.com` or an
+    /// API on this machine, and a Sign-In with Ethereum message only for the API's own host or
+    /// the `console.` host beside an `api.` one.
     ///
     /// The challenge is bound to `api_origin` so that an API origin set by `--api-url` or
     /// `HIPPIUS_API_URL` cannot relay another site's challenge, or the Hippius API's own, and
