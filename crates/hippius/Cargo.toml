@@ -17,6 +17,7 @@ base64ct.workspace = true
 bip39.workspace = true
 blake2.workspace = true
 crypto_box.workspace = true
+curve25519-dalek.workspace = true
 ed25519-dalek.workspace = true
 getrandom.workspace = true
 pbkdf2.workspace = true

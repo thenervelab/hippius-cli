@@ -551,6 +551,7 @@ dependencies = [
  "bip39",
  "blake2 0.11.0",
  "crypto_box",
+ "curve25519-dalek",
  "ed25519-dalek",
  "getrandom 0.2.17",
  "pbkdf2",
