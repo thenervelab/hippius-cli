@@ -102,6 +102,7 @@ pub fn fetch_public_url(url: &str, limit: usize, timeout: Duration) -> Result<Ve
     if !url.starts_with("https://") && !url.starts_with("http://") {
         return Err(format!("expected an http:// or https:// URL, got {url}").into());
     }
+    crate::tls::install_default();
     let config = ureq::Agent::config_builder()
         .timeout_global(Some(timeout))
         .http_status_as_error(false)

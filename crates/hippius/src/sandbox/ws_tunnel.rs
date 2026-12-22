@@ -1464,6 +1464,7 @@ fn tunnel_config(
         .get(..5)
         .is_some_and(|scheme| scheme.eq_ignore_ascii_case("ws://"));
     let proxy = if is_plain { None } else { proxy_from_env()? };
+    crate::tls::install_default();
     Ok(ureq::config::Config::builder()
         .proxy(proxy)
         .user_agent(concat!("hipc/", env!("CARGO_PKG_VERSION")))

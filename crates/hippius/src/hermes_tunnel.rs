@@ -480,7 +480,8 @@ pub fn build_hermes_tls_client(
 ) -> Result<HermesGateTlsClient> {
     let server_name = hermes_gate_server_name(vm_id)?;
     let expected_dns = format!("{vm_id}.{HERMES_GATE_DOMAIN_SUFFIX}");
-    let provider = Arc::new(crate::tls::ring_provider());
+    crate::tls::install_default();
+    let provider = Arc::new(crate::tls::provider());
     let algs = provider.signature_verification_algorithms;
 
     let mut cfg = match trust {
@@ -517,7 +518,7 @@ pub fn build_hermes_tls_client(
                 .expect("webpki-verified leaf certificate is valid for RootCertStore");
             ClientConfig::builder_with_provider(provider)
                 .with_protocol_versions(&[&rustls::version::TLS13])
-                .expect("ring provider supports TLS 1.3")
+                .expect("the aws-lc-rs provider supports TLS 1.3")
                 .with_root_certificates(roots)
                 .with_no_client_auth()
         }
@@ -525,7 +526,7 @@ pub fn build_hermes_tls_client(
             let verifier = Arc::new(HermesPinnedSpkiVerifier::new(algs, *pin, vm_id));
             ClientConfig::builder_with_provider(provider)
                 .with_protocol_versions(&[&rustls::version::TLS13])
-                .expect("ring provider supports TLS 1.3")
+                .expect("the aws-lc-rs provider supports TLS 1.3")
                 .dangerous()
                 .with_custom_certificate_verifier(verifier)
                 .with_no_client_auth()

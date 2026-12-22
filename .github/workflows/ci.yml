@@ -135,6 +135,17 @@ jobs:
           tool: cargo-deny@0.20.2
           fallback: none
       - run: cargo deny --locked check
+      # rustls must build only its aws-lc-rs provider (crates/hippius/src/tls.rs). Its `ring`
+      # feature, turned on by any crate through feature unification, would also bring back
+      # ureq's silent fallback to ring, which has no post-quantum key exchange. Every target
+      # and feature, so a platform-only dependency cannot hide it.
+      - name: rustls is built without ring
+        run: |
+          tree="$(cargo tree --locked --target all --all-features -e features -i rustls)"
+          if grep -E 'rustls feature "ring"|ureq feature "_ring"' <<<"${tree}"; then
+            echo "::error::rustls is built with its ring provider; see crates/hippius/src/tls.rs"
+            exit 1
+          fi
 
   lint:
     # The checks CONTRIBUTING.md asks of a change to a script or a workflow, run on every

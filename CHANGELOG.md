@@ -6,6 +6,10 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- Every TLS connection `hippius` makes (the console API, extension downloads, App Engine verification and its RA-TLS ports, backup exports, the sandbox and Hermes tunnels) now uses rustls's aws-lc-rs crypto provider in place of ring, and offers the X25519MLKEM768 hybrid post-quantum key exchange first: a session with a server that accepts it cannot be recorded now and decrypted later by a quantum computer that breaks X25519. The ClientHello grows by about 1.2 KB. A server that does not support the group agrees on a classical one (X25519, P-256 or P-384) as before; nothing reports that yet, and a later change will make it visible. Building from source compiles aws-lc's C, so it needs a C compiler on `PATH`, as ring already did.
+
 ## [0.33.0] - 2026-12-21
 
 `hippius compute kubernetes` adds `versions`, `clusters create`, and `clusters reissue-kubeconfig`; managed databases add the `2xl` and `4xl` sizes and `restore --tier/--size/--name`; `hippius hermes launch` defaults to `claude-opus-5-5`; a foreground `hippius sandbox exec` and `hippius sandbox convert-to-vm` report an interrupt by SIGINT or SIGTERM before they die by it; and `hippius drive install` names the source to build from where no frozen build exists.

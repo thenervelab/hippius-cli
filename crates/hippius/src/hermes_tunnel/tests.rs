@@ -210,7 +210,7 @@ fn build_p256_gate_tls(spec: TestCertSpec<'_>) -> GeneratedGateTls {
     );
     let cert_der = CertificateDer::from(cert_bytes);
     let pkcs8_der = pkcs8.as_ref().to_vec();
-    let provider = Arc::new(crate::tls::ring_provider());
+    let provider = Arc::new(crate::tls::provider());
     let server_cfg = Arc::new(
         ServerConfig::builder_with_provider(provider)
             .with_protocol_versions(&[&rustls::version::TLS13])
@@ -320,7 +320,7 @@ fn cert_pem_and_spki_pin_verifiers_enforce_san_cn_validity_eku_spki_and_tls13() 
     assert!(build_hermes_tls_client(vm_id, &no_san_trust).is_err());
 
     // Pinned-SPKI verifier (`HermesPinnedSpkiVerifier`) direct unit checks:
-    let provider = crate::tls::ring_provider();
+    let provider = crate::tls::provider();
     let algs = provider.signature_verification_algorithms;
     let sni = hermes_gate_server_name(vm_id).unwrap();
     let spki_ok = HermesPinnedSpkiVerifier::new(algs, good.spki_sha256, vm_id);
@@ -355,7 +355,7 @@ fn cert_pem_and_spki_pin_verifiers_enforce_san_cn_validity_eku_spki_and_tls13() 
     );
 
     // In-memory TLS 1.2 handshake invokes verify_tls12_signature and fails closed
-    let prov12 = Arc::new(crate::tls::ring_provider());
+    let prov12 = Arc::new(crate::tls::provider());
     let scfg12 = Arc::new(
         ServerConfig::builder_with_provider(Arc::clone(&prov12))
             .with_protocol_versions(&[&rustls::version::TLS12])

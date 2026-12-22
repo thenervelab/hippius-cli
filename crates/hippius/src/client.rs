@@ -757,6 +757,7 @@ impl Client {
         } else {
             proxy_from_env()?
         };
+        crate::tls::install_default();
         let config = ureq::Agent::config_builder()
             .proxy(proxy.clone())
             .timeout_global(Some(timeout))
@@ -1693,7 +1694,7 @@ fn check_payment_header(request: &Request) -> Result<()> {
 
 /// The proxy variables, in the order the HTTP library reads them (ureq 3.5.0,
 /// `Proxy::try_from_env`).
-const PROXY_VARIABLES: [&str; 6] = [
+pub(crate) const PROXY_VARIABLES: [&str; 6] = [
     "ALL_PROXY",
     "all_proxy",
     "HTTPS_PROXY",

@@ -18,7 +18,9 @@ request.
 
 ## Build
 
-`rust-toolchain.toml` pins the toolchain, so `rustup` installs the right one on first use.
+`rust-toolchain.toml` pins the toolchain, so `rustup` installs the right one on first use. A C
+compiler (`cc`, as gcc or clang) must be on `PATH`: ring and aws-lc-sys, the TLS crypto
+provider, compile C.
 
 ```sh
 cargo build --locked
