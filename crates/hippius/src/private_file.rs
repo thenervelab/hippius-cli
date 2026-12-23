@@ -1079,6 +1079,11 @@ mod tests {
         });
         assert_eq!(refused.unwrap_err().to_string(), "refused");
         assert_eq!(std::fs::read(&path).unwrap(), b"a\nb\n");
+        let missing = dir.join("gone").join("known_hosts");
+        let refused = rewrite_private_file(&missing, "HOME", about, |_| Ok(Vec::new()));
+        let refused = refused.unwrap_err();
+        assert_eq!(refused.code(), crate::Code::Usage);
+        assert!(refused.to_string().ends_with("does not exist"), "{refused}");
         std::fs::remove_dir_all(dir).unwrap();
     }
 

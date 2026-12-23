@@ -639,6 +639,28 @@ pub(in crate::commands) fn ensure_or_generate_default_vm_ssh_keypair(
     ensure_or_generate_vm_ssh_keypair_with_bin(vm_ssh_dir, &keygen_bin)
 }
 
+/// The error of a public key that was derived from `priv_path` and could not be saved at
+/// `pub_path`: `usage` when the file could not be created, since removing what is there fixes
+/// it, and `internal` when it was created and could not be written.
+fn unsaved_public_key(error: files::NewFileError, priv_path: &Path, pub_path: &Path) -> Error {
+    let derived = |why: String| {
+        format!(
+            "the public key of the SSH private key {} was derived, and {why}",
+            phrase::quote(priv_path.display())
+        )
+    };
+    match error {
+        files::NewFileError::Create(why) => Error::usage(
+            derived(why),
+            format!(
+                "remove what is at {}, or pass `--ssh-identity-file <PATH>`",
+                phrase::quote(pub_path.display())
+            ),
+        ),
+        files::NewFileError::Write(why) => Error::internal(derived(why)),
+    }
+}
+
 fn ensure_or_generate_vm_ssh_keypair_with_bin(
     vm_ssh_dir: &Path,
     keygen_bin: &Path,
@@ -704,20 +726,7 @@ fn derive_and_save_missing_pubkey(
             // Derived: a failure now is the write's, and says so.
             return match files::write_new(pub_path, format!("{trimmed}\n").as_bytes()) {
                 Ok(()) => Ok(trimmed.to_owned()),
-                Err(files::NewFileError::Create(why)) => Err(Error::usage(
-                    format!(
-                        "the public key of the SSH private key {} was derived, and {why}",
-                        phrase::quote(priv_path.display())
-                    ),
-                    format!(
-                        "remove what is at {}, or pass `--ssh-identity-file <PATH>`",
-                        phrase::quote(pub_path.display())
-                    ),
-                )),
-                Err(files::NewFileError::Write(why)) => Err(Error::internal(format!(
-                    "the public key of the SSH private key {} was derived, and {why}",
-                    phrase::quote(priv_path.display())
-                ))),
+                Err(error) => Err(unsaved_public_key(error, priv_path, pub_path)),
             };
         }
     }
@@ -1453,6 +1462,46 @@ mod tests {
             !refused.message().contains("could not be derived"),
             "{refused}"
         );
+        drop(std::fs::remove_dir_all(&home));
+    }
+
+    #[test]
+    fn a_public_key_created_but_not_written_is_internal() {
+        let unsaved = unsaved_public_key(
+            files::NewFileError::Write("disk full".to_owned()),
+            Path::new("/h/id"),
+            Path::new("/h/id.pub"),
+        );
+        assert_eq!(unsaved.code(), hippius::Code::Internal);
+        assert!(
+            unsaved.message().ends_with("was derived, and disk full"),
+            "{unsaved}"
+        );
+    }
+
+    /// A `known_hosts` that is not a regular file is refused, and one that cannot be created
+    /// fails with the system's reason.
+    #[test]
+    fn a_known_hosts_that_is_no_file_or_cannot_be_created_is_refused() {
+        let (home, vm_ssh_dir, kh) = fresh_home("nofile");
+        std::fs::remove_file(&kh).unwrap();
+        std::fs::create_dir(&kh).unwrap();
+        let refused = ensure_private_known_hosts_file(&vm_ssh_dir, &kh).unwrap_err();
+        assert_eq!(refused.code(), hippius::Code::Usage, "{refused}");
+        assert!(
+            refused.message().ends_with("is not a regular file"),
+            "{refused}"
+        );
+        std::fs::remove_dir(&kh).unwrap();
+        // Root is not stopped by the mode, so the create would succeed.
+        if !rustix::process::geteuid().is_root() {
+            std::fs::set_permissions(&vm_ssh_dir, Permissions::from_mode(0o500)).unwrap();
+            let denied = ensure_private_known_hosts_file(&vm_ssh_dir, &kh);
+            std::fs::set_permissions(&vm_ssh_dir, Permissions::from_mode(0o700)).unwrap();
+            let denied = denied.unwrap_err();
+            assert_eq!(denied.code(), hippius::Code::Internal, "{denied}");
+            assert!(denied.message().starts_with("cannot create "), "{denied}");
+        }
         drop(std::fs::remove_dir_all(&home));
     }
 
