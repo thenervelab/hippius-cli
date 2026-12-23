@@ -177,7 +177,9 @@ impl GeneratedClusterKey {
 
     /// Exclusively creates `path` (mode 0600) in a verified private directory (the same owner-only
     /// directory policy [`ClusterKey::load`] requires), writes the key file, and syncs both the
-    /// file and its parent directory before returning.
+    /// file and its parent directory before returning. The file is written under a temporary
+    /// name and linked into place, which fails when something is at `path`, so a file another
+    /// process creates there after [`ClusterKey::check_new`] is never replaced.
     ///
     /// # Errors
     ///
@@ -186,10 +188,11 @@ impl GeneratedClusterKey {
     /// or sync failure.
     pub fn write_exclusive(&self, path: &Path, flag: &'static str) -> Result<()> {
         let file = open_new_key_dir(path, flag)?;
-        if std::fs::symlink_metadata(path).is_ok() {
-            return Err(existing_key_refusal(flag));
+        if file.write_new(self.as_bytes())? {
+            Ok(())
+        } else {
+            Err(existing_key_refusal(flag))
         }
-        file.write(self.as_bytes())
     }
 }
 

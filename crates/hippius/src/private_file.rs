@@ -8,6 +8,7 @@ use std::io::{Read as _, Write as _};
 use std::os::fd::OwnedFd;
 use std::os::unix::fs::{DirBuilderExt as _, MetadataExt as _, PermissionsExt as _};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use rustix::fs::{AtFlags, FileType, FlockOperation, Mode, OFlags};
 use rustix::io::Errno;
@@ -452,6 +453,66 @@ impl PrivateFile {
                 Denied::Chmod("700", dir),
             )
         })
+    }
+
+    /// Creates the file with `bytes` and mode `0600` only when nothing is at the name, and
+    /// returns whether it did: `false` when something is there, a symlink included, which is
+    /// left as it is. Exclusive even against a file another process creates at the name
+    /// meanwhile: the bytes go to a temporary file (`O_CREAT | O_EXCL | O_NOFOLLOW`), which
+    /// is synced and then hard-linked to the name (`linkat`, which never replaces a name:
+    /// POSIX `link` fails with `EEXIST`,
+    /// <https://pubs.opengroup.org/onlinepubs/9799919799/functions/link.html>). The temporary
+    /// name is then removed and the directory synced, so the file appears whole or not at
+    /// all. A file system without hard links refuses it with the error the system gives.
+    ///
+    /// # Errors
+    ///
+    /// `usage`, naming the `chmod` that fixes it, when the system denies creating the file;
+    /// `internal` when a write, sync, or link fails for another reason.
+    pub(crate) fn write_new(&self, bytes: &[u8]) -> Result<bool> {
+        // One name per call, not the pid's `.tmp` name of a write: two threads may create the
+        // same file at once, and the lock holder's sweep of stale `.tmp` files (this takes no
+        // lock) must not remove it mid-write.
+        static CALLS: AtomicU64 = AtomicU64::new(0);
+        let call = CALLS.fetch_add(1, Ordering::Relaxed);
+        let temporary = self.sibling(&format!("{}.{call}.new", std::process::id()));
+        let linked = self.link_new(&temporary, bytes);
+        self.unlink(&temporary);
+        let dir = directory(&self.path);
+        match linked {
+            Ok(()) => {
+                // Best effort: some file systems refuse `fsync` of a directory (`EINVAL` on
+                // some FUSE and network mounts), and the file is whole and synced already.
+                drop(self.dir.sync_all());
+                Ok(true)
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => Ok(false),
+            Err(error) => Err(file_error(
+                "create",
+                &self.path,
+                &error,
+                Denied::Chmod("700", dir),
+            )),
+        }
+    }
+
+    /// Writes `bytes` to the new file `temporary` with mode `0600`, syncs it, and links it to
+    /// the file's name, failing with `AlreadyExists` when the name is taken.
+    fn link_new(&self, temporary: &str, bytes: &[u8]) -> std::io::Result<()> {
+        let flags = OFlags::WRONLY | CREATE_NEW | OFlags::CLOEXEC;
+        let fd = rustix::fs::openat(&self.dir, temporary, flags, PRIVATE)?;
+        // The umask may have cleared owner bits at the open; this puts `0600` back.
+        rustix::fs::fchmod(&fd, PRIVATE)?;
+        let mut file = fs::File::from(fd);
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        Ok(rustix::fs::linkat(
+            &self.dir,
+            temporary,
+            &self.dir,
+            &self.name,
+            AtFlags::empty(),
+        )?)
     }
 
     /// Proves that [`PrivateFile::write`] could replace the file now, writing nothing: the
