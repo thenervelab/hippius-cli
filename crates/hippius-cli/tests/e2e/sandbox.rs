@@ -67,6 +67,18 @@ fn sandbox_json(id: &str, status: &str, owner_pk: &str, verified: bool, error: &
     .to_string()
 }
 
+/// A failure that keeps what was done: exit 1, the document on stdout, and one JSON error object
+/// with `code` on stderr. Returns the document and the object's `error` field.
+fn fails_with_document(run: &Run, code: &str) -> (Value, Value) {
+    assert_eq!(run.code(), Some(1), "stderr: {}", run.stderr());
+    let document: Value = serde_json::from_str(run.stdout()).expect("stdout is one JSON document");
+    let stderr = run.stderr();
+    assert_eq!(stderr.lines().count(), 1, "{stderr}");
+    let error: Value = serde_json::from_str(stderr).expect("stderr is one JSON object");
+    assert_eq!(error["error"]["code"], code, "{stderr}");
+    (document, error["error"].clone())
+}
+
 fn write_owner_key(home: &Home, name: &str, seed: [u8; 32]) -> (std::path::PathBuf, String) {
     let sk = SigningKey::from_bytes(&seed);
     let pk_hex = hex_of(sk.verifying_key().as_bytes());
@@ -302,21 +314,26 @@ fn create_leaves_a_sigint_ignored_at_start_ignored() {
         .env("HIPPIUS_TOKEN_ORIGIN", srv.url())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped());
-    let mut child = command.spawn().expect("spawn hippius");
+    let child = command.spawn().expect("spawn hippius");
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
     while srv.requests().is_empty() {
         assert!(std::time::Instant::now() < deadline, "no launch was sent");
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
+    // No wait between the two signals: an ignored signal is discarded when it is sent
+    // (signal(7)), so with SIGINT ignored the run always ends by SIGTERM. Were SIGINT caught,
+    // both would be pending on one thread, and which signal the run then dies by depends on
+    // which handler runs last and on what the watcher has read by then: the run usually, not
+    // always, ends by SIGINT. So this test never fails on correct code, and catches a caught
+    // SIGINT with high probability rather than certainty.
     let pid = rustix::process::Pid::from_child(&child);
     rustix::process::kill_process(pid, rustix::process::Signal::INT).expect("signal hippius");
-    std::thread::sleep(std::time::Duration::from_millis(300));
-    assert!(
-        child.try_wait().expect("poll hippius").is_none(),
-        "an ignored SIGINT ended the run"
-    );
     rustix::process::kill_process(pid, rustix::process::Signal::TERM).expect("signal hippius");
-    let output = crate::common::finish(child, None, &["sandbox", "create", "--yes"]);
+    let output = crate::common::check_output(crate::common::finish(
+        child,
+        None,
+        &["sandbox", "create", "--yes"],
+    ));
     let stderr = String::from_utf8_lossy(&output.stderr);
     crate::common::assert_ended_by(output.status, rustix::process::Signal::TERM, &stderr);
     let err: Value = serde_json::from_str(&stderr).expect("one JSON error object");
@@ -585,6 +602,102 @@ fn convert_interrupted_while_deleting_the_sandbox_never_suggests_deleting_the_vm
     );
 }
 
+/// The question of `convert-to-vm` names the delete of the sandbox and its disk, and with
+/// `--skip-files` that its files are not copied first; `--keep-sandbox` and `--no-wait`, which
+/// keep it, name no delete (#268). The refusal without `--yes` is the question, and sends nothing.
+#[test]
+fn convert_question_names_the_sandbox_delete_and_the_files_it_leaves_behind() {
+    let home = Home::new();
+    let (key_path, _) = write_owner_key(&home, "owner.key", [0x31; 32]);
+    let key = key_path.to_str().expect("utf8 key path");
+    let srv = Server::start(vec![]);
+    let launch = format!("promote the sandbox `{SBX}` to a persistent VM");
+    let delete = format!(", then destroy the sandbox `{SBX}` and erase its disk");
+    for (flags, question) in [
+        (
+            vec!["--skip-files", "--ssh-key-id", "1"],
+            format!("{launch}{delete} without copying `/workspace` and `/home/sandbox` to the VM"),
+        ),
+        (
+            vec!["--owner-key-file", key, "--ssh-key-id", "1"],
+            format!("{launch}{delete} once `/workspace` and `/home/sandbox` are copied to the VM"),
+        ),
+        (
+            vec!["--skip-files", "--keep-sandbox", "--ssh-key-id", "1"],
+            format!("{launch} while keeping the source sandbox"),
+        ),
+        (
+            vec!["--skip-files", "--no-wait", "--ssh-key-id", "1"],
+            launch,
+        ),
+    ] {
+        let mut argv = vec!["sandbox", "convert-to-vm", SBX];
+        argv.extend(&flags);
+        let refused = Hippius::against(&home, &srv)
+            .run(&argv)
+            .fails(2, "confirmation_required");
+        assert_eq!(
+            refused["message"],
+            json!(format!("this would {question}, and `--yes` was not passed")),
+            "{flags:?}"
+        );
+    }
+    assert!(srv.requests().is_empty());
+}
+
+/// Without `--skip-files`, a dry run names the resume a paused sandbox gets before its files
+/// are exported, which only the real run's read can tell is needed (#268).
+#[test]
+fn convert_dry_run_names_the_resume_of_a_paused_sandbox() {
+    let home = Home::new();
+    let srv = Server::start(vec![]);
+    let dry = Hippius::against(&home, &srv)
+        .run(&[
+            "--dry-run",
+            "sandbox",
+            "convert-to-vm",
+            SBX,
+            "--ssh-key-id",
+            "1",
+        ])
+        .ok();
+    let resume = &dry["may_resume_first"];
+    assert_eq!(resume["method"], json!("POST"));
+    assert!(
+        resume["url"]
+            .as_str()
+            .expect("a url")
+            .ends_with(&format!("/api/compute/sandboxes/{SBX}/start/")),
+        "{resume}"
+    );
+    assert_eq!(resume["body"], json!({}));
+    let urls: Vec<&Value> = dry["requests"]
+        .as_array()
+        .expect("requests")
+        .iter()
+        .map(|request| &request["url"])
+        .collect();
+    assert!(
+        urls.iter()
+            .all(|url| !url.as_str().unwrap_or_default().ends_with("/start/")),
+        "{urls:?}"
+    );
+
+    let skipped = Hippius::against(&home, &srv)
+        .run(&[
+            "--dry-run",
+            "sandbox",
+            "convert-to-vm",
+            SBX,
+            "--skip-files",
+            "--ssh-key-id",
+            "1",
+        ])
+        .ok();
+    assert!(skipped.get("may_resume_first").is_none(), "{skipped}");
+    assert!(srv.requests().is_empty());
+}
+
 #[test]
 fn create_auto_generates_owner_key_polls_until_ready_and_gates_setup_notes() {
     let home = Home::new();
@@ -756,8 +869,7 @@ fn create_that_waits_prints_the_one_time_netbird_setup_in_every_mode() {
         "--request-netbird-setup-key",
         "--yes",
     ]);
-    assert_eq!(failed.code(), Some(1));
-    let printed: Value = serde_json::from_str(failed.stdout()).unwrap();
+    let (printed, _) = fails_with_document(&failed, "partial_failure");
     assert_eq!(printed["status"], json!("failed"));
     assert_eq!(printed["netbird_setup"], pending_val["netbird_setup"]);
 }
@@ -1101,9 +1213,12 @@ fn start_refuses_an_answer_about_another_sandbox_and_keeps_it() {
         Reply::json(200, &sandbox_json("sbx_other", "ready", "", true, "")),
     )]);
     let run = Hippius::against(&home, &srv).run(&["sandbox", "start", SBX, "--yes"]);
-    assert_eq!(run.code(), Some(1), "{}", run.stderr());
-    assert!(run.stderr().contains("sbx_other"), "{}", run.stderr());
-    assert!(run.stdout().contains("sbx_other"), "{}", run.stdout());
+    let (kept, error) = fails_with_document(&run, "internal");
+    assert!(
+        error["message"].as_str().unwrap().contains("sbx_other"),
+        "{error}"
+    );
+    assert!(kept.to_string().contains("sbx_other"), "{kept}");
 }
 
 #[test]
@@ -1193,8 +1308,12 @@ fn commands_refuse_a_bad_verity_roots_variable_and_another_sandboxs_document() {
         "1",
         "--yes",
     ]);
-    assert_eq!(run.code(), Some(1));
-    assert!(run.stderr().contains("`sbx_other`"), "{}", run.stderr());
+    let (answer, error) = fails_with_document(&run, "internal");
+    assert_eq!(answer["sandbox_id"], "sbx_other");
+    assert!(
+        error["message"].as_str().unwrap().contains("`sbx_other`"),
+        "{error}"
+    );
     assert_eq!(resume_srv.requests().len(), 2);
     assert!(empty_srv.requests().is_empty());
 }
@@ -1270,6 +1389,22 @@ fn direct_mtls_commands_fail_closed_on_bad_attestation_and_invalid_paths() {
             "0644",
         ])
         .fails(2, "usage");
+    // An upload to a confinement root is refused before any request: the part file of a large
+    // upload would land in the root's parent, outside the roots.
+    for root in ["/workspace", "/home/sandbox/", "/tmp"] {
+        let dst = format!("{SBX}:{root}");
+        let refused = Hippius::against(&home, &empty_srv)
+            .run(&["sandbox", "cp", local_file.to_str().unwrap(), &dst])
+            .fails(2, "usage");
+        let root = root.trim_end_matches('/');
+        let message = format!(
+            "`<DST>` `{root}` is a directory the sandbox is confined to, and `hippius sandbox cp` writes a file"
+        );
+        assert_eq!(refused["message"], message.as_str(), "{refused}");
+        let hint = format!("name a file inside it, such as `{SBX}:{root}/file.txt`");
+        assert_eq!(refused["hint"], hint.as_str(), "{refused}");
+    }
+    assert!(empty_srv.requests().is_empty());
 }
 
 #[test]
@@ -1761,7 +1896,7 @@ fn persistent_sandbox_create_stop_and_start_lifecycle() {
             "--no-wait",
             "--yes",
         ])
-        .json();
+        .ok();
     assert_eq!(created["persistent"], true);
     let create_body: Value =
         serde_json::from_slice(&srv_create.requests()[0].body).expect("create json body");
@@ -1797,7 +1932,7 @@ fn persistent_sandbox_create_stop_and_start_lifecycle() {
             "stop-1",
             "--yes",
         ])
-        .json();
+        .ok();
     assert_eq!(paused["status"], "paused");
     let srv_stop_bare = Server::start(vec![route_of(
         &sandboxes::SANDBOX_STOP,
@@ -1807,7 +1942,7 @@ fn persistent_sandbox_create_stop_and_start_lifecycle() {
     assert_eq!(
         Hippius::against(&home, &srv_stop_bare)
             .run(&["sandbox", "stop", SBX, "--yes"])
-            .json()["status"],
+            .ok()["status"],
         "paused"
     );
     verify_persistent_sandbox_start(&home, &pk_hex);
@@ -1919,7 +2054,7 @@ fn verify_persistent_sandbox_start(home: &Home, pk_hex: &str) {
             "start-1",
             "--yes",
         ])
-        .json();
+        .ok();
     assert_eq!(resumed["status"], "ready");
 
     let srv_start_nw = Server::start(vec![route_of(
@@ -1938,7 +2073,7 @@ fn verify_persistent_sandbox_start(home: &Home, pk_hex: &str) {
     )]);
     let resumed_nw = Hippius::against(home, &srv_start_nw)
         .run(&["sandbox", "start", SBX, "--no-wait", "--yes"])
-        .json();
+        .ok();
     assert_eq!(resumed_nw["status"], "provisioning");
 }
 
@@ -2089,7 +2224,7 @@ fn convert_to_vm_validates_flags_dry_runs_generates_keys_polls_and_handles_parti
             "--skip-files",
             "--yes",
         ])
-        .json();
+        .ok();
     assert_eq!(promoted["vm_id"], "vm-conv-1");
     assert_eq!(promoted["status"], "running");
     assert_eq!(promoted["key_mode"], "hippius");
@@ -2141,7 +2276,7 @@ fn verify_convert_sealed_and_error_branches(home: &Home, pk_hex: &str, conv_202:
             "--no-wait",
             "--yes",
         ])
-        .json();
+        .ok();
     assert_eq!(nw_doc["vm_id"], "vm-conv-1");
     assert_eq!(nw_doc["sandbox_deleted"], false);
 
@@ -2229,8 +2364,12 @@ fn verify_convert_sealed_and_error_branches(home: &Home, pk_hex: &str, conv_202:
         "--skip-files",
         "--yes",
     ]);
-    assert_eq!(del_fail_run.code(), Some(1));
-    let preserved: Value = serde_json::from_str(del_fail_run.stdout()).expect("partial stdout");
+    let (preserved, del_err) = fails_with_document(&del_fail_run, "partial_failure");
+    assert_eq!(del_err["side_effects"], "partial");
+    assert_eq!(
+        del_err["hint"],
+        json!(format!("run `hippius sandbox delete {SBX} --yes`"))
+    );
     assert_eq!(preserved["vm_id"], "vm-conv-2");
     assert_eq!(preserved["sandbox_deleted"], false);
 
@@ -2332,8 +2471,9 @@ fn verify_convert_sealed_and_error_branches(home: &Home, pk_hex: &str, conv_202:
             "--skip-files",
             "--yes",
         ]);
-    assert_eq!(sealed_fail.code(), Some(1));
-    assert!(sealed_fail.stdout().contains("vm-sealed-1"));
+    let (sealed_doc, sealed_err) = fails_with_document(&sealed_fail, "unavailable");
+    assert_eq!(sealed_err["side_effects"], "partial");
+    assert_eq!(sealed_doc["vm_id"], "vm-sealed-1");
 
     // VM `status == "failed"` during wait preserves partial stdout too.
     let wait_fail = Hippius::against(home, &srv_sealed).run(&[
@@ -2348,8 +2488,8 @@ fn verify_convert_sealed_and_error_branches(home: &Home, pk_hex: &str, conv_202:
         "5",
         "--yes",
     ]);
-    assert_eq!(wait_fail.code(), Some(1));
-    assert!(wait_fail.stdout().contains("vm-sealed-2"));
+    let (wait_doc, _) = fails_with_document(&wait_fail, "partial_failure");
+    assert_eq!(wait_doc["vm_id"], "vm-sealed-2");
 
     // Non-409 convert-to-vm HTTP error (500) returns cleanly, and `--sealed --keep-sandbox`
     // reaching `running` succeeds with `sandbox_deleted: false`!
@@ -2377,7 +2517,7 @@ fn verify_convert_sealed_and_error_branches(home: &Home, pk_hex: &str, conv_202:
             "--skip-files",
             "--yes",
         ])
-        .json();
+        .ok();
     assert_eq!(sealed_ok["vm_id"], "vm-sealed-ok");
     assert_eq!(sealed_ok["key_mode"], "customer");
     assert_eq!(sealed_ok["sandbox_deleted"], false);
@@ -2442,7 +2582,7 @@ fn nano_sandbox_create_and_convert_to_vm_defaults_to_small() {
                 "--no-wait",
                 "--yes",
             ])
-            .json();
+            .ok();
         assert_eq!(conv["vm_id"], "vm-from-nano");
         let sent_reqs = srv.requests();
         assert_eq!(sent_reqs.len(), 2);

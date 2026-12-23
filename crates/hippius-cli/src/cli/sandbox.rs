@@ -186,14 +186,23 @@ pub(crate) enum Sandbox {
     /// the hippius config, the sandbox owner key, the file --owner-key-file names, and the AWS CLI
     /// files under any name) and sends 12 MiB chunks to POST /v1/files/write (append=false on the
     /// first chunk, append=true on subsequent chunks, with optional --mode). A relative SRC starts
-    /// at the working directory, whatever links led there.
+    /// at the working directory, whatever links led there. DST names a file: /workspace,
+    /// /home/sandbox and /tmp themselves are refused before any request. A file of less than
+    /// 12 MiB is one write to DST. A file of 12 MiB or more is written to a temporary file beside
+    /// DST (.hippius-cp-<uuid>.part), then renamed over DST with mv -f -T once every chunk is
+    /// written, so a failed chunk, or a rename the sandbox refuses, leaves DST as it was and
+    /// removes the temporary file, best effort; an interrupted upload can leave it behind. The
+    /// rename replaces DST rather than writing into it: an existing DST loses its owner and mode
+    /// for those of the new file (--mode, or the agent's default), and a symbolic link at DST is
+    /// replaced, not followed. A directory at DST fails the rename.
     ///
-    /// Download (sandbox SRC to local DST): fetches files up to 16 MiB in one call via
-    /// POST /v1/files/read, and seamlessly switches to 12 MiB chunked reads up to 512 MiB (after
-    /// verifying confinement, no symlink escape, and exact regular-file byte length) into a new
-    /// local file of mode 0600, whatever its mode in the sandbox, refusing to overwrite an
-    /// existing file or follow a symbolic link, and refusing a directory every user can write,
-    /// such as /tmp (mode 1777), with a usage error before any request. A
+    /// Download (sandbox SRC to local DST): first checks, with realpath and stat in the sandbox,
+    /// that SRC is a regular file inside /workspace/, /home/sandbox/ or /tmp/, refusing a symbolic
+    /// link at any size, and reads its exact byte length. A file of up to 16 MiB is fetched in one
+    /// call via POST /v1/files/read; a larger one, up to 512 MiB, in 12 MiB chunked reads. Either
+    /// way it lands in a new local file of mode 0600, whatever its mode in the sandbox, refusing
+    /// to overwrite an existing file or follow a symbolic link, and refusing a directory every
+    /// user can write, such as /tmp (mode 1777), with a usage error before any request. A
     /// file that grows during a chunked download, such as the log of a running job, is copied as
     /// long as it was when the download started.
     ///
@@ -272,9 +281,11 @@ pub(crate) enum Sandbox {
     /// --ssh-identity-file is given, and binding customer-held disk-key custody when --sealed is
     /// passed), waits for running (performing 6-gate local SEV-SNP unlock when --sealed is passed),
     /// streams and SHA-256-verifies the archive into the new VM over encrypted OpenSSH without
-    /// overwriting ~/.ssh/authorized_keys, and deletes the source sandbox unless --keep-sandbox is
-    /// passed. --no-wait requires --skip-files and returns right after convert-to-vm without
-    /// waiting or deleting the source sandbox.
+    /// overwriting ~/.ssh/authorized_keys, and deletes the source sandbox, erasing its disk,
+    /// unless --keep-sandbox is passed. With --skip-files the delete still runs once the VM is
+    /// running, and the files, never copied, are lost with the sandbox. --no-wait requires
+    /// --skip-files and returns right after convert-to-vm without waiting or deleting the source
+    /// sandbox. The question names the delete.
     #[command(after_help = examples(&[
         "hippius sandbox convert-to-vm sbx_0123456789abcdef01234567 --yes",
         "hippius sandbox convert-to-vm sbx_0123456789abcdef01234567 --ssh-identity-file id_ed25519 --keep-sandbox --yes",
@@ -827,7 +838,8 @@ pub(crate) struct SandboxConvertToVm {
     /// Read the local seal vault passphrase from stdin when unlocking first boot of a --sealed VM
     #[arg(long, requires = "sealed")]
     pub(crate) passphrase_stdin: bool,
-    /// Keep the source sandbox after promotion instead of deleting it once migration succeeds
+    /// Keep the source sandbox instead of deleting it and erasing its disk once the VM runs and
+    /// holds its files, or with --skip-files once the VM runs, the files not copied
     #[arg(long)]
     pub(crate) keep_sandbox: bool,
     /// Launch the VM without exporting or transferring /workspace and /home/sandbox from the
@@ -840,7 +852,8 @@ pub(crate) struct SandboxConvertToVm {
     /// Return immediately after convert-to-vm without polling for running (requires --skip-files)
     #[arg(long, conflicts_with = "wait_timeout")]
     pub(crate) no_wait: bool,
-    /// Maximum seconds to wait for the new VM to reach running, 1 to 3600, default 300
+    /// Maximum seconds to wait for the new VM to reach running, 1 to 3600, default 300; it also
+    /// bounds the wait for a paused sandbox to resume, default 180 there
     #[arg(
         long,
         value_name = "SECONDS",
@@ -1029,7 +1042,7 @@ pub(crate) fn guest_path(raw: &str) -> Result<String, String> {
 /// path inside one of them, never the directory the sandbox is confined to.
 pub(crate) fn guest_path_below_root(raw: &str) -> Result<String, String> {
     let normalized = guest_path(raw)?;
-    if matches!(normalized.as_str(), "/workspace" | "/home/sandbox" | "/tmp") {
+    if is_confinement_root(&normalized) {
         return Err(format!(
             "`{normalized}` is a directory the sandbox is confined to, so it is not deleted; name \
              a path inside it, such as `{normalized}/file.txt`"
@@ -1038,8 +1051,13 @@ pub(crate) fn guest_path_below_root(raw: &str) -> Result<String, String> {
     Ok(normalized)
 }
 
-pub(crate) fn is_confined_guest_path(normalized: &str) -> bool {
+/// Whether the normalized guest path is one of the three directories the sandbox is confined to.
+pub(crate) fn is_confinement_root(normalized: &str) -> bool {
     matches!(normalized, "/workspace" | "/home/sandbox" | "/tmp")
+}
+
+pub(crate) fn is_confined_guest_path(normalized: &str) -> bool {
+    is_confinement_root(normalized)
         || normalized.starts_with("/workspace/")
         || normalized.starts_with("/home/sandbox/")
         || normalized.starts_with("/tmp/")

@@ -577,17 +577,35 @@ fn kill_job(
 
 /// The `jobs kill` document of [`JOB_KILL_SH`]'s output line. A job that was no longer running
 /// keeps its own status (`succeeded`, `failed`, `killed`, or `lost`); a job whose process group outlived
-/// SIGKILL is an error, since signals were sent and it still runs.
+/// SIGKILL is an error, since signals were sent and it still runs. A line the script cannot have
+/// printed is `internal`, with `side_effects` `partial`, since the signals may have been sent:
+/// it is never read as a kill.
 fn kill_document(line: &str, sandbox_id: &SandboxId, job_id: &SandboxJobId) -> Result<Value> {
+    let garbled = || {
+        Error::internal(format!(
+            "cannot read what `jobs kill` did to the job `{job_id}` in the sandbox `{sandbox_id}`"
+        ))
+        .with_side_effects(SideEffects::Partial)
+        .with_hint(format!(
+            "run `hippius sandbox jobs get {sandbox_id} {job_id}` to see whether it stopped"
+        ))
+    };
     let mut cols = line.split('\t');
-    let pid: u64 = cols.next().unwrap_or_default().parse().unwrap_or(0);
-    let outcome = cols.next().unwrap_or("0");
-    let exit_code: Option<i64> = cols.next().and_then(|ec| ec.parse().ok());
+    let pid: u64 = cols
+        .next()
+        .and_then(|pid| pid.parse().ok())
+        .ok_or_else(garbled)?;
+    let outcome = cols.next().ok_or_else(garbled)?;
+    let exit_code: Option<i64> = match cols.next() {
+        None | Some("") => None,
+        Some(ec) => Some(ec.parse().map_err(|_| garbled())?),
+    };
     let killed = cols.next() == Some("1");
     let status = match outcome {
+        "0" => "killed",
         "1" => job_status(exit_code, killed, false),
         "2" => return Err(still_running(sandbox_id, job_id)),
-        _ => "killed",
+        _ => return Err(garbled()),
     };
     Ok(json!({
         "job_id": job_id.as_str(),
@@ -639,13 +657,23 @@ fn job_not_found(sandbox_id: &SandboxId, job_id: &SandboxJobId) -> Error {
     ))
 }
 
+/// A number of a job row: empty, as the scripts print a record file that is missing or empty
+/// (a log not yet written), reads as 0; anything else that is not a number is `internal`, never 0.
+fn job_count(col: &str, field: &str) -> Result<u64> {
+    if col.is_empty() {
+        return Ok(0);
+    }
+    col.parse()
+        .map_err(|_| Error::internal(format!("invalid `{field}` in sandbox job record")))
+}
+
 fn parse_job_row(line: &str, sandbox_id: &str) -> Result<Value> {
     let cols: Vec<&str> = line.splitn(9, '\t').collect();
     if cols.len() < 9 {
         return Err(Error::internal("malformed background job row from sandbox"));
     }
     let job_id = cols[0];
-    let pid: u64 = cols[1].parse().unwrap_or(0);
+    let pid = job_count(cols[1], "pid")?;
     let alive = cols[2] == "1";
     let exit_code: Option<i64> = if cols[3].is_empty() {
         None
@@ -662,8 +690,8 @@ fn parse_job_row(line: &str, sandbox_id: &str) -> Result<Value> {
     } else {
         Value::String(cols[5].to_owned())
     };
-    let stdout_bytes: u64 = cols[6].parse().unwrap_or(0);
-    let stderr_bytes: u64 = cols[7].parse().unwrap_or(0);
+    let stdout_bytes = job_count(cols[6], "stdout_bytes")?;
+    let stderr_bytes = job_count(cols[7], "stderr_bytes")?;
     let meta: Value = serde_json::from_str(cols[8]).unwrap_or_else(|_| json!({}));
     let status = job_status(exit_code, killed, alive);
     Ok(json!({
@@ -727,6 +755,25 @@ mod tests {
 
         assert!(parse_job_row("too\tfew", "sbx_1").is_err());
         assert!(parse_job_row("job_6\t1\t0\tbad_ec\t0\t\t0\t0\t{}", "sbx_1").is_err());
+
+        // A garbled pid or size is `internal`, as a garbled exit code is, never 0 (#268); an
+        // empty one is a record not written yet, read as 0.
+        for (row, field) in [
+            ("job_7\tx1\t0\t0\t0\t\t0\t0\t{}", "pid"),
+            ("job_7\t1\t0\t0\t0\t\t-5\t0\t{}", "stdout_bytes"),
+            ("job_7\t1\t0\t0\t0\t\t0\t9 9\t{}", "stderr_bytes"),
+        ] {
+            let err = parse_job_row(row, "sbx_1").unwrap_err();
+            assert_eq!(err.code(), hippius::Code::Internal, "{row}");
+            assert_eq!(
+                err.message(),
+                format!("invalid `{field}` in sandbox job record")
+            );
+        }
+        let unwritten = parse_job_row("job_8\t\t0\t\t0\t\t\t\t{}", "sbx_1").unwrap();
+        assert_eq!(unwritten["pid"], json!(0));
+        assert_eq!(unwritten["stdout_bytes"], json!(0));
+        assert_eq!(unwritten["stderr_bytes"], json!(0));
     }
 
     #[test]
@@ -769,6 +816,22 @@ mod tests {
                 .unwrap()
                 .contains("hippius sandbox jobs get sbx_1 job_12345")
         );
+
+        // A line the script cannot print is never read as a kill (#268): the signals may have
+        // gone out, so it is `internal` with partial side effects.
+        for garbled in ["", "42", "x\t0", "42\t7\t\t1", "42\t0\tnine\t1"] {
+            let err = kill_document(garbled, &sbx, &job).unwrap_err();
+            assert_eq!(err.code(), hippius::Code::Internal, "{garbled:?}");
+            assert!(matches!(err.side_effects(), SideEffects::Partial));
+            assert_eq!(
+                err.message(),
+                "cannot read what `jobs kill` did to the job `job_12345` in the sandbox `sbx_1`"
+            );
+            assert_eq!(
+                err.hint(),
+                Some("run `hippius sandbox jobs get sbx_1 job_12345` to see whether it stopped")
+            );
+        }
 
         // A job whose kill outlived SIGKILL still shows `running`, not `killed`.
         assert_eq!(job_status(None, true, true), "running");

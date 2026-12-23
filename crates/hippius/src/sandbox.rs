@@ -2096,7 +2096,8 @@ fn agent_http_error(status: u16, body: &[u8]) -> Error {
         (..=399 | 500.., _) => (Failure::Internal, None),
         _ => (Failure::Validation, None),
     };
-    let err = Error::new(failure, msg);
+    // The status goes in `http_status`, so a caller branches on it and not on the message.
+    let err = Error::new(failure, msg).with_http(status, None);
     let err = match hint {
         Some(hint) => err.with_hint(hint),
         None => err,
