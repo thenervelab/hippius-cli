@@ -3,13 +3,13 @@
 
 #![forbid(unsafe_code)]
 
+use std::fmt;
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use sha2::{Digest as _, Sha256};
 
-use super::ratls::FetchError;
 use crate::encode::hex;
 use crate::private_file::{Guarded, NamedBy, PrivateFile};
 
@@ -96,11 +96,15 @@ pub fn parse_pin_file(text: &str) -> Result<Vec<String>, String> {
 ///
 /// # Errors
 ///
-/// Returns an error if `url` is not `http(s)://`, connection fails, status is not `200` (with
-/// [`FetchError::status`] set), or the body exceeds `limit` bytes.
+/// Returns an error if `url` is not `http(s)://` ([`FetchErrorKind::Protocol`]), the request
+/// times out or cannot reach the host, the status is not `200` ([`FetchErrorKind::Status`]),
+/// or the body exceeds `limit` bytes ([`FetchErrorKind::TooLarge`]).
 pub fn fetch_public_url(url: &str, limit: usize, timeout: Duration) -> Result<Vec<u8>, FetchError> {
     if !url.starts_with("https://") && !url.starts_with("http://") {
-        return Err(format!("expected an http:// or https:// URL, got {url}").into());
+        return Err(FetchError::new(
+            FetchErrorKind::Protocol,
+            format!("expected an http:// or https:// URL, got {url}"),
+        ));
     }
     crate::tls::install_default();
     let config = ureq::Agent::config_builder()
@@ -113,7 +117,7 @@ pub fn fetch_public_url(url: &str, limit: usize, timeout: Duration) -> Result<Ve
     let mut response = agent
         .get(url)
         .call()
-        .map_err(|e| format!("GET {url}: {e}"))?;
+        .map_err(|e| FetchError::new(ureq_kind(&e), format!("GET {url}: {e}")))?;
     let status = response.status().as_u16();
     if status != 200 {
         return Err(FetchError::refused(&format!("GET {url}"), status));
@@ -125,11 +129,122 @@ pub fn fetch_public_url(url: &str, limit: usize, timeout: Duration) -> Result<Ve
         .as_reader()
         .take(cap)
         .read_to_end(&mut bytes)
-        .map_err(|e| format!("GET {url}: {e}"))?;
+        .map_err(|e| FetchError::new(io_kind(&e), format!("GET {url}: {e}")))?;
     if bytes.len() > limit {
-        return Err(format!("GET {url}: response exceeds {limit} bytes").into());
+        return Err(FetchError::new(
+            FetchErrorKind::TooLarge,
+            format!("GET {url}: response exceeds {limit} bytes"),
+        ));
     }
     Ok(bytes)
+}
+
+/// What failed in a [`FetchError`]. A caller picks its error code from the kind, never from
+/// the message, which also carries host names and text the peer sent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FetchErrorKind {
+    /// The deadline passed, or the peer stopped answering before it.
+    Timeout,
+    /// The host could not be resolved or reached, or the connection broke or was refused
+    /// before a whole answer arrived.
+    Connect,
+    /// The peer's certificate or TLS handshake failed a check of the RA-TLS client: a
+    /// certificate the verifier refuses, TLS 1.2, a resumed handshake, or a missing ALPN.
+    Tls,
+    /// The server answered with this HTTP status in place of `200`.
+    Status(u16),
+    /// The answer is larger than the cap the caller gave.
+    TooLarge,
+    /// The answer is not the HTTP or JSON the protocol expects, or the request could not be
+    /// formed from its parts.
+    Protocol,
+}
+
+/// A failed HTTP read from an app VM or a public URL, or a failed owner exchange on a
+/// [`KeptSession`](super::ratls::KeptSession): what kind of failure it is, and what failed,
+/// with the request it failed on.
+///
+/// The message holds host names, request paths and the peer's own error text, cleaned of
+/// terminal escapes where the peer wrote it; it never holds a body the request sent.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FetchError {
+    kind: FetchErrorKind,
+    message: String,
+}
+
+impl FetchError {
+    pub(crate) fn new(kind: FetchErrorKind, message: impl Into<String>) -> Self {
+        Self {
+            kind,
+            message: message.into(),
+        }
+    }
+
+    pub(crate) fn refused(request: &str, status: u16) -> Self {
+        Self::new(
+            FetchErrorKind::Status(status),
+            format!("{request}: HTTP {status}"),
+        )
+    }
+
+    /// The same failure, with `context` (the request, or the operation) before the message.
+    #[must_use]
+    pub(crate) fn within(self, context: &str) -> Self {
+        Self {
+            message: format!("{context}: {}", self.message),
+            ..self
+        }
+    }
+
+    /// What kind of failure this is.
+    pub const fn kind(&self) -> FetchErrorKind {
+        self.kind
+    }
+
+    /// The HTTP status the server answered with in place of `200`, or `None` when the read
+    /// failed before an answer, or on an answer it could not read.
+    pub const fn status(&self) -> Option<u16> {
+        match self.kind {
+            FetchErrorKind::Status(status) => Some(status),
+            FetchErrorKind::Timeout
+            | FetchErrorKind::Connect
+            | FetchErrorKind::Tls
+            | FetchErrorKind::TooLarge
+            | FetchErrorKind::Protocol => None,
+        }
+    }
+
+    /// What failed, with the request it failed on.
+    pub fn message(&self) -> &str {
+        &self.message
+    }
+}
+
+impl fmt::Display for FetchError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for FetchError {}
+
+/// The kind of a failed `ureq` request: a timeout, an answer over the cap, or else a host
+/// that could not be reached or read.
+fn ureq_kind(err: &ureq::Error) -> FetchErrorKind {
+    match err {
+        ureq::Error::Timeout(_) => FetchErrorKind::Timeout,
+        ureq::Error::Io(io) => io_kind(io),
+        ureq::Error::BodyExceedsLimit(_) => FetchErrorKind::TooLarge,
+        _ => FetchErrorKind::Connect,
+    }
+}
+
+/// The kind of a failed socket read or write: a timeout, or a broken connection.
+pub(crate) fn io_kind(err: &std::io::Error) -> FetchErrorKind {
+    match err.kind() {
+        std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock => FetchErrorKind::Timeout,
+        _ => FetchErrorKind::Connect,
+    }
 }
 
 /// Why [`check_and_advance_head_floor`] refused a release index head.
@@ -334,17 +449,29 @@ fn blobs() -> Guarded {
     in_cache("the App Engine cache", "release data", "HIPPIUS_CONFIG")
 }
 
+/// `<cache_dir>/<subdir>/<name>`, or `None` when `subdir` or `name` is not one plain path
+/// component (empty, `.`, `..`, or holding a separator), which could name a file outside the
+/// cache. Callers pass hex digests today; this keeps a future caller from leaving the cache.
+fn blob_path(cache_dir: &Path, subdir: &str, name: &str) -> Option<PathBuf> {
+    let plain = |part: &str| {
+        !part.is_empty() && part != "." && part != ".." && !part.contains(['/', '\\', '\0'])
+    };
+    (plain(subdir) && plain(name)).then(|| cache_dir.join(subdir).join(name))
+}
+
 /// Reads a cached blob `<cache_dir>/<subdir>/<name>`, verifying `expected_sha256` when given.
-/// `None` when there is none, or when the file or either directory fails the config file's
-/// checks: the caller then fetches it again.
+/// `None` when there is none, when `subdir` or `name` is not one plain path component, or
+/// when the file or either directory fails the config file's checks: the caller then fetches
+/// it again.
 pub fn read_cached_blob(
     cache_dir: &Path,
     subdir: &str,
     name: &str,
     expected_sha256: Option<&str>,
 ) -> Option<Vec<u8>> {
+    let path = blob_path(cache_dir, subdir, name)?;
     check_cache_dir(cache_dir, "HIPPIUS_CONFIG").ok()?;
-    let file = PrivateFile::existing(&cache_dir.join(subdir).join(name), blobs()).ok()??;
+    let file = PrivateFile::existing(&path, blobs()).ok()??;
     // No cached blob is larger than an OVMF image.
     let mut read = file.read_at_most(super::digest::MAX_OVMF_BYTES).ok()??;
     let bytes = std::mem::take(&mut *read);
@@ -358,11 +485,15 @@ pub fn read_cached_blob(
 
 /// Best-effort write of `<cache_dir>/<subdir>/<name>` with mode `0600`, through a new
 /// temporary file and a rename, in directories held to the config directory's checks. A blob
-/// that cannot be written is fetched again by the next run.
+/// that cannot be written, or whose `subdir` or `name` is not one plain path component, is
+/// fetched again by the next run.
 pub fn write_cached_blob(cache_dir: &Path, subdir: &str, name: &str, bytes: &[u8]) {
+    let Some(path) = blob_path(cache_dir, subdir, name) else {
+        return;
+    };
     let write = || -> crate::Result<()> {
         check_cache_dir(cache_dir, "HIPPIUS_CONFIG")?;
-        let file = PrivateFile::ensure(&cache_dir.join(subdir).join(name), blobs())?;
+        let file = PrivateFile::ensure(&path, blobs())?;
         let _lock = file.lock()?;
         file.write(bytes)
     };
@@ -455,7 +586,7 @@ mod tests {
             b"hello"
         );
         let not_found = fetch_public_url(&url, 16, Duration::from_secs(2)).unwrap_err();
-        assert_eq!(not_found.status, Some(404));
+        assert_eq!(not_found.status(), Some(404));
         assert!(fetch_public_url(&url, 5, Duration::from_secs(2)).is_err());
         assert!(fetch_public_url(&url, 16, Duration::from_secs(2)).is_err());
         handle.join().unwrap();
@@ -546,6 +677,40 @@ mod tests {
             assert!(!dir.join("ovmf/y.fd").exists());
             set_mode(&shared, 0o700);
         }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    // A name that is not one path component is neither read nor written, so no caller can
+    // reach a file outside the cache's subdirectory.
+    #[test]
+    fn a_cached_blob_name_never_leaves_its_subdirectory() {
+        let dir = private_dir("cache-escape");
+        std::fs::create_dir(dir.join("ovmf")).unwrap();
+        set_mode(&dir.join("ovmf"), 0o700);
+        let outside = dir.join("outside");
+        std::fs::write(&outside, b"kept").unwrap();
+        set_mode(&outside, 0o600);
+        for (subdir, name) in [
+            ("ovmf", "../outside"),
+            ("ovmf", ".."),
+            ("ovmf", "."),
+            ("ovmf", ""),
+            ("ovmf/..", "outside"),
+            ("..", "outside"),
+            ("ovmf", "a\\b"),
+        ] {
+            assert_eq!(
+                read_cached_blob(&dir, subdir, name, None),
+                None,
+                "{subdir} {name}"
+            );
+        }
+        write_cached_blob(&dir, "ovmf", "../escaped", b"blob");
+        write_cached_blob(&dir, "ovmf/..", "escaped", b"blob");
+        assert!(!dir.join("escaped").exists());
+        write_cached_blob(&dir, "ovmf", "plain", b"blob");
+        let plain = read_cached_blob(&dir, "ovmf", "plain", None);
+        assert_eq!(plain.as_deref(), Some(&b"blob"[..]));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

@@ -822,7 +822,6 @@ fn apps_verify_logs_and_push_secrets_support_dry_run() {
                 ovmf,
                 app,
                 evidence.into(),
-                format!("GET {api}/apps/vm-1a2b/runtime/"),
                 kds,
                 "GET :9443/secrets/nonce".into(),
                 "POST :9443/secrets".into(),

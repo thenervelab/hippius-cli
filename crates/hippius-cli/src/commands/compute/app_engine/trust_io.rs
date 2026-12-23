@@ -138,8 +138,7 @@ fn read_loc(
 /// The error of a public trust-material fetch that failed: the code of the status it was
 /// answered with, or `unavailable` (retryable) when it got no answer.
 fn fetch_err(what: &str, why: &FetchError) -> Error {
-    let message = format!("cannot fetch {what}: {}", phrase::quote(&why.message));
-    Error::read_failed(why.status, message)
+    super::verify::transport_err(&format!("fetch {what}"), why)
 }
 
 pub(super) fn fetch_manifest_by_sha(
@@ -164,7 +163,7 @@ pub(super) fn fetch_manifest_by_sha(
         // than read as a missing manifest.
         match fetch_public_url(&url, manifest::MAX_MANIFEST_BYTES, timeout) {
             Ok(b) => b,
-            Err(why) if matches!(why.status, Some(403 | 404)) => return Ok(None),
+            Err(why) if matches!(why.status(), Some(403 | 404)) => return Ok(None),
             Err(why) => return Err(fetch_err(&format!("the manifest `{fname}`"), &why)),
         }
     } else {

@@ -7215,10 +7215,6 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
         },
         {
           "method": "GET",
-          "path": "/api/compute/app-engine/apps/{vm_id}/runtime/"
-        },
-        {
-          "method": "GET",
           "path": "/api/compute/app-engine/manifests/{name}"
         },
         {
