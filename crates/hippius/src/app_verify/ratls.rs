@@ -24,6 +24,7 @@ use crate::encode::hex;
 
 use super::cbor::{Cbor, decode_canonical, encode_canonical};
 use super::der::{encode_tlv, parse_x509, whole_tlv};
+use super::fetch::{FetchError, FetchErrorKind, io_kind};
 use super::owner::{
     LogsQuery, MAX_LOGS_BYTES, MAX_SECRETS_BODY_BYTES, OWNER_KEY_HEADER, OWNER_NONCE_PATH,
     OWNER_SECRETS_NONCE_PATH, OWNER_SECRETS_PATH, OWNER_SIGNATURE_HEADER, OwnerKey,
@@ -62,6 +63,11 @@ pub const IO_TIMED_OUT: &str = "timed out waiting for the peer";
 
 const MAX_HEADER_BYTES: usize = 16 * 1024;
 const MAX_NONCE_BODY: usize = 1024;
+
+/// Cap on the runner's answer to `POST /secrets`, in bytes. Arbitrary: well above any
+/// answer the runner sends (a short JSON object), so a `200` that delivered the secrets is
+/// never refused for its size, and small enough to bound the read.
+const MAX_SECRETS_ANSWER: usize = 64 * 1024;
 
 /// Computes the SHA-256 digest of a DER `SubjectPublicKeyInfo`.
 pub fn spki_sha256(spki_der: &[u8]) -> [u8; 32] {
@@ -393,19 +399,25 @@ impl IpGate {
         self.last_touch = Some(Instant::now());
     }
 
-    fn wait_gap(&mut self, gap: Duration, deadline: Instant) -> Result<(), String> {
+    fn wait_gap(&mut self, gap: Duration, deadline: Instant) -> Result<(), FetchError> {
         if let Some(last) = self.last_touch {
             let target = last + gap;
             let now = Instant::now();
             if target > now {
                 if target > deadline {
-                    return Err("overall deadline expired while pacing IP rate limit".to_owned());
+                    return Err(FetchError::new(
+                        FetchErrorKind::Timeout,
+                        "overall deadline expired while pacing IP rate limit",
+                    ));
                 }
                 std::thread::sleep(target.saturating_duration_since(now));
             }
         }
         if Instant::now() >= deadline {
-            return Err("overall deadline expired".to_owned());
+            return Err(FetchError::new(
+                FetchErrorKind::Timeout,
+                "overall deadline expired",
+            ));
         }
         self.last_touch = Some(Instant::now());
         Ok(())
@@ -415,8 +427,9 @@ impl IpGate {
     ///
     /// # Errors
     ///
-    /// Returns an error if `deadline` would be exceeded before the gap completes.
-    pub fn wait_poll(&mut self, deadline: Instant) -> Result<(), String> {
+    /// Returns a [`FetchErrorKind::Timeout`] error if `deadline` would be exceeded before the
+    /// gap completes.
+    pub fn wait_poll(&mut self, deadline: Instant) -> Result<(), FetchError> {
         self.wait_gap(self.poll_gap, deadline)
     }
 
@@ -425,8 +438,9 @@ impl IpGate {
     ///
     /// # Errors
     ///
-    /// Returns an error if `deadline` would be exceeded before the refill pause completes.
-    pub fn wait_pre_keep(&mut self, deadline: Instant) -> Result<(), String> {
+    /// Returns a [`FetchErrorKind::Timeout`] error if `deadline` would be exceeded before the
+    /// refill pause completes.
+    pub fn wait_pre_keep(&mut self, deadline: Instant) -> Result<(), FetchError> {
         self.wait_gap(self.pre_keep_pause, deadline)
     }
 }
@@ -469,13 +483,22 @@ fn resolve(host: &str, port: u16, deadline: Instant) -> io::Result<Vec<SocketAdd
     recv_resolved(&rx, wait)
 }
 
-fn connect_tcp(host: &str, port: u16, label: &str, deadline: Instant) -> Result<TcpStream, String> {
-    let addrs = resolve(host, port, deadline).map_err(|e| format!("{label} {host}:{port}: {e}"))?;
-    let mut last = format!("{label} {host}:{port}: no address resolved");
+fn connect_tcp(
+    host: &str,
+    port: u16,
+    label: &str,
+    deadline: Instant,
+) -> Result<TcpStream, FetchError> {
+    let failed = |e: &io::Error| FetchError::new(io_kind(e), format!("{label} {host}:{port}: {e}"));
+    let addrs = resolve(host, port, deadline).map_err(|e| failed(&e))?;
+    let mut last = FetchError::new(
+        FetchErrorKind::Connect,
+        format!("{label} {host}:{port}: no address resolved"),
+    );
     for addr in addrs {
         match remaining(deadline).and_then(|left| TcpStream::connect_timeout(&addr, left)) {
             Ok(sock) => return Ok(sock),
-            Err(e) => last = format!("{label} {host}:{port}: {e}"),
+            Err(e) => last = failed(&e),
         }
     }
     Err(last)
@@ -493,9 +516,9 @@ struct HttpReq<'a> {
     keep_alive: bool,
 }
 
-fn format_http_request(host: &str, req: &HttpReq<'_>) -> Result<String, String> {
+fn format_http_request(host: &str, req: &HttpReq<'_>) -> Result<String, FetchError> {
     if req.path.is_empty() || !req.path.starts_with('/') || req.path.contains(['\r', '\n', ' ']) {
-        return Err("invalid HTTP request-target".to_owned());
+        return Err(protocol("invalid HTTP request-target"));
     }
     let host_hdr = if host.contains(':') {
         format!("[{host}]")
@@ -509,7 +532,7 @@ fn format_http_request(host: &str, req: &HttpReq<'_>) -> Result<String, String> 
     }
     for &(k, v) in req.headers {
         if k.contains(['\r', '\n']) || v.contains(['\r', '\n']) {
-            return Err("HTTP header contains a line break".to_owned());
+            return Err(protocol("HTTP header contains a line break"));
         }
         extra.push_str(&format!("{k}: {v}\r\n"));
     }
@@ -528,7 +551,7 @@ fn read_http_response(
     read_some: &mut dyn FnMut(&mut [u8]) -> io::Result<usize>,
     keep_alive: bool,
     limit: usize,
-) -> Result<(u16, Vec<u8>), String> {
+) -> Result<(u16, Vec<u8>), FetchError> {
     let mut buf = Vec::new();
     let mut chunk = [0_u8; 8192];
     let header_end = loop {
@@ -536,16 +559,19 @@ fn read_http_response(
             break i;
         }
         if buf.len() > MAX_HEADER_BYTES {
-            return Err("response headers exceed 16 KiB".to_owned());
+            return Err(protocol("response headers exceed 16 KiB"));
         }
-        let n = read_some(&mut chunk).map_err(io_str)?;
+        let n = read_some(&mut chunk).map_err(io_err)?;
         if n == 0 {
-            return Err("connection closed before response headers".to_owned());
+            return Err(FetchError::new(
+                FetchErrorKind::Connect,
+                "connection closed before response headers",
+            ));
         }
         buf.extend_from_slice(&chunk[..n]);
     };
     let head = std::str::from_utf8(&buf[..header_end])
-        .map_err(|_| "response headers are not UTF-8".to_owned())?
+        .map_err(|_| protocol("response headers are not UTF-8"))?
         .to_owned();
     let mut body = buf[header_end + 4..].to_vec();
     let mut lines = head.split("\r\n");
@@ -553,59 +579,40 @@ fn read_http_response(
     let code_str = status.split(' ').nth(1).unwrap_or_default();
     let code: u16 = match (status.starts_with("HTTP/1."), code_str.parse()) {
         (true, Ok(c)) if code_str.len() == 3 && (100..600).contains(&c) => c,
-        _ => return Err(format!("malformed HTTP status line {status:?}")),
+        _ => return Err(protocol(format!("malformed HTTP status line {status:?}"))),
     };
     // A refusal's body is not read: the caller reports the status, which it types.
     if !keep_alive && code != 200 {
         return Ok((code, Vec::new()));
     }
-    let mut content_length = None;
-    let mut chunked = false;
-    for line in lines {
-        let Some((k, v)) = line.split_once(':') else {
-            return Err(format!("malformed HTTP header {line:?}"));
-        };
-        let (k, v) = (k.trim().to_ascii_lowercase(), v.trim());
-        if k == "content-length" {
-            let n: usize = v.parse().map_err(|_| "invalid Content-Length".to_owned())?;
-            if content_length.replace(n).is_some() {
-                return Err("duplicate Content-Length header".to_owned());
-            }
-        } else if k == "transfer-encoding" {
-            if !v.eq_ignore_ascii_case("chunked") {
-                return Err(format!("unsupported Transfer-Encoding {v:?}"));
-            }
-            chunked = true;
-        }
-    }
-    if chunked && content_length.is_some() {
-        return Err("response carries both Content-Length and chunked".to_owned());
-    }
+    let (content_length, chunked) = body_framing(lines)?;
     if keep_alive {
-        let n = content_length.ok_or_else(|| "missing Content-Length on keep-alive".to_owned())?;
+        let n = content_length.ok_or_else(|| protocol("missing Content-Length on keep-alive"))?;
         if n > limit {
-            return Err(format!("response body exceeds {limit} bytes"));
+            return Err(too_large(limit));
         }
         while body.len() < n {
-            let k = read_some(&mut chunk).map_err(io_str)?;
+            let k = read_some(&mut chunk).map_err(io_err)?;
             if k == 0 {
-                return Err("response body truncated".to_owned());
+                return Err(truncated());
             }
             body.extend_from_slice(&chunk[..k]);
         }
         if body.len() != n {
-            return Err("unexpected trailing bytes after keep-alive response".to_owned());
+            return Err(protocol(
+                "unexpected trailing bytes after keep-alive response",
+            ));
         }
         return Ok((code, body));
     }
     let raw_limit = limit.saturating_mul(2).saturating_add(4096);
     match content_length {
-        Some(n) if n > limit => Err(format!("response body exceeds {limit} bytes")),
+        Some(n) if n > limit => Err(too_large(limit)),
         Some(n) => {
             while body.len() < n {
-                let k = read_some(&mut chunk).map_err(io_str)?;
+                let k = read_some(&mut chunk).map_err(io_err)?;
                 if k == 0 {
-                    return Err("response body truncated".to_owned());
+                    return Err(truncated());
                 }
                 body.extend_from_slice(&chunk[..k]);
             }
@@ -615,9 +622,9 @@ fn read_http_response(
         None => {
             loop {
                 if body.len() > raw_limit {
-                    return Err(format!("response body exceeds {limit} bytes"));
+                    return Err(too_large(limit));
                 }
-                let k = read_some(&mut chunk).map_err(io_str)?;
+                let k = read_some(&mut chunk).map_err(io_err)?;
                 if k == 0 {
                     break;
                 }
@@ -625,35 +632,65 @@ fn read_http_response(
             }
             let out = if chunked { dechunk(&body)? } else { body };
             if out.len() > limit {
-                return Err(format!("response body exceeds {limit} bytes"));
+                return Err(too_large(limit));
             }
             Ok((code, out))
         }
     }
 }
 
-fn dechunk(mut input: &[u8]) -> Result<Vec<u8>, String> {
+/// The body framing the response headers `lines` declare: its `Content-Length`, and whether
+/// it is chunked.
+fn body_framing<'a>(
+    lines: impl Iterator<Item = &'a str>,
+) -> Result<(Option<usize>, bool), FetchError> {
+    let mut content_length = None;
+    let mut chunked = false;
+    for line in lines {
+        let Some((k, v)) = line.split_once(':') else {
+            return Err(protocol(format!("malformed HTTP header {line:?}")));
+        };
+        let (k, v) = (k.trim().to_ascii_lowercase(), v.trim());
+        if k == "content-length" {
+            let n: usize = v.parse().map_err(|_| protocol("invalid Content-Length"))?;
+            if content_length.replace(n).is_some() {
+                return Err(protocol("duplicate Content-Length header"));
+            }
+        } else if k == "transfer-encoding" {
+            if !v.eq_ignore_ascii_case("chunked") {
+                return Err(protocol(format!("unsupported Transfer-Encoding {v:?}")));
+            }
+            chunked = true;
+        }
+    }
+    if chunked && content_length.is_some() {
+        return Err(protocol("response carries both Content-Length and chunked"));
+    }
+    Ok((content_length, chunked))
+}
+
+fn dechunk(mut input: &[u8]) -> Result<Vec<u8>, FetchError> {
     let mut out = Vec::new();
     loop {
         let nl = input
             .windows(2)
             .position(|w| w == b"\r\n")
-            .ok_or_else(|| "chunked body missing size CRLF".to_owned())?;
+            .ok_or_else(|| protocol("chunked body missing size CRLF"))?;
         let line = std::str::from_utf8(&input[..nl])
-            .map_err(|_| "chunked size line is not UTF-8".to_owned())?;
+            .map_err(|_| protocol("chunked size line is not UTF-8"))?;
         let size_hex = line.split(';').next().unwrap_or_default().trim();
         let size = usize::from_str_radix(size_hex, 16)
-            .map_err(|_| "invalid chunked hex length".to_owned())?;
+            .map_err(|_| protocol("invalid chunked hex length"))?;
         input = &input[nl + 2..];
         if size == 0 {
             return Ok(out);
         }
         let (data, rest) = input
             .split_at_checked(size)
-            .ok_or_else(|| "truncated HTTP chunk".to_owned())?;
+            .ok_or_else(|| protocol("truncated HTTP chunk"))?;
         input = rest
             .strip_prefix(b"\r\n")
-            .ok_or_else(|| "HTTP chunk missing trailing CRLF".to_owned())?;
+            .ok_or_else(|| protocol("HTTP chunk missing trailing CRLF"))?;
         out.extend_from_slice(data);
     }
 }
@@ -667,49 +704,53 @@ fn retry_eintr(op: &mut dyn FnMut() -> io::Result<usize>) -> io::Result<usize> {
     }
 }
 
+fn protocol(message: impl Into<String>) -> FetchError {
+    FetchError::new(FetchErrorKind::Protocol, message)
+}
+
+/// A TLS check of this client refused the session: the handshake state, the leaf, or the
+/// negotiated ALPN.
+fn tls_refused(why: impl Into<String>) -> FetchError {
+    FetchError::new(FetchErrorKind::Tls, why)
+}
+
+fn too_large(limit: usize) -> FetchError {
+    FetchError::new(
+        FetchErrorKind::TooLarge,
+        format!("response body exceeds {limit} bytes"),
+    )
+}
+
+fn truncated() -> FetchError {
+    FetchError::new(FetchErrorKind::Connect, "response body truncated")
+}
+
+/// A failed socket read or write. A timeout reads [`IO_TIMED_OUT`]; a rustls error that
+/// [`read_tls_once`] carried through `io::Error` keeps its own kind ([`tls_kind`]).
 #[expect(
     clippy::needless_pass_by_value,
-    reason = "signature matches Result::map_err(io_str)"
+    reason = "signature matches Result::map_err(io_err)"
 )]
-fn io_str(e: io::Error) -> String {
-    match e.kind() {
-        io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut => IO_TIMED_OUT.to_owned(),
-        _ => e.to_string(),
+fn io_err(e: io::Error) -> FetchError {
+    if let Some(tls) = e
+        .get_ref()
+        .and_then(|inner| inner.downcast_ref::<rustls::Error>())
+    {
+        return FetchError::new(tls_kind(tls), tls.to_string());
+    }
+    match io_kind(&e) {
+        FetchErrorKind::Timeout => FetchError::new(FetchErrorKind::Timeout, IO_TIMED_OUT),
+        kind => FetchError::new(kind, e.to_string()),
     }
 }
 
-/// A failed HTTP read from an app VM or a public URL: the HTTP status the server answered with
-/// in place of `200`, when it answered, and what failed.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct FetchError {
-    /// The HTTP status the server answered with, or `None` when the read failed before one.
-    pub status: Option<u16>,
-    /// What failed, with the request it failed on.
-    pub message: String,
-}
-
-impl FetchError {
-    pub(crate) fn refused(request: &str, status: u16) -> Self {
-        Self {
-            status: Some(status),
-            message: format!("{request}: HTTP {status}"),
-        }
-    }
-
-    fn within(self, request: &str) -> Self {
-        Self {
-            message: format!("{request}: {}", self.message),
-            ..self
-        }
-    }
-}
-
-impl From<String> for FetchError {
-    fn from(message: String) -> Self {
-        Self {
-            status: None,
-            message,
-        }
+/// The kind of a rustls failure: an alert the peer sent ends the connection from its side,
+/// and every other failure is one of the TLS checks of this client, [`RaTlsVerifier`]'s
+/// included (it reports through [`rustls::Error::General`]).
+const fn tls_kind(err: &rustls::Error) -> FetchErrorKind {
+    match err {
+        rustls::Error::AlertReceived(_) => FetchErrorKind::Connect,
+        _ => FetchErrorKind::Tls,
     }
 }
 
@@ -719,7 +760,7 @@ fn http_get_inner(
     path: &str,
     limit: usize,
     deadline: Instant,
-) -> Result<(u16, Vec<u8>), String> {
+) -> Result<(u16, Vec<u8>), FetchError> {
     let req = format_http_request(
         host,
         &HttpReq {
@@ -730,8 +771,8 @@ fn http_get_inner(
             keep_alive: false,
         },
     )?;
-    arm(sock, deadline).map_err(io_str)?;
-    sock.write_all(req.as_bytes()).map_err(io_str)?;
+    arm(sock, deadline).map_err(io_err)?;
+    sock.write_all(req.as_bytes()).map_err(io_err)?;
     let mut read_some = |buf: &mut [u8]| -> io::Result<usize> {
         arm(sock, deadline)?;
         retry_eintr(&mut || sock.read(buf))
@@ -758,7 +799,7 @@ pub fn http_get(
     match http_get_inner(&mut sock, host, path, limit, deadline) {
         Ok((200, body)) => Ok(body),
         Ok((status, _)) => Err(FetchError::refused(&request, status)),
-        Err(why) => Err(FetchError::from(why).within(&request)),
+        Err(why) => Err(why.within(&request)),
     }
 }
 
@@ -797,6 +838,7 @@ fn read_tls_once(
 ) -> io::Result<usize> {
     arm(sock, deadline)?;
     let n = retry_eintr(&mut || conn.read_tls(sock))?;
+    // The rustls error rides inside the `io::Error`, so `io_err` can still tell its kind.
     conn.process_new_packets()
         .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
     Ok(n)
@@ -856,24 +898,27 @@ fn connect_ra_tls_on_sock(
     name: ServerName<'static>,
     cfg: Arc<ClientConfig>,
     deadline: Instant,
-) -> Result<KeptSession, String> {
+) -> Result<KeptSession, FetchError> {
     let mut conn = ClientConnection::new(cfg, name).expect("valid TLS 1.3 ClientConfig");
     while conn.is_handshaking() {
-        flush_tls(&mut conn, &mut sock, deadline).map_err(io_str)?;
-        let n = read_tls_once(&mut conn, &mut sock, deadline).map_err(io_str)?;
+        flush_tls(&mut conn, &mut sock, deadline).map_err(io_err)?;
+        let n = read_tls_once(&mut conn, &mut sock, deadline).map_err(io_err)?;
         if n == 0 {
-            return Err("connection closed during handshake".to_owned());
+            return Err(FetchError::new(
+                FetchErrorKind::Connect,
+                "connection closed during handshake",
+            ));
         }
     }
-    flush_tls(&mut conn, &mut sock, deadline).map_err(io_str)?;
+    flush_tls(&mut conn, &mut sock, deadline).map_err(io_err)?;
     let (proto, kind, certs) = (
         conn.protocol_version(),
         conn.handshake_kind(),
         conn.peer_certificates(),
     );
-    let leaf_der = check_handshake_state(proto, kind, certs)?;
+    let leaf_der = check_handshake_state(proto, kind, certs).map_err(tls_refused)?;
     let algs = crate::tls::provider().signature_verification_algorithms;
-    let leaf = inspect_leaf(leaf_der.as_ref(), &algs)?;
+    let leaf = inspect_leaf(leaf_der.as_ref(), &algs).map_err(tls_refused)?;
     let evidence_alpn = conn.alpn_protocol() == Some(EVIDENCE_ALPN);
     Ok(KeptSession {
         conn,
@@ -890,17 +935,18 @@ fn connect_ra_tls_on_sock(
 /// # Errors
 ///
 /// Returns an error if TCP connect, TLS 1.3 handshake, full-handshake check, single-certificate
-/// check, or [`inspect_leaf`] fails.
+/// check, or [`inspect_leaf`] fails ([`FetchErrorKind::Tls`] for a check this client makes).
 pub fn connect_ra_tls(
     host: &str,
     port: u16,
     cfg: Arc<ClientConfig>,
     deadline: Instant,
-) -> Result<KeptSession, String> {
-    let tls_err = |e: &dyn fmt::Display| format!("TLS to {host}:{port}: {e}");
-    let name = ServerName::try_from(host.to_owned()).map_err(|e| tls_err(&e))?;
+) -> Result<KeptSession, FetchError> {
+    let context = format!("TLS to {host}:{port}");
+    let name =
+        ServerName::try_from(host.to_owned()).map_err(|e| protocol(format!("{context}: {e}")))?;
     let sock = connect_tcp(host, port, "TLS to", deadline)?;
-    connect_ra_tls_on_sock(host, sock, name, cfg, deadline).map_err(|e| tls_err(&e))
+    connect_ra_tls_on_sock(host, sock, name, cfg, deadline).map_err(|e| e.within(&context))
 }
 
 /// Outcome of an owner `/logs` or `/secrets` exchange on a [`KeptSession`].
@@ -913,8 +959,9 @@ pub enum OwnerHttpError {
         /// Terminal-safe refusal description.
         message: String,
     },
-    /// Transport, framing, ALPN, or nonce parsing failed on the bound connection.
-    Failed(String),
+    /// Transport, framing, ALPN, or nonce parsing failed on the bound connection, or the
+    /// request could not be formed; the [`FetchError`] says which kind of failure it was.
+    Failed(FetchError),
 }
 
 fn owner_refusal(op: &str, code: u16, body: &[u8]) -> OwnerHttpError {
@@ -940,16 +987,19 @@ fn owner_refusal(op: &str, code: u16, body: &[u8]) -> OwnerHttpError {
     }
 }
 
+fn owner_failed(op: &str, why: impl fmt::Display) -> OwnerHttpError {
+    OwnerHttpError::Failed(protocol(format!("{op}: {why}")))
+}
+
 fn parse_nonce_response(op: &str, body: &[u8]) -> Result<[u8; 32], OwnerHttpError> {
-    let val = parse_strict(body)
-        .map_err(|_| OwnerHttpError::Failed(format!("{op}: nonce response is not strict JSON")))?;
+    let val =
+        parse_strict(body).map_err(|_| owner_failed(op, "nonce response is not strict JSON"))?;
     let hex_str = val
         .get("nonce")
         .and_then(Value::as_str)
-        .ok_or_else(|| OwnerHttpError::Failed(format!("{op}: missing string `nonce` field")))?;
-    decode_hex32_lower(hex_str).ok_or_else(|| {
-        OwnerHttpError::Failed(format!("{op}: server nonce is not 64 lowercase hex digits"))
-    })
+        .ok_or_else(|| owner_failed(op, "missing string `nonce` field"))?;
+    decode_hex32_lower(hex_str)
+        .ok_or_else(|| owner_failed(op, "server nonce is not 64 lowercase hex digits"))
 }
 
 impl KeptSession {
@@ -1002,15 +1052,16 @@ impl KeptSession {
     ///
     /// # Errors
     ///
-    /// Returns an error if the server did not negotiate `hippius-evidence/1`.
-    pub fn require_evidence_alpn(&self) -> Result<(), String> {
+    /// Returns a [`FetchErrorKind::Tls`] error if the server did not negotiate
+    /// `hippius-evidence/1`.
+    pub fn require_evidence_alpn(&self) -> Result<(), FetchError> {
         if self.evidence_alpn {
             Ok(())
         } else {
-            Err(format!(
+            Err(tls_refused(format!(
                 "TLS to {}: server did not negotiate ALPN hippius-evidence/1",
                 self.host
-            ))
+            )))
         }
     }
 
@@ -1026,11 +1077,15 @@ impl KeptSession {
         Ok(())
     }
 
-    fn request_inner(&mut self, req: &HttpReq<'_>, limit: usize) -> Result<(u16, Vec<u8>), String> {
+    fn request_inner(
+        &mut self,
+        req: &HttpReq<'_>,
+        limit: usize,
+    ) -> Result<(u16, Vec<u8>), FetchError> {
         let head = format_http_request(&self.host, req)?;
-        self.send_tls(head.as_bytes()).map_err(io_str)?;
+        self.send_tls(head.as_bytes()).map_err(io_err)?;
         if let Some(body) = req.body {
-            self.send_tls(body).map_err(io_str)?;
+            self.send_tls(body).map_err(io_err)?;
         }
         let deadline = self.deadline;
         let conn = &mut self.conn;
@@ -1047,9 +1102,9 @@ impl KeptSession {
         read_http_response(&mut read_some, req.keep_alive, limit)
     }
 
-    fn request(&mut self, req: &HttpReq<'_>, limit: usize) -> Result<(u16, Vec<u8>), String> {
+    fn request(&mut self, req: &HttpReq<'_>, limit: usize) -> Result<(u16, Vec<u8>), FetchError> {
         self.request_inner(req, limit)
-            .map_err(|why| format!("{} {} over RA-TLS: {why}", req.method, req.path))
+            .map_err(|why| why.within(&format!("{} {} over RA-TLS", req.method, req.path)))
     }
 
     /// Sends `GET <path>` (`Connection: close`) and returns the `200` body capped at `limit`.
@@ -1088,7 +1143,7 @@ impl KeptSession {
         path: &str,
         headers: &[(&str, &str)],
         limit: usize,
-    ) -> Result<(u16, Vec<u8>), String> {
+    ) -> Result<(u16, Vec<u8>), FetchError> {
         self.request(
             &HttpReq {
                 method: "GET",
@@ -1112,7 +1167,7 @@ impl KeptSession {
         headers: &[(&str, &str)],
         body: &[u8],
         limit: usize,
-    ) -> Result<(u16, Vec<u8>), String> {
+    ) -> Result<(u16, Vec<u8>), FetchError> {
         self.request(
             &HttpReq {
                 method: "POST",
@@ -1138,28 +1193,26 @@ impl KeptSession {
         key: &OwnerKey,
         query: &LogsQuery,
     ) -> Result<Vec<u8>, OwnerHttpError> {
-        let target = query
-            .target()
-            .map_err(|e| OwnerHttpError::Failed(format!("owner logs: {e}")))?;
-        self.require_evidence_alpn()
-            .map_err(|e| OwnerHttpError::Failed(format!("owner logs: {e}")))?;
+        let failed = |e: FetchError| OwnerHttpError::Failed(e.within("owner logs"));
+        let target = query.target().map_err(|e| owner_failed("owner logs", e))?;
+        self.require_evidence_alpn().map_err(failed)?;
         let (code, nonce_body) = self
             .get_keep_alive(OWNER_NONCE_PATH, &[], MAX_NONCE_BODY)
-            .map_err(OwnerHttpError::Failed)?;
+            .map_err(failed)?;
         if code != 200 {
             return Err(owner_refusal("owner logs", code, &nonce_body));
         }
         let nonce = parse_nonce_response("owner logs", &nonce_body)?;
         let (pub_hdr, sig_hdr) = key
             .sign_logs_request(vm_id, &self.leaf.spki_sha256, &target, &nonce)
-            .map_err(|e| OwnerHttpError::Failed(format!("owner logs: {e}")))?;
+            .map_err(|e| owner_failed("owner logs", e))?;
         let headers = [
             (OWNER_KEY_HEADER, pub_hdr.as_str()),
             (OWNER_SIGNATURE_HEADER, sig_hdr.as_str()),
         ];
         let (code, body) = self
             .get_keep_alive(&target, &headers, MAX_LOGS_BYTES)
-            .map_err(OwnerHttpError::Failed)?;
+            .map_err(failed)?;
         if code != 200 {
             return Err(owner_refusal("owner logs", code, &body));
         }
@@ -1180,29 +1233,30 @@ impl KeptSession {
         payload: &[u8],
     ) -> Result<(), OwnerHttpError> {
         if payload.len() > MAX_SECRETS_BODY_BYTES {
-            return Err(OwnerHttpError::Failed(format!(
-                "push-secrets: payload exceeds {MAX_SECRETS_BODY_BYTES} bytes"
+            return Err(OwnerHttpError::Failed(FetchError::new(
+                FetchErrorKind::TooLarge,
+                format!("push-secrets: payload exceeds {MAX_SECRETS_BODY_BYTES} bytes"),
             )));
         }
-        self.require_evidence_alpn()
-            .map_err(|e| OwnerHttpError::Failed(format!("push-secrets: {e}")))?;
+        let failed = |e: FetchError| OwnerHttpError::Failed(e.within("push-secrets"));
+        self.require_evidence_alpn().map_err(failed)?;
         let (code, nonce_body) = self
             .get_keep_alive(OWNER_SECRETS_NONCE_PATH, &[], MAX_NONCE_BODY)
-            .map_err(OwnerHttpError::Failed)?;
+            .map_err(failed)?;
         if code != 200 {
             return Err(owner_refusal("push-secrets", code, &nonce_body));
         }
         let nonce = parse_nonce_response("push-secrets", &nonce_body)?;
         let (pub_hdr, sig_hdr) = key
             .sign_secrets_request(vm_id, &self.leaf.spki_sha256, &nonce, payload)
-            .map_err(|e| OwnerHttpError::Failed(format!("push-secrets: {e}")))?;
+            .map_err(|e| owner_failed("push-secrets", e))?;
         let headers = [
             (OWNER_KEY_HEADER, pub_hdr.as_str()),
             (OWNER_SIGNATURE_HEADER, sig_hdr.as_str()),
         ];
         let (code, resp_body) = self
-            .post_keep_alive(OWNER_SECRETS_PATH, &headers, payload, MAX_NONCE_BODY)
-            .map_err(OwnerHttpError::Failed)?;
+            .post_keep_alive(OWNER_SECRETS_PATH, &headers, payload, MAX_SECRETS_ANSWER)
+            .map_err(failed)?;
         if code != 200 {
             return Err(owner_refusal("push-secrets", code, &resp_body));
         }
@@ -1248,11 +1302,11 @@ pub fn fetch_ratls_evidence(
     keep: bool,
     deadline: Instant,
 ) -> Result<(RaTlsEvidenceFetch, Option<KeptSession>), FetchError> {
-    let evidence_cfg = evidence_client_config()?;
+    let evidence_cfg = evidence_client_config().map_err(protocol)?;
     let (mut session, app_port_spki_sha256) = if port == evidence_port {
         (connect_ra_tls(host, port, evidence_cfg, deadline)?, None)
     } else {
-        let app_cfg = app_client_config()?;
+        let app_cfg = app_client_config().map_err(protocol)?;
         let app_sess = connect_ra_tls(host, port, app_cfg, deadline)?;
         let app_spki = *app_sess.spki_sha256();
         drop(app_sess);
@@ -1628,8 +1682,8 @@ mod tests {
         });
         let teapot = fetch_http_evidence("127.0.0.1", teapot_port, &nonce, 1024, deadline);
         let teapot = teapot.unwrap_err();
-        assert_eq!(teapot.status, Some(418));
-        assert!(teapot.message.ends_with(": HTTP 418"), "{teapot:?}");
+        assert_eq!(teapot.status(), Some(418));
+        assert!(teapot.message().ends_with(": HTTP 418"), "{teapot:?}");
         teapot_thr.join().unwrap();
 
         // 2. Mismatched cert vs TLS signing key (relay / MITM) fails CertificateVerify.
@@ -1655,16 +1709,115 @@ mod tests {
                 }
             }
         });
-        assert!(
-            connect_ra_tls(
-                "127.0.0.1",
-                bad_port,
-                evidence_client_config().unwrap(),
-                deadline
-            )
-            .is_err()
-        );
+        let bad = connect_ra_tls(
+            "127.0.0.1",
+            bad_port,
+            evidence_client_config().unwrap(),
+            deadline,
+        )
+        .unwrap_err();
+        assert_eq!(bad.kind(), FetchErrorKind::Tls, "{bad}");
         bad_thr.join().unwrap();
+    }
+
+    /// Serves one connection with `answer` after reading the request, then closes it.
+    fn answer_once(answer: &'static [u8]) -> (u16, std::thread::JoinHandle<()>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let served = std::thread::spawn(move || {
+            let (mut s, _) = listener.accept().unwrap();
+            let mut b = [0_u8; 1024];
+            assert!(s.read(&mut b).unwrap() > 0);
+            s.write_all(answer).unwrap();
+        });
+        (port, served)
+    }
+
+    // An owner exchange keeps the session open, so its answer is framed by `Content-Length`
+    // alone: one over the cap is refused before the body is read, and one at the cap is read
+    // whole. The `POST /secrets` answer is the largest the owner path reads.
+    #[test]
+    fn a_keep_alive_answer_over_its_cap_is_too_large() {
+        let answer = |length: usize, body: &[u8]| {
+            let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {length}\r\n\r\n");
+            let mut pieces = vec![head.into_bytes()];
+            pieces.extend(body.chunks(4096).map(<[u8]>::to_vec));
+            let mut it = pieces.into_iter();
+            read_http_response(
+                &mut |dst| {
+                    let src = it.next().unwrap_or_default();
+                    dst[..src.len()].copy_from_slice(&src);
+                    Ok(src.len())
+                },
+                true,
+                MAX_SECRETS_ANSWER,
+            )
+        };
+        let over = answer(MAX_SECRETS_ANSWER + 1, &[]).unwrap_err();
+        assert_eq!(over.kind(), FetchErrorKind::TooLarge, "{over}");
+        let full = vec![b'x'; MAX_SECRETS_ANSWER];
+        assert_eq!(answer(MAX_SECRETS_ANSWER, &full).unwrap(), (200, full));
+    }
+
+    // The kind of each failure comes from where it failed, not from its message.
+    #[test]
+    fn a_failed_read_carries_its_kind() {
+        let deadline = || Instant::now() + Duration::from_secs(10);
+        let kind_of = |answer: &'static [u8], limit| {
+            let (port, served) = answer_once(answer);
+            let err = http_get("127.0.0.1", port, "/x", limit, deadline()).unwrap_err();
+            served.join().unwrap();
+            err.kind()
+        };
+        let teapot = b"HTTP/1.1 418 I'm a teapot\r\nContent-Length: 0\r\n\r\n";
+        assert_eq!(kind_of(teapot, 16), FetchErrorKind::Status(418));
+        let big = b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n";
+        assert_eq!(kind_of(big, 16), FetchErrorKind::TooLarge);
+        assert_eq!(kind_of(b"SPDY/9 200\r\n\r\n", 16), FetchErrorKind::Protocol);
+        let cut = b"HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\nabc";
+        assert_eq!(kind_of(cut, 16), FetchErrorKind::Connect);
+        assert_eq!(kind_of(b"HTTP/1.1 2", 16), FetchErrorKind::Connect);
+
+        // Nothing listens on a port just released.
+        let port = TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let refused = http_get("127.0.0.1", port, "/x", 16, deadline()).unwrap_err();
+        assert_eq!(refused.kind(), FetchErrorKind::Connect, "{refused}");
+        assert_eq!(refused.status(), None);
+        assert_eq!(refused.to_string(), refused.message());
+
+        // A peer that ends the handshake with an alert (here: no ALPN in common) closed the
+        // connection from its side; it failed none of this client's checks.
+        let opts = CertOpts {
+            extn_value: None,
+            fault: CertFault::None,
+        };
+        let (cert, pkcs8, _) = build_p256_cert(opts);
+        let mut cfg = (*server_cfg(cert, pkcs8, false)).clone();
+        cfg.alpn_protocols = vec![b"other/1".to_vec()];
+        let cfg = Arc::new(cfg);
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let served = std::thread::spawn(move || {
+            let (mut s, _) = listener.accept().unwrap();
+            let mut c = ServerConnection::new(cfg).unwrap();
+            // The ClientHello is one small record, written at once by the client.
+            assert!(c.read_tls(&mut s).unwrap() > 0);
+            assert!(c.process_new_packets().is_err(), "no ALPN in common");
+            while c.wants_write() && c.write_tls(&mut s).is_ok() {}
+        });
+        let alert = connect_ra_tls(
+            "127.0.0.1",
+            port,
+            evidence_client_config().unwrap(),
+            deadline(),
+        )
+        .unwrap_err();
+        assert_eq!(alert.kind(), FetchErrorKind::Connect, "{alert}");
+        served.join().unwrap();
     }
 
     fn complete_srv_handshake(conn: &mut ServerConnection, sock: &mut TcpStream) {
@@ -2490,7 +2643,7 @@ mod tests {
                 deadline,
             )
             .err()
-            .and_then(|e| e.status)
+            .and_then(|e| e.status())
         };
         assert_eq!(gated(false), Some(429));
         assert_eq!(gated(true), Some(503));
@@ -2537,9 +2690,11 @@ mod tests {
         let port = listener.local_addr().unwrap().port();
         let deadline = || Instant::now() + Duration::from_millis(300);
         let plain = http_get("127.0.0.1", port, "/x", 16, deadline()).unwrap_err();
-        assert!(plain.message.ends_with(IO_TIMED_OUT), "{plain:?}");
+        assert!(plain.message().ends_with(IO_TIMED_OUT), "{plain:?}");
+        assert_eq!(plain.kind(), FetchErrorKind::Timeout);
         let cfg = evidence_client_config().unwrap();
         let tls = connect_ra_tls("127.0.0.1", port, cfg, deadline()).unwrap_err();
-        assert!(tls.ends_with(IO_TIMED_OUT), "{tls}");
+        assert!(tls.message().ends_with(IO_TIMED_OUT), "{tls}");
+        assert_eq!(tls.kind(), FetchErrorKind::Timeout);
     }
 }

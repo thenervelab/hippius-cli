@@ -3,18 +3,14 @@
 
 use std::time::Instant;
 
-use hippius::app_verify::{
-    CertExtension, ChainTime, Channel, ExpectedCompose, LogsQuery, NonceSource, OwnerKey,
-    RaTlsChannel, SpkiSource, VerifyInput, builtin_kernel_table, draw_nonce, fetch_ratls_evidence,
-    grammar, quote, verify,
-};
+use hippius::app_verify::{LogsQuery, OwnerKey, draw_nonce, fetch_ratls_evidence, grammar, quote};
 use hippius::routes::compute;
 use hippius::{Error, Failure, Result, phrase, sha256_hex, view_of};
 use serde_json::json;
 
 use super::dry_run::{EvidenceAt, OwnerCalls, RelayPlan, relay_dry_run};
-use super::relay::{RelayConfig, RelayWarm, app_request, owner_http_error, public_ip};
-use super::verdict::{require_channel_bound_app, warn_if_floor_is_behind};
+use super::relay::{BoundRelay, RelayConfig, RelayWarm, app_request, owner_http_error, public_ip};
+use super::verdict::warn_if_floor_is_behind;
 use super::verify::transport_err;
 use super::{APPS_LIST_COMMAND, Compose, read_compose, unavailable_hint};
 use crate::cli::AppLogs;
@@ -143,11 +139,10 @@ pub(super) fn logs_with(ctx: &Context<'_>, args: &AppLogs, cfg: &RelayConfig) ->
     };
 
     let mut warm = RelayWarm::fetch_index(ctx, &client, cfg)?;
-    let min_guest_release = warm.resolve_min_guest_release(ctx, &client, args.min_guest_release)?;
+    let floor = warm.resolve_min_guest_release(ctx, &client, args.min_guest_release)?;
     warm.warm_latest(ctx, &client)?;
 
     let nonce = draw_nonce().map_err(Error::internal)?;
-    let chain_time = ChainTime::live_now().map_err(Error::internal)?;
     let deadline = Instant::now() + ctx.request_timeout();
     let (fetch, kept) = fetch_ratls_evidence(
         &ip.to_string(),
@@ -160,40 +155,15 @@ pub(super) fn logs_with(ctx: &Context<'_>, args: &AppLogs, cfg: &RelayConfig) ->
     )
     .map_err(|e| transport_err(&format!("connect RA-TLS `:9443` on `{vm_id}`"), &e))?;
     let mut session = kept.expect("fetch_ratls_evidence keeps the session when keep is true");
-    let warmed = warm.warm_for_evidence(ctx, &client, cfg, &fetch.evidence)?;
-    let (kernel_table, kernel_sha) = builtin_kernel_table().map_err(Error::internal)?;
-    let cert_extension = match &fetch.cert_extension {
-        Some(ext) => CertExtension::Value(ext),
-        None => CertExtension::Absent,
+    let mut relay = BoundRelay {
+        ctx,
+        client: &client,
+        cfg,
+        warm,
+        floor,
     };
-    let verdict = verify(&VerifyInput {
-        evidence_json: &fetch.evidence,
-        nonce,
-        nonce_source: NonceSource::Fresh,
-        channel: Channel::RaTls(RaTlsChannel {
-            spki_sha256: fetch.spki_sha256,
-            spki_source: SpkiSource::Handshake,
-            cert_extension,
-            app_port_spki_sha256: None,
-            evidence_alpn: Some(fetch.evidence_alpn),
-        }),
-        expected_compose: ExpectedCompose::Bytes(compose.text.as_bytes()),
-        manifests: &warmed.manifests,
-        ovmf_images: &warmed.ovmf_images,
-        fetched_vceks: &warmed.fetched_vceks,
-        roots: &cfg.roots,
-        chain_time,
-        kernel_table: &kernel_table,
-        kernel_table_sha256: &kernel_sha,
-        allow_unknown_kernel: false,
-    });
-    if let Err(err) =
-        require_channel_bound_app(&verdict, vm_id, &compose.sha256, &min_guest_release)
-    {
-        drop(session);
-        return Err(err);
-    }
-    warn_if_floor_is_behind(ctx, &verdict, &min_guest_release);
+    let verdict = relay.verify_bound(vm_id, &compose, &fetch, nonce)?;
+    warn_if_floor_is_behind(ctx, &verdict, &relay.floor);
 
     session.set_deadline(Instant::now() + ctx.request_timeout());
     let spki_hex = sha256_hex(&fetch.spki_der);
@@ -340,10 +310,10 @@ mod tests {
                 logs_with(ctx, &wrong_vm, &cfg).unwrap_err().code(),
                 Code::Validation
             );
-            assert_eq!(
-                logs_with(ctx, &args, &cfg).unwrap_err().code(),
-                Code::Permission
-            );
+            // The runner's 403 refuses the owner key, not the API token.
+            let refused = logs_with(ctx, &args, &cfg).unwrap_err();
+            assert_eq!(refused.code(), Code::Validation);
+            assert_eq!(refused.http_status(), Some(403));
             reply_case.store(3, Ordering::Relaxed);
             assert!(matches!(
                 logs_with(ctx, &args, &cfg).unwrap(),

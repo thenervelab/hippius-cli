@@ -7,19 +7,22 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use hippius::app_verify::{
-    ChainTime, DEFAULT_EVIDENCE_PORT, Evidence, EvidenceBytes, HeadPolicy, IndexHeadFacts,
-    MAX_OVMF_BYTES, MAX_VCEK_BYTES, PINNED_RELEASE_KEY_V1_HEX, ReleaseKey, TrustRoots,
-    TrustedManifest, TrustedManifests, VerifiedHead, VerifiedIndex, check_and_advance_head_floor,
-    is_unset_hint, kds_vcek_candidates, manifest, parse_report, ratls, read_cached_blob,
-    unix_now_secs, vcek_validates, verify_index_with_head, verity_root_from_cmdline,
-    write_cached_blob,
+    CertExtension, ChainTime, Channel, DEFAULT_EVIDENCE_PORT, Evidence, EvidenceBytes,
+    ExpectedCompose, HeadPolicy, IndexHeadFacts, MAX_OVMF_BYTES, MAX_VCEK_BYTES, NonceSource,
+    PINNED_RELEASE_KEY_V1_HEX, RaTlsChannel, RaTlsEvidenceFetch, ReleaseKey, SpkiSource,
+    TrustRoots, TrustedManifest, TrustedManifests, Verdict, VerifiedHead, VerifiedIndex,
+    VerifyInput, builtin_kernel_table, check_and_advance_head_floor, is_unset_hint,
+    kds_vcek_candidates, manifest, parse_report, ratls, read_cached_blob, unix_now_secs,
+    vcek_validates, verify, verify_index_with_head, verity_root_from_cmdline, write_cached_blob,
 };
 use hippius::routes::compute;
-use hippius::{Client, ConfigFile, Error, Failure, Request, Result, phrase, sha256_hex};
+use hippius::{Client, ConfigFile, Error, Request, Result, phrase, sha256_hex};
 
-use super::APPS_LIST_COMMAND;
 use super::trust_io::{head_floor_error, validation_err};
 use super::unavailable_hint;
+use super::verdict::require_channel_bound_app;
+use super::verify::transport_err;
+use super::{APPS_LIST_COMMAND, Compose};
 use crate::context::Context;
 
 /// Pinned trust roots, release keys, and RA-TLS parameters for authenticated App Engine commands.
@@ -454,38 +457,78 @@ pub(super) struct WarmedEvidence {
     pub(super) fetched_vceks: Vec<Vec<u8>>,
 }
 
-/// Converts a runner [`ratls::OwnerHttpError`] into a Tenet-15 [`Error`].
+/// A run of a command that talks to the app's runner on a verified RA-TLS session (`apps
+/// logs`, `apps push-secrets`): what it reads the trust material with, the material warmed so
+/// far, and the guest release floor the app's evidence is held to.
+pub(super) struct BoundRelay<'a> {
+    pub(super) ctx: &'a Context<'a>,
+    pub(super) client: &'a Client,
+    pub(super) cfg: &'a RelayConfig,
+    pub(super) warm: RelayWarm,
+    pub(super) floor: GuestFloor,
+}
+
+impl BoundRelay<'_> {
+    /// Verifies evidence fetched over RA-TLS with the fresh `nonce`: warms the trust material
+    /// it names, checks it against the handshake's SPKI, `compose` and the pinned roots, and
+    /// requires a verdict that binds the channel to the app `vm_id` at or above the floor.
+    /// Reads the manifests, OVMF images and VCEKs it has not warmed yet.
+    pub(super) fn verify_bound(
+        &mut self,
+        vm_id: &str,
+        compose: &Compose,
+        fetch: &RaTlsEvidenceFetch,
+        nonce: [u8; 32],
+    ) -> Result<Verdict> {
+        let warmed =
+            self.warm
+                .warm_for_evidence(self.ctx, self.client, self.cfg, &fetch.evidence)?;
+        let (kernel_table, kernel_sha) = builtin_kernel_table().map_err(Error::internal)?;
+        let cert_extension = match &fetch.cert_extension {
+            Some(ext) => CertExtension::Value(ext),
+            None => CertExtension::Absent,
+        };
+        let verdict = verify(&VerifyInput {
+            evidence_json: &fetch.evidence,
+            nonce,
+            nonce_source: NonceSource::Fresh,
+            channel: Channel::RaTls(RaTlsChannel {
+                spki_sha256: fetch.spki_sha256,
+                spki_source: SpkiSource::Handshake,
+                cert_extension,
+                app_port_spki_sha256: None,
+                evidence_alpn: Some(fetch.evidence_alpn),
+            }),
+            expected_compose: ExpectedCompose::Bytes(compose.text.as_bytes()),
+            manifests: &warmed.manifests,
+            ovmf_images: &warmed.ovmf_images,
+            fetched_vceks: &warmed.fetched_vceks,
+            roots: &self.cfg.roots,
+            chain_time: ChainTime::live_now().map_err(Error::internal)?,
+            kernel_table: &kernel_table,
+            kernel_table_sha256: &kernel_sha,
+            allow_unknown_kernel: false,
+        });
+        require_channel_bound_app(&verdict, vm_id, &compose.sha256, &self.floor)?;
+        Ok(verdict)
+    }
+}
+
+/// Converts a runner [`ratls::OwnerHttpError`] into a Tenet-15 [`Error`]. The runner is not
+/// the API, so its statuses take the codes of [`Error::read_failed`]: a 401 or 403 says the
+/// owner key or the session nonce was refused, not the API token (`validation`), a 500 or
+/// 501 is `internal`, and a 425 or 502 to 504 is `unavailable`. A failure before an answer
+/// takes its code from its kind ([`transport_err`]).
 pub(super) fn owner_http_error(action: &str, err: ratls::OwnerHttpError) -> Error {
     match err {
-        ratls::OwnerHttpError::Refused { status, message } => {
-            let kind = match status {
-                401 => Failure::Auth,
-                403 => Failure::Permission,
-                404 => Failure::NotFound,
-                409 => Failure::Conflict,
-                429 => Failure::RateLimited,
-                502..=504 => Failure::Unavailable,
-                _ => Failure::Validation,
-            };
-            Error::new(
-                kind,
-                format!(
-                    "cannot {action}: the VM runner answered `{status}`: {}",
-                    phrase::quote(&message)
-                ),
-            )
-        }
-        ratls::OwnerHttpError::Failed(why) => {
-            let kind = if why.contains("deadline")
-                || why.contains("TimedOut")
-                || why.contains("timed out")
-            {
-                Failure::Timeout
-            } else {
-                Failure::Unavailable
-            };
-            Error::new(kind, format!("cannot {action}: {}", phrase::quote(&why)))
-        }
+        ratls::OwnerHttpError::Refused { status, message } => Error::read_failed(
+            Some(status),
+            format!(
+                "cannot {action}: the VM runner answered `{status}`: {}",
+                phrase::quote(&message)
+            ),
+        ),
+        ratls::OwnerHttpError::Failed(why) => transport_err(action, &why),
     }
 }
 
@@ -497,14 +540,18 @@ mod tests {
 
     #[test]
     fn maps_owner_http_errors_to_contract_codes() {
-        for (status, expected) in [
-            (401, Code::Auth),
-            (403, Code::Permission),
-            (404, Code::NotFound),
-            (409, Code::Conflict),
-            (429, Code::RateLimited),
-            (503, Code::Unavailable),
-            (400, Code::Validation),
+        // The runner is not the API: its 401 and 403 name the owner key, not the token.
+        for (status, expected, retryable) in [
+            (400, Code::Validation, false),
+            (401, Code::Validation, false),
+            (403, Code::Validation, false),
+            (404, Code::NotFound, false),
+            (409, Code::Conflict, false),
+            (425, Code::Unavailable, true),
+            (429, Code::RateLimited, true),
+            (500, Code::Internal, false),
+            (501, Code::Internal, false),
+            (503, Code::Unavailable, true),
         ] {
             let err = owner_http_error(
                 "push secrets",
@@ -514,17 +561,9 @@ mod tests {
                 },
             );
             assert_eq!(err.code(), expected, "status {status}");
+            assert_eq!(err.http_status(), Some(status), "status {status}");
+            assert_eq!(err.is_retryable(), retryable, "status {status}");
         }
-        let timed_out = owner_http_error(
-            "fetch logs",
-            ratls::OwnerHttpError::Failed("operation timed out".to_owned()),
-        );
-        assert_eq!(timed_out.code(), Code::Timeout);
-        let unavailable = owner_http_error(
-            "fetch logs",
-            ratls::OwnerHttpError::Failed("connection reset".to_owned()),
-        );
-        assert_eq!(unavailable.code(), Code::Unavailable);
     }
 
     #[test]

@@ -8,25 +8,25 @@ use std::collections::BTreeSet;
 use std::time::{Duration, Instant};
 
 use hippius::app_verify::{
-    CertExtension, ChainTime, Channel, Evidence, ExpectedCompose, IpGate, Level, NonceSource,
-    OwnerHttpError, OwnerKey, RaTlsChannel, SpkiSource, VerifyInput, builtin_kernel_table,
-    draw_nonce, fetch_ratls_evidence_gated, grammar, load_secrets_payload, quote, verify,
+    Evidence, FetchError, FetchErrorKind, IpGate, Level, OwnerHttpError, OwnerKey, Verdict,
+    draw_nonce, fetch_ratls_evidence_gated, grammar, load_secrets_payload, quote,
 };
-use hippius::routes::compute::{self, Vm, VmStatus};
+use hippius::routes::compute::{Vm, VmStatus};
 use hippius::{Client, Error, Failure, Result, SideEffects, phrase, sha256_hex, view_of};
 use serde_json::{Value, json};
 
 use super::dry_run::{EvidenceAt, OwnerCalls, RelayPlan, relay_dry_run};
 use super::relay::{
-    GuestFloor, RelayConfig, RelayWarm, app_request, head_request, index_request, owner_http_error,
+    BoundRelay, RelayConfig, RelayWarm, app_request, head_request, index_request, owner_http_error,
     public_ip,
 };
-use super::verdict::{require_channel_bound_app, warn_if_floor_is_behind};
+use super::verdict::warn_if_floor_is_behind;
 use super::verify::transport_err;
 use super::{APPS_LIST_COMMAND, Compose, read_compose, unavailable_hint};
 use crate::cli::AppPushSecrets;
 use crate::commands::Printed;
 use crate::commands::compute::launch::POLL_INTERVAL;
+use crate::commands::poll::{Schedule, Turn, Wait, poll_until};
 use crate::context::{Context, Write, WritePlan};
 
 const OWNER_KEY_FLAG: &str = "--owner-key-file";
@@ -41,13 +41,13 @@ struct PreparedPush {
     consequence: &'static str,
 }
 
+/// The push once the app has its address: the relay, the gate that paces the reads of the
+/// app's address, and the app.
 struct RelayRun<'a> {
-    ctx: &'a Context<'a>,
-    client: &'a Client,
-    cfg: &'a RelayConfig,
-    warm: RelayWarm,
+    relay: BoundRelay<'a>,
     gate: IpGate,
-    min_guest_release: GuestFloor,
+    vm_id: &'a str,
+    ip: String,
 }
 
 pub(super) fn push_secrets(ctx: &Context<'_>, args: &AppPushSecrets) -> Result<Printed> {
@@ -135,10 +135,9 @@ pub(super) fn push_secrets_with(
     } = prepare_push_inputs(ctx, args)?;
 
     let vm_id = args.target.vm_id.as_str();
-    let count_u64 = u64::try_from(secret_count).unwrap_or(u64::MAX);
     let action = format!(
         "push {} over verified RA-TLS to the app `{vm_id}`",
-        phrase::count(count_u64, "secret")
+        phrase::count(secret_count as u64, "secret")
     );
 
     let client = cfg.load_client(ctx)?;
@@ -167,25 +166,25 @@ pub(super) fn push_secrets_with(
 
     let overall_deadline = Instant::now() + wait_timeout;
     let mut warm = RelayWarm::fetch_index(ctx, &client, cfg)?;
-    let min_guest_release = warm.resolve_min_guest_release(ctx, &client, args.min_guest_release)?;
+    let floor = warm.resolve_min_guest_release(ctx, &client, args.min_guest_release)?;
     warm.warm_latest(ctx, &client)?;
     let ip = wait_for_public_ip(ctx, &client, vm_id, overall_deadline)?;
 
     let mut run = RelayRun {
-        ctx,
-        client: &client,
-        cfg,
-        warm,
+        relay: BoundRelay {
+            ctx,
+            client: &client,
+            cfg,
+            warm,
+            floor,
+        },
         gate: IpGate::with_timings(cfg.poll_gap, cfg.pre_keep_pause),
-        min_guest_release,
-    };
-    run.wait_for_awaiting_secrets(vm_id, &ip, overall_deadline)?;
-    let session_spki = run.verify_and_post_secrets(
         vm_id,
-        &ip,
-        &compose,
-        (&owner_key, &payload, overall_deadline),
-    )?;
+        ip,
+    };
+    run.wait_for_awaiting_secrets(overall_deadline)?;
+    let session_spki =
+        run.verify_and_post_secrets(&compose, &owner_key, &payload, overall_deadline)?;
     drop(payload);
 
     let pushed_doc = json!({
@@ -198,27 +197,48 @@ pub(super) fn push_secrets_with(
     if args.no_wait {
         return Ok(Printed::Document(pushed_doc));
     }
-    run.wait_for_running(vm_id, &ip, &compose, (pushed_doc, overall_deadline))
+    run.wait_for_running(&compose, pushed_doc, overall_deadline)
 }
 
+/// Reads the app until its document gives a `public_ip`, through up to
+/// [`MAX_POLL_FAILURES`](crate::commands::poll::MAX_POLL_FAILURES) retryable failures in a row
+/// (tenet 4). An app that failed or is being removed ends the wait as `conflict`.
 fn wait_for_public_ip(
     ctx: &Context<'_>,
     client: &Client,
     vm_id: &str,
     deadline: Instant,
 ) -> Result<String> {
-    let req = app_request(vm_id);
-    loop {
-        let doc = ctx
-            .send(client, &req)
-            .and_then(|r| r.document())
-            .map_err(unavailable_hint)?;
-        let vm: Vm = view_of(&doc);
+    let schedule = Schedule {
+        first: Duration::ZERO,
+        interval: POLL_INTERVAL,
+        deadline,
+    };
+    let wait = PublicIpWait { vm_id, ip: None };
+    poll_until(ctx, client, &app_request(vm_id), schedule, wait)
+}
+
+/// The wait for the app's `public_ip`: the address, once a read gave it.
+struct PublicIpWait<'a> {
+    vm_id: &'a str,
+    ip: Option<String>,
+}
+
+impl Wait for PublicIpWait<'_> {
+    type Output = String;
+
+    fn next(&mut self) -> Turn<String> {
+        self.ip.take().map_or(Turn::Poll, |ip| Turn::Stop(Ok(ip)))
+    }
+
+    fn take(&mut self, answer: Value) -> Result<()> {
+        let vm: Vm = view_of(&answer);
         if matches!(
             vm.status,
             Some(VmStatus::Decommissioning | VmStatus::Decommissioned)
         ) || (vm.status == Some(VmStatus::Failed) && vm.boot_stalled != Some(true))
         {
+            let vm_id = self.vm_id;
             return Err(Error::new(
                 Failure::Conflict,
                 format!("the app `{vm_id}` failed before reaching `awaiting-secrets`"),
@@ -227,77 +247,86 @@ fn wait_for_public_ip(
                 "run `{APPS_LIST_COMMAND}` or `hippius compute app-engine apps get {vm_id}`"
             )));
         }
-        if let Some(ip) = public_ip(&view_of(&doc))? {
-            return Ok(ip.to_string());
-        }
-        let now = Instant::now();
-        if now + POLL_INTERVAL >= deadline {
-            return Err(Error::new(
-                Failure::Timeout,
-                format!("the app `{vm_id}` had no `public_ip` before the timeout expired"),
-            ));
-        }
-        std::thread::sleep(POLL_INTERVAL);
+        self.ip = public_ip(&view_of(&answer))?.map(|ip| ip.to_string());
+        Ok(())
+    }
+
+    fn timed_out(self) -> Result<String> {
+        Err(Error::new(
+            Failure::Timeout,
+            format!(
+                "the app `{}` had no `public_ip` before the timeout expired",
+                self.vm_id
+            ),
+        ))
+    }
+
+    fn failed(self, error: Error) -> Error {
+        unavailable_hint(error)
     }
 }
 
+/// Whether a failed evidence read ends a wait whose deadline is `deadline`: the deadline has
+/// passed, or the read timed out with all the time the wait had left.
+fn wait_is_over(why: &FetchError, step_deadline: Instant, deadline: Instant) -> bool {
+    Instant::now() >= deadline
+        || (why.kind() == FetchErrorKind::Timeout && step_deadline >= deadline)
+}
+
 impl RelayRun<'_> {
-    fn wait_for_awaiting_secrets(
-        &mut self,
-        vm_id: &str,
-        ip: &str,
-        deadline: Instant,
-    ) -> Result<()> {
+    /// The deadline of one read: the request timeout, within the wait's `deadline`.
+    fn step_deadline(&self, deadline: Instant) -> Instant {
+        (Instant::now() + self.relay.ctx.request_timeout()).min(deadline)
+    }
+
+    fn wait_for_awaiting_secrets(&mut self, deadline: Instant) -> Result<()> {
+        let (vm_id, ip, port) = (self.vm_id, &self.ip, self.relay.cfg.evidence_port);
         loop {
             let nonce = draw_nonce().map_err(Error::internal)?;
-            let step_deadline = (Instant::now() + self.ctx.request_timeout()).min(deadline);
+            let step_deadline = self.step_deadline(deadline);
             match fetch_ratls_evidence_gated(
                 &mut self.gate,
                 ip,
-                self.cfg.evidence_port,
-                self.cfg.evidence_port,
+                port,
+                port,
                 &nonce,
                 quote::MAX_EVIDENCE_BYTES,
                 false,
                 step_deadline,
             ) {
                 Ok((fetch, _)) => {
-                    let _ = self.warm.warm_for_evidence(
-                        self.ctx,
-                        self.client,
-                        self.cfg,
+                    let relay = &mut self.relay;
+                    let _ = relay.warm.warm_for_evidence(
+                        relay.ctx,
+                        relay.client,
+                        relay.cfg,
                         &fetch.evidence,
                     )?;
-                    if let Ok((_, eb)) = Evidence::parse(&fetch.evidence) {
-                        match eb.observation.state.as_str() {
-                            "running" => {
-                                return Err(Error::new(
-                                    Failure::Conflict,
-                                    format!("the app `{vm_id}` is already `running`"),
-                                ));
-                            }
-                            "starting" => {}
-                            _ => return Ok(()),
-                        }
-                    } else {
+                    let Ok((_, eb)) = Evidence::parse(&fetch.evidence) else {
                         return Ok(());
+                    };
+                    match eb.observation.state.as_str() {
+                        "running" => {
+                            return Err(Error::new(
+                                Failure::Conflict,
+                                format!("the app `{vm_id}` is already `running`"),
+                            ));
+                        }
+                        "starting" => {}
+                        _ => return Ok(()),
                     }
                 }
-                Err(why) => {
-                    if Instant::now() >= deadline || why.message.contains("overall deadline") {
-                        return Err(Error::new(
-                            Failure::Timeout,
-                            format!(
-                                "timed out waiting for `{vm_id}` at `{ip}:{}` to reach `awaiting-secrets`: {}",
-                                self.cfg.evidence_port,
-                                phrase::quote(&why.message)
-                            ),
-                        ));
-                    }
-                    let runtime_req = hippius::Request::to(&compute::APP_ENGINE_RUNTIME, [&vm_id])
-                        .about(format!("get the runtime of the app `{vm_id}`"));
-                    drop(self.ctx.send(self.client, &runtime_req));
+                Err(why) if wait_is_over(&why, step_deadline, deadline) => {
+                    return Err(Error::new(
+                        Failure::Timeout,
+                        format!(
+                            "timed out waiting for `{vm_id}` at `{ip}:{port}` to reach `awaiting-secrets`: {}",
+                            phrase::quote(why.message())
+                        ),
+                    ));
                 }
+                // The app is not answering yet; the gate paces the next read.
+                Err(_) => {}
             }
             if Instant::now() >= deadline {
                 return Err(Error::new(
@@ -308,20 +337,24 @@ impl RelayRun<'_> {
         }
     }
 
+    /// Verifies a fresh RA-TLS session to the app, and sends the secrets on it once its
+    /// evidence binds it to the app in `awaiting-secrets`. Returns the session's SPKI hash.
     fn verify_and_post_secrets(
         &mut self,
-        vm_id: &str,
-        ip: &str,
         compose: &Compose,
-        (owner_key, payload, deadline): (&OwnerKey, &[u8], Instant),
+        owner_key: &OwnerKey,
+        payload: &[u8],
+        deadline: Instant,
     ) -> Result<String> {
+        let vm_id = self.vm_id;
         let nonce = draw_nonce().map_err(Error::internal)?;
-        let step_deadline = (Instant::now() + self.ctx.request_timeout()).min(deadline);
+        let step_deadline = self.step_deadline(deadline);
+        let port = self.relay.cfg.evidence_port;
         let (fetch, kept) = fetch_ratls_evidence_gated(
             &mut self.gate,
-            ip,
-            self.cfg.evidence_port,
-            self.cfg.evidence_port,
+            &self.ip,
+            port,
+            port,
             &nonce,
             quote::MAX_EVIDENCE_BYTES,
             true,
@@ -330,49 +363,14 @@ impl RelayRun<'_> {
         .map_err(|e| transport_err(&format!("open RA-TLS `:9443` session to `{vm_id}`"), &e))?;
         let mut session =
             kept.expect("fetch_ratls_evidence_gated keeps the session when keep is true");
-        let warmed =
-            self.warm
-                .warm_for_evidence(self.ctx, self.client, self.cfg, &fetch.evidence)?;
-        let (kernel_table, kernel_sha) = builtin_kernel_table().map_err(Error::internal)?;
-        let cert_extension = match &fetch.cert_extension {
-            Some(ext) => CertExtension::Value(ext),
-            None => CertExtension::Absent,
-        };
-        let verdict = verify(&VerifyInput {
-            evidence_json: &fetch.evidence,
-            nonce,
-            nonce_source: NonceSource::Fresh,
-            channel: Channel::RaTls(RaTlsChannel {
-                spki_sha256: fetch.spki_sha256,
-                spki_source: SpkiSource::Handshake,
-                cert_extension,
-                app_port_spki_sha256: None,
-                evidence_alpn: Some(fetch.evidence_alpn),
-            }),
-            expected_compose: ExpectedCompose::Bytes(compose.text.as_bytes()),
-            manifests: &warmed.manifests,
-            ovmf_images: &warmed.ovmf_images,
-            fetched_vceks: &warmed.fetched_vceks,
-            roots: &self.cfg.roots,
-            chain_time: ChainTime::live_now().map_err(Error::internal)?,
-            kernel_table: &kernel_table,
-            kernel_table_sha256: &kernel_sha,
-            allow_unknown_kernel: false,
-        });
-        if let Err(err) =
-            require_channel_bound_app(&verdict, vm_id, &compose.sha256, &self.min_guest_release)
-        {
-            drop(session);
-            return Err(err);
-        }
-        warn_if_floor_is_behind(self.ctx, &verdict, &self.min_guest_release);
+        let verdict = self.relay.verify_bound(vm_id, compose, &fetch, nonce)?;
+        warn_if_floor_is_behind(self.relay.ctx, &verdict, &self.relay.floor);
         let state = verdict
             .facts
             .observation
             .as_ref()
             .map_or("unknown", |o| o.state.as_str());
         if state != "awaiting-secrets" {
-            drop(session);
             return Err(Error::new(
                 Failure::Conflict,
                 format!(
@@ -382,52 +380,75 @@ impl RelayRun<'_> {
             ));
         }
 
-        session.set_deadline((Instant::now() + self.ctx.request_timeout()).min(deadline));
+        session.set_deadline(self.step_deadline(deadline));
         let spki_hex = sha256_hex(&fetch.spki_der);
         let pushed = session.push_secrets(vm_id, owner_key, payload);
         drop(session);
         self.gate.mark_touched();
         match pushed {
             Ok(()) => {
-                self.ctx.mark_written();
+                self.relay.ctx.mark_written();
                 Ok(spki_hex)
             }
             Err(err) => {
-                let partial = !matches!(
+                // A runner's 4xx refused the secrets; any other failure may have come after
+                // they arrived, so a retry could provision them twice.
+                let refused = matches!(
                     err,
                     OwnerHttpError::Refused {
                         status: 400..=499,
                         ..
                     }
                 );
-                let mut mapped = owner_http_error(&format!("push secrets to `{vm_id}`"), err);
-                if partial {
-                    self.ctx.mark_written();
-                    mapped = mapped.with_side_effects(SideEffects::Partial);
+                let mapped = owner_http_error(&format!("push secrets to `{vm_id}`"), err);
+                if refused {
+                    return Err(mapped);
                 }
-                Err(mapped)
+                self.relay.ctx.mark_written();
+                Err(mapped
+                    .with_side_effects(SideEffects::Partial)
+                    .not_retryable())
             }
         }
     }
-}
 
-impl RelayRun<'_> {
+    /// Waits for the app to reach `running` after the push. Every failure, the timeout
+    /// included, prints `pushed_doc` with `status` `secrets-pushed` and `side_effects`
+    /// `partial` (tenet 3): the secrets were delivered.
     fn wait_for_running(
         &mut self,
-        vm_id: &str,
-        ip: &str,
         compose: &Compose,
-        (mut pushed_doc, deadline): (Value, Instant),
+        mut pushed_doc: Value,
+        deadline: Instant,
     ) -> Result<Printed> {
-        let (kernel_table, kernel_sha) = builtin_kernel_table().map_err(Error::internal)?;
+        match self.poll_until_running(compose, deadline) {
+            Ok(verdict) => {
+                if let Value::Object(map) = &mut pushed_doc
+                    && let Ok(v) = serde_json::to_value(&verdict)
+                {
+                    map.insert("verdict".to_owned(), v);
+                }
+                Ok(Printed::Document(pushed_doc))
+            }
+            Err(err) => {
+                if let Value::Object(map) = &mut pushed_doc {
+                    map.insert("status".to_owned(), "secrets-pushed".into());
+                }
+                Err(err.after_write(pushed_doc))
+            }
+        }
+    }
+
+    fn poll_until_running(&mut self, compose: &Compose, deadline: Instant) -> Result<Verdict> {
+        let (vm_id, port) = (self.vm_id, self.relay.cfg.evidence_port);
         loop {
             let nonce = draw_nonce().map_err(Error::internal)?;
-            let step_deadline = (Instant::now() + self.ctx.request_timeout()).min(deadline);
+            let step_deadline = self.step_deadline(deadline);
             let fetched = fetch_ratls_evidence_gated(
                 &mut self.gate,
-                ip,
-                self.cfg.evidence_port,
-                self.cfg.evidence_port,
+                &self.ip,
+                port,
+                port,
                 &nonce,
                 quote::MAX_EVIDENCE_BYTES,
                 false,
@@ -435,79 +456,29 @@ impl RelayRun<'_> {
             );
             match fetched {
                 Ok((fetch, _)) => {
-                    let warmed = self.warm.warm_for_evidence(
-                        self.ctx,
-                        self.client,
-                        self.cfg,
-                        &fetch.evidence,
-                    )?;
-                    let cert_extension = match &fetch.cert_extension {
-                        Some(ext) => CertExtension::Value(ext),
-                        None => CertExtension::Absent,
-                    };
-                    let verdict = verify(&VerifyInput {
-                        evidence_json: &fetch.evidence,
-                        nonce,
-                        nonce_source: NonceSource::Fresh,
-                        channel: Channel::RaTls(RaTlsChannel {
-                            spki_sha256: fetch.spki_sha256,
-                            spki_source: SpkiSource::Handshake,
-                            cert_extension,
-                            app_port_spki_sha256: None,
-                            evidence_alpn: Some(fetch.evidence_alpn),
-                        }),
-                        expected_compose: ExpectedCompose::Bytes(compose.text.as_bytes()),
-                        manifests: &warmed.manifests,
-                        ovmf_images: &warmed.ovmf_images,
-                        fetched_vceks: &warmed.fetched_vceks,
-                        roots: &self.cfg.roots,
-                        chain_time: ChainTime::live_now().map_err(Error::internal)?,
-                        kernel_table: &kernel_table,
-                        kernel_table_sha256: &kernel_sha,
-                        allow_unknown_kernel: false,
-                    });
-                    require_channel_bound_app(
-                        &verdict,
-                        vm_id,
-                        &compose.sha256,
-                        &self.min_guest_release,
-                    )
-                    .map_err(|e| e.with_side_effects(SideEffects::Partial))?;
+                    let verdict = self.relay.verify_bound(vm_id, compose, &fetch, nonce)?;
                     if verdict.level == Level::Running {
-                        if let Value::Object(map) = &mut pushed_doc
-                            && let Ok(v) = serde_json::to_value(&verdict)
-                        {
-                            map.insert("verdict".to_owned(), v);
-                        }
-                        return Ok(Printed::Document(pushed_doc));
+                        return Ok(verdict);
                     }
                 }
-                Err(why)
-                    if Instant::now() >= deadline || why.message.contains("overall deadline") =>
-                {
-                    if let Value::Object(map) = &mut pushed_doc {
-                        map.insert("status".to_owned(), "secrets-pushed".into());
-                    }
+                Err(why) if wait_is_over(&why, step_deadline, deadline) => {
                     return Err(Error::new(
                         Failure::Timeout,
                         format!(
                             "secrets were pushed to `{vm_id}`, and it did not reach `running` before the timeout: {}",
-                            phrase::quote(&why.message)
+                            phrase::quote(why.message())
                         ),
-                    )
-                    .after_write(pushed_doc));
+                    ));
                 }
                 Err(_) => {}
             }
             if Instant::now() >= deadline {
-                if let Value::Object(map) = &mut pushed_doc {
-                    map.insert("status".to_owned(), "secrets-pushed".into());
-                }
                 return Err(Error::new(
                     Failure::Timeout,
-                    format!("secrets were pushed to `{vm_id}`, and it did not reach `running` before the timeout"),
-                )
-                .after_write(pushed_doc));
+                    format!(
+                        "secrets were pushed to `{vm_id}`, and it did not reach `running` before the timeout"
+                    ),
+                ));
             }
         }
     }
@@ -528,9 +499,12 @@ mod tests {
     use crate::output::Mode;
     use crate::spec::Asks;
 
-    // A push must reach the stalled answer before its deadline, or it fails with another
-    // error, so the wait leaves a slow runner room and the stall outlasts it.
-    const SHORT_WAIT: Duration = Duration::from_millis(2500);
+    // A stalled answer never comes in the life of a test: the reads that meet it end at
+    // `--request-timeout 1`, and every other read of these local mocks takes milliseconds.
+    // The waits are long, so no assertion depends on how long a step takes.
+    const STALL_FOREVER: Duration = Duration::from_secs(600);
+    const LONG_WAIT: Duration = Duration::from_secs(60);
+    // The warm-failure scenarios below race a stalled KDS read against the wait itself.
     const STALL: Duration = Duration::from_millis(3000);
 
     fn make_args(
@@ -624,14 +598,14 @@ mod tests {
                     .code(),
                 Code::Conflict
             );
-            // s=1: public_ip null with short timeout -> Timeout.
+            // s=1 and s=2: public_ip null, read once more at the deadline -> Timeout.
             assert_eq!(
                 push_secrets_with(ctx, &base_args, &cfg_dead, Duration::from_millis(50))
                     .unwrap_err()
                     .code(),
                 Code::Timeout
             );
-            // s=2 -> sleeps POLL_INTERVAL -> s=3 gets public_ip, then times out connecting port 9.
+            // s=3 gets public_ip, then times out connecting to port 9.
             assert_eq!(
                 push_secrets_with(ctx, &base_args, &cfg_dead, Duration::from_millis(2150))
                     .unwrap_err()
@@ -686,7 +660,11 @@ mod tests {
                     return match sc_bg.load(Ordering::Relaxed) {
                         5 => Some((409, br#"{"error":"already"}"#.to_vec())),
                         6 => Some((503, br#"{"error":"busy"}"#.to_vec())),
-                        _ => Some((200, br#"{"ok":true}"#.to_vec())),
+                        // A success answer over the 1 KiB a nonce answer may take.
+                        _ => {
+                            let long = json!({"ok": true, "note": "x".repeat(2048)});
+                            Some((200, serde_json::to_vec(&long).unwrap()))
+                        }
                     };
                 }
                 let nonce = extract_nonce(target);
@@ -749,6 +727,8 @@ mod tests {
             let e503 = push_secrets_with(ctx, &args, &cfg, dur).unwrap_err();
             assert_eq!(e503.code(), Code::Unavailable);
             assert!(matches!(e503.side_effects(), SideEffects::Partial));
+            // The secrets may have arrived: a retry could provision them twice.
+            assert!(!e503.is_retryable());
 
             scenario.store(7, Ordering::Relaxed);
             assert!(matches!(
@@ -761,7 +741,7 @@ mod tests {
     #[test]
     fn push_secrets_covers_wait_for_running_success_and_timeout_branches() {
         let fx = Arc::new(AttestedEnv::new("push-3"));
-        let yes_cli = parse_cli(&["hippius", "--yes", "version"]);
+        let yes_cli = parse_cli(&["hippius", "--yes", "--request-timeout", "1", "version"]);
         let api = super::super::test_support::start_relay_api(
             &fx,
             Arc::new(|| {
@@ -804,11 +784,11 @@ mod tests {
                     (0, 3) => None,
                     (0 | 1, _) => Some((200, fx_h.ratls_evidence(&nonce, "running", true))),
                     (2, _) => {
-                        std::thread::sleep(STALL);
+                        std::thread::sleep(STALL_FOREVER);
                         None
                     }
                     _ => {
-                        std::thread::sleep(STALL);
+                        std::thread::sleep(STALL_FOREVER);
                         Some((200, fx_h.ratls_evidence(&nonce, "awaiting-secrets", true)))
                     }
                 }
@@ -828,6 +808,12 @@ mod tests {
             let e_bad = push_secrets_with(ctx, &args, &cfg, Duration::from_secs(3)).unwrap_err();
             assert_eq!(e_bad.code(), Code::Validation);
             assert!(matches!(e_bad.side_effects(), SideEffects::Partial));
+            // The pushed secrets are kept on stdout, whatever failed after the push.
+            let kept = e_bad
+                .stdout()
+                .expect("a failure after the push prints its record");
+            assert_eq!(kept["status"], "secrets-pushed");
+            assert_eq!(kept["secrets_pushed"], 1);
             // With bare cert still active, verify_and_post_secrets covers CertExtension::Absent too.
             step.store(0, Ordering::Relaxed);
             assert_eq!(
@@ -838,12 +824,65 @@ mod tests {
             );
 
             std::fs::copy(&fx.ratls_cert_pem, &dyn_cert).unwrap();
+            // Each stalled read ends at the request timeout, and the wait goes on to its
+            // own deadline: a short one, so the test does not wait out a long one.
             for sc in [2_usize, 3] {
                 scenario.store(sc, Ordering::Relaxed);
                 step.store(0, Ordering::Relaxed);
-                let e_to = push_secrets_with(ctx, &args, &cfg, SHORT_WAIT).unwrap_err();
+                let e_to = push_secrets_with(ctx, &args, &cfg, Duration::from_secs(3)).unwrap_err();
                 assert_eq!(e_to.code(), Code::Timeout, "{sc}: {}", e_to.message());
+                assert!(matches!(e_to.side_effects(), SideEffects::Partial));
+                assert!(
+                    e_to.stdout()
+                        .is_some_and(|doc| doc["status"] == "secrets-pushed")
+                );
             }
+        });
+    }
+
+    // Tenet 4: the wait for the address reads through up to three retryable failures in a
+    // row, as the launch wait does, instead of ending on the first 503.
+    #[test]
+    fn the_wait_for_the_address_reads_through_a_passing_outage() {
+        use super::super::test_support::ApiMock;
+
+        let reads = Arc::new(AtomicUsize::new(0));
+        let reads_bg = Arc::clone(&reads);
+        let api = ApiMock::start(Arc::new(move |_, _| {
+            match reads_bg.fetch_add(1, Ordering::Relaxed) {
+                0 | 1 => (503, "application/json", br#"{"detail":"busy"}"#.to_vec()),
+                _ => (
+                    200,
+                    "application/json",
+                    br#"{"vm_id":"vm-1a2b","status":"running","public_ip":"127.0.0.1"}"#.to_vec(),
+                ),
+            }
+        }));
+        let fx = AttestedEnv::new("push-ip-outage");
+        let cfg = fx.relay_cfg(&api.url(), 9);
+        let cli = parse_cli(&["hippius", "--yes", "version"]);
+        with_ctx(&cli.global, Mode::Json, Asks::Always, |ctx| {
+            let client = cfg.load_client(ctx).unwrap();
+            let deadline = Instant::now() + LONG_WAIT;
+            let ip = wait_for_public_ip(ctx, &client, "vm-1a2b", deadline).unwrap();
+            assert_eq!(ip, "127.0.0.1");
+        });
+        assert_eq!(reads.load(Ordering::Relaxed), 3);
+
+        // A failure that is not retryable ends the wait at once.
+        let gone = ApiMock::start(Arc::new(|_, _| {
+            (
+                404,
+                "application/json",
+                br#"{"detail":"Not found."}"#.to_vec(),
+            )
+        }));
+        let cfg = fx.relay_cfg(&gone.url(), 9);
+        with_ctx(&cli.global, Mode::Json, Asks::Always, |ctx| {
+            let client = cfg.load_client(ctx).unwrap();
+            let deadline = Instant::now() + LONG_WAIT;
+            let error = wait_for_public_ip(ctx, &client, "vm-1a2b", deadline).unwrap_err();
+            assert_eq!(error.code(), Code::NotFound, "{}", error.message());
         });
     }
 
@@ -868,20 +907,22 @@ mod tests {
             let later = Instant::now() + Duration::from_secs(5);
             let ip = wait_for_public_ip(ctx, &client, "vm-1a2b", later).unwrap();
             let mut run = RelayRun {
-                ctx,
-                client: &client,
-                cfg: &cfg,
-                warm,
-                gate: IpGate::with_timings(cfg.poll_gap, cfg.pre_keep_pause),
-                min_guest_release: GuestFloor {
-                    given: Some(0),
-                    newest: std::collections::BTreeMap::new(),
-                    partial: false,
+                relay: BoundRelay {
+                    ctx,
+                    client: &client,
+                    cfg: &cfg,
+                    warm,
+                    floor: super::super::relay::GuestFloor {
+                        given: Some(0),
+                        newest: std::collections::BTreeMap::new(),
+                        partial: false,
+                    },
                 },
+                gate: IpGate::with_timings(cfg.poll_gap, cfg.pre_keep_pause),
+                vm_id: "vm-1a2b",
+                ip,
             };
-            let error = run
-                .wait_for_awaiting_secrets("vm-1a2b", &ip, Instant::now())
-                .unwrap_err();
+            let error = run.wait_for_awaiting_secrets(Instant::now()).unwrap_err();
             let message = error.message();
             assert_eq!(error.code(), Code::Timeout, "{message}");
             let expected = "timed out waiting for `vm-1a2b` at `127.0.0.1:9`";
@@ -893,7 +934,7 @@ mod tests {
     #[test]
     fn push_secrets_reports_a_stalled_vm_as_a_timeout() {
         let fx = Arc::new(AttestedEnv::new("push-stall"));
-        let yes_cli = parse_cli(&["hippius", "--yes", "version"]);
+        let yes_cli = parse_cli(&["hippius", "--yes", "--request-timeout", "1", "version"]);
         let api = super::super::test_support::start_relay_api(
             &fx,
             Arc::new(|| {
@@ -917,12 +958,12 @@ mod tests {
                 }
                 let sc = sc_bg.load(Ordering::Relaxed);
                 if method == "POST" {
-                    std::thread::sleep(STALL);
+                    std::thread::sleep(STALL_FOREVER);
                     return None;
                 }
                 let nonce = extract_nonce(target);
                 if sc == 0 && st_bg.fetch_add(1, Ordering::Relaxed) == 1 {
-                    std::thread::sleep(STALL);
+                    std::thread::sleep(STALL_FOREVER);
                     return None;
                 }
                 Some((200, fx_tls.ratls_evidence(&nonce, "awaiting-secrets", true)))
@@ -933,20 +974,20 @@ mod tests {
 
         with_ctx(&yes_cli.global, Mode::Json, Asks::Always, |ctx| {
             // The session that would carry the secrets stalls: nothing was sent.
-            let e_open = push_secrets_with(ctx, &args, &cfg, SHORT_WAIT).unwrap_err();
+            let e_open = push_secrets_with(ctx, &args, &cfg, LONG_WAIT).unwrap_err();
             assert_eq!(e_open.code(), Code::Timeout, "{}", e_open.message());
             assert!(matches!(e_open.side_effects(), SideEffects::None));
             // The POST of the secrets stalls: they may have arrived.
             scenario.store(1, Ordering::Relaxed);
-            let e_post = push_secrets_with(ctx, &args, &cfg, SHORT_WAIT).unwrap_err();
+            let e_post = push_secrets_with(ctx, &args, &cfg, LONG_WAIT).unwrap_err();
             assert_eq!(e_post.code(), Code::Timeout, "{}", e_post.message());
             assert!(matches!(e_post.side_effects(), SideEffects::Partial));
+            assert!(!e_post.is_retryable());
         });
     }
 
     /// Issue 144: the dry run lists the requests a real run sends, in the order it first sends
-    /// each, the reads of the trust material and the requests to the VM included. The runtime
-    /// read, sent only after a failed evidence poll, is the one a real run here skips.
+    /// each, the reads of the trust material and the requests to the VM included.
     #[test]
     fn push_secrets_dry_run_lists_what_a_real_run_sends() {
         use std::sync::Mutex;
@@ -1021,7 +1062,6 @@ mod tests {
                 ("/artefacts/", "ovmf"),
                 ("/manifests/", "manifest"),
                 ("/kds/", "kds"),
-                ("/runtime/", "runtime"),
                 ("app-evidence", "evidence"),
                 ("/secrets/nonce", "secrets nonce"),
                 ("POST /secrets", "secrets"),
@@ -1049,9 +1089,7 @@ mod tests {
                 let path = rest.find('/').map_or(rest, |at| &rest[at..]);
                 format!("{} {path}", r["method"].as_str().unwrap())
             });
-            let mut kinds = firsts(lines.collect());
-            kinds.retain(|k| *k != "runtime");
-            kinds
+            firsts(lines.collect())
         };
         assert!(matches!(&printed, Printed::Document(doc) if dry(doc) == real));
         assert_eq!(real.last(), Some(&"secrets"));
@@ -1141,17 +1179,22 @@ mod tests {
         args.min_guest_release = Some(1);
 
         with_ctx(&yes_cli.global, Mode::Json, Asks::Always, |ctx| {
-            for (sc, ms, code) in [
-                (0_usize, 3000_u64, Code::Validation),
-                (1, 3000, Code::Validation),
-                (2, 2500, Code::Timeout),
-                (3, 2500, Code::Timeout),
+            // `pushed`: the failure comes after the secrets were sent, so it keeps their record.
+            for (sc, ms, code, pushed) in [
+                (0_usize, 3000_u64, Code::Validation, false),
+                (1, 3000, Code::Validation, true),
+                (2, 2500, Code::Timeout, false),
+                (3, 2500, Code::Timeout, true),
             ] {
                 scenario.store(sc, Ordering::Relaxed);
                 step.store(0, Ordering::Relaxed);
                 let err =
                     push_secrets_with(ctx, &args, &cfg, Duration::from_millis(ms)).unwrap_err();
                 assert_eq!(err.code(), code, "{sc}: {}", err.message());
+                let partial = matches!(err.side_effects(), SideEffects::Partial);
+                assert_eq!(partial, pushed, "{sc}: {}", err.message());
+                let kept = err.stdout().map(|doc| doc["status"].clone());
+                assert_eq!(kept, pushed.then(|| "secrets-pushed".into()), "{sc}");
             }
         });
     }
