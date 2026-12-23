@@ -133,17 +133,28 @@ pub(crate) fn tool(name: &str) -> PathBuf {
 }
 
 /// The first of `names` that is not installed, for a test of a tool some systems lack (a
-/// stock Mac has no `wget`, a minimal Linux no `shasum`), which then skips and says so.
+/// stock Mac has no `wget`, a minimal Linux no `shasum`), which then skips and says so. Under
+/// `CI` a missing tool fails the test instead ([`skip_outside_ci`]): the runner images have
+/// every one, and a skip there would read as a pass.
 pub(crate) fn missing_tool<'a>(names: &[&'a str]) -> Option<&'a str> {
     let missing = names.iter().copied().find(|name| find_tool(name).is_none());
     if let Some(name) = missing {
-        // Shown with --nocapture; a skipped test otherwise reads as a pass.
-        drop(writeln!(
-            std::io::stderr(),
-            "skipped: `{name}` is not installed"
-        ));
+        skip_outside_ci(&format!("`{name}` is not installed"));
     }
     missing
+}
+
+/// Says on stderr that the running test skips because `why`, as a person's machine may lack
+/// a tool. Under `CI` it panics instead: a skip in CI would read as a pass.
+pub(crate) fn skip_outside_ci(why: &str) {
+    let test = std::thread::current();
+    let test = test.name().unwrap_or("a test");
+    assert!(
+        std::env::var_os("CI").is_none(),
+        "{test} would skip in CI, where it must run: {why}"
+    );
+    // Shown with --nocapture; a skipped test otherwise reads as a pass.
+    drop(writeln!(std::io::stderr(), "skipped: {test}: {why}"));
 }
 
 /// Writes an executable `sh` script named `name` into `dir`.
@@ -168,4 +179,18 @@ pub(crate) fn sha256(path: &Path) -> String {
     let out = command.arg(path).output().expect("run the hash tool");
     assert!(out.status.success(), "the hash tool failed");
     String::from_utf8(out.stdout).expect("the hash tool prints ASCII")[..64].to_owned()
+}
+
+/// A skip outside CI says so and lets the test return; under `CI` it fails the test.
+#[test]
+fn a_skip_fails_under_ci_only() {
+    let skipped = std::panic::catch_unwind(|| skip_outside_ci("a tool is missing"));
+    if std::env::var_os("CI").is_some() {
+        let panic = skipped.expect_err("a skip under CI fails");
+        let message = panic.downcast_ref::<String>().expect("a formatted message");
+        assert!(message.contains("would skip in CI"), "{message}");
+        assert!(message.ends_with(": a tool is missing"), "{message}");
+    } else {
+        assert!(skipped.is_ok());
+    }
 }
