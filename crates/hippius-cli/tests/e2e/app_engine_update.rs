@@ -7,7 +7,10 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use hippius::routes::compute;
 use serde_json::{Value, json};
 
-use crate::common::{Hippius, Home, Reply, Run, Server, draft, route_each_of, route_of};
+use crate::app_engine_create::{
+    OTHER_SECRET, SENTINEL, SENTINEL_SPELLINGS, assert_run_clean, path_text, secrets_json,
+};
+use crate::common::{Hippius, Home, Reply, Server, draft, route_each_of, route_of};
 
 const VALIDATE: &str = "/api/compute/app-engine/validate/";
 const COMPOSE_PUT: &str = "/api/compute/app-engine/apps/vm-1a2b/compose/";
@@ -19,30 +22,8 @@ const COMPOSE: &str = "services:\n  web:\n    image: nginx\n";
 /// `sha256sum` of [`COMPOSE`].
 const COMPOSE_SHA256: &str = "5f6fad3dce5125e4e5595e34672d6d2bbe6149ab65095b42d9f77d66e3f8202c";
 
-const SENTINEL: &str = "app-secret-Vq93/never printed";
-const OTHER_SECRET: &str = "second \"quoted\" value";
-
 const LIST_HINT: &str = "run `hippius compute app-engine apps list` to see what exists";
 const GET_HINT: &str = "run `hippius compute app-engine get` to see whether the account may use it";
-
-fn secrets_json() -> String {
-    json!({ "DB_PASSWORD": SENTINEL, "API_KEY": OTHER_SECRET }).to_string()
-}
-
-fn assert_clean(text: &str) {
-    for secret in [SENTINEL, OTHER_SECRET, "second \\\"quoted"] {
-        assert!(!text.contains(secret), "a secret value leaked: {text}");
-    }
-}
-
-fn assert_run_clean(run: &Run) {
-    assert_clean(run.stdout());
-    assert_clean(run.stderr());
-}
-
-fn path_text(path: &std::path::Path) -> String {
-    path.to_string_lossy().into_owned()
-}
 
 struct Files {
     home: Home,
@@ -604,6 +585,8 @@ fn a_refused_update_redacts_the_secret_in_json_and_in_text() {
         "error": "app-secrets-invalid",
         "detail": format!("DB_PASSWORD is {SENTINEL}"),
         "echo": SENTINEL,
+        "encoded": SENTINEL_SPELLINGS[1],
+        "path": format!("/apps/{}", SENTINEL_SPELLINGS[2]),
         "issues": [{
             "rule": "secret-name",
             "line": 1,

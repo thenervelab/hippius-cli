@@ -143,11 +143,9 @@ fn models_list_and_info_support_json_text_aliases_and_selectors() {
     let ls_dry = Hippius::new(&Home::new())
         .run(&["--dry-run", "hermes", "ls"])
         .ok();
-    assert!(
-        ls_dry["requests"][0]["url"]
-            .as_str()
-            .unwrap()
-            .ends_with("/api/hermes/instances/")
+    assert_eq!(
+        ls_dry["requests"][0]["url"],
+        format!("{}/api/hermes/instances/", crate::common::no_server())
     );
 
     let list_text =
@@ -174,11 +172,12 @@ fn models_list_and_info_support_json_text_aliases_and_selectors() {
     let get_dry = Hippius::new(&Home::new())
         .run(&["--dry-run", "hermes", "get", VM_ID])
         .ok();
-    assert!(
-        get_dry["requests"][0]["url"]
-            .as_str()
-            .unwrap()
-            .ends_with(&format!("/api/hermes/instances/{VM_ID}/"))
+    assert_eq!(
+        get_dry["requests"][0]["url"],
+        format!(
+            "{}/api/hermes/instances/{VM_ID}/",
+            crate::common::no_server()
+        )
     );
 
     let info_text =
@@ -396,11 +395,9 @@ fn launch_and_rotate_password_handle_one_time_secrets_caps_and_sealed_flags() {
     let create_dry = Hippius::new(&home)
         .run(&["--dry-run", "hermes", "create"])
         .ok();
-    assert!(
-        create_dry["requests"][0]["url"]
-            .as_str()
-            .unwrap()
-            .ends_with("/api/hermes/instances/")
+    assert_eq!(
+        create_dry["requests"][0]["url"],
+        format!("{}/api/hermes/instances/", crate::common::no_server())
     );
     assert_eq!(
         create_dry["requests"][0]["body"]["default_model"],
@@ -774,10 +771,9 @@ fn power_model_delete_usage_caps_and_backups_send_exact_wire_contracts() {
         serde_json::from_slice::<Value>(&reqs[3].body).unwrap(),
         json!({"default_model": "openai/gpt-6.2-sol"})
     );
-    assert!(
-        reqs[5]
-            .target
-            .ends_with(&format!("/api/hermes/usage/?vm_id={VM_ID}&days=14"))
+    assert_eq!(
+        reqs[5].target,
+        format!("/api/hermes/usage/?vm_id={VM_ID}&days=14")
     );
     assert_eq!(
         serde_json::from_slice::<Value>(&reqs[9].body).unwrap(),

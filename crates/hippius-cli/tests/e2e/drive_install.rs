@@ -934,12 +934,58 @@ fn a_failed_reinstall_keeps_the_working_copy() {
 }
 
 /// Two installs at once take turns on the install directory's lock: both finish, and the
-/// directory holds the one release.
+/// directory holds the one release. Both are held at the manifest, which they read before the
+/// lock, until the other gets there too, so they overlap; each downloads its tarball with the
+/// directory locked.
 #[test]
 fn two_installs_at_once_take_turns() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, Barrier};
+
     let home = Home::new();
     let tools = Tools::new(&home, false);
-    let server = Release::good("0.4.0").serve();
+    let release = Release::good("0.4.0");
+    let both_read_the_manifest = Arc::new(Barrier::new(2));
+    let locked_downloads = Arc::new(AtomicUsize::new(0));
+    let dir = drive_dir(&home);
+    let routes: Vec<Route> = {
+        let version = &release.version;
+        let tarball = format!(
+            "/download/v{version}/hippius-drive-{version}-{}.tar.gz",
+            target()
+        );
+        let barrier = Arc::clone(&both_read_the_manifest);
+        let locked = Arc::clone(&locked_downloads);
+        let mut routes = vec![
+            route(
+                "GET",
+                "/latest/download/hippius-drive-manifest.json",
+                Reply::bytes(200, "application/json", &release.manifest).before(move || {
+                    barrier.wait();
+                }),
+            ),
+            route(
+                "GET",
+                &tarball,
+                Reply::bytes(200, "application/gzip", &release.tarball).before(move || {
+                    let file = fs::File::open(&dir).expect("open the install directory");
+                    let free = rustix::fs::flock(
+                        &file,
+                        rustix::fs::FlockOperation::NonBlockingLockExclusive,
+                    );
+                    let held = free == Err(rustix::io::Errno::WOULDBLOCK);
+                    assert!(held || free.is_ok(), "flock: {free:?}");
+                    if held {
+                        locked.fetch_add(1, Ordering::SeqCst);
+                    }
+                }),
+            ),
+        ];
+        // The first route that matches answers, so these two stand in for the release's own.
+        routes.extend(release.routes());
+        routes
+    };
+    let server = Server::start(routes);
     let codes: Vec<Option<i32>> = std::thread::scope(|scope| {
         let runs: Vec<_> = (0..2)
             .map(|_| {
@@ -955,6 +1001,11 @@ fn two_installs_at_once_take_turns() {
             .collect()
     });
     assert_eq!(codes, [Some(0), Some(0)]);
+    assert_eq!(
+        locked_downloads.load(Ordering::SeqCst),
+        2,
+        "each download held the lock"
+    );
     assert_eq!(current(&home), Some(PathBuf::from("0.4.0")));
     assert_eq!(names(&home), ["0.4.0", "current"]);
 }
