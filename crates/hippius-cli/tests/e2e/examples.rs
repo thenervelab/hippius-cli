@@ -10,7 +10,9 @@ use std::sync::OnceLock;
 
 use serde_json::Value;
 
-use crate::common::{self, CLUSTER_KEY, Hippius, Home, Reply, Run, Server, TOKEN, any_request};
+use crate::common::{
+    self, CLUSTER_KEY, Hippius, Home, Reply, Run, Server, TOKEN, any_request, no_server,
+};
 
 /// The confirmation a command asks for only because the test listener is not the default
 /// origin (`hippius schema` `confirmation_when`). A person running the example against
@@ -148,10 +150,10 @@ fn run_against_a_listener(args: &[&str]) -> (Run, usize) {
 /// Runs `args` in a fresh home holding the files the examples name, against `server`.
 fn run_against(server: &Server, args: &[&str]) -> Run {
     let home = example_home();
-    // `hippius drive install` downloads from the extension's releases, not the API: a port
-    // nothing listens on, so no example reaches GitHub.
+    // `hippius drive install` downloads from the extension's releases, not the API: an origin
+    // that refuses every connection, so no example reaches GitHub.
     Hippius::against(&home, server)
-        .env("HIPPIUS_TEST_EXT_BASE_URL", "http://127.0.0.1:9")
+        .env("HIPPIUS_TEST_EXT_BASE_URL", no_server())
         .current_dir(home.path())
         .run(args)
 }

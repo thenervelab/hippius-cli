@@ -854,8 +854,9 @@ impl Error {
 
     /// Whether the server may have done what the request asked without a usable answer: the
     /// request may have been sent and no answer came, the answer broke off, or it was a 5xx or a
-    /// redirect. Set for a request marked [`crate::Request::changes_nothing`] too, whose
-    /// `side_effects` stay `none`; false when the request never left, or a 4xx answered it.
+    /// redirect. Set for a request marked [`crate::Request::changes_nothing`] or
+    /// [`crate::Request::exchanges_credential`] too, whose `side_effects` stay `none`; false
+    /// when the request never left, or a 4xx answered it.
     pub fn answer_was_lost(&self) -> bool {
         let status = self.0.http_status;
         self.0.unanswered || status.is_some_and(|s| s >= 500 || (300..400).contains(&s))

@@ -561,11 +561,11 @@ fn x402_rejects_missing_or_conflicting_flags() {
     let home = Home::new();
     let closed_srv = Hippius::new(&home)
         .env("HIPPIUS_TOKEN", crate::common::TOKEN)
-        .env("HIPPIUS_TOKEN_ORIGIN", "http://127.0.0.1:1")
+        .env("HIPPIUS_TOKEN_ORIGIN", no_server())
         .run(&[
             "--debug",
             "--api-url",
-            "http://127.0.0.1:1",
+            no_server(),
             "billing",
             "top-up",
             "--amount",
