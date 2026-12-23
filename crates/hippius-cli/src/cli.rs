@@ -268,6 +268,10 @@ pub(crate) const GLOBAL_OPTIONS_POINTER: &str = "Global options: see hippius --h
 /// [`GLOBAL_OPTIONS_POINTER`] at the end of each such page. Hidden flags still parse, so a
 /// global option works at any depth as before. The completion script and `hippius schema` are
 /// built from [`Cli`] itself, which shows every flag.
+///
+/// Every argument that takes a value also takes a negative number as one, so `--window -1`
+/// reaches the flag's own check and is refused as an invalid value with its rule, rather than
+/// read as an unknown flag `-1`. A word such as `-x` that is not a number is still a flag.
 pub(crate) fn parse_command() -> clap::Command {
     use clap::CommandFactory as _;
 
@@ -277,14 +281,27 @@ pub(crate) fn parse_command() -> clap::Command {
         .get_subcommands()
         .map(|sub| sub.get_name().to_owned())
         .collect();
+    root = root.mut_args(negative_numbers_as_values);
     for name in names {
         root = root.mut_subcommand(name, without_global_help);
     }
     root
 }
 
-/// `command` and every subcommand under it with the global options hidden and the help
-/// ending in [`GLOBAL_OPTIONS_POINTER`] ([`parse_command`]).
+/// `arg`, taking a negative number such as `-1` or `-0.5` as its value when it is a flag that
+/// takes one ([`parse_command`]). A positional argument is left alone, so `hermes info -1` or
+/// `sandbox exec <id> -1` without `--` still reads `-1` as a flag.
+fn negative_numbers_as_values(arg: clap::Arg) -> clap::Arg {
+    if arg.get_action().takes_values() && !arg.is_positional() {
+        arg.allow_negative_numbers(true)
+    } else {
+        arg
+    }
+}
+
+/// `command` and every subcommand under it with the global options hidden, the help
+/// ending in [`GLOBAL_OPTIONS_POINTER`], and negative numbers taken as values
+/// ([`parse_command`]).
 fn without_global_help(command: clap::Command) -> clap::Command {
     // Every page has examples in its after-help (a unit test holds that), so the pointer
     // follows them after a blank line.
@@ -297,6 +314,7 @@ fn without_global_help(command: clap::Command) -> clap::Command {
     // at the flags by position, so `mut_arg`, which moves the flag to the end, would make
     // `--output` read another flag's value.
     let mut command = command.after_help(after).mut_args(|arg| {
+        let arg = negative_numbers_as_values(arg);
         if arg.is_global_set() {
             arg.hide(true)
         } else {
@@ -1893,6 +1911,61 @@ mod tests {
     #[test]
     fn parser_is_consistent() {
         Cli::command().debug_assert();
+    }
+
+    #[test]
+    fn a_negative_number_is_an_invalid_value_not_an_unknown_flag() {
+        let refused = |args: &[&str]| {
+            parse_command()
+                .try_get_matches_from(std::iter::once("hippius").chain(args.iter().copied()))
+                .unwrap_err()
+        };
+        for (args, flag) in [
+            (
+                &["hermes", "usage", "--window", "-1"][..],
+                "--window <DAYS>",
+            ),
+            (&["hermes", "caps", "--daily", "-5"], "--daily <USD>"),
+            (
+                &["hermes", "launch", "--monthly-cap", "-1.5", "--yes"],
+                "--monthly-cap <USD>",
+            ),
+            (
+                &["--request-timeout", "-1", "version"],
+                "--request-timeout <SECONDS>",
+            ),
+            (
+                &["version", "--request-timeout", "-1"],
+                "--request-timeout <SECONDS>",
+            ),
+        ] {
+            let error = refused(args);
+            assert_eq!(
+                error.kind(),
+                clap::error::ErrorKind::ValueValidation,
+                "{args:?}"
+            );
+            assert!(error.to_string().contains(flag), "{args:?}: {error}");
+        }
+        // A word that is not a number is still read as a flag, never as a value.
+        let error = refused(&["hermes", "usage", "--window", "-x"]);
+        assert_eq!(error.kind(), clap::error::ErrorKind::UnknownArgument);
+        // A flag that takes no value does not swallow one.
+        let error = refused(&["hermes", "caps", "--yes", "-1"]);
+        assert_eq!(error.kind(), clap::error::ErrorKind::UnknownArgument);
+        // A positional argument does not take one either.
+        for args in [
+            &["hermes", "info", "-1"][..],
+            &["api", "GET", "-1"],
+            &["sandbox", "exec", "sbx_x", "-1"],
+        ] {
+            let error = refused(args);
+            assert_eq!(
+                error.kind(),
+                clap::error::ErrorKind::UnknownArgument,
+                "{args:?}"
+            );
+        }
     }
 
     #[test]
