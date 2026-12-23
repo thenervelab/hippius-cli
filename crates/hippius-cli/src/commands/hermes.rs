@@ -13,7 +13,7 @@ use hippius::routes::{
         HermesUpdateBody, HermesUsageLimitsBody, HermesUsageLimitsView, HermesUsageView,
     },
 };
-use hippius::{Client, Request, Result, phrase, view_of};
+use hippius::{Client, Error, Failure, Request, Result, phrase, view_of};
 use serde_json::{Value, json};
 
 use crate::cli::hermes::format_micros_as_usd;
@@ -110,6 +110,14 @@ fn note_list_public_urls(ctx: &Context<'_>, envelope: &Value) {
 /// `POST /api/hermes/instances/` (atomically carrying `monthly_cap_micros` and
 /// `routine_daily_cap_micros` when `--monthly-cap` or `--daily-cap` is passed).
 fn launch(ctx: &Context<'_>, client: &Client, args: &HermesLaunch) -> Result<Printed> {
+    if let (Some(monthly), Some(daily)) = (args.monthly_cap, args.daily_cap)
+        && let Some(why) = daily_above_monthly(daily, monthly)
+    {
+        return Err(Error::usage(
+            why,
+            "pass a `--daily-cap` at or below `--monthly-cap`",
+        ));
+    }
     let secret_file = args.secret.path.as_deref();
     require_reveal_or_file(ctx, args.secret.reveal, secret_file.is_some())?;
     let _ovmf = crate::commands::compute::seal::load_ovmf_override(args.ovmf_file.as_deref())?;
@@ -483,6 +491,15 @@ fn caps(ctx: &Context<'_>, client: &Client, args: &HermesCaps) -> Result<Printed
     if args.monthly.is_none() && args.daily.is_none() {
         return print_body(ctx, client, &read_req, Gate::Open);
     }
+    if let (Some(HermesUsdCap::Micros(monthly)), Some(HermesUsdCap::Micros(daily))) =
+        (args.monthly, args.daily)
+        && let Some(why) = daily_above_monthly(daily, monthly)
+    {
+        return Err(Error::usage(
+            why,
+            "pass a `--daily` at or below `--monthly`",
+        ));
+    }
     let body = HermesUsageLimitsBody {
         monthly_cap_micros: cap_to_change(args.monthly),
         routine_daily_cap_micros: cap_to_change(args.daily),
@@ -498,6 +515,20 @@ fn caps(ctx: &Context<'_>, client: &Client, args: &HermesCaps) -> Result<Printed
         || {
             let current_doc = ctx.send(client, &read_req)?.json()?;
             let current: HermesUsageLimitsView = view_of(&current_doc);
+            match caps_conflict(args, &current) {
+                Some(CapsConflict::DailyAboveMonthly(why)) => {
+                    return Err(Error::new(
+                        Failure::Validation,
+                        format!("cannot {}: {why}", describe_caps_action(args)),
+                    )
+                    .with_hint("pass a `--daily` at or below the monthly cap, or raise `--monthly` with it"));
+                }
+                Some(CapsConflict::CutLeavesDailyAbove(why)) => ctx.run_warning(&format!(
+                    "{why}: the monthly cap stops spend first; pass a `--daily` at or below it \
+                     to lower the daily cap too"
+                )),
+                None => {}
+            }
             if caps_may_increase(args, &current) {
                 Ok(Decided::asked(
                     write_req.clone(),
@@ -538,6 +569,66 @@ const fn single_cap_may_increase(new_cap: Option<HermesUsdCap>, current: Option<
         (Some(HermesUsdCap::Clear), Some(_)) | (Some(HermesUsdCap::Micros(_)), None) => true,
         (Some(HermesUsdCap::Micros(next)), Some(prev)) => next > prev,
     }
+}
+
+/// Why a daily cap of `daily` micro-USD cannot go with a monthly cap of `monthly`, or `None`
+/// when it can: a daily cap above the monthly cap could never be reached.
+fn daily_above_monthly(daily: u64, monthly: u64) -> Option<String> {
+    (daily > monthly).then(|| {
+        format!(
+            "the daily cap `${}` is above the monthly cap `${}`, so it could never be reached",
+            format_micros_as_usd(daily),
+            format_micros_as_usd(monthly)
+        )
+    })
+}
+
+/// A daily cap that would be above the monthly cap once `hippius hermes caps` writes, against
+/// the caps stored (the flags alone are checked before anything is read).
+#[derive(Debug, PartialEq, Eq)]
+enum CapsConflict {
+    /// `--daily` raises the daily cap above the monthly cap: refused, `validation`.
+    DailyAboveMonthly(String),
+    /// A cut (`--monthly` below the stored daily cap, or `--daily` lowered but still above
+    /// the monthly cap) leaves the daily cap above the monthly cap: a cut goes through
+    /// unasked (tenet 5), with a warning.
+    CutLeavesDailyAbove(String),
+}
+
+/// The [`CapsConflict`] `args` would leave over the stored caps `current`, or `None`. A cap
+/// reset to the account default, or one never set, is not compared, as its amount is unknown.
+fn caps_conflict(args: &HermesCaps, current: &HermesUsageLimitsView) -> Option<CapsConflict> {
+    let (monthly, daily) = caps_after_write(args, current)?;
+    let why = daily_above_monthly(daily, monthly)?;
+    let cur_daily = current
+        .routine_daily_cap_micros
+        .or(current.daily_cap_micros);
+    Some(
+        if matches!(args.daily, Some(HermesUsdCap::Micros(_)))
+            && single_cap_may_increase(args.daily, cur_daily)
+        {
+            CapsConflict::DailyAboveMonthly(why)
+        } else {
+            CapsConflict::CutLeavesDailyAbove(why)
+        },
+    )
+}
+
+/// The monthly and daily caps in micro-USD that `args` leaves in place over `current`, or
+/// `None` when either would be unset or reset to the account default, which is not known here.
+fn caps_after_write(args: &HermesCaps, current: &HermesUsageLimitsView) -> Option<(u64, u64)> {
+    let after = |new_cap: Option<HermesUsdCap>, current: Option<u64>| match new_cap {
+        None => current,
+        Some(HermesUsdCap::Clear) => None,
+        Some(HermesUsdCap::Micros(m)) => Some(m),
+    };
+    let cur_daily = current
+        .routine_daily_cap_micros
+        .or(current.daily_cap_micros);
+    Some((
+        after(args.monthly, current.monthly_cap_micros)?,
+        after(args.daily, cur_daily)?,
+    ))
 }
 
 fn caps_may_increase(args: &HermesCaps, current: &HermesUsageLimitsView) -> bool {
@@ -679,5 +770,102 @@ mod tests {
             json!({ "dashboard_password": "legacy-secret" })
         );
         assert_eq!(strip_empty_one_time_secrets(Value::Null), Value::Null);
+    }
+
+    #[test]
+    fn a_daily_cap_above_the_monthly_cap_is_refused_against_the_flags_and_the_stored_caps() {
+        assert_eq!(daily_above_monthly(15_000_000, 50_000_000), None);
+        assert_eq!(daily_above_monthly(50_000_000, 50_000_000), None);
+        assert_eq!(
+            daily_above_monthly(5_000_000, 1_000_000).as_deref(),
+            Some(
+                "the daily cap `$5.00` is above the monthly cap `$1.00`, so it could never be \
+                 reached"
+            )
+        );
+
+        let caps = |monthly, daily| HermesCaps { monthly, daily };
+        let stored = HermesUsageLimitsView {
+            monthly_cap_micros: Some(50_000_000),
+            routine_daily_cap_micros: Some(15_000_000),
+            daily_cap_micros: None,
+        };
+        let micros = |m| Some(HermesUsdCap::Micros(m));
+        // A flag replaces the stored cap it names and keeps the other.
+        assert_eq!(
+            caps_after_write(&caps(None, micros(60_000_000)), &stored),
+            Some((50_000_000, 60_000_000))
+        );
+        assert_eq!(
+            caps_after_write(&caps(micros(10_000_000), None), &stored),
+            Some((10_000_000, 15_000_000))
+        );
+        // The older `daily_cap_micros` spelling counts as the stored daily cap.
+        let legacy = HermesUsageLimitsView {
+            routine_daily_cap_micros: None,
+            daily_cap_micros: Some(15_000_000),
+            ..stored
+        };
+        assert_eq!(
+            caps_after_write(&caps(micros(10_000_000), None), &legacy),
+            Some((10_000_000, 15_000_000))
+        );
+        // Raising the daily cap above the stored monthly cap is refused...
+        assert_eq!(
+            caps_conflict(&caps(None, micros(60_000_000)), &stored),
+            Some(CapsConflict::DailyAboveMonthly(
+                "the daily cap `$60.00` is above the monthly cap `$50.00`, so it could never be \
+                 reached"
+                    .to_owned()
+            ))
+        );
+        // ...but a monthly cut below the stored daily cap, `0` (block all) included, goes
+        // through with a warning, and so does a daily cap at or below the monthly cap.
+        for cut in [10_000_000, 0] {
+            assert!(
+                matches!(
+                    caps_conflict(&caps(micros(cut), None), &stored),
+                    Some(CapsConflict::CutLeavesDailyAbove(_))
+                ),
+                "{cut}"
+            );
+        }
+        assert_eq!(
+            caps_conflict(&caps(None, micros(50_000_000)), &stored),
+            None
+        );
+        assert_eq!(
+            caps_conflict(&caps(micros(20_000_000), micros(10_000_000)), &stored),
+            None
+        );
+        // After such a cut ($10 monthly, $15 daily), a lower daily cap still above the
+        // monthly cap is a cut too, and warned; a higher one is refused.
+        let after_cut = HermesUsageLimitsView {
+            monthly_cap_micros: Some(10_000_000),
+            ..stored
+        };
+        assert!(matches!(
+            caps_conflict(&caps(None, micros(12_000_000)), &after_cut),
+            Some(CapsConflict::CutLeavesDailyAbove(_))
+        ));
+        assert!(matches!(
+            caps_conflict(&caps(None, micros(16_000_000)), &after_cut),
+            Some(CapsConflict::DailyAboveMonthly(_))
+        ));
+        // A cap reset to the account default, or one never set, is not compared.
+        assert_eq!(
+            caps_after_write(
+                &caps(Some(HermesUsdCap::Clear), micros(60_000_000)),
+                &stored
+            ),
+            None
+        );
+        assert_eq!(
+            caps_after_write(
+                &caps(None, micros(60_000_000)),
+                &HermesUsageLimitsView::default()
+            ),
+            None
+        );
     }
 }

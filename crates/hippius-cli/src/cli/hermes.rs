@@ -100,7 +100,8 @@ pub(crate) fn spki_sha256_arg(raw: &str) -> Result<String, String> {
 
 /// Parses a non-negative USD string (with up to 7 fractional digits, or more when trailing zeros)
 /// into integer micro-USD (`round(usd * 1_000_000)`, half-away-from-zero on the 7th decimal digit,
-/// using exact integer arithmetic with zero floating-point drift).
+/// using exact integer arithmetic with zero floating-point drift). A non-zero amount that rounds
+/// to `0` micro-USD is refused, since a `0` cap blocks all inference.
 pub(crate) fn parse_usd_to_micros(raw: &str) -> Result<u64, String> {
     let refusal = || {
         "a spend cap is a non-negative USD amount, such as `50`, `15.25`, or `0.125` (or `none` \
@@ -122,10 +123,18 @@ pub(crate) fn parse_usd_to_micros(raw: &str) -> Result<u64, String> {
         .parse()
         .expect("padded_7[..7] holds 7 ASCII digits");
     let micros_frac = (tenths_of_micro + 5) / 10;
-    whole
+    let micros = whole
         .checked_mul(MICROS_PER_USD)
         .and_then(|w| w.checked_add(micros_frac))
-        .ok_or_else(refusal)
+        .ok_or_else(refusal)?;
+    if micros == 0 && tenths_of_micro > 0 {
+        return Err(
+            "a spend cap above `$0` and below `$0.0000005` rounds to `$0`, which blocks all \
+             inference: the smallest such cap is `0.000001`, and `0` blocks inference on purpose"
+                .to_owned(),
+        );
+    }
+    Ok(micros)
 }
 
 /// Formats integer micro-USD (`1_000_000 = $1.00`) into a clean decimal USD string (`"50.00"`,
@@ -414,9 +423,14 @@ pub(crate) struct HermesLaunch {
     )]
     pub(crate) model: String,
     /// Optional monthly SayGM inference spend cap in USD (sent atomically as monthly_cap_micros)
+    ///
+    /// A non-zero amount that rounds to $0 (below $0.0000005) is refused; 0 blocks all inference.
     #[arg(long, value_name = "USD", value_parser = parse_usd_to_micros)]
     pub(crate) monthly_cap: Option<u64>,
     /// Optional daily routine SayGM inference spend cap in USD (sent atomically as routine_daily_cap_micros)
+    ///
+    /// A non-zero amount that rounds to $0 (below $0.0000005) is refused, and a daily cap above
+    /// --monthly-cap exits 2 usage.
     #[arg(long, value_name = "USD", value_parser = parse_usd_to_micros)]
     pub(crate) daily_cap: Option<u64>,
     /// Scheduled encrypted S3 backup interval
@@ -495,9 +509,18 @@ pub(crate) struct HermesUsage {
 #[derive(Debug, Args)]
 pub(crate) struct HermesCaps {
     /// Set the monthly SayGM spend cap in USD (such as 50 or 12.50), or none to reset to default
+    ///
+    /// A non-zero amount that rounds to $0 (below $0.0000005) is refused; 0 blocks all inference.
+    /// A cut below the daily cap stored goes through, with a warning that the daily cap is above
+    /// it.
     #[arg(long, value_name = "USD", value_parser = HermesUsdCap::parse)]
     pub(crate) monthly: Option<HermesUsdCap>,
     /// Set the daily routine SayGM spend cap in USD (such as 15 or 2.50), or none to reset to default
+    ///
+    /// A non-zero amount that rounds to $0 (below $0.0000005) is refused; 0 blocks all inference.
+    /// A daily cap above --monthly exits 2 usage, and a raise above the monthly cap stored exits
+    /// 1 validation; a cut still above it goes through, with a warning. A cap reset to the account default is not compared, and --dry-run, which
+    /// reads nothing, compares the two flags only.
     #[arg(long, value_name = "USD", value_parser = HermesUsdCap::parse)]
     pub(crate) daily: Option<HermesUsdCap>,
 }
@@ -598,6 +621,19 @@ mod tests {
         for bad in ["", "-5", "+5", "abc", ".5", "5.", "0.12345678"] {
             assert!(parse_usd_to_micros(bad).is_err(), "{bad}");
         }
+
+        // A non-zero amount that rounds to $0 would block all inference, so it is refused;
+        // `0` itself still means "block", and half a micro-USD rounds up to one.
+        for rounds_to_zero in ["0.0000001", "0.0000004", "$0.0000004", "0.00000040"] {
+            let refusal = parse_usd_to_micros(rounds_to_zero).unwrap_err();
+            assert!(
+                refusal.contains("rounds to `$0`"),
+                "{rounds_to_zero}: {refusal}"
+            );
+        }
+        assert_eq!(parse_usd_to_micros("0.0000000").unwrap(), 0);
+        assert_eq!(parse_usd_to_micros("0.0000005").unwrap(), 1);
+        assert_eq!(parse_usd_to_micros("0.000001").unwrap(), 1);
 
         assert_eq!(format_micros_as_usd(0), "0.00");
         assert_eq!(format_micros_as_usd(50_000_000), "50.00");
