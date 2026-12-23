@@ -333,7 +333,7 @@ fn vms_ssh_enforces_pre_auth_sha256_kex_probe_hash_known_hosts_no_and_secret_sto
 
     // 1. Empty probe fails closed BEFORE `===REAL===` is ever executed!
     Hippius::against(&home, &srv)
-        .env("HIPPIUS_SSH_BIN", mock_ssh.to_str().expect("utf8"))
+        .env("HIPPIUS_TEST_SSH_BIN", mock_ssh.to_str().expect("utf8"))
         .run(&["compute", "vms", "ssh", "vm-1a2b"])
         .fails(1, "validation");
     let after_empty_probe = std::fs::read_to_string(&argv_out).expect("read log");
@@ -343,7 +343,7 @@ fn vms_ssh_enforces_pre_auth_sha256_kex_probe_hash_known_hosts_no_and_secret_sto
     // 2. Matching probe pins host key and runs real ssh with StrictHostKeyChecking=yes and HashKnownHosts=no!
     drop(std::fs::remove_file(&argv_out));
     let run_ok = Hippius::against(&home, &srv)
-        .env("HIPPIUS_SSH_BIN", mock_ssh.to_str().expect("utf8"))
+        .env("HIPPIUS_TEST_SSH_BIN", mock_ssh.to_str().expect("utf8"))
         .env("MOCK_PROBE_KEY", "vm-1a2b ssh-ed25519 YWJj")
         .run(&[
             "compute",
@@ -382,7 +382,7 @@ fn vms_ssh_enforces_pre_auth_sha256_kex_probe_hash_known_hosts_no_and_secret_sto
     // 3. `ssh`'s own failure (255) is unavailable; the session ran, pinned to the API's key.
     drop(std::fs::remove_file(&argv_out));
     let own = Hippius::against(&home, &srv)
-        .env("HIPPIUS_SSH_BIN", mock_ssh.to_str().expect("utf8"))
+        .env("HIPPIUS_TEST_SSH_BIN", mock_ssh.to_str().expect("utf8"))
         .env("MOCK_SSH_EXIT", "255")
         .run(&["compute", "vms", "ssh", "vm-1a2b"])
         .fails(1, "unavailable");
@@ -404,7 +404,7 @@ fn vms_ssh_enforces_pre_auth_sha256_kex_probe_hash_known_hosts_no_and_secret_sto
     // 3b. Any other status is the remote command's: validation, with the status.
     drop(std::fs::remove_file(&argv_out));
     let remote = Hippius::against(&home, &srv)
-        .env("HIPPIUS_SSH_BIN", mock_ssh.to_str().expect("utf8"))
+        .env("HIPPIUS_TEST_SSH_BIN", mock_ssh.to_str().expect("utf8"))
         .env("MOCK_SSH_EXIT", "3")
         .run(&["compute", "vms", "ssh", "vm-1a2b", "--", "false"])
         .fails(1, "validation");
@@ -416,7 +416,7 @@ fn vms_ssh_enforces_pre_auth_sha256_kex_probe_hash_known_hosts_no_and_secret_sto
 
     // 4. An unsupported fingerprint format fails closed.
     Hippius::against(&home, &srv)
-        .env("HIPPIUS_SSH_BIN", mock_ssh.to_str().expect("utf8"))
+        .env("HIPPIUS_TEST_SSH_BIN", mock_ssh.to_str().expect("utf8"))
         .run(&["compute", "vms", "ssh", "vm-1a2b"])
         .fails(1, "validation");
 

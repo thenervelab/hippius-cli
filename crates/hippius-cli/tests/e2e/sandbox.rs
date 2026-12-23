@@ -2008,7 +2008,7 @@ fn convert_to_vm_validates_flags_dry_runs_generates_keys_polls_and_handles_parti
     assert_eq!(dry_skip["requests"].as_array().expect("reqs").len(), 2);
     assert_eq!(dry_skip["requests"][1]["body"]["ssh_key_ids"], json!([7]));
 
-    // 3. Auto-generate `~/.config/hippius/vm_ssh/id_ed25519` via `HIPPIUS_SSH_KEYGEN_BIN`,
+    // 3. Auto-generate `~/.config/hippius/vm_ssh/id_ed25519` via `HIPPIUS_TEST_SSH_KEYGEN_BIN`,
     // poll VM `provisioning -> running`, and delete source sandbox!
     let mock_keygen = home.file(
         "mock_keygen.sh",
@@ -2032,7 +2032,7 @@ fn convert_to_vm_validates_flags_dry_runs_generates_keys_polls_and_handles_parti
     )]);
     Hippius::against(&home, &srv_kg_fail)
         .env(
-            "HIPPIUS_SSH_KEYGEN_BIN",
+            "HIPPIUS_TEST_SSH_KEYGEN_BIN",
             mock_keygen.to_str().expect("utf8"),
         )
         .env("MOCK_KEYGEN_FAIL", "1")
@@ -2077,7 +2077,7 @@ fn convert_to_vm_validates_flags_dry_runs_generates_keys_polls_and_handles_parti
     ]);
     let promoted = Hippius::against(&home, &srv_ok)
         .env(
-            "HIPPIUS_SSH_KEYGEN_BIN",
+            "HIPPIUS_TEST_SSH_KEYGEN_BIN",
             mock_keygen.to_str().expect("utf8"),
         )
         .run(&[

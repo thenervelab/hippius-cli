@@ -1,7 +1,6 @@
 //! `hippius compute vms ssh` and `hippius compute vms ssh-proxy`: zero-install encrypted OpenSSH
 //! access to running VMs over the private overlay network via single-use WebSocket SSH tickets.
 
-use std::ffi::OsString;
 use std::fs::{File, Permissions};
 use std::io::Read as _;
 use std::os::unix::fs::{DirBuilderExt as _, MetadataExt as _, PermissionsExt as _};
@@ -141,7 +140,7 @@ pub(in crate::commands) fn run_vm_ssh_session(
     let proxy_cmd = build_proxy_command(exe, ctx, spec.vm_id)?;
     let ssh_bin = match spec.ssh_bin_override {
         Some(p) => p.to_path_buf(),
-        None => resolve_bin_override("HIPPIUS_SSH_BIN", "ssh")?,
+        None => ssh_program(),
     };
 
     if let HostKeyPlan::ProbeSha256BeforeAuth(expected_sha) = &host_plan {
@@ -360,30 +359,27 @@ fn home_dir() -> Option<PathBuf> {
     context::env_os("HOME").map(PathBuf::from)
 }
 
-pub(in crate::commands) fn resolve_bin_override(
-    env_var: &'static str,
-    default_bin: &'static str,
-) -> Result<PathBuf> {
-    parse_bin_override(env_var, context::env_os(env_var), default_bin)
+/// The OpenSSH client to run: `ssh` on `PATH`. A debug build runs the program
+/// `HIPPIUS_TEST_SSH_BIN` names instead, so the test suite runs a fake; a release build has no
+/// such variable, as with the poll interval (`commands::poll`).
+fn ssh_program() -> PathBuf {
+    #[cfg(debug_assertions)]
+    let program = context::env_os("HIPPIUS_TEST_SSH_BIN");
+    #[cfg(not(debug_assertions))]
+    let program: Option<std::ffi::OsString> = None;
+    let on_path = PathBuf::from("ssh");
+    program.map_or(on_path, PathBuf::from)
 }
 
-fn parse_bin_override(
-    env_var: &'static str,
-    raw: Option<OsString>,
-    default_bin: &'static str,
-) -> Result<PathBuf> {
-    if let Some(val) = raw {
-        let Ok(text) = val.into_string() else {
-            return Err(Error::usage(
-                format!("`{env_var}` is not valid UTF-8"),
-                format!("unset `{env_var}` or set it to a valid executable path"),
-            ));
-        };
-        if !text.is_empty() {
-            return Ok(PathBuf::from(text));
-        }
-    }
-    Ok(PathBuf::from(default_bin))
+/// The key generator to run: `ssh-keygen` on `PATH`, or in a debug build the program
+/// `HIPPIUS_TEST_SSH_KEYGEN_BIN` names, as [`ssh_program`] does.
+fn ssh_keygen_program() -> PathBuf {
+    #[cfg(debug_assertions)]
+    let program = context::env_os("HIPPIUS_TEST_SSH_KEYGEN_BIN");
+    #[cfg(not(debug_assertions))]
+    let program: Option<std::ffi::OsString> = None;
+    let on_path = PathBuf::from("ssh-keygen");
+    program.map_or(on_path, PathBuf::from)
 }
 
 fn resolve_ssh_user(flag_user: Option<&str>, ticket_user: Option<&str>) -> Result<String> {
@@ -634,12 +630,12 @@ fn check_file_uid(uid: u32, euid: u32, path: &Path) -> Result<()> {
 }
 
 /// Resolves or auto-generates `~/.config/hippius/vm_ssh/id_ed25519` (`0600`) and `.pub` via
-/// `ssh-keygen` (overridable via `HIPPIUS_SSH_KEYGEN_BIN`), never deleting an existing
+/// `ssh-keygen` ([`ssh_keygen_program`]), never deleting an existing
 /// `id_ed25519` private key if `id_ed25519.pub` is missing.
 pub(in crate::commands) fn ensure_or_generate_default_vm_ssh_keypair(
     vm_ssh_dir: &Path,
 ) -> Result<(PathBuf, String)> {
-    let keygen_bin = resolve_bin_override("HIPPIUS_SSH_KEYGEN_BIN", "ssh-keygen")?;
+    let keygen_bin = ssh_keygen_program();
     ensure_or_generate_vm_ssh_keypair_with_bin(vm_ssh_dir, &keygen_bin)
 }
 
@@ -989,7 +985,7 @@ fn single_quote_proxy_word(word: &str, what: &str) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use std::ffi::OsStr;
-    use std::os::unix::ffi::{OsStrExt as _, OsStringExt as _};
+    use std::os::unix::ffi::OsStrExt as _;
 
     use clap::Parser as _;
 
@@ -997,10 +993,6 @@ mod tests {
     use crate::cli::Cli;
 
     #[test]
-    #[expect(
-        clippy::too_many_lines,
-        reason = "exercises ProxyCommand escaping, known_hosts formatting, and low-level error helpers"
-    )]
     fn proxy_command_and_low_level_helpers_cover_every_branch() {
         let cli = Cli::try_parse_from([
             "hippius",
@@ -1057,27 +1049,6 @@ mod tests {
         assert_eq!(
             prefix_leading_dash_path(Path::new("normal")),
             Path::new("normal")
-        );
-        assert_eq!(
-            parse_bin_override("HIPPIUS_SSH_BIN", None, "ssh").unwrap(),
-            Path::new("ssh")
-        );
-        assert_eq!(
-            parse_bin_override("HIPPIUS_SSH_BIN", Some(OsString::new()), "ssh").unwrap(),
-            Path::new("ssh")
-        );
-        assert_eq!(
-            parse_bin_override("HIPPIUS_SSH_BIN", Some(OsString::from("/bin/myssh")), "ssh")
-                .unwrap(),
-            Path::new("/bin/myssh")
-        );
-        assert!(
-            parse_bin_override(
-                "HIPPIUS_SSH_BIN",
-                Some(OsString::from_vec(vec![0xff])),
-                "ssh"
-            )
-            .is_err()
         );
         check_file_uid(1000, 1000, Path::new("/tmp/kh")).unwrap();
         check_file_uid(1000, 0, Path::new("/tmp/kh")).unwrap();

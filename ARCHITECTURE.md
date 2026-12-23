@@ -415,6 +415,10 @@ and `--debug` lines go to stderr through `context`.
   place of the system's (`commands/auth/device.rs`), so no test opens a browser on macOS,
   where the opener is `/usr/bin/open` and not looked up on `PATH`. It is compiled only with
   debug assertions, as the poll interval is.
+- **OpenSSH**: a debug build runs the programs `HIPPIUS_TEST_SSH_BIN` and
+  `HIPPIUS_TEST_SSH_KEYGEN_BIN` name in place of `ssh` and `ssh-keygen`
+  (`commands/compute/vms/ssh.rs`), so the e2e tests of `compute vms ssh` and `sandbox
+  convert-to-vm` run fakes. A release build reads neither and runs the ones on `PATH`.
 - **Scripts**: `crates/hippius-cli/tests/scripts/` runs the shell scripts in `scripts/` and
   the release workflow's guards against local files and a local server.
 - **Coverage** is a gate: 100% of lines under `src/` and `build.rs`, and a ratchet on
