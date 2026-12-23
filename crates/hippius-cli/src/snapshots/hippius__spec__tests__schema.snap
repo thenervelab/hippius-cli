@@ -18562,7 +18562,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": "127.0.0.1:9119",
-          "help": "Local TCP address and port to listen on (non-loopback addresses require --allow-lan)"
+          "help": "Local TCP address and port to listen on: IP:PORT, localhost:PORT, or :PORT for 127.0.0.1 (:0 for an ephemeral port); non-loopback addresses require --allow-lan"
         },
         {
           "name": "--allow-lan",

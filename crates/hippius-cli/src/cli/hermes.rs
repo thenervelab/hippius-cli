@@ -197,19 +197,30 @@ impl HermesBackupEvery {
     }
 }
 
-/// Parses `--bind <HOST:PORT>` for `hippius hermes tunnel` (supporting `127.0.0.1:9119`,
-/// `[::1]:9119`, `localhost:9119`, or `:0` ephemeral ports).
+/// Parses `--bind <ADDR>` for `hippius hermes tunnel` (supporting `127.0.0.1:9119`,
+/// `[::1]:9119`, `localhost:9119`, or `:9119`). A host left out, or `localhost`, is
+/// `127.0.0.1`; port `0` asks the OS for an ephemeral port, which the listening line reports.
+/// The port of the `localhost:` and `:` forms is ASCII digits only (no sign), and leading zeros
+/// are accepted, as [`SocketAddr`]'s own parser accepts them for `IP:PORT`.
 pub(crate) fn parse_tunnel_bind(raw: &str) -> Result<SocketAddr, String> {
     let trimmed = raw.trim();
     if let Ok(addr) = trimmed.parse::<SocketAddr>() {
         return Ok(addr);
     }
-    if let Some(port_str) = trimmed.strip_prefix("localhost:")
+    if let Some(port_str) = trimmed
+        .strip_prefix("localhost:")
+        .or_else(|| trimmed.strip_prefix(':'))
+        && !port_str.is_empty()
+        && port_str.bytes().all(|byte| byte.is_ascii_digit())
         && let Ok(port) = port_str.parse::<u16>()
     {
         return Ok(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port));
     }
-    Err("a tunnel bind address is `IP:PORT` (such as `127.0.0.1:9119` or `[::1]:9119`)".to_owned())
+    Err(
+        "a tunnel bind address is `IP:PORT`, `localhost:PORT` or `:PORT` (such as \
+         `127.0.0.1:9119`, `[::1]:9119` or `:0` for an ephemeral port)"
+            .to_owned(),
+    )
 }
 
 #[derive(Debug, Subcommand)]
@@ -545,7 +556,7 @@ pub(crate) struct HermesRestore {
 pub(crate) struct HermesTunnel {
     #[command(flatten)]
     pub(crate) vm: HermesTarget,
-    /// Local TCP address and port to listen on (non-loopback addresses require --allow-lan)
+    /// Local TCP address and port to listen on: IP:PORT, localhost:PORT, or :PORT for 127.0.0.1 (:0 for an ephemeral port); non-loopback addresses require --allow-lan
     #[arg(
         long,
         value_name = "ADDR",
@@ -624,19 +635,47 @@ mod tests {
         assert_eq!(HermesBackupEvery::TwentyFourHours.seconds(), 86_400);
         assert_eq!(HermesBackupEvery::Off.seconds(), 0);
 
-        assert_eq!(
-            parse_tunnel_bind("127.0.0.1:9119").unwrap().to_string(),
-            "127.0.0.1:9119"
-        );
-        assert_eq!(
-            parse_tunnel_bind("[::1]:9119").unwrap().to_string(),
-            "[::1]:9119"
-        );
-        assert_eq!(
-            parse_tunnel_bind("localhost:9119").unwrap().to_string(),
-            "127.0.0.1:9119"
-        );
-        assert!(parse_tunnel_bind("bad-bind").is_err());
+        for (good, parsed) in [
+            ("127.0.0.1:9119", "127.0.0.1:9119"),
+            ("[::1]:9119", "[::1]:9119"),
+            ("localhost:9119", "127.0.0.1:9119"),
+            (":9119", "127.0.0.1:9119"),
+            (":0", "127.0.0.1:0"),
+            (" :0 ", "127.0.0.1:0"),
+            ("localhost:0", "127.0.0.1:0"),
+            ("127.0.0.1:0", "127.0.0.1:0"),
+            ("[::1]:0", "[::1]:0"),
+            // Leading zeros are accepted, as `SocketAddr` accepts them for `IP:PORT`.
+            (":09119", "127.0.0.1:9119"),
+            ("localhost:00", "127.0.0.1:0"),
+            ("127.0.0.1:09119", "127.0.0.1:9119"),
+        ] {
+            assert_eq!(
+                parse_tunnel_bind(good).unwrap().to_string(),
+                parsed,
+                "{good:?}"
+            );
+        }
+        for bad in [
+            "bad-bind",
+            ":",
+            ":+0",
+            "localhost:+0",
+            ":-1",
+            ":65536",
+            ": 0",
+            "::0",
+            "localhost:",
+            "127.0.0.1",
+        ] {
+            let err = parse_tunnel_bind(bad).unwrap_err();
+            assert_eq!(
+                err,
+                "a tunnel bind address is `IP:PORT`, `localhost:PORT` or `:PORT` (such as \
+                 `127.0.0.1:9119`, `[::1]:9119` or `:0` for an ephemeral port)",
+                "{bad:?}"
+            );
+        }
 
         assert!(hermes_model_id("claude-sonnet-5-5").is_ok());
         assert!(hermes_model_id("anthropic/claude-sonnet-5-5").is_ok());

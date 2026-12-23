@@ -890,7 +890,7 @@ fn tunnel_refuses_non_loopback_without_allow_lan_and_fails_closed_per_connection
             "tunnel",
             VM_ID,
             "--bind",
-            "127.0.0.1:0",
+            ":0",
             "--max-connections",
             "1",
             "--pin-spki-sha256",
@@ -898,6 +898,10 @@ fn tunnel_refuses_non_loopback_without_allow_lan_and_fails_closed_per_connection
         ],
         Announced::OnStdout,
         |listening| {
+            // `:0` is `127.0.0.1:0`; the listening document names the port the OS chose.
+            let document: Value = serde_json::from_str(listening).unwrap();
+            assert_eq!(document["listening"]["bind"], "127.0.0.1", "{listening}");
+            assert_ne!(document["listening"]["local_port"], 0, "{listening}");
             let mut browser = connect_to_tunnel(listening);
             browser
                 .write_all(b"GET /api/health HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
@@ -989,7 +993,8 @@ fn tunnel_refuses_non_loopback_without_allow_lan_and_fails_closed_per_connection
             "tunnel",
             VM_ID,
             "--bind",
-            "127.0.0.1:0",
+            // `:0` is `127.0.0.1:0`; the forwarding line names the port the OS chose.
+            ":0",
             "--max-connections",
             "1",
             "--pin-spki-sha256",
