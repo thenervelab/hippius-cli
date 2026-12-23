@@ -37,6 +37,7 @@ use crate::encode::hex;
 use crate::error::{Error, Result};
 use crate::private_file::{Guarded, NamedBy, PrivateFile, utf8_text};
 use crate::source::Source;
+use crate::url::Origin;
 
 /// The signing context of a Substrate sr25519 signature (`sp_core::sr25519`), which the API
 /// verifies a gamma link's signature against.
@@ -185,24 +186,40 @@ impl WalletKey {
         self.hotkey.ss58_address()
     }
 
-    /// Signs `message` (after validating `check_wallet_login` against this wallet's derived EVM and
-    /// Substrate addresses) with both EIP-191 `personal_sign` (`secp256k1` recoverable ECDSA) and
-    /// raw-bytes Substrate `sr25519` (never `<Bytes>`-wrapped).
+    /// Signs `message`, which the API at `api_origin` sent, with both EIP-191 `personal_sign`
+    /// (`secp256k1` recoverable ECDSA) and raw-bytes Substrate `sr25519` (never
+    /// `<Bytes>`-wrapped), once it reads as a Hippius wallet sign-in challenge of this wallet
+    /// key for that API: the domain-less legacy form only from `https://api.hippius.com` (or,
+    /// in the `test-support` build the e2e suite runs, an API on this machine), and a Sign-In
+    /// with Ethereum message only for the API's own host or the `console.` host beside an
+    /// `api.` one.
+    ///
+    /// The challenge is bound to `api_origin` so that an API origin set by `--api-url` or
+    /// `HIPPIUS_API_URL` cannot relay another site's challenge, or the Hippius API's own, and
+    /// sign in there with the signatures.
     ///
     /// # Errors
     ///
     /// `internal` when `message` does not read as a Hippius wallet sign-in challenge for this
-    /// wallet key carrying `challenge`; nothing is signed.
-    pub fn sign_wallet_login(&self, message: &str, challenge: &str) -> Result<WalletSignatures> {
-        check_wallet_login(message, challenge, self.evm_address(), self.ss58_address()).map_err(
-            |why| {
-                Error::internal(format!(
-                    "the wallet sign-in challenge {why}, so `hippius` signed nothing: a message \
-                     that is not a Hippius sign-in challenge could be a hotkey link or an \
-                     extrinsic payload"
-                ))
-            },
-        )?;
+    /// wallet key carrying `challenge` from the API at `api_origin`; nothing is signed, and the
+    /// hint names the sign-in routes that need no challenge.
+    pub fn sign_wallet_login(
+        &self,
+        message: &str,
+        challenge: &str,
+        api_origin: &str,
+    ) -> Result<WalletSignatures> {
+        let wallet = (self.evm_address(), self.ss58_address());
+        check_wallet_login(message, challenge, api_origin, wallet).map_err(|why| {
+            Error::internal(format!(
+                "the wallet sign-in challenge {why}, so `hippius` signed nothing: a message \
+                 that is not a Hippius sign-in challenge of this API could be a sign-in \
+                 relayed from another site, a hotkey link, or an extrinsic payload"
+            ))
+            .with_hint(
+                "sign in to this API with `hippius auth login --web` or a token file instead",
+            )
+        })?;
         let signature = Zeroizing::new(self.evm.sign_eip191(message.as_bytes()));
         let substrate_signature = Zeroizing::new(format!(
             "0x{}",
@@ -290,7 +307,7 @@ const ETH_PREAMBLE_SUFFIX: &str = " wants you to sign in with your Ethereum acco
 const SUBSTRATE_PREAMBLE_SUFFIX: &str = " wants you to sign in with your Substrate account:";
 
 /// Why `message` is not a Hippius wallet sign-in challenge carrying `challenge` for
-/// `(expected_evm, expected_ss58)`, or `Ok`:
+/// `(expected_evm, expected_ss58)` from the API at `api_origin`, or `Ok`:
 /// - `challenge` must be 1 to 128 ASCII alphanumeric, `-`, or `_` bytes and appear in `message`;
 /// - `message` must be 33 to [`MAX_CHALLENGE_BYTES`] bytes (never a 32-byte Substrate extrinsic
 ///   digest), hold no control character other than `\n`, hold no Unicode line/paragraph separator,
@@ -299,15 +316,22 @@ const SUBSTRATE_PREAMBLE_SUFFIX: &str = " wants you to sign in with your Substra
 ///   (`Please sign this message to verify your ownership: <challenge>`) or parse line-by-line as a
 ///   strict EIP-4361 SIWE (or Substrate) Hippius sign-in message bound to `expected_evm` /
 ///   `expected_ss58`, `<domain>`, the exact Hippius statement, `URI`, `Version: 1`, `Chain ID` (for
-///   Ethereum SIWE), `Nonce: <challenge>`, RFC 3339 UTC `Issued At` / optional `Expiration Time`,
+///   Ethereum SIWE), `Nonce: <challenge>`, RFC 3339 `Issued At` / optional `Expiration Time`,
 ///   and optional `Resources: - urn:substrate:<expected_ss58>`, with zero unknown or trailing
-///   lines.
+///   lines;
+/// - the challenge must belong to `api_origin` (see [`SignInOrigin`]): the legacy form names no
+///   site, so it is signed only for the default API (and, in the `test-support` build, for an
+///   API on this machine, see [`LEGACY_ON_THIS_MACHINE`]), and the SIWE `domain`, which the
+///   `URI` repeats, must be a host of that API.
 pub(crate) fn check_wallet_login(
     message: &str,
     challenge: &str,
-    expected_evm: &str,
-    expected_ss58: &str,
+    api_origin: &str,
+    (expected_evm, expected_ss58): (&str, &str),
 ) -> std::result::Result<(), &'static str> {
+    let Some(origin) = SignInOrigin::of(api_origin) else {
+        return Err("came from an API origin that is not valid");
+    };
     if challenge.is_empty()
         || challenge.len() > 128
         || !challenge
@@ -335,16 +359,116 @@ pub(crate) fn check_wallet_login(
         return Err("message is a gamma link challenge, not a wallet sign-in");
     }
     if message.strip_prefix(WALLET_OWNERSHIP_PREFIX) == Some(challenge) {
-        return Ok(());
+        return if origin.signs_legacy_form(LEGACY_ON_THIS_MACHINE) {
+            Ok(())
+        } else {
+            Err("names no site, and `hippius` signs that form only for `https://api.hippius.com`")
+        };
     }
-    check_structured_sign_in(message, challenge, expected_evm, expected_ss58)
+    check_structured_sign_in(message, challenge, &origin, (expected_evm, expected_ss58))
+}
+
+/// Whether the domain-less legacy challenge is signed for an API on this machine.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LegacyOnThisMachine {
+    /// Refused, as for any API but the default one.
+    Refused,
+    /// Signed, as for the default API.
+    Signed,
+}
+
+/// The legacy form names no site, so an API on this machine that relays the default API's
+/// legacy challenge gets a sign-in there. Such an API need not be run by the phrase file's
+/// owner: another user on a shared host, a container's published port, or an `ssh -L` or
+/// `kubectl port-forward` to a remote API all listen on loopback, and none of them can read a
+/// 0600 phrase file. So only the `test-support` build, which the e2e suite runs against its
+/// loopback fake API and which no release enables, signs it there.
+const LEGACY_ON_THIS_MACHINE: LegacyOnThisMachine = if cfg!(any(test, feature = "test-support")) {
+    LegacyOnThisMachine::Signed
+} else {
+    LegacyOnThisMachine::Refused
+};
+
+/// The console host of the default API, where its sign-in page is.
+const CONSOLE_HOST: &str = "console.hippius.com";
+
+/// The API a wallet sign-in challenge came from, by what it may be a challenge of.
+#[derive(Debug, PartialEq, Eq)]
+enum SignInOrigin<'a> {
+    /// `https://api.hippius.com`: a challenge of `api.hippius.com` or of the console,
+    /// `console.hippius.com`, or one in the legacy form, which names no site.
+    Default,
+    /// `http://` or `https://` to `127.0.0.1` or `[::1]`: a challenge of `localhost` or
+    /// `127.0.0.1` on any port, and one in the legacy form only as
+    /// [`LEGACY_ON_THIS_MACHINE`] says.
+    ThisMachine,
+    /// Any other `https` origin: a challenge of its own host and port, or of the `console.`
+    /// host beside an `api.` one, on the default port.
+    Other { host: &'a str, port: u16 },
+}
+
+impl<'a> SignInOrigin<'a> {
+    /// The kind of `api_origin`, a normalized origin such as [`crate::Client::origin_str`]
+    /// gives; `None` for any other text.
+    fn of(api_origin: &'a str) -> Option<Self> {
+        let parsed = Origin::parse(api_origin).ok()?;
+        if parsed.as_str() != api_origin {
+            return None;
+        }
+        if parsed == Origin::parse(crate::config::DEFAULT_API_URL).ok()? {
+            return Some(Self::Default);
+        }
+        let (scheme, authority) = api_origin.split_once("://")?;
+        let (host, port) = match authority.rsplit_once(':') {
+            Some((host, port)) if !authority.ends_with(']') => (host, port.parse().ok()?),
+            _ => (authority, if scheme == "https" { 443 } else { 80 }),
+        };
+        if matches!(host, "127.0.0.1" | "[::1]") {
+            return Some(Self::ThisMachine);
+        }
+        Some(Self::Other { host, port })
+    }
+
+    /// Whether a challenge in the legacy form, which names no site, is signed for this API.
+    fn signs_legacy_form(&self, on_this_machine: LegacyOnThisMachine) -> bool {
+        match self {
+            Self::Default => true,
+            Self::ThisMachine => on_this_machine == LegacyOnThisMachine::Signed,
+            Self::Other { .. } => false,
+        }
+    }
+
+    /// Whether a SIWE `domain` (`host` or `host:port`, already checked by
+    /// [`is_valid_siwe_domain`]) is a site of this API.
+    fn has_domain(&self, domain: &str) -> bool {
+        let (host, port) = match domain.rsplit_once(':') {
+            Some((host, port)) => (host, port.parse::<u16>().ok()),
+            None => (domain, None),
+        };
+        let is = |name: &str| host.eq_ignore_ascii_case(name);
+        let on_default_port = matches!(port, None | Some(443));
+        match self {
+            Self::Default => on_default_port && (is("api.hippius.com") || is(CONSOLE_HOST)),
+            Self::ThisMachine => is("localhost") || is("127.0.0.1"),
+            Self::Other {
+                host: api_host,
+                port: api_port,
+            } => {
+                let own = is(api_host) && port.unwrap_or(443) == *api_port;
+                let console = api_host
+                    .strip_prefix("api.")
+                    .is_some_and(|rest| on_default_port && is(&format!("console.{rest}")));
+                own || console
+            }
+        }
+    }
 }
 
 fn check_structured_sign_in(
     message: &str,
     challenge: &str,
-    expected_evm: &str,
-    expected_ss58: &str,
+    origin: &SignInOrigin<'_>,
+    (expected_evm, expected_ss58): (&str, &str),
 ) -> std::result::Result<(), &'static str> {
     const NOT_CHALLENGE: &str = "message is not a Hippius wallet sign-in challenge";
     let lines: Vec<&str> = message.split('\n').collect();
@@ -362,6 +486,9 @@ fn check_structured_sign_in(
     if !is_valid_siwe_domain(domain) {
         return Err(NOT_CHALLENGE);
     }
+    if !origin.has_domain(domain) {
+        return Err("is for a site that is not this API's");
+    }
     if lines[1] != expected_addr {
         return Err("challenge address does not match the wallet key");
     }
@@ -374,7 +501,7 @@ fn check_structured_sign_in(
     let Some(uri) = lines.get(idx).and_then(|l| l.strip_prefix("URI: ")) else {
         return Err(NOT_CHALLENGE);
     };
-    if !uri_matches_domain(uri, domain) {
+    if !uri_matches_domain(uri, domain, origin) {
         return Err(NOT_CHALLENGE);
     }
     idx += 1;
@@ -405,7 +532,7 @@ fn check_structured_sign_in(
     let Some(issued) = lines.get(idx).and_then(|l| l.strip_prefix("Issued At: ")) else {
         return Err(NOT_CHALLENGE);
     };
-    if !is_valid_rfc3339_utc(issued) {
+    if crate::time::rfc3339(issued).is_none() {
         return Err(NOT_CHALLENGE);
     }
     idx += 1;
@@ -413,7 +540,7 @@ fn check_structured_sign_in(
         .get(idx)
         .and_then(|l| l.strip_prefix("Expiration Time: "))
     {
-        if !is_valid_rfc3339_utc(exp) {
+        if crate::time::rfc3339(exp).is_none() {
             return Err(NOT_CHALLENGE);
         }
         idx += 1;
@@ -459,10 +586,12 @@ fn is_valid_siwe_domain(domain: &str) -> bool {
         })
 }
 
-fn uri_matches_domain(uri: &str, domain: &str) -> bool {
-    let rest = uri
-        .strip_prefix("https://")
-        .or_else(|| uri.strip_prefix("http://"));
+/// Whether the SIWE `URI` is on `domain`, over `https`, or over plain `http` on this machine.
+fn uri_matches_domain(uri: &str, domain: &str, origin: &SignInOrigin<'_>) -> bool {
+    let rest = uri.strip_prefix("https://").or_else(|| {
+        uri.strip_prefix("http://")
+            .filter(|_| *origin == SignInOrigin::ThisMachine)
+    });
     let Some(rest) = rest else {
         return false;
     };
@@ -474,57 +603,6 @@ fn uri_matches_domain(uri: &str, domain: &str) -> bool {
         && path
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'/' | b'-' | b'.' | b'_'))
-}
-
-fn is_valid_rfc3339_utc(ts: &str) -> bool {
-    let b = ts.as_bytes();
-    if b.len() != 20
-        || b[4] != b'-'
-        || b[7] != b'-'
-        || b[10] != b'T'
-        || b[13] != b':'
-        || b[16] != b':'
-        || b[19] != b'Z'
-    {
-        return false;
-    }
-    let digits_at = |range: std::ops::Range<usize>| -> Option<u32> {
-        let slice = &ts[range];
-        slice
-            .bytes()
-            .all(|ch| ch.is_ascii_digit())
-            .then(|| slice.parse::<u32>().ok())
-            .flatten()
-    };
-    let (Some(year), Some(month), Some(day), Some(hour), Some(min), Some(sec)) = (
-        digits_at(0..4),
-        digits_at(5..7),
-        digits_at(8..10),
-        digits_at(11..13),
-        digits_at(14..16),
-        digits_at(17..19),
-    ) else {
-        return false;
-    };
-    year >= 2020
-        && (1..=12).contains(&month)
-        && (1..=days_in_month(year, month)).contains(&day)
-        && hour <= 23
-        && min <= 59
-        && sec <= 60
-}
-
-const fn is_leap_year(year: u32) -> bool {
-    (year.is_multiple_of(4) && !year.is_multiple_of(100)) || year.is_multiple_of(400)
-}
-
-const fn days_in_month(year: u32, month: u32) -> u32 {
-    match month {
-        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
-        4 | 6 | 9 | 11 => 30,
-        2 if is_leap_year(year) => 29,
-        _ => 28,
-    }
 }
 
 /// Generates a fresh 12-word English BIP-39 phrase from 128 bits of OS CSPRNG entropy.
@@ -546,52 +624,67 @@ fn phrase_from_entropy(entropy: &[u8; 16]) -> Zeroizing<String> {
     Zeroizing::new(mnemonic.to_string())
 }
 
-/// Checks that `path`, named by `flag`, is safe to generate a new wallet phrase into without
-/// writing anything yet (suitable for `--dry-run` and preflight checks): refuses symlinks,
-/// non-regular files, unprivate permissions, and read-only files, and returns `Ok(true)` when
-/// `path` already holds non-whitespace bytes so the caller can ask for confirmation (`--yes`).
-///
-/// # Errors
-///
-/// `usage` when `path` is unsafe or read-only.
-pub fn check_phrase_file_for_generate(path: &Path, flag: &'static str) -> Result<bool> {
-    let guarded = wallet_phrase_guarded(flag);
-    let has_existing = PrivateFile::load(path, guarded)?
-        .is_some_and(|existing| !existing.iter().all(u8::is_ascii_whitespace));
-    if let Some(file) = PrivateFile::existing(path, guarded)? {
-        file.check_owner_can_write()?;
-    }
-    Ok(has_existing)
+/// A file to write a newly generated wallet phrase to, checked before the phrase exists: not a
+/// symlink, not another kind of file, private, and writable by its owner. It records whether the
+/// file held a phrase then, so that [`PhraseFile::write`] overwrites only what the caller saw
+/// and asked about, and refuses a phrase another process wrote since.
+#[derive(Debug)]
+pub struct PhraseFile {
+    path: std::path::PathBuf,
+    flag: &'static str,
+    held_phrase: bool,
 }
 
-/// Atomically writes `phrase` (plus a trailing newline) with mode `0600` to `path` (creating any
-/// missing parent directories with mode `0700`), locking the file, refusing symlinks and
-/// unprivate existing files, and refusing with `conflict` when `allow_overwrite` is false and
-/// another process wrote a non-empty file to `path` since preflight. Never quotes `phrase`.
-///
-/// # Errors
-///
-/// `usage` when `path` or its directory fails private-file checks, `conflict` when an unconfirmed
-/// concurrent write populated `path`, or `internal` on unexpected I/O failure.
-pub fn write_phrase_file(
-    path: &Path,
-    phrase: &str,
-    flag: &'static str,
-    allow_overwrite: bool,
-) -> Result<()> {
-    let guarded = wallet_phrase_guarded(flag);
-    let file = PrivateFile::ensure(path, guarded)?;
-    let _lock = file.lock()?;
-    if !allow_overwrite
-        && let Some(existing) = PrivateFile::load(path, guarded)?
-        && !existing.iter().all(u8::is_ascii_whitespace)
-    {
-        return Err(concurrent_phrase_conflict(path));
+impl PhraseFile {
+    /// Checks `path`, named by `flag`, without writing anything (so a `--dry-run` can call it).
+    ///
+    /// # Errors
+    ///
+    /// `usage` when `path` is a symlink, not a regular file, readable by others, or read-only.
+    pub fn check(path: &Path, flag: &'static str) -> Result<Self> {
+        let guarded = wallet_phrase_guarded(flag);
+        let held_phrase = PrivateFile::load(path, guarded)?
+            .is_some_and(|existing| !existing.iter().all(u8::is_ascii_whitespace));
+        if let Some(file) = PrivateFile::existing(path, guarded)? {
+            file.check_owner_can_write()?;
+        }
+        Ok(Self {
+            path: path.to_path_buf(),
+            flag,
+            held_phrase,
+        })
     }
-    let mut bytes = Zeroizing::new(String::with_capacity(phrase.len() + 1));
-    bytes.push_str(phrase);
-    bytes.push('\n');
-    file.write(bytes.as_bytes())
+
+    /// Whether the file held a phrase when it was checked, which [`PhraseFile::write`]
+    /// replaces for good: the caller asks before it writes.
+    pub fn holds_phrase(&self) -> bool {
+        self.held_phrase
+    }
+
+    /// Atomically writes `phrase` (plus a trailing newline) with mode `0600` (creating any
+    /// missing parent directories with mode `0700`), under the file's lock, refusing symlinks and
+    /// files others can read. Never quotes `phrase`.
+    ///
+    /// # Errors
+    ///
+    /// `usage` when the file or its directory fails the private-file checks; `conflict` when
+    /// the file held no phrase when it was checked and holds one now; `internal` on an
+    /// unexpected I/O failure.
+    pub fn write(&self, phrase: &str) -> Result<()> {
+        let guarded = wallet_phrase_guarded(self.flag);
+        let file = PrivateFile::ensure(&self.path, guarded)?;
+        let _lock = file.lock()?;
+        if !self.held_phrase
+            && let Some(existing) = PrivateFile::load(&self.path, guarded)?
+            && !existing.iter().all(u8::is_ascii_whitespace)
+        {
+            return Err(concurrent_phrase_conflict(&self.path));
+        }
+        let mut bytes = Zeroizing::new(String::with_capacity(phrase.len() + 1));
+        bytes.push_str(phrase);
+        bytes.push('\n');
+        file.write(bytes.as_bytes())
+    }
 }
 
 const fn wallet_phrase_guarded(flag: &'static str) -> Guarded {
@@ -1297,11 +1390,12 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("hipc-wallet-gen-{}", std::process::id()));
         drop(std::fs::remove_dir_all(&dir));
         let wallet_path = dir.join("sub").join("wallet.key");
-        // Missing parent directory passes preflight check (`Ok(false)`) without creating anything.
-        assert!(!check_phrase_file_for_generate(&wallet_path, "--phrase-file").unwrap());
+        // A missing parent directory passes the check, holding no phrase, and nothing is created.
+        let fresh = PhraseFile::check(&wallet_path, "--phrase-file").unwrap();
+        assert!(!fresh.holds_phrase());
         assert!(!dir.exists());
 
-        write_phrase_file(&wallet_path, &generated, "--phrase-file", false).unwrap();
+        fresh.write(&generated).unwrap();
         let meta = std::fs::symlink_metadata(&wallet_path).unwrap();
         assert_eq!(meta.permissions().mode() & 0o777, 0o600);
 
@@ -1317,13 +1411,20 @@ mod tests {
         assert!(k1.evm_address().starts_with("0x"));
         assert!(format!("{k1:?}").contains(k1.evm_address()));
 
-        // Existing non-empty file reports `Ok(true)` in preflight and refuses unconfirmed race in write.
-        assert!(check_phrase_file_for_generate(&wallet_path, "--phrase-file").unwrap());
-        let err2 = write_phrase_file(&wallet_path, &second, "--phrase-file", false).unwrap_err();
+        // A phrase written after the check, which saw none, is not overwritten.
+        let err2 = fresh.write(&second).unwrap_err();
         assert_eq!(err2.code(), crate::error::Code::Conflict);
+        assert_eq!(
+            read_phrase_file(&wallet_path, "--phrase-file")
+                .unwrap()
+                .trim(),
+            &*generated
+        );
 
-        // Overwrites when confirmed (`allow_overwrite = true`), and allows whitespace-only file without asking.
-        write_phrase_file(&wallet_path, &second, "--phrase-file", true).unwrap();
+        // A phrase the check saw is replaced, and a whitespace-only file holds none.
+        let existing = PhraseFile::check(&wallet_path, "--phrase-file").unwrap();
+        assert!(existing.holds_phrase());
+        existing.write(&second).unwrap();
         assert_eq!(
             read_phrase_file(&wallet_path, "--phrase-file")
                 .unwrap()
@@ -1334,8 +1435,9 @@ mod tests {
         let blank_path = dir.join("sub").join("blank.key");
         std::fs::write(&blank_path, b"  \n").unwrap();
         std::fs::set_permissions(&blank_path, std::fs::Permissions::from_mode(0o600)).unwrap();
-        assert!(!check_phrase_file_for_generate(&blank_path, "--phrase-file").unwrap());
-        write_phrase_file(&blank_path, &generated, "--phrase-file", false).unwrap();
+        let blank = PhraseFile::check(&blank_path, "--phrase-file").unwrap();
+        assert!(!blank.holds_phrase());
+        blank.write(&generated).unwrap();
 
         let bad_err = WalletKey::from_phrase("bad", &source).unwrap_err();
         assert!(bad_err.message().contains("the wallet phrase"));
@@ -1346,6 +1448,166 @@ mod tests {
             read_phrase_file(Path::new(TEST_PHRASE), "--phrase-file").unwrap_err();
         assert_eq!(argv_phrase_err.code(), crate::error::Code::Usage);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The default API origin, as `Client::origin_str` gives it.
+    const DEFAULT_ORIGIN: &str = "https://api.hippius.com";
+
+    /// The API origin each accepted challenge of the next test comes from.
+    fn origin_of(message: &str) -> &'static str {
+        if message.starts_with("localhost:") {
+            "http://127.0.0.1:8443"
+        } else {
+            DEFAULT_ORIGIN
+        }
+    }
+
+    /// An Ethereum SIWE challenge of `domain`, whose `URI` is `uri`.
+    fn siwe_of(evm: &str, nonce: &str, domain: &str, uri: &str) -> String {
+        format!(
+            "{domain} wants you to sign in with your Ethereum account:\n{evm}\n\n\
+             Sign in to Hippius. Sign this only in a Hippius app or on {domain}.\n\n\
+             URI: {uri}\nVersion: 1\nChain ID: 1\nNonce: {nonce}\n\
+             Issued At: 2026-12-15T12:00:00.000Z"
+        )
+    }
+
+    /// A challenge is signed only for the API it belongs to, so an origin set by `--api-url`
+    /// or `HIPPIUS_API_URL` cannot relay one of another site, or the Hippius API's own
+    /// domain-less legacy challenge, and get it signed.
+    #[test]
+    fn a_wallet_challenge_is_signed_only_for_its_own_api() {
+        let wkey = WalletKey::from_phrase(TEST_PHRASE, &file()).unwrap();
+        let evm = wkey.evm_address();
+        let nonce = "3f9ce21a8b7d4c6e5f0a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0c1d2e";
+        let legacy = format!("Please sign this message to verify your ownership: {nonce}");
+        let siwe = |domain: &str, uri: &str| siwe_of(evm, nonce, domain, uri);
+        let staging = "https://api.staging.example";
+        let accepted = [
+            (legacy.clone(), DEFAULT_ORIGIN),
+            (legacy.clone(), "http://127.0.0.1:8080"),
+            (legacy, "https://[::1]:8443"),
+            (
+                siwe("console.hippius.com", "https://console.hippius.com/login"),
+                DEFAULT_ORIGIN,
+            ),
+            (
+                siwe("api.hippius.com", "https://api.hippius.com"),
+                DEFAULT_ORIGIN,
+            ),
+            (
+                siwe("api.staging.example", "https://api.staging.example"),
+                staging,
+            ),
+            (
+                siwe("console.staging.example", "https://console.staging.example"),
+                staging,
+            ),
+            (
+                siwe("api.example.com:8443", "https://api.example.com:8443"),
+                "https://api.example.com:8443",
+            ),
+            (
+                siwe("localhost:3000", "http://localhost:3000"),
+                "http://127.0.0.1:8080",
+            ),
+        ];
+        for (message, origin) in &accepted {
+            assert!(
+                wkey.sign_wallet_login(message, nonce, origin).is_ok(),
+                "{origin}: {message}"
+            );
+        }
+    }
+
+    /// The refusals of the test above: a legacy challenge off the default API and this
+    /// machine, an origin that is not normalized, and a SIWE domain or `URI` of another site.
+    #[test]
+    fn a_wallet_challenge_of_another_api_is_not_signed() {
+        let wkey = WalletKey::from_phrase(TEST_PHRASE, &file()).unwrap();
+        let evm = wkey.evm_address();
+        let nonce = "3f9ce21a8b7d4c6e5f0a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0c1d2e";
+        let legacy = format!("Please sign this message to verify your ownership: {nonce}");
+        let siwe = |domain: &str, uri: &str| siwe_of(evm, nonce, domain, uri);
+        let staging = "https://api.staging.example";
+        let not_this_api = "is for a site that is not this API's";
+        let refused = [
+            (legacy.clone(), staging, "names no site"),
+            (
+                legacy.clone(),
+                "https://API.hippius.com",
+                "API origin that is not valid",
+            ),
+            (legacy, "api.hippius.com", "API origin that is not valid"),
+            (
+                siwe("console.hippius.com", "https://console.hippius.com"),
+                "https://evil.example",
+                not_this_api,
+            ),
+            (
+                siwe("api.hippius.com", "https://api.hippius.com"),
+                "https://api.hippius.com.evil.example",
+                not_this_api,
+            ),
+            (
+                siwe("evil.example", "https://evil.example"),
+                DEFAULT_ORIGIN,
+                not_this_api,
+            ),
+            (
+                siwe(
+                    "console.hippius.com:8443",
+                    "https://console.hippius.com:8443",
+                ),
+                DEFAULT_ORIGIN,
+                not_this_api,
+            ),
+            (
+                siwe("api.example.com", "https://api.example.com"),
+                "https://api.example.com:8443",
+                not_this_api,
+            ),
+            (
+                siwe(
+                    "console.example.com:8443",
+                    "https://console.example.com:8443",
+                ),
+                "https://api.example.com",
+                not_this_api,
+            ),
+            (
+                siwe("localhost:3000", "http://localhost:3000"),
+                DEFAULT_ORIGIN,
+                not_this_api,
+            ),
+            (
+                siwe("api.example.com", "http://api.example.com"),
+                "https://api.example.com",
+                "message is not a Hippius wallet sign-in challenge",
+            ),
+        ];
+        for (message, origin, why) in &refused {
+            let err = wkey.sign_wallet_login(message, nonce, origin).unwrap_err();
+            assert_eq!(err.code(), crate::error::Code::Internal);
+            assert!(err.message().contains(why), "{origin}: {}", err.message());
+            let hint = err.hint().unwrap_or_default();
+            assert!(hint.contains("auth login --web"), "{origin}: {hint}");
+        }
+    }
+
+    /// The legacy form is signed for an API on this machine only in the `test-support` build
+    /// (which this unit test build is): a release build signs it only for the default API.
+    #[test]
+    fn the_legacy_form_is_signed_on_this_machine_only_in_the_test_support_build() {
+        assert_eq!(LEGACY_ON_THIS_MACHINE, LegacyOnThisMachine::Signed);
+        let this_machine = SignInOrigin::of("http://127.0.0.1:8080").unwrap();
+        assert_eq!(this_machine, SignInOrigin::ThisMachine);
+        assert!(this_machine.signs_legacy_form(LegacyOnThisMachine::Signed));
+        assert!(!this_machine.signs_legacy_form(LegacyOnThisMachine::Refused));
+        let default = SignInOrigin::of(DEFAULT_ORIGIN).unwrap();
+        assert!(default.signs_legacy_form(LegacyOnThisMachine::Refused));
+        let other = SignInOrigin::of("https://api.staging.example").unwrap();
+        assert!(!other.signs_legacy_form(LegacyOnThisMachine::Signed));
     }
 
     #[test]
@@ -1384,7 +1646,7 @@ mod tests {
             &siwe_with_port_path_and_res,
             &substrate_siwe,
         ] {
-            let signed = wkey.sign_wallet_login(msg, nonce).unwrap();
+            let signed = wkey.sign_wallet_login(msg, nonce, origin_of(msg)).unwrap();
             assert!(!format!("{signed:?}").contains(&*signed.signature));
             assert_eq!(signed.signature.strip_prefix("0x").unwrap().len(), 130);
             let hex_digits = signed.substrate_signature.strip_prefix("0x").unwrap();
@@ -1518,8 +1780,13 @@ mod tests {
             (
                 siwe.replace(
                     "Expiration Time: 2026-12-15T12:05:00Z",
-                    "Expiration Time: 2019-01-01T00:00:00Z",
+                    "Expiration Time: 2026-12-15T12:05:00",
                 ),
+                nonce,
+                "message is not a Hippius wallet sign-in challenge",
+            ),
+            (
+                siwe.replace("Issued At: 2026-12-15T12:00:00Z", "Issued At: 2100-02-29T12:00:00Z"),
                 nonce,
                 "message is not a Hippius wallet sign-in challenge",
             ),
@@ -1560,32 +1827,31 @@ mod tests {
             ),
         ];
         for (msg, ch, expected) in &bad_cases {
-            let err = wkey.sign_wallet_login(msg, ch).unwrap_err();
+            let err = wkey.sign_wallet_login(msg, ch, DEFAULT_ORIGIN).unwrap_err();
             assert_eq!(err.code(), crate::error::Code::Internal);
-            assert!(err.message().contains(expected));
+            assert!(err.message().contains(expected), "{}", err.message());
         }
-        assert!(is_valid_rfc3339_utc("2024-02-29T12:00:00Z"));
-        assert!(is_valid_rfc3339_utc("2400-02-29T12:00:00Z"));
-        assert!(!is_valid_rfc3339_utc("2100-02-29T12:00:00Z"));
         assert!(!is_valid_siwe_domain(""));
-        assert!(check_structured_sign_in("a\nb\nc", nonce, evm, ss58).is_err());
+        let origin = SignInOrigin::Default;
+        let wallet = (evm, ss58);
+        assert!(check_structured_sign_in("a\nb\nc", nonce, &origin, wallet).is_err());
         let no_nonce_after_chain = format!(
             "console.hippius.com{ETH_PREAMBLE_SUFFIX}\n{evm}\n\n\
              Sign in to Hippius. Sign this only in a Hippius app or on console.hippius.com.\n\n\
              URI: https://console.hippius.com\nVersion: 1\nChain ID: 1\nNonce: wrong"
         );
-        assert!(check_structured_sign_in(&no_nonce_after_chain, nonce, evm, ss58).is_err());
+        assert!(check_structured_sign_in(&no_nonce_after_chain, nonce, &origin, wallet).is_err());
         let no_issued = format!(
             "console.hippius.com{ETH_PREAMBLE_SUFFIX}\n{evm}\n\n\
              Sign in to Hippius. Sign this only in a Hippius app or on console.hippius.com.\n\n\
              URI: https://console.hippius.com\nVersion: 1\nChain ID: 1\nNonce: {nonce}\nOther: 1"
         );
-        assert!(check_structured_sign_in(&no_issued, nonce, evm, ss58).is_err());
+        assert!(check_structured_sign_in(&no_issued, nonce, &origin, wallet).is_err());
         let no_uri = format!(
             "console.hippius.com{ETH_PREAMBLE_SUFFIX}\n{evm}\n\n\
              Sign in to Hippius. Sign this only in a Hippius app or on console.hippius.com.\n\n\
              NotURI: x\n1\n2\n{nonce}"
         );
-        assert!(check_structured_sign_in(&no_uri, nonce, evm, ss58).is_err());
+        assert!(check_structured_sign_in(&no_uri, nonce, &origin, wallet).is_err());
     }
 }

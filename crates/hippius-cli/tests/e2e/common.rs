@@ -23,7 +23,7 @@ pub(crate) use fixtures::{
     BILLING, OWN_ACCOUNT, PROJECT, VM, docker_logins, imf_fixdate, parsed, permission_bits_apply,
     unix_now,
 };
-pub(crate) use watchdog::{finish, finished};
+pub(crate) use watchdog::{RUN_DEADLINE, finish, finished};
 
 /// The token every test uses. Every run asserts it never appears in any output.
 pub(crate) const TOKEN: &str = "tok_secret_0123456789abcdefghijklmnopqrstuv";
@@ -377,12 +377,19 @@ impl Server {
         let base = url.clone();
         let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let stopped = Arc::clone(&stop);
+        let routes = Arc::new(routes);
+        let base = Arc::new(base);
+        // Each connection on a thread of its own, so a `Reply::never` or a hook that waits
+        // holds only its own request, not every other one sent to the server meanwhile.
         std::thread::spawn(move || {
             for stream in listener.incoming().flatten() {
                 if stopped.load(std::sync::atomic::Ordering::Acquire) {
                     break;
                 }
-                serve(&stream, &routes, &recorded, &base);
+                let routes = Arc::clone(&routes);
+                let recorded = Arc::clone(&recorded);
+                let base = Arc::clone(&base);
+                std::thread::spawn(move || serve(&stream, &routes, &recorded, &base));
             }
         });
         Self {
@@ -457,7 +464,26 @@ fn snapshot(requests: &Mutex<Vec<Recorded>>) -> Vec<Recorded> {
 
 fn serve(stream: &TcpStream, routes: &[Route], recorded: &Mutex<Vec<Recorded>>, base: &str) {
     let mut reader = BufReader::new(stream);
+    // A connection closed before its first byte sent no request, so it is not recorded: a
+    // client that connects and gives up, as a port probe does, did nothing the drop of a
+    // [`Server`] should fail. The drop's own wake-up connection never gets here: the accept
+    // loop sees the stop flag first.
+    if reader.fill_buf().is_ok_and(<[u8]>::is_empty) {
+        return;
+    }
     let Some(mut request) = read_request(&mut reader) else {
+        // Recorded unrouted, so the drop of the server fails the test: a request the server
+        // cannot read would otherwise pass for a network failure.
+        recorded
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(unreadable());
+        let mut stream = stream;
+        drop(
+            stream.write_all(
+                b"HTTP/1.1 400 Scripted\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            ),
+        );
         return;
     };
     let route = routes.iter().find(|r| {
@@ -515,6 +541,18 @@ fn serve(stream: &TcpStream, routes: &[Route], recorded: &Mutex<Vec<Recorded>>, 
     drop(stream.write_all(&body));
 }
 
+/// The record of a request the server could not read: an unrouted one, named so.
+fn unreadable() -> Recorded {
+    Recorded {
+        method: "<unreadable>".to_owned(),
+        target: "<a request the test server could not read>".to_owned(),
+        headers: Vec::new(),
+        body: Vec::new(),
+        routed: false,
+        received: Instant::now(),
+    }
+}
+
 fn read_request(reader: &mut BufReader<&TcpStream>) -> Option<Recorded> {
     let mut line = String::new();
     reader.read_line(&mut line).ok()?;
@@ -540,8 +578,8 @@ fn read_request(reader: &mut BufReader<&TcpStream>) -> Option<Recorded> {
         routed: false,
         received: Instant::now(),
     };
-    // The server thread reads the first of a repeated header and never panics: a panic
-    // there would end the accept loop, not fail the test.
+    // The connection's thread reads the first of a repeated header and never panics: a panic
+    // there would end only that thread and its connection, not fail the test.
     request.body = if request
         .values("transfer-encoding")
         .first()
@@ -768,6 +806,14 @@ pub(crate) fn command_at(program: &Path, home: &Home) -> Command {
 /// enough that a wait until `--wait-timeout` sends tens of reads, not thousands.
 pub(crate) const POLL_MS: u64 = 50;
 
+/// The stream on which a serving run ([`Hippius::run_serving`]) prints the line that says where
+/// it listens: stdout in JSON mode, stderr in text mode.
+#[derive(Debug)]
+pub(crate) enum Announced {
+    OnStdout,
+    OnStderr,
+}
+
 impl Hippius {
     pub(crate) fn new(home: &Home) -> Self {
         Self::at(Path::new(env!("CARGO_BIN_EXE_hippius")), home)
@@ -887,7 +933,7 @@ impl Hippius {
     }
 
     pub(crate) fn run(self, args: &[&str]) -> Run {
-        self.run_with(args, |_| {})
+        self.run_with(args, |_| None)
     }
 
     /// [`Hippius::run`], sending `signal` to `hippius` once `server` holds `sent` requests, as a
@@ -911,11 +957,68 @@ impl Hippius {
             }
             rustix::process::kill_process(rustix::process::Pid::from_child(child), signal)
                 .expect("signal hippius");
+            None
+        })
+    }
+
+    /// [`Hippius::run`] for a run that serves while the test talks to it, such as `hermes
+    /// tunnel`: `serve` gets the first line `hippius` prints on the `announced` stream (where it
+    /// listens) while it runs, and the run's output then holds every line, that one included. A
+    /// run that ends before it prints a line is not served; its output says why. The run keeps
+    /// the checks of every run. Its deadline ([`RUN_DEADLINE`]) bounds the wait for the first
+    /// line, and then starts again once `serve` returns: `serve` itself has none, so it bounds
+    /// its own I/O, as a stream with read and write timeouts does. `hippius` is killed and
+    /// reaped when no first line comes in time or `serve` panics.
+    pub(crate) fn run_serving(
+        self,
+        args: &[&str],
+        announced: Announced,
+        serve: impl FnOnce(&str),
+    ) -> Run {
+        self.run_with(args, |child| {
+            let pipe: Box<dyn std::io::Read + Send> = match announced {
+                Announced::OnStdout => Box::new(child.stdout.take().expect("a piped stdout")),
+                Announced::OnStderr => Box::new(child.stderr.take().expect("a piped stderr")),
+            };
+            let mut pipe = BufReader::new(pipe);
+            let (first, line) = std::sync::mpsc::channel();
+            let reader = std::thread::spawn(move || {
+                let mut bytes = Vec::new();
+                drop(pipe.read_until(b'\n', &mut bytes));
+                first
+                    .send(String::from_utf8_lossy(&bytes).into_owned())
+                    .ok();
+                drop(pipe.read_to_end(&mut bytes));
+                bytes
+            });
+            let Ok(line) = line.recv_timeout(RUN_DEADLINE) else {
+                drop(child.kill());
+                drop(child.wait());
+                panic!("hippius {args:?} printed no line on {announced:?} within {RUN_DEADLINE:?}");
+            };
+            if !line.is_empty() {
+                let served =
+                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| serve(&line)));
+                if let Err(panic) = served {
+                    drop(child.kill());
+                    drop(child.wait());
+                    std::panic::resume_unwind(panic);
+                }
+            }
+            Some((announced, reader))
         })
     }
 
     /// [`Hippius::run`], calling `during` with the running `hippius` before waiting for it.
-    fn run_with(mut self, args: &[&str], during: impl FnOnce(&std::process::Child)) -> Run {
+    /// `during` may take one of the child's output streams and return the thread that reads it
+    /// to its end.
+    fn run_with(
+        mut self,
+        args: &[&str],
+        during: impl FnOnce(
+            &mut std::process::Child,
+        ) -> Option<(Announced, std::thread::JoinHandle<Vec<u8>>)>,
+    ) -> Run {
         // Resolved before the run, which may rewrite the config file.
         let expected = self.server.as_ref().map(|server| {
             let sent_before = snapshot(&server.requests).len();
@@ -927,9 +1030,17 @@ impl Hippius {
         if self.stdin.is_some() {
             self.command.stdin(Stdio::piped());
         }
-        let child = self.command.spawn().expect("spawn hippius");
-        during(&child);
-        let run = Run(check_output(finish(child, self.stdin.take(), args)));
+        let mut child = self.command.spawn().expect("spawn hippius");
+        let taken = during(&mut child);
+        let mut output = finish(child, self.stdin.take(), args);
+        if let Some((stream, reader)) = taken {
+            let bytes = reader.join().expect("the stream reader does not panic");
+            match stream {
+                Announced::OnStdout => output.stdout = bytes,
+                Announced::OnStderr => output.stderr = bytes,
+            }
+        }
+        let run = Run(check_output(output));
         if let Some((server, sent_before, expected)) = expected {
             for request in &snapshot(&server.requests)[sent_before..] {
                 expected.check(&server.url, request);
@@ -1258,6 +1369,9 @@ impl Run {
         std::str::from_utf8(&self.0.stderr).expect("stderr is UTF-8")
     }
 
+    /// The stdout document, with no check of the exit code or of stderr: a run that fails
+    /// and still prints a document passes. Use [`Run::ok`] or [`Run::fails`], which check
+    /// both, unless the test asserts the exit code itself.
     pub(crate) fn json(&self) -> Value {
         serde_json::from_slice(&self.0.stdout)
             .unwrap_or_else(|e| panic!("stdout is not JSON ({e}): {}", self.stdout()))
@@ -1714,6 +1828,56 @@ fn a_server_refuses_an_unscripted_request_when_it_drops() {
     assert_eq!(
         payload.downcast_ref::<&str>(),
         Some(&"the test's own failure")
+    );
+}
+
+/// A request the server cannot read is recorded, so it fails the test when the server drops,
+/// and a connection that sends nothing is not; a request held by `Reply::never` does not hold
+/// the next one.
+#[test]
+fn a_server_records_an_unreadable_request_and_serves_connections_apart() {
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+
+    let server = Server::start(vec![
+        route("GET", "/slow/", Reply::never()),
+        route("GET", "/fast/", Reply::json(200, "{}")),
+    ]);
+    let address = server.url().trim_start_matches("http://").to_owned();
+    drop(TcpStream::connect(&address).expect("connect"));
+    let mut held = TcpStream::connect(&address).expect("connect");
+    let head = |path: &str| format!("GET {path} HTTP/1.1\r\nUser-Agent: {USER_AGENT}\r\n\r\n");
+    held.write_all(head("/slow/").as_bytes()).expect("send");
+    let mut fast = TcpStream::connect(&address).expect("connect");
+    // A server that serves one connection at a time never answers: fail, not hang.
+    fast.set_read_timeout(Some(Duration::from_secs(60)))
+        .expect("set a read timeout");
+    fast.write_all(head("/fast/").as_bytes()).expect("send");
+    let mut answer = String::new();
+    fast.read_to_string(&mut answer)
+        .expect("an answer while /slow/ is held");
+    assert!(answer.starts_with("HTTP/1.1 200 "), "{answer}");
+    drop(held);
+    let mut garbled = TcpStream::connect(&address).expect("connect");
+    garbled.write_all(b"GET\r\n\r\n").expect("send");
+    let mut refused = String::new();
+    garbled.read_to_string(&mut refused).expect("an answer");
+    assert!(refused.starts_with("HTTP/1.1 400 "), "{refused}");
+    // The garbled request is recorded before its 400 goes out; the empty connection is not
+    // recorded at all.
+    let unreadable = server
+        .requests()
+        .into_iter()
+        .filter(|request| request.method == "<unreadable>")
+        .count();
+    assert_eq!(unreadable, 1, "{:#?}", server.requests());
+    let payload = catch_unwind(AssertUnwindSafe(|| drop(server)))
+        .expect_err("an unreadable request fails the drop");
+    let message = payload
+        .downcast_ref::<String>()
+        .expect("a formatted panic message");
+    assert!(
+        message.starts_with("no route for <unreadable> <a request the test server could not read>"),
+        "{message}"
     );
 }
 

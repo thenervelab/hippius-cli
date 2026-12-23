@@ -22,23 +22,23 @@ const COMPOSE: &str = "services:\n  web:\n    image: nginx\n";
 const COMPOSE_SHA256: &str = "5f6fad3dce5125e4e5595e34672d6d2bbe6149ab65095b42d9f77d66e3f8202c";
 
 /// The secret values of the fixtures. No output may hold one, in any spelling.
-const SENTINEL: &str = "app-secret-Vq93/never printed";
-const OTHER_SECRET: &str = "second \"quoted\" value";
+pub(crate) const SENTINEL: &str = "app-secret-Vq93/never printed";
+pub(crate) const OTHER_SECRET: &str = "second \"quoted\" value";
 
 /// The spellings of [`SENTINEL`] a server might echo, each of which must be redacted.
-const SENTINEL_SPELLINGS: [&str; 4] = [
+pub(crate) const SENTINEL_SPELLINGS: [&str; 4] = [
     SENTINEL,
     "app-secret-Vq93%2Fnever%20printed",
     "app-secret-Vq93/never%20printed",
     "app-secret-Vq93%2fnever%20printed",
 ];
 
-fn secrets_json() -> String {
+pub(crate) fn secrets_json() -> String {
     json!({ "DB_PASSWORD": SENTINEL, "API_KEY": OTHER_SECRET }).to_string()
 }
 
 /// Asserts that no secret of the fixtures is in `text`, in any spelling.
-fn assert_clean(text: &str) {
+pub(crate) fn assert_clean(text: &str) {
     for secret in SENTINEL_SPELLINGS
         .iter()
         .chain(&[OTHER_SECRET, "second \\\"quoted"])
@@ -47,7 +47,7 @@ fn assert_clean(text: &str) {
     }
 }
 
-fn assert_run_clean(run: &Run) {
+pub(crate) fn assert_run_clean(run: &Run) {
     assert_clean(run.stdout());
     assert_clean(run.stderr());
 }
@@ -95,7 +95,7 @@ fn files() -> Files {
     }
 }
 
-fn path_text(path: &std::path::Path) -> String {
+pub(crate) fn path_text(path: &std::path::Path) -> String {
     path.to_string_lossy().into_owned()
 }
 

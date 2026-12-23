@@ -50,6 +50,12 @@ rustix = { workspace = true, features = ["pty", "event", "net"] }
 # The e2e tests verify the signatures `hippius` sends against the test key's public half. Already
 # in the tree, through the library; base64ct, which they decode with, is a dependency above.
 ed25519-dalek.workspace = true
+# The wallet and gamma tests verify the sr25519 and EIP-191 signatures `hippius` sends with the
+# test key's public half: schnorrkel is in the tree through the library, secp256k1 and sha3 are
+# its test-only references.
+schnorrkel.workspace = true
+secp256k1.workspace = true
+sha3.workspace = true
 # The script tests read Cargo.toml and packaging/pypi/pyproject.toml as TOML. Already in the
 # tree, through the library.
 toml.workspace = true

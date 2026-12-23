@@ -130,8 +130,10 @@ pub(super) fn run(ctx: &Context<'_>, args: &HermesTunnel) -> Result<Printed> {
         Ok(listener) => listener,
         Err(err) => return Err(map_bind_err(args.bind, &err)),
     };
-    // Recorded only once the certificate checked out and the port is bound, so a run that
-    // fails before it can serve leaves no pin behind.
+    // Recorded only once the port is bound, so a run that fails before it can serve leaves no
+    // pin behind. When the backend names no key (no certificate and no digest), nothing above
+    // checked `--pin-spki-sha256`, so a mistyped one is recorded as it is; deleting the pin file
+    // resets it.
     record_gate_pin(pin, &pin_file, vm_id)?;
     let bound_addr = listener.local_addr().map_err(map_listener_io_err)?;
     let connect_timeout = TUNNEL_CONNECT_DEADLINE.max(ctx.request_timeout());
@@ -149,8 +151,8 @@ pub(super) fn run(ctx: &Context<'_>, args: &HermesTunnel) -> Result<Printed> {
             }
         }),
         &format!(
-            "forwarding `http://{bound_addr}` over TLS 1.3 pinned to the key `{pin_hex}`, which \
-             the backend says is `hermes-gate`'s inside `{vm_id}` (connect Hermes Desktop App or \
+            "forwarding `http://{bound_addr}` over `TLS 1.3` pinned to the key `{pin_hex}`, which \
+             the backend says is the key of `hermes-gate` inside `{vm_id}` (connect Hermes Desktop App or \
              a local browser to `http://{bound_addr}`)"
         ),
         output::write_line,
@@ -328,11 +330,27 @@ fn build_socket_ticket_request(vm_id: &VmId) -> Request {
         .listed_by(HERMES_LIST_COMMAND)
 }
 
+/// The key digest a backend answer names, if any. A digest that is not 64 hex digits is the
+/// backend's fault, not the invocation's, so it is `validation` (exit 1) and its hint names no
+/// flag.
 fn parse_optional_spki_hex(raw: Option<&str>) -> Result<Option<[u8; 32]>> {
-    match raw.map(str::trim).filter(|s| !s.is_empty()) {
-        Some(hex) => parse_spki_pin_hex(hex, "gate_tls_spki_sha256").map(Some),
-        None => Ok(None),
-    }
+    let Some(digest) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(None);
+    };
+    parse_spki_pin_hex(digest, "gate_tls_spki_sha256")
+        .map(Some)
+        .map_err(|_| {
+            Error::new(
+                Failure::Validation,
+                "the backend named a `hermes-gate` TLS key digest (`gate_tls_spki_sha256`) that \
+                 is not 64 hexadecimal characters",
+            )
+            .with_hint(format!(
+                "the backend's answer is malformed, so no key was trusted; if it persists, report \
+                 it at `{}`",
+                hippius::ISSUES_URL
+            ))
+        })
 }
 
 /// The key the instance answer names: the SPKI of `gate_tls_cert_pem` when it is there, else
@@ -744,22 +762,29 @@ mod tests {
                 .code(),
             Code::Internal
         );
-        assert_eq!(
-            parse_ticket_document(
-                &json!({
-                    "ticket": "t",
-                    "ws_url": "ws://127.0.0.1:9/ws",
-                    "gate_tls_spki_sha256": "not-hex",
-                }),
-                "http://127.0.0.1:9",
-                "vm-1",
-                &base,
-            )
+        // A malformed digest is the backend's fault: `validation`, and the hint names no flag.
+        let from_ticket = parse_ticket_document(
+            &json!({
+                "ticket": "t",
+                "ws_url": "ws://127.0.0.1:9/ws",
+                "gate_tls_spki_sha256": "not-hex",
+            }),
+            "http://127.0.0.1:9",
+            "vm-1",
+            &base,
+        )
+        .err()
+        .unwrap();
+        let from_instance = extract_instance_trust(&json!({"gate_tls_spki_sha256": "not-hex"}))
             .err()
-            .unwrap()
-            .code(),
-            Code::Usage
-        );
+            .unwrap();
+        for err in [from_ticket, from_instance] {
+            assert_eq!(err.code(), Code::Validation, "{err:?}");
+            assert!(err.message().contains("gate_tls_spki_sha256"), "{err:?}");
+            let hint = err.hint().unwrap();
+            assert!(hint.contains(hippius::ISSUES_URL), "{hint}");
+            assert!(!hint.contains("--"), "{hint}");
+        }
     }
 
     const TICKET_ORIGIN: &str = "http://127.0.0.1:9";

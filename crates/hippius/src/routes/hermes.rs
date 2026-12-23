@@ -68,7 +68,8 @@ routes! {
         .scoped()
         .project();
 
-    /// Mints a short-lived single-use `WebSocket` byte-tunnel ticket to `hermes-gate` inside the CVM.
+    /// Mints a short-lived single-use `WebSocket` byte-tunnel ticket to `hermes-gate`, which the
+    /// backend reports runs inside the CVM.
     INSTANCE_SOCKETS: 1 = Route::post("/api/hermes/instances/{vm_id}/sockets/")
         .scoped()
         .project()

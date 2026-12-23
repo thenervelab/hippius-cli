@@ -305,7 +305,7 @@ fn a_top_up_answered_502_503_or_not_at_all_is_partial() {
 
 #[test]
 fn the_schema_calls_a_top_up_a_confirmed_spend() {
-    let schema = Hippius::new(&Home::new()).run(&["schema"]).json();
+    let schema = Hippius::new(&Home::new()).run(&["schema"]).ok();
     let row = schema["commands"]
         .as_array()
         .unwrap()
@@ -408,20 +408,16 @@ fn x402_signed_settlement_and_flag_validation_cover_v2_v1_and_errors() {
     let sig_file = home.file("sig.b64", b"eyJ4NDAyVmVyc2lvbiI6Mn0=\n");
     let sig_str = sig_file.to_str().unwrap();
     let path = "/api/billing/x402/topup/?amount=1.00";
-    let settle_srv = Server::start(vec![route_each(
-        "POST",
-        path,
-        vec![
-            Reply::json(
-                200,
-                r#"{"transaction_id":"tx-1","credits":"1.00","status":"payment_confirmed","transaction":"0xabc","next_step":"evil"}"#,
-            )
-            .header("Deprecation", "true"),
-            Reply::json(202, r#"{"transaction_id":"tx-2","status":"processing"}"#),
-            Reply::json(402, r#"{"error":"invalid_transaction_state"}"#),
-            Reply::json(503, r#"{"error":"chain busy"}"#),
-        ],
-    )]);
+    // One server per answer, so each run is checked against the answer it got, not the next
+    // one in a shared queue.
+    let settle = |reply: Reply| Server::start(vec![route("POST", path, reply)]);
+    let settle_srv = settle(
+        Reply::json(
+            200,
+            r#"{"transaction_id":"tx-1","credits":"1.00","status":"payment_confirmed","transaction":"0xabc","next_step":"evil"}"#,
+        )
+        .header("Deprecation", "true"),
+    );
 
     let dry = Hippius::against(&home, &settle_srv)
         .run(&[
@@ -465,24 +461,9 @@ fn x402_signed_settlement_and_flag_validation_cover_v2_v1_and_errors() {
         Some("eyJ4NDAyVmVyc2lvbiI6Mn0=")
     );
 
-    let settled_v1 = Hippius::against(&home, &settle_srv).run(&[
-        "--output",
-        "text",
-        "billing",
-        "top-up",
-        "--amount",
-        "1",
-        "--method",
-        "x402",
-        "--x402-v1",
-        "--payment-signature-file",
-        sig_str,
-        "--yes",
-    ]);
-    assert_eq!(settled_v1.code(), Some(0), "{}", settled_v1.stderr());
-    assert_eq!(
-        settle_srv.requests()[1].header("x-payment"),
-        Some("eyJ4NDAyVmVyc2lvbiI6Mn0=")
+    assert!(
+        settle_srv.requests()[0].header("x-payment").is_none(),
+        "v2 sends only PAYMENT-SIGNATURE"
     );
 
     let signed_args = [
@@ -496,17 +477,87 @@ fn x402_signed_settlement_and_flag_validation_cover_v2_v1_and_errors() {
         sig_str,
         "--yes",
     ];
-    let rejected = Hippius::against(&home, &settle_srv)
+    let rejected_srv = settle(Reply::json(402, r#"{"error":"invalid_transaction_state"}"#));
+    let rejected = Hippius::against(&home, &rejected_srv)
         .run(&signed_args)
         .fails(1, "payment_required");
     assert_eq!(rejected["side_effects"], "none");
 
-    let mut dbg_args = vec!["--debug"];
-    dbg_args.extend(signed_args);
-    let unavailable = Hippius::against(&home, &settle_srv).run(&dbg_args);
-    assert_eq!(unavailable.code(), Some(1));
-    assert!(unavailable.stderr().contains("debug: -> 503"));
-    assert!(unavailable.stderr().contains(r#""side_effects":"partial""#));
+    // A 503 after the signed payment was sent: the payment may have settled.
+    let busy_srv = settle(Reply::json(503, r#"{"error":"chain busy"}"#));
+    let busy = Hippius::against(&home, &busy_srv)
+        .run(&signed_args)
+        .fails(1, "unavailable");
+    assert_eq!(busy["side_effects"], "partial", "{busy}");
+}
+
+/// A 202 is a settlement still under way: the document says `processing` and claims no
+/// credits, in JSON and in text, where the note says the top-up was submitted, not paid; and
+/// v1 sends only `X-PAYMENT`.
+#[test]
+fn x402_a_202_is_reported_as_processing_and_v1_sends_only_x_payment() {
+    let home = Home::new();
+    let sig_file = home.file("sig.b64", b"eyJ4NDAyVmVyc2lvbiI6Mn0=\n");
+    let sig_str = sig_file.to_str().unwrap();
+    let path = "/api/billing/x402/topup/?amount=1.00";
+    let settle = |reply: Reply| Server::start(vec![route("POST", path, reply)]);
+    let processing_srv = settle(Reply::json(
+        202,
+        r#"{"transaction_id":"tx-2","status":"processing"}"#,
+    ));
+    let processing = Hippius::against(&home, &processing_srv).run(&[
+        "billing",
+        "top-up",
+        "--amount",
+        "1",
+        "--method",
+        "x402",
+        "--x402-v1",
+        "--payment-signature-file",
+        sig_str,
+        "--yes",
+    ]);
+    assert_eq!(
+        processing.ok(),
+        json!({"transaction_id": "tx-2", "status": "processing"})
+    );
+    let v1 = &processing_srv.requests()[0];
+    assert_eq!(v1.header("x-payment"), Some("eyJ4NDAyVmVyc2lvbiI6Mn0="));
+    assert!(
+        v1.header("payment-signature").is_none(),
+        "v1 sends only X-PAYMENT"
+    );
+    let processing_text_srv = settle(Reply::json(
+        202,
+        r#"{"transaction_id":"tx-2","status":"processing"}"#,
+    ));
+    let processing_text = Hippius::against(&home, &processing_text_srv).run(&[
+        "--output",
+        "text",
+        "billing",
+        "top-up",
+        "--amount",
+        "1",
+        "--method",
+        "x402",
+        "--payment-signature-file",
+        sig_str,
+        "--yes",
+    ]);
+    assert_eq!(
+        processing_text.code(),
+        Some(0),
+        "{}",
+        processing_text.stderr()
+    );
+    assert_eq!(
+        processing_text.stderr(),
+        "note: submitted the x402 USDC top-up of `1.00` USD\n"
+    );
+    assert_eq!(
+        processing_text.stdout(),
+        "transaction_id  tx-2\nstatus          processing\n"
+    );
 }
 
 #[test]
@@ -514,11 +565,11 @@ fn x402_rejects_missing_or_conflicting_flags() {
     let home = Home::new();
     let closed_srv = Hippius::new(&home)
         .env("HIPPIUS_TOKEN", crate::common::TOKEN)
-        .env("HIPPIUS_TOKEN_ORIGIN", "http://127.0.0.1:1")
+        .env("HIPPIUS_TOKEN_ORIGIN", no_server())
         .run(&[
             "--debug",
             "--api-url",
-            "http://127.0.0.1:1",
+            no_server(),
             "billing",
             "top-up",
             "--amount",

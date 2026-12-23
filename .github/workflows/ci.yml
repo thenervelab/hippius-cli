@@ -68,7 +68,9 @@ jobs:
     # src/ and build.rs must run under it: unit tests and the binary that the integration
     # tests spawn both count. Linux, because the /dev/full test is the only way to reach the
     # failed-write path. On macOS the gate misses that path. Linux has no second,
-    # uninstrumented run: the code under test is the same.
+    # uninstrumented run: the code under test is the same. It is built unoptimized, unlike
+    # test-macos: at opt-level 1 the same suite reported 189 lines and 22 functions as never
+    # run (measured on #285), so the gate would read optimized-away counters as missing tests.
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
@@ -102,6 +104,13 @@ jobs:
     # The image release.yml builds on, so the suite and the release see the same macOS.
     runs-on: macos-15
     timeout-minutes: 60
+    env:
+      # The suite's time is `hippius` starting up, about 2,000 times in the e2e suite alone:
+      # unoptimized, one start costs ~0.3 s of CPU, at opt-level 1 ~0.03 s (measured with
+      # `/usr/bin/time hippius api --dry-run GET /x/` on a debug build). Debug assertions,
+      # overflow checks and the `cfg(debug_assertions)` test hooks stay on: they follow
+      # `debug-assertions`, not the opt-level.
+      CARGO_PROFILE_DEV_OPT_LEVEL: 1
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
@@ -115,6 +124,42 @@ jobs:
       # No test calls the live API. The live check is scripts/release-check.sh, which a
       # maintainer runs by hand with their own token.
       - run: cargo test --workspace --locked
+
+  mutants:
+    # Mutation testing of the library code a pull request changes: cargo-mutants breaks each
+    # changed function in small ways and fails when the library's tests still pass, which
+    # means they do not check that code. The library crate only: every mutant reruns the tests
+    # of its crate, which take seconds for `hippius` and many minutes for the binary's e2e
+    # suite. Advisory: it is not a required check and has no continue-on-error, so a missed
+    # mutant shows a red check that does not block a merge. Much library code is checked only
+    # by the binary's e2e suite, so expect missed mutants on library diffs for a while.
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          # The whole history, so the diff against the base branch can be taken.
+          fetch-depth: 0
+          persist-credentials: false
+      # No rust-cache: its key holds the job id, and this job runs only on pull requests, so
+      # no run on main would ever save a cache for it to restore.
+      - run: rustup toolchain install
+      - uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112  # v2.91.5
+        with:
+          tool: cargo-mutants@27.1.0
+          fallback: none
+      - name: Mutants of the library lines the pull request changes
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          git diff "origin/${BASE_REF}...HEAD" -- crates/hippius > "${RUNNER_TEMP}/library.diff"
+          if [ ! -s "${RUNNER_TEMP}/library.diff" ]; then
+            echo "the pull request changes no file of the library crate"
+            exit 0
+          fi
+          cargo mutants --package hippius --in-diff "${RUNNER_TEMP}/library.diff" \
+            --no-shuffle -vV --cargo-arg=--locked
 
   deny:
     # Queries the RustSec advisory database; mcp-pin, the only other job that fetches anything
