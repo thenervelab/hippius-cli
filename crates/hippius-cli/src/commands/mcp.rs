@@ -563,8 +563,8 @@ mod tests {
     }
 
     /// A call never names a profile, which holds another token; a server started with
-    /// `--pin-scope` refuses account, project, and billing too, and leaves them out of
-    /// `tools/list`.
+    /// `--pin-scope` refuses account, project, and billing too, leaves them out of
+    /// `tools/list`, and refuses the commands that store a selection in the profile.
     #[test]
     fn a_call_cannot_leave_the_profile_nor_a_pinned_scope() {
         let schema_doc = spec::schema(&[]).unwrap();
@@ -573,7 +573,7 @@ mod tests {
             pin_scope: true,
             ..default_cfg(false)
         };
-        let call = |cfg: &ServerConfig, arguments: Value| {
+        let call = |cfg: &ServerConfig, tool: &str, arguments: Value| {
             let mut ran = false;
             let mut runner = |_: &[OsString]| -> io::Result<RunOutput> {
                 ran = true;
@@ -584,7 +584,7 @@ mod tests {
                 })
             };
             let result = call_tool(
-                "hippius_status",
+                tool,
                 arguments.as_object().unwrap(),
                 cfg,
                 &schema_doc,
@@ -593,11 +593,11 @@ mod tests {
             .unwrap();
             (result, ran)
         };
-        let (allowed, ran) = call(&open, json!({"account": "acct_1"}));
+        let (allowed, ran) = call(&open, "hippius_status", json!({"account": "acct_1"}));
         assert_eq!(allowed["isError"], false);
         assert!(ran);
-        let refused = |cfg: &ServerConfig, arguments: Value, needle: &str| {
-            let (result, ran) = call(cfg, arguments);
+        let refused = |cfg: &ServerConfig, tool: &str, arguments: Value, needle: &str| {
+            let (result, ran) = call(cfg, tool, arguments);
             assert!(!ran, "a refused call runs no command");
             assert_eq!(result["isError"], true);
             let text = result["content"][0]["text"].as_str().unwrap();
@@ -605,17 +605,49 @@ mod tests {
         };
         refused(
             &open,
+            "hippius_status",
             json!({"profile": "work"}),
             "`profile` is not a tool argument",
         );
         refused(
             &pinned,
+            "hippius_status",
             json!({"profile": "work"}),
             "`profile` is not a tool argument",
         );
         for key in ["account", "project", "billing"] {
-            refused(&pinned, json!({key: "x"}), &format!("`{key}` is refused"));
+            refused(
+                &pinned,
+                "hippius_status",
+                json!({key: "x"}),
+                &format!("`{key}` is refused"),
+            );
         }
+        // A command that stores a selection in the profile would move the scope of every
+        // later call, so a pinned server refuses it; an open one runs it.
+        for (command, id) in [
+            (json!(["account", "use"]), "acct_1"),
+            (json!(["account", "projects", "use"]), "proj_1"),
+            (json!(["account", "billing-accounts", "use"]), "bill_1"),
+        ] {
+            let arguments = json!({"command": command, "args": [id]});
+            let (allowed, ran) = call(&open, "hippius_cli_run", arguments.clone());
+            assert_eq!(allowed["isError"], false, "{allowed}");
+            assert!(ran);
+            refused(
+                &pinned,
+                "hippius_cli_run",
+                arguments,
+                "stores a selection in the profile",
+            );
+        }
+        let (allowed, ran) = call(
+            &pinned,
+            "hippius_cli_run",
+            json!({"command": ["account", "projects", "list"]}),
+        );
+        assert_eq!(allowed["isError"], false, "{allowed}");
+        assert!(ran, "a pinned server still runs the other commands");
 
         let scope_keys = |cfg: &ServerConfig| {
             tools_list(cfg)["tools"]

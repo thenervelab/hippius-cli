@@ -262,7 +262,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "Refuse a tool call's account, project, and billing arguments: every call runs in the scope the server started with (--account, --project, --billing, or the profile)"
+          "help": "Refuse a tool call's account, project, and billing arguments, and the commands that store a selection in the profile (account use, account projects use, account billing-accounts use), so no tool call changes the scope the server acts in: --account, --project, --billing, or the profile's selection"
         }
       ],
       "required_groups": [],

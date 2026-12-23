@@ -71,7 +71,7 @@ An agent that can run shell commands should use the CLI: it reads only the help 
 {"mcpServers": {"hippius": {"command": "hippius", "args": ["mcp"]}}}
 ```
 
-Run `hippius auth login --scopes billing,compute,dns,read,registry,storage,sandbox,account` in your own terminal first; `sandbox` and `account` are not in the default scopes. `hippius mcp --read-only` allows only reads and dry runs. Never paste a token or key into a chat.
+Run `hippius auth login --scopes billing,compute,dns,read,registry,storage,sandbox,account` in your own terminal first; `sandbox` and `account` are not in the default scopes. `hippius mcp --read-only` allows only reads and dry runs, and `hippius mcp --pin-scope` keeps tool calls from changing the account, project, or billing account the server acts in. Never paste a token or key into a chat.
 
 ## Read more
 

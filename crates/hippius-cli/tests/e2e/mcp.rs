@@ -1,7 +1,8 @@
-//! End-to-end stdio tests for `hippius mcp` and `hippius mcp --read-only`: real child `hippius`
-//! runs, newline-delimited and `Content-Length` JSON-RPC 2.0 framing, a one-time secret kept
-//! in a `0600` `secret_file` and out of the output, a `nano` sandbox dry run, `--read-only`
-//! refusing writes, and the exit on EOF, on a closed stdout, and on a full one.
+//! End-to-end stdio tests for `hippius mcp`, `--read-only`, and `--pin-scope`: real child
+//! `hippius` runs, newline-delimited and `Content-Length` JSON-RPC 2.0 framing, a one-time
+//! secret kept in a `0600` `secret_file` and out of the output, a `nano` sandbox dry run,
+//! `--read-only` refusing writes, `--pin-scope` refusing a change of scope, and the exit on
+//! EOF, on a closed stdout, and on a full one.
 //!
 //! Each session is written to stdin whole and read back from the run's output, so every run
 //! goes through the harness: its deadline, the secret and voice checks of its output, and the
@@ -119,6 +120,13 @@ fn dry_run_of_mcp_prints_local_action_without_blocking_on_stdin() {
         .run(&["--dry-run", "mcp", "--read-only"])
         .ok();
     assert_eq!(ro_doc["read_only"], true);
+    assert_eq!(ro_doc["pin_scope"], false);
+
+    let pinned_doc = Hippius::new(&home)
+        .run(&["--dry-run", "mcp", "--pin-scope"])
+        .ok();
+    assert_eq!(pinned_doc["pin_scope"], true);
+    assert_eq!(pinned_doc["read_only"], false);
 }
 
 /// One session in both framings: a reply in the framing of its request, no reply to a
@@ -258,6 +266,63 @@ fn read_only_mcp_blocks_writes_and_previews_them() {
     assert!(text(&replies[0]).contains("read_only_mode"));
     assert_eq!(replies[1]["result"]["isError"], false, "{}", replies[1]);
     assert!(srv.requests().is_empty());
+}
+
+/// `--pin-scope` leaves the scope arguments out of `tools/list` and refuses them, a
+/// `profile`, and the commands that store a selection in the profile, sending nothing and
+/// leaving the config file as it was; the same `account use` on a server without the flag
+/// stores the account.
+#[test]
+fn pinned_mcp_keeps_every_call_in_its_scope() {
+    const ACCOUNT: &str = "acct_0a1b2c3d4e5f60718293";
+    let home = Home::new();
+    let srv = Server::start(vec![]);
+    let account_use = json!({ "command": ["account", "use"], "args": [ACCOUNT] });
+    let session = [
+        request(1, "tools/list", &json!({})),
+        tool_call(2, "hippius_status", &json!({ "account": ACCOUNT })),
+        tool_call(3, "hippius_status", &json!({ "profile": "work" })),
+        tool_call(4, "hippius_cli_run", &account_use),
+    ]
+    .concat();
+
+    let run = Hippius::against(&home, &srv)
+        .stdin(session.as_bytes())
+        .run(&["--api-url", srv.url(), "mcp", "--pin-scope"]);
+    assert_eq!(run.code(), Some(0), "stderr: {}", run.stderr());
+    assert_eq!(run.stderr(), "");
+    let replies = frames(run.stdout());
+    assert_eq!(replies.len(), 4, "{}", run.stdout());
+    let tools = replies[0]["result"]["tools"]
+        .as_array()
+        .expect("tools/list lists tools");
+    assert_ne!(tools.len(), 0);
+    for tool in tools {
+        let props = tool["inputSchema"]["properties"]
+            .as_object()
+            .expect("each tool has properties");
+        for key in ["account", "project", "billing", "profile"] {
+            assert!(!props.contains_key(key), "{key} in {}", tool["name"]);
+        }
+    }
+    for (reply, needle) in [
+        (&replies[1], "`account` is refused"),
+        (&replies[2], "`profile` is not a tool argument"),
+        (&replies[3], "stores a selection in the profile"),
+    ] {
+        assert_eq!(reply["result"]["isError"], true, "{reply}");
+        assert!(text(reply).contains(needle), "{}", text(reply));
+    }
+    assert!(srv.requests().is_empty());
+    assert!(!home.config_text().contains(ACCOUNT));
+
+    let run = Hippius::against(&home, &srv)
+        .stdin(tool_call(1, "hippius_cli_run", &account_use).as_bytes())
+        .run(&["--api-url", srv.url(), "mcp"]);
+    assert_eq!(run.code(), Some(0), "stderr: {}", run.stderr());
+    let replies = frames(run.stdout());
+    assert_eq!(replies[0]["result"]["isError"], false, "{}", replies[0]);
+    assert!(home.config_text().contains(ACCOUNT));
 }
 
 /// A client that closed its end of stdout ends the server with exit 0 and nothing on

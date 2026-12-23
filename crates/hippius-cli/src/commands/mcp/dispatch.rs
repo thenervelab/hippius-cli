@@ -304,7 +304,7 @@ fn parse_gates(args: &Map<String, Value>, cfg: &ServerConfig) -> Result<CallGate
         return Err(tool_err(
             "invalid_argument",
             format!("`{key}` is refused: this server was started with --pin-scope"),
-            Some("leave it out; every call runs in the scope the server started with"),
+            Some("leave it out; every call runs in the scope the server acts in"),
         ));
     }
     Ok(CallGates {
@@ -1660,10 +1660,33 @@ fn handle_cli_run(
             Some("call `hippius_cli_search` to find valid command paths"),
         ));
     }
+    if cfg.pin_scope && stores_scope(&command) {
+        return Err(tool_err(
+            "forbidden_command",
+            format!(
+                "`hippius {}` is refused: it stores a selection in the profile, and this server \
+                 was started with --pin-scope",
+                command.join(" ")
+            ),
+            Some("have the user run it in their own terminal, then restart the server"),
+        ));
+    }
     let raw_args = opt_str_vec(args, "args")?;
     validate_cli_run_command_and_args(&command, &raw_args, gates.dry_run)?;
     let (raw_args, _env_file) = env_in_a_file(&std::env::temp_dir(), &command, raw_args)?;
     execute_validated((cfg, schema_doc), runner, &command, &raw_args, &gates)
+}
+
+/// Whether `command` stores an account, project, or billing account selection in the
+/// profile, which every later call reads: on a server started with `--pin-scope` it would
+/// move the scope the server pins. `hippius_cli_run` takes only the canonical command path
+/// (`find_schema_command`), so no alias reaches these commands.
+fn stores_scope(command: &[String]) -> bool {
+    let words: Vec<&str> = command.iter().map(String::as_str).collect();
+    matches!(
+        words.as_slice(),
+        ["account", "use"] | ["account", "projects" | "billing-accounts", "use"]
+    )
 }
 
 /// The private directory of one `--env-file`, removed with the file when dropped.
@@ -1857,8 +1880,9 @@ fn validate_cli_run_flags(words: &[&str], raw_args: &[String]) -> Result<(), Val
             return Err(tool_err(
                 "forbidden_flag",
                 format!(
-                    "`{flag_name}` cannot be passed in raw `args`; use the typed `confirm`, \
-                     `dry_run`, and selector fields on `hippius_cli_run`"
+                    "`{flag_name}` cannot be passed in raw `args`; use the typed `confirm` and \
+                     `dry_run` fields on `hippius_cli_run`, and its `account`, `project`, and \
+                     `billing` fields where the server offers them"
                 ),
                 None,
             ));

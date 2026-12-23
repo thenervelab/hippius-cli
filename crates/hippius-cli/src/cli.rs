@@ -378,8 +378,10 @@ pub(crate) struct McpArgs {
     /// Expose and allow only read-only operations and --dry-run previews
     #[arg(long)]
     pub(crate) read_only: bool,
-    /// Refuse a tool call's account, project, and billing arguments: every call runs in the
-    /// scope the server started with (--account, --project, --billing, or the profile)
+    /// Refuse a tool call's account, project, and billing arguments, and the commands that
+    /// store a selection in the profile (account use, account projects use, account
+    /// billing-accounts use), so no tool call changes the scope the server acts in: --account,
+    /// --project, --billing, or the profile's selection
     #[arg(long)]
     pub(crate) pin_scope: bool,
 }
