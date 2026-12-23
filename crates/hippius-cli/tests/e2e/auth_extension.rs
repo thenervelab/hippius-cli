@@ -832,12 +832,13 @@ fn tokens_list_shows_every_stored_token_without_its_value() {
     assert_eq!(dry, json!({"dry_run": true, "action": "list_tokens"}));
     let empty = Hippius::new(&home).run(&["auth", "tokens", "list"]).ok();
     assert_eq!(empty, json!({"items": [], "next_page_token": null}));
+    let work = no_server();
     home.write_config(&format!(
         "[profiles.default]\ntoken = \"{PROFILE_PAT}\"\ntoken_id = \"tok_p\"\n\
          token_label = \"box\"\ntoken_scopes = [\"read\"]\n\n\
          [profiles.default.extensions.drive]\ntoken = \"{SLOT_LEGACY}\"\n\
          token_origin = \"https://api.hippius.com\"\n\n\
-         [profiles.work]\napi_url = \"http://127.0.0.1:9\"\n\n\
+         [profiles.work]\napi_url = \"{work}\"\n\n\
          [profiles.work.extensions.drive]\ntoken = \"{SLOT_PAT}\"\n"
     ));
     let run = Hippius::new(&home).run(&["auth", "tokens", "list"]);
@@ -855,7 +856,7 @@ fn tokens_list_shows_every_stored_token_without_its_value() {
                     "id": null, "label": null, "scopes": null, "kind": "legacy",
                 },
                 {
-                    "profile": "work", "slot": "drive", "origin": "http://127.0.0.1:9",
+                    "profile": "work", "slot": "drive", "origin": work,
                     "id": null, "label": null, "scopes": null, "kind": "pat",
                 },
             ],

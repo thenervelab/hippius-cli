@@ -9,7 +9,7 @@ use ed25519_dalek::{Signer as _, SigningKey};
 use hippius::app_verify::{Observation, ObservedService, hex32, manifest, to_b64, unix_now_secs};
 use serde_json::{Value, json};
 
-use crate::common::{Hippius, Home, Reply, Server, route};
+use crate::common::{Hippius, Home, Reply, Server, no_server, route};
 
 struct Fixture {
     compose_sha: String,
@@ -52,24 +52,24 @@ fn setup_fixture(home: &Home) -> Fixture {
         "guest_release": 1,
         "distro": "ubuntu-24.04",
         "ovmf": {
-            "url": "http://127.0.0.1:9/ovmf.fd",
+            "url": format!("{}/ovmf.fd", no_server()),
             "sha256": hippius::sha256_hex(ovmf),
             "sha384": "22".repeat(48),
         },
         "kernel": {
-            "url": "http://127.0.0.1:9/vmlinuz",
+            "url": format!("{}/vmlinuz", no_server()),
             "sha256": "bae162f72d687f8f87909f1dfedea1dfe16adefe40da51f649d9a9b6d498342b",
         },
         "initrd": {
-            "url": "http://127.0.0.1:9/initrd",
+            "url": format!("{}/initrd", no_server()),
             "sha256": "33".repeat(32),
             "base_initrd_sha256": "44".repeat(32),
             "release_cpio_sha256": "55".repeat(32),
         },
         "rootfs": {
-            "img_url": "http://127.0.0.1:9/rootfs.img",
+            "img_url": format!("{}/rootfs.img", no_server()),
             "img_sha256": "66".repeat(32),
-            "verity_url": "http://127.0.0.1:9/rootfs.verity",
+            "verity_url": format!("{}/rootfs.verity", no_server()),
             "verity_sha256": "77".repeat(32),
             "verity_root": "88".repeat(32),
         },

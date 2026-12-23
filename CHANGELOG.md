@@ -23,6 +23,7 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- The text-mode listening note of `hippius hermes tunnel` follows tenet 15: `TLS 1.3` is a literal in backticks, and the key is "the key of `hermes-gate`" rather than "`hermes-gate`'s".
 - `hippius hermes tunnel` treated a `hermes-gate` key digest in the backend's instance answer (`gate_tls_spki_sha256`) that is not 64 hex digits as a mistake of the invocation: it exited 2 `usage` with a hint to pass `gate_tls_spki_sha256`, which is no flag. It is the backend's fault, so it now exits 1 `validation`, and the hint says the answer is malformed and where to report it. The same digest in a ticket is still answered with HTTP 502 to the local client, as before; only its message and hint change.
 - The Python (`hippius-sandbox`) and TypeScript (`@hippius/sandbox`) SDKs ran the first `hippius` on `PATH` with `HIPPIUS_TOKEN` in its environment and checked nothing about it, so the unrelated `hippius` script of the retired IPFS Python SDK (PyPI `hippius` 0.2.x) received the token. Before they run an executable, they now run `hippius --version` with no `HIPPIUS_*` variable in its environment and raise `HippiusBinaryError` unless it reports `hippius` `0.29.0` or newer (`MIN_CLI_VERSION`, as in `@hippius/mcp`). Output without the `hippius ` prefix, and prerelease or dev versions, are refused.
 

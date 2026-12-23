@@ -17,7 +17,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use serde_json::{Value, json};
 
-use crate::common::{Hippius, Home};
+use crate::common::{Hippius, Home, no_server};
 
 /// The fake extension. Under `__hippius` it prints contract v1's documents, or, as
 /// `FAKE_DRIVE_PROBE` says, fails, fails for its schema only, prints what is not JSON, names
@@ -344,7 +344,10 @@ fn a_token_for_another_origin_runs_nothing() {
     let home = Home::new();
     config_with_slot(
         &home,
-        &format!("token = \"{SLOT_TOKEN}\"\ntoken_origin = \"http://127.0.0.1:9\""),
+        &format!(
+            "token = \"{SLOT_TOKEN}\"\ntoken_origin = \"{}\"",
+            no_server()
+        ),
     );
     let error = install
         .hippius(&home)
@@ -364,20 +367,23 @@ fn a_token_for_another_origin_runs_nothing() {
     config_with_slot(&home, &format!("token = \"{SLOT_TOKEN}\""));
     let error = install
         .hippius(&home)
-        .env("HIPPIUS_API_URL", "http://127.0.0.1:9")
+        .env("HIPPIUS_API_URL", no_server())
         .run(&["drive", "files", "list"])
         .fails(1, "auth");
     assert_eq!(
         error["message"],
-        "this run targets `http://127.0.0.1:9`, set by `HIPPIUS_API_URL`, and hippius hands the \
-         drive token over only when it targets `https://api.hippius.com`"
+        format!(
+            "this run targets `{}`, set by `HIPPIUS_API_URL`, and hippius hands the drive token \
+             over only when it targets `https://api.hippius.com`",
+            no_server()
+        )
     );
     assert!(install.recorded().is_none());
     assert!(!error.to_string().contains(SLOT_TOKEN));
     home.write_config(&format!("[profiles.default]\ntoken = \"{OWN_TOKEN}\"\n"));
     let run = install
         .hippius(&home)
-        .env("HIPPIUS_API_URL", "http://127.0.0.1:9")
+        .env("HIPPIUS_API_URL", no_server())
         .run(&["drive", "files", "list"]);
     assert_eq!(run.code(), Some(0), "{}", run.stderr());
     assert_eq!(install.recorded().unwrap().env, contract_env("default"));

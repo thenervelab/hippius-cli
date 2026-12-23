@@ -9,7 +9,6 @@ use std::net::{Shutdown, TcpListener, TcpStream};
 use std::os::unix::fs::PermissionsExt as _;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::time::Duration;
 
 use hippius::routes::hermes;
 use hippius::sandbox::compute_ws_accept;
@@ -17,7 +16,8 @@ use hippius::sandbox::test_support::{spawn_mock_hermes_gate, test_hermes_gate_ce
 use serde_json::{Value, json};
 
 use crate::common::{
-    BILLING, Hippius, Home, MEMBER, PROJECT, Reply, Run, Server, route_each_of, route_of,
+    Announced, BILLING, Hippius, Home, MEMBER, PROJECT, RUN_DEADLINE, Reply, Run, Server,
+    no_server, route_each_of, route_of,
 };
 
 fn hex_lower(bytes: &[u8]) -> String {
@@ -834,9 +834,7 @@ fn tunnel_refuses_non_loopback_without_allow_lan_and_fails_closed_per_connection
 
     let (gate_cert_pem, spki_sha) = test_hermes_gate_cert(VM_ID);
     let spki_hex = hex_lower(&spki_sha);
-    let probe_ws = TcpListener::bind("127.0.0.1:0").unwrap();
-    let ws_port = probe_ws.local_addr().unwrap().port();
-    drop(probe_ws);
+    let closed_ws = closed_ws_origin();
 
     // Already-occupied local port fails cleanly with `usage` via `map_bind_err`
     let occupied = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -882,7 +880,7 @@ fn tunnel_refuses_non_loopback_without_allow_lan_and_fails_closed_per_connection
                 201,
                 &json!({
                     "ticket": "tkt_unpinned_refused",
-                    "ws_url": format!("ws://127.0.0.1:{ws_port}/ws/hermes/instances/{VM_ID}/tunnel/?ticket=tkt_unpinned_refused"),
+                    "ws_url": format!("{closed_ws}/ws/hermes/instances/{VM_ID}/tunnel/?ticket=tkt_unpinned_refused"),
                     "expires_in": 30,
                     "gate_tls_cert_pem": substituted_pem,
                 })
@@ -890,51 +888,35 @@ fn tunnel_refuses_non_loopback_without_allow_lan_and_fails_closed_per_connection
             ),
         ),
     ]);
-    let probe2 = TcpListener::bind("127.0.0.1:0").unwrap();
-    let local_bind2 = probe2.local_addr().unwrap();
-    drop(probe2);
-    let bind_str2 = local_bind2.to_string();
-    let mut cmd2 = crate::common::command(&home);
-    let api_url2 = unpinned_api.url();
-    cmd2.env("HIPPIUS_TOKEN", crate::common::TOKEN)
-        .env("HIPPIUS_TOKEN_ORIGIN", api_url2)
-        .args([
-            "--api-url",
-            api_url2,
+    let unpinned = Hippius::against(&home, &unpinned_api).run_serving(
+        &[
             "hermes",
             "tunnel",
             VM_ID,
             "--bind",
-            &bind_str2,
+            "127.0.0.1:0",
             "--max-connections",
             "1",
             "--pin-spki-sha256",
             &spki_hex,
-        ])
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped());
-    let child2 = cmd2.spawn().unwrap();
-    let mut browser2 = None;
-    for _ in 0..100 {
-        if let Ok(sock) = TcpStream::connect(local_bind2) {
-            browser2 = Some(sock);
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(20));
-    }
-    let mut browser2 = browser2.expect("connect to local unpinned tunnel listener");
-    browser2
-        .write_all(b"GET /api/health HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
-        .unwrap();
-    let mut err_resp = String::new();
-    browser2.read_to_string(&mut err_resp).unwrap();
-    assert!(
-        err_resp.starts_with("HTTP/1.1 502 Bad Gateway\r\n"),
-        "{err_resp}"
+        ],
+        Announced::OnStdout,
+        |listening| {
+            let mut browser = connect_to_tunnel(listening);
+            browser
+                .write_all(b"GET /api/health HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
+                .unwrap();
+            let mut err_resp = String::new();
+            browser.read_to_string(&mut err_resp).unwrap();
+            assert!(
+                err_resp.starts_with("HTTP/1.1 502 Bad Gateway\r\n"),
+                "{err_resp}"
+            );
+            assert!(err_resp.contains("does not match"), "{err_resp}");
+        },
     );
-    assert!(err_resp.contains("does not match"), "{err_resp}");
-    let out2 = child2.wait_with_output().unwrap();
-    assert_eq!(out2.status.code(), Some(0));
+    assert_eq!(unpinned.code(), Some(0), "{}", unpinned.stderr());
+    assert_served(&unpinned, 1);
 
     // Occupied `--bind` port fails exit 2 `usage` (`map_bind_err`), `--output text` announces on
     // stderr and returns HTTP 502 when the WS tunnel port is unreachable (`run_one_spliced_connection`
@@ -968,7 +950,6 @@ fn tunnel_refuses_non_loopback_without_allow_lan_and_fails_closed_per_connection
     drop(occupied);
 
     // Closed WS port -> `--output text` announce + `run_one_spliced_connection` 502 Bad Gateway
-    let closed_ws_port = ws_port;
     let dead_ws_api = Server::start(vec![
         route_each_of(
             &hermes::INSTANCE,
@@ -994,7 +975,7 @@ fn tunnel_refuses_non_loopback_without_allow_lan_and_fails_closed_per_connection
                     201,
                     &json!({
                         "ticket": "tkt_dead_ws",
-                        "ws_url": format!("ws://127.0.0.1:{closed_ws_port}/ws/hermes/instances/{VM_ID}/tunnel/"),
+                        "ws_url": format!("{closed_ws}/ws/hermes/instances/{VM_ID}/tunnel/"),
                         "expires_in": 30,
                     })
                     .to_string(),
@@ -1004,90 +985,127 @@ fn tunnel_refuses_non_loopback_without_allow_lan_and_fails_closed_per_connection
         ),
     ]);
 
-    let probe3 = TcpListener::bind("127.0.0.1:0").unwrap();
-    let local_bind3 = probe3.local_addr().unwrap();
-    drop(probe3);
-    let api_url3 = dead_ws_api.url();
-    let mut cmd3 = crate::common::command(&home);
-    cmd3.env("HIPPIUS_TOKEN", crate::common::TOKEN)
-        .env("HIPPIUS_TOKEN_ORIGIN", api_url3)
-        .args([
+    let dead_ws = Hippius::against(&home, &dead_ws_api).run_serving(
+        &[
             "--output",
             "text",
-            "--api-url",
-            api_url3,
             "hermes",
             "tunnel",
             VM_ID,
             "--bind",
-            &local_bind3.to_string(),
+            "127.0.0.1:0",
             "--max-connections",
             "1",
             "--pin-spki-sha256",
             &spki_hex,
-        ])
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped());
-    let child3 = cmd3.spawn().unwrap();
-    let mut browser3 = None;
-    for _ in 0..100 {
-        if let Ok(sock) = TcpStream::connect(local_bind3) {
-            browser3 = Some(sock);
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(20));
-    }
-    let mut browser3 = browser3.expect("connect to dead-ws tunnel listener");
-    let mut ws_502 = String::new();
-    browser3.read_to_string(&mut ws_502).unwrap();
-    assert!(
-        ws_502.starts_with("HTTP/1.1 502 Bad Gateway\r\n"),
-        "{ws_502}"
+        ],
+        Announced::OnStderr,
+        |listening| {
+            let mut ws_502 = String::new();
+            connect_to_tunnel(listening)
+                .read_to_string(&mut ws_502)
+                .unwrap();
+            assert!(
+                ws_502.starts_with("HTTP/1.1 502 Bad Gateway\r\n"),
+                "{ws_502}"
+            );
+        },
     );
-    let out3 = child3.wait_with_output().unwrap();
-    assert_eq!(out3.status.code(), Some(0));
+    assert_eq!(dead_ws.code(), Some(0), "{}", dead_ws.stderr());
     assert!(
-        String::from_utf8_lossy(&out3.stderr).contains("forwarding `http://"),
+        dead_ws.stderr().contains("forwarding `http://"),
         "{}",
-        String::from_utf8_lossy(&out3.stderr)
+        dead_ws.stderr()
     );
 
-    // Fatal 401 on socket ticket minting returns non-zero exit code
-    let probe4 = TcpListener::bind("127.0.0.1:0").unwrap();
-    let local_bind4 = probe4.local_addr().unwrap();
-    drop(probe4);
-    let mut cmd4 = crate::common::command(&home);
-    cmd4.env("HIPPIUS_TOKEN", crate::common::TOKEN)
-        .env("HIPPIUS_TOKEN_ORIGIN", api_url3)
-        .args([
-            "--api-url",
-            api_url3,
+    // A fatal 401 on minting the ticket of a connection ends the run with `auth`: the browser's
+    // connection gets no answer, and the tunnel stops.
+    let fatal = Hippius::against(&home, &dead_ws_api).run_serving(
+        &[
             "hermes",
             "tunnel",
             VM_ID,
             "--bind",
-            &local_bind4.to_string(),
+            "127.0.0.1:0",
             "--pin-spki-sha256",
             &spki_hex,
-        ])
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped());
-    let child4 = cmd4.spawn().unwrap();
-    for _ in 0..100 {
-        if let Ok(mut sock) = TcpStream::connect(local_bind4) {
-            let mut r = String::new();
-            drop(sock.read_to_string(&mut r));
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(20));
-    }
-    let out4 = child4.wait_with_output().unwrap();
-    assert_ne!(out4.status.code(), Some(0));
+        ],
+        Announced::OnStdout,
+        |listening| {
+            let mut answer = String::new();
+            drop(connect_to_tunnel(listening).read_to_string(&mut answer));
+        },
+    );
+    let error = failure_after_listening(&fatal, 1);
+    assert_eq!(error["code"], "auth", "{error}");
+    assert_eq!(dead_ws_api.requests().len(), 4);
+}
+
+/// The `ws://` origin of a relay that refuses every connection ([`no_server`]).
+fn closed_ws_origin() -> String {
+    no_server().replacen("http://", "ws://", 1)
+}
+
+/// A connection to the tunnel that `listening`, its first line, says it listens on: the JSON
+/// `listening` document on stdout, or the text-mode `forwarding` line on stderr. Each read and
+/// write on it fails after [`RUN_DEADLINE`], because the run's own deadline does not cover a
+/// `serve` closure ([`Hippius::run_serving`]): a tunnel that accepts and then stalls fails the
+/// test instead of holding the test binary.
+fn connect_to_tunnel(listening: &str) -> TcpStream {
+    let port = match serde_json::from_str::<Value>(listening) {
+        Ok(document) => document["listening"]["local_port"]
+            .as_u64()
+            .and_then(|port| u16::try_from(port).ok())
+            .unwrap_or_else(|| panic!("no local_port in {listening}")),
+        Err(_) => listening
+            .split_once("`http://127.0.0.1:")
+            .and_then(|(_, rest)| rest.split_once('`'))
+            .and_then(|(port, _)| port.parse().ok())
+            .unwrap_or_else(|| panic!("no loopback address in {listening}")),
+    };
+    let stream = TcpStream::connect(("127.0.0.1", port)).expect("connect to the tunnel's listener");
+    stream
+        .set_read_timeout(Some(RUN_DEADLINE))
+        .expect("a nonzero read timeout");
+    stream
+        .set_write_timeout(Some(RUN_DEADLINE))
+        .expect("a nonzero write timeout");
+    stream
+}
+
+/// Asserts that a JSON-mode tunnel run printed its `listening` line, then the final document
+/// with `connections_served` equal to `served`.
+fn assert_served(run: &Run, served: u64) {
+    let lines: Vec<Value> = run
+        .stdout()
+        .lines()
+        .map(|line| serde_json::from_str(line).expect("each stdout line is JSON"))
+        .collect();
+    let [listening, done] = &lines[..] else {
+        panic!("two documents on stdout: {}", run.stdout());
+    };
+    assert!(listening["listening"]["local_port"].is_u64(), "{listening}");
+    assert_eq!(done["connections_served"], served, "{done}");
+}
+
+/// The tenet 4 failure of a tunnel run that listened first: exit code `exit`, only the
+/// `listening` line on stdout, and one JSON error object on stderr. Returns its `error`.
+fn failure_after_listening(run: &Run, exit: i32) -> Value {
+    assert_eq!(run.code(), Some(exit), "{}", run.stderr());
+    let stdout: Vec<&str> = run.stdout().lines().collect();
+    let [listening] = &stdout[..] else {
+        panic!("only the listening line on stdout: {}", run.stdout());
+    };
+    assert!(listening.contains("\"listening\""), "{listening}");
+    let stderr = run.stderr();
+    assert_eq!(stderr.lines().count(), 1, "{stderr}");
+    let error: Value = serde_json::from_str(stderr).expect("stderr is one JSON object");
+    error["error"].clone()
 }
 
 /// A mock API whose instance answer carries `gate_tls_cert_pem` and `gate_tls_spki_sha256` for
-/// a gate with key `spki_hex`, and whose tickets point at the relay on `ws_port`.
-fn backend_asserting_gate_key(gate_cert_pem: &str, spki_hex: &str, ws_port: u16) -> Server {
+/// a gate with key `spki_hex`, and whose tickets point at the relay at `ws_origin`.
+fn backend_asserting_gate_key(gate_cert_pem: &str, spki_hex: &str, ws_origin: &str) -> Server {
     Server::start(vec![
         route_of(
             &hermes::INSTANCE,
@@ -1110,7 +1128,7 @@ fn backend_asserting_gate_key(gate_cert_pem: &str, spki_hex: &str, ws_port: u16)
                 201,
                 &json!({
                     "ticket": "tkt_hermes_cli_e2e",
-                    "ws_url": format!("ws://127.0.0.1:{ws_port}/ws/hermes/instances/{VM_ID}/tunnel/"),
+                    "ws_url": format!("{ws_origin}/ws/hermes/instances/{VM_ID}/tunnel/"),
                     "expires_in": 30,
                 })
                 .to_string(),
@@ -1136,7 +1154,7 @@ fn tunnel_fails_closed_on_a_backend_supplied_gate_key_without_a_local_pin() {
     let api = backend_asserting_gate_key(
         &gate_cert_pem,
         &spki_hex,
-        relay.local_addr().unwrap().port(),
+        &format!("ws://{}", relay.local_addr().unwrap()),
     );
 
     let refused = Hippius::against(&home, &api).run(&[
@@ -1174,7 +1192,7 @@ fn tunnel_splices_end_to_end_tls13_with_pin_spki_sha256_and_records_the_pin() {
     let (out, _, spki_hex) = tunnel_splices_once(&home, |spki_hex| {
         vec!["--pin-spki-sha256".to_owned(), spki_hex.to_owned()]
     });
-    let stderr = String::from_utf8_lossy(&out.stderr);
+    let stderr = out.stderr();
     assert!(stderr.contains("from `--pin-spki-sha256`"), "{stderr}");
     let pin_file = gate_pin_file(&home);
     assert_eq!(std::fs::read_to_string(&pin_file).unwrap().trim(), spki_hex);
@@ -1182,7 +1200,7 @@ fn tunnel_splices_end_to_end_tls13_with_pin_spki_sha256_and_records_the_pin() {
     // Another flag pin for the same vm_id is refused while the file holds this one.
     let (other_pem, other_spki) = test_hermes_gate_cert(VM_ID);
     let other_hex = hex_lower(&other_spki);
-    let api = backend_asserting_gate_key(&other_pem, &other_hex, 9);
+    let api = backend_asserting_gate_key(&other_pem, &other_hex, &closed_ws_origin());
     let err = Hippius::against(&home, &api)
         .run(&[
             "hermes",
@@ -1212,15 +1230,11 @@ fn tunnel_dry_run_needs_no_pin_and_records_none() {
 }
 
 #[test]
-#[expect(
-    clippy::too_many_lines,
-    reason = "first use, a refused key change, and a ticket that substitutes a certificate under the stored pin"
-)]
 fn tunnel_trusts_the_backend_gate_key_on_first_use_with_trust_backend_pin_then_refuses_a_change() {
     let home = Home::new();
     let (out, gate_cert_pem, spki_hex) =
         tunnel_splices_once(&home, |_| vec!["--trust-backend-pin".to_owned()]);
-    let stderr = String::from_utf8_lossy(&out.stderr);
+    let stderr = out.stderr();
     assert!(stderr.contains(&spki_hex), "{stderr}");
     let pin_file = gate_pin_file(&home);
     assert_eq!(std::fs::read_to_string(&pin_file).unwrap().trim(), spki_hex);
@@ -1233,7 +1247,7 @@ fn tunnel_trusts_the_backend_gate_key_on_first_use_with_trust_backend_pin_then_r
     // pin is kept.
     let (rotated_pem, rotated_spki) = test_hermes_gate_cert(VM_ID);
     let rotated_hex = hex_lower(&rotated_spki);
-    let api = backend_asserting_gate_key(&rotated_pem, &rotated_hex, 9);
+    let api = backend_asserting_gate_key(&rotated_pem, &rotated_hex, &closed_ws_origin());
     for extra in [&[][..], &["--trust-backend-pin"][..]] {
         let mut args = vec![
             "hermes",
@@ -1257,9 +1271,7 @@ fn tunnel_trusts_the_backend_gate_key_on_first_use_with_trust_backend_pin_then_r
     // With no flag the stored pin holds: the instance's certificate matches it and the tunnel
     // listens, but a ticket that substitutes another certificate gets HTTP 502 and never
     // reaches the relay.
-    let probe_ws = TcpListener::bind("127.0.0.1:0").unwrap();
-    let closed_ws_port = probe_ws.local_addr().unwrap().port();
-    drop(probe_ws);
+    let closed_ws = closed_ws_origin();
     let substituting = Server::start(vec![
         route_of(
             &hermes::INSTANCE,
@@ -1277,7 +1289,7 @@ fn tunnel_trusts_the_backend_gate_key_on_first_use_with_trust_backend_pin_then_r
                 201,
                 &json!({
                     "ticket": "tkt_substituted",
-                    "ws_url": format!("ws://127.0.0.1:{closed_ws_port}/ws/hermes/instances/{VM_ID}/tunnel/"),
+                    "ws_url": format!("{closed_ws}/ws/hermes/instances/{VM_ID}/tunnel/"),
                     "expires_in": 30,
                     "gate_tls_cert_pem": rotated_pem,
                 })
@@ -1285,48 +1297,30 @@ fn tunnel_trusts_the_backend_gate_key_on_first_use_with_trust_backend_pin_then_r
             ),
         ),
     ]);
-    let probe = TcpListener::bind("127.0.0.1:0").unwrap();
-    let local_bind = probe.local_addr().unwrap();
-    drop(probe);
-    let mut cmd = crate::common::command(&home);
-    cmd.env("HIPPIUS_TOKEN", crate::common::TOKEN)
-        .env("HIPPIUS_TOKEN_ORIGIN", substituting.url())
-        .args([
-            "--api-url",
-            substituting.url(),
+    let out = Hippius::against(&home, &substituting).run_serving(
+        &[
             "hermes",
             "tunnel",
             VM_ID,
             "--bind",
-            &local_bind.to_string(),
+            "127.0.0.1:0",
             "--max-connections",
             "1",
-        ])
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped());
-    let child = cmd.spawn().unwrap();
-    let mut browser = None;
-    for _ in 0..100 {
-        if let Ok(sock) = TcpStream::connect(local_bind) {
-            browser = Some(sock);
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(20));
-    }
-    let mut browser = browser.expect("connect to the stored-pin tunnel listener");
-    let mut resp = String::new();
-    browser.read_to_string(&mut resp).unwrap();
-    assert!(resp.starts_with("HTTP/1.1 502 Bad Gateway\r\n"), "{resp}");
-    assert!(resp.contains("does not match"), "{resp}");
-    let out = child.wait_with_output().unwrap();
-    assert_eq!(
-        out.status.code(),
-        Some(0),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
+        ],
+        Announced::OnStdout,
+        |listening| {
+            let mut resp = String::new();
+            connect_to_tunnel(listening)
+                .read_to_string(&mut resp)
+                .unwrap();
+            assert!(resp.starts_with("HTTP/1.1 502 Bad Gateway\r\n"), "{resp}");
+            assert!(resp.contains("does not match"), "{resp}");
+        },
     );
+    assert_eq!(out.code(), Some(0), "{}", out.stderr());
+    assert_served(&out, 1);
     assert!(
-        !String::from_utf8_lossy(&out.stderr).contains("pinned the"),
+        !out.stderr().contains("pinned the"),
         "a stored pin is not recorded again"
     );
 }
@@ -1343,7 +1337,7 @@ fn tunnel_trusts_the_backend_gate_key_on_first_use_with_trust_backend_pin_then_r
 fn tunnel_splices_once(
     home: &Home,
     pin_args: impl Fn(&str) -> Vec<String>,
-) -> (std::process::Output, String, String) {
+) -> (Run, String, String) {
     // Build mock inner CVM `hermes-gate` ECDSA P-256 TLS 1.3 server (`CN = vm-hermes-1a2b`,
     // `SAN = vm-hermes-1a2b.hermes.hippius.internal`, `serverAuth` EKU)
     let (gate_addr, gate_cert_pem, spki_sha, gate_thread) = spawn_mock_hermes_gate(
@@ -1540,64 +1534,38 @@ fn tunnel_splices_once(
         ),
     ]);
 
-    // Reserve a free loopback port, drop it, and spawn `hippius hermes tunnel --max-connections 1`
-    let probe = TcpListener::bind("127.0.0.1:0").expect("bind a probe port");
-    let local_bind = probe.local_addr().expect("the probe port's address");
-    drop(probe);
-
-    let bind_str = local_bind.to_string();
-    let mut cmd = crate::common::command(home);
-    let api_url = api_server.url();
-    cmd.env("HIPPIUS_TOKEN", crate::common::TOKEN)
-        .env("HIPPIUS_TOKEN_ORIGIN", api_url)
-        .args([
-            "--api-url",
-            api_url,
-            "hermes",
-            "tunnel",
-            VM_ID,
-            "--bind",
-            &bind_str,
-            "--max-connections",
-            "1",
-        ])
-        .args(pin_args(&spki_hex))
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped());
-    let child = cmd.spawn().expect("spawn hippius hermes tunnel");
-
-    // Connect as local Hermes Desktop App / browser once listener is bound
-    let mut browser = None;
-    for _ in 0..100 {
-        if let Ok(sock) = TcpStream::connect(local_bind) {
-            browser = Some(sock);
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(20));
-    }
-    let mut browser = browser.expect("connect to local hermes tunnel listener");
-    browser
-        .write_all(b"POST /api/health HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 5000\r\n\r\n")
-        .expect("send the request head");
-    browser
-        .write_all(&vec![b'p'; 5000])
-        .expect("send the request body");
-    let mut http_resp = String::new();
-    browser
-        .read_to_string(&mut http_resp)
-        .expect("read the gate's answer");
-    assert!(http_resp.contains("HTTP/1.1 200 OK"), "{http_resp}");
-    assert!(http_resp.ends_with("{\"hermes\":true}"), "{http_resp}");
-
-    let out = child
-        .wait_with_output()
-        .expect("wait for hippius hermes tunnel");
-    assert_eq!(
-        out.status.code(),
-        Some(0),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
+    let pins = pin_args(&spki_hex);
+    let mut args = vec![
+        "hermes",
+        "tunnel",
+        VM_ID,
+        "--bind",
+        "127.0.0.1:0",
+        "--max-connections",
+        "1",
+    ];
+    args.extend(pins.iter().map(String::as_str));
+    // Connect as the local Hermes Desktop App or a browser once the listener is bound.
+    let out =
+        Hippius::against(home, &api_server).run_serving(&args, Announced::OnStdout, |listening| {
+            let mut browser = connect_to_tunnel(listening);
+            browser
+                .write_all(
+                    b"POST /api/health HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 5000\r\n\r\n",
+                )
+                .expect("send the request head");
+            browser
+                .write_all(&vec![b'p'; 5000])
+                .expect("send the request body");
+            let mut http_resp = String::new();
+            browser
+                .read_to_string(&mut http_resp)
+                .expect("read the gate's answer");
+            assert!(http_resp.contains("HTTP/1.1 200 OK"), "{http_resp}");
+            assert!(http_resp.ends_with("{\"hermes\":true}"), "{http_resp}");
+        });
+    assert_eq!(out.code(), Some(0), "{}", out.stderr());
+    assert_served(&out, 1);
     assert!(!saw_plaintext.load(Ordering::SeqCst));
     assert_eq!(ws_upgrades.load(Ordering::SeqCst), 1);
 
