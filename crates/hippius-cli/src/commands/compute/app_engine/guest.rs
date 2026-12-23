@@ -214,7 +214,7 @@ fn accepted(ctx: &Context<'_>, vm_id: &str, response: &Response) -> Result<Print
 }
 
 /// The post lost a race. The read taken again decides: still an update is `conflict`, with
-/// that read printed; otherwise the command exits 0. A failure of the re-read is returned
+/// that read in `details`; otherwise the command exits 0. A failure of the re-read is returned
 /// as it is, since the post did not change the app.
 fn current_again(
     ctx: &Context<'_>,
@@ -229,24 +229,21 @@ fn current_again(
             ctx.note(&current_note(vm_id, &read));
             Ok(Printed::Document(components))
         }
-        Ok(Offer::Upgrade { .. }) => Err(still_offered(vm_id, refused, components)),
+        Ok(Offer::Upgrade { .. }) => Err(still_offered(vm_id, refused, &components)),
         Err(error) => Err(error.with_hint(reread(vm_id))),
     }
 }
 
-/// The 409 rejected the post. The re-read is printed because it still offers an update, and
-/// side effects stay none: the write did not go through.
-fn still_offered(vm_id: &str, refused: Error, components: Value) -> Error {
-    // `after_write` is what puts the re-read on stdout. Side effects go back to none: the
-    // 409 rejected the post, so the app is unchanged.
+/// The 409 rejected the post, and the re-read still offers an update. Nothing was written, so
+/// stdout stays empty (tenet 3): the re-read goes in `details` as `guest_components`.
+fn still_offered(vm_id: &str, refused: Error, components: &Value) -> Error {
     refused
         .with_message(format!(
             "the API answered 409 `guest-already-current` for the app `{vm_id}`, and the \
              guest components it then returned still offer an update"
         ))
         .with_hint(reread(vm_id))
-        .after_write(components)
-        .with_side_effects(SideEffects::None)
+        .with_details(json!({ "guest_components": components }))
 }
 
 /// What the upgrade does, for the question: the two release numbers the read showed, and

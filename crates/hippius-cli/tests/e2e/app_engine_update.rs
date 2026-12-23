@@ -917,8 +917,8 @@ fn guest_already_current_on_equal_releases_exits_0() {
     );
 }
 
-/// A re-read that still offers an update is conflict. The read is printed, and the rejected
-/// post counts as no side effect.
+/// A re-read that still offers an update is conflict. Nothing was written, so stdout stays
+/// empty and the read is in `details`; the rejected post counts as no side effect.
 #[test]
 fn a_re_read_that_still_offers_an_update_is_conflict() {
     let home = Home::new();
@@ -926,9 +926,13 @@ fn a_re_read_that_still_offers_an_update_is_conflict() {
     let server = already_current(&offered, &offered);
     let run = Hippius::against(&home, &server).run(&guest_args(&["--yes"]));
     assert_eq!(run.code(), Some(1), "{}", run.stderr());
-    assert_eq!(run.json()["release"], 3);
-    assert_eq!(run.json()["newest_release"], 7);
+    assert!(run.stdout().is_empty(), "{}", run.stdout());
     let error: Value = serde_json::from_str(run.stderr().lines().last().unwrap()).unwrap();
+    assert_eq!(error["error"]["details"]["guest_components"]["release"], 3);
+    assert_eq!(
+        error["error"]["details"]["guest_components"]["newest_release"],
+        7
+    );
     assert_eq!(error["error"]["code"], "conflict");
     assert_eq!(error["error"]["side_effects"], "none");
     assert_eq!(error["error"]["http_status"], 409);

@@ -375,7 +375,8 @@ pub(crate) enum GuestComponents {
     /// the read showed, or null for the bare base. The VM restarts and its attestation
     /// measurement changes. Volumes and its network identity are kept. A 409
     /// guest-already-current reads the guest components again. When that read still offers
-    /// an update, hippius exits 1 conflict and prints the read. Otherwise it exits 0 with the
+    /// an update, hippius exits 1 conflict with the read in error.details.guest_components,
+    /// and prints nothing on stdout. Otherwise it exits 0 with the
     /// note that read supports. An upgrade already in flight, upgrade.in_flight true, is
     /// refused before the question as conflict, and the hint names hippius compute app-engine
     /// guest-components update-status. Poll a scheduled upgrade with that command.
