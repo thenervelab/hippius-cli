@@ -20,6 +20,8 @@ pub(super) const MAX_CHILD_STREAM_BYTES: usize = 8 * 1024 * 1024;
 #[derive(Debug, Clone)]
 pub(super) struct ServerConfig {
     pub(super) read_only: bool,
+    /// Whether a tool call's `account`, `project`, and `billing` arguments are refused.
+    pub(super) pin_scope: bool,
     pub(super) api_url: Option<String>,
     pub(super) profile: Option<String>,
     pub(super) account: Option<String>,
@@ -41,7 +43,6 @@ pub(super) type RunnerFn<'a> = &'a mut dyn FnMut(&[OsString]) -> io::Result<RunO
 
 #[derive(Debug, Default)]
 struct ScopeOverrides {
-    profile: Option<String>,
     account: Option<String>,
     project: Option<String>,
     billing: Option<String>,
@@ -285,12 +286,31 @@ fn opt_u64_vec(args: &Map<String, Value>, key: &str) -> Result<Vec<u64>, Value> 
     }
 }
 
-fn parse_gates(args: &Map<String, Value>) -> Result<CallGates, Value> {
+fn parse_gates(args: &Map<String, Value>, cfg: &ServerConfig) -> Result<CallGates, Value> {
+    // A profile holds its own token, so a call that named one would act as another user.
+    if args.contains_key("profile") {
+        return Err(tool_err(
+            "invalid_argument",
+            "`profile` is not a tool argument: every call runs in the profile the server \
+             started with",
+            Some("start another server with `hippius --profile <name> mcp` to use another profile"),
+        ));
+    }
+    if cfg.pin_scope
+        && let Some(key) = ["account", "project", "billing"]
+            .into_iter()
+            .find(|key| args.contains_key(*key))
+    {
+        return Err(tool_err(
+            "invalid_argument",
+            format!("`{key}` is refused: this server was started with --pin-scope"),
+            Some("leave it out; every call runs in the scope the server acts in"),
+        ));
+    }
     Ok(CallGates {
         dry_run: opt_bool(args, "dry_run")?.unwrap_or(false),
         confirm: opt_bool(args, "confirm")?.unwrap_or(false),
         scopes: ScopeOverrides {
-            profile: opt_non_flag_str(args, "profile")?,
             account: opt_non_flag_str(args, "account")?,
             project: opt_non_flag_str(args, "project")?,
             billing: opt_non_flag_str(args, "billing")?,
@@ -423,7 +443,7 @@ fn build_child_argv(
     if let Some(url) = cfg.api_url.as_deref() {
         argv.push(OsString::from(format!("--api-url={url}")));
     }
-    if let Some(profile) = gates.scopes.profile.as_deref().or(cfg.profile.as_deref()) {
+    if let Some(profile) = cfg.profile.as_deref() {
         argv.push(OsString::from(format!("--profile={profile}")));
     }
     if let Some(account) = gates.scopes.account.as_deref().or(cfg.account.as_deref()) {
@@ -507,7 +527,7 @@ fn handle_status(
     schema_doc: &Value,
     runner: RunnerFn<'_>,
 ) -> Result<Value, Value> {
-    let gates = parse_gates(args)?;
+    let gates = parse_gates(args, cfg)?;
     let section = opt_non_flag_str(args, "section")?;
     let cmd = match section.as_deref().unwrap_or("services") {
         "services" => path_vec(&["status"]),
@@ -530,7 +550,7 @@ fn handle_billing(
     schema_doc: &Value,
     runner: RunnerFn<'_>,
 ) -> Result<Value, Value> {
-    let gates = parse_gates(args)?;
+    let gates = parse_gates(args, cfg)?;
     let action = req_non_flag_str(args, "action")?;
     let mut cmd_args = Vec::new();
     let cmd = match action.as_str() {
@@ -579,7 +599,7 @@ fn handle_s3_buckets(
     schema_doc: &Value,
     runner: RunnerFn<'_>,
 ) -> Result<Value, Value> {
-    let gates = parse_gates(args)?;
+    let gates = parse_gates(args, cfg)?;
     let action = req_non_flag_str(args, "action")?;
     let mut cmd_args = Vec::new();
     let cmd = match action.as_str() {
@@ -689,7 +709,7 @@ fn handle_s3_tokens(
     schema_doc: &Value,
     runner: RunnerFn<'_>,
 ) -> Result<Value, Value> {
-    let gates = parse_gates(args)?;
+    let gates = parse_gates(args, cfg)?;
     let action = req_non_flag_str(args, "action")?;
     match action.as_str() {
         "list" => {
@@ -800,7 +820,7 @@ fn handle_hub(
     schema_doc: &Value,
     runner: RunnerFn<'_>,
 ) -> Result<Value, Value> {
-    let gates = parse_gates(args)?;
+    let gates = parse_gates(args, cfg)?;
     let action = req_non_flag_str(args, "action")?;
     let mut cmd_args = Vec::new();
     let cmd = match action.as_str() {
@@ -863,7 +883,7 @@ fn handle_sandbox_create(
     schema_doc: &Value,
     runner: RunnerFn<'_>,
 ) -> Result<Value, Value> {
-    let gates = parse_gates(args)?;
+    let gates = parse_gates(args, cfg)?;
     let mut cmd_args = Vec::new();
     if let Some(tpl) = opt_non_flag_str(args, "template")? {
         cmd_args.push(format!("--template={tpl}"));
@@ -906,7 +926,7 @@ fn handle_sandbox_manage(
     schema_doc: &Value,
     runner: RunnerFn<'_>,
 ) -> Result<Value, Value> {
-    let gates = parse_gates(args)?;
+    let gates = parse_gates(args, cfg)?;
     let action = req_non_flag_str(args, "action")?;
     if action == "templates" {
         return Ok(tool_ok(&json!({
@@ -978,7 +998,7 @@ fn handle_sandbox_exec(
     schema_doc: &Value,
     runner: RunnerFn<'_>,
 ) -> Result<Value, Value> {
-    let gates = parse_gates(args)?;
+    let gates = parse_gates(args, cfg)?;
     let id = req_non_flag_str(args, "sandbox_id")?;
     let command = opt_str_vec(args, "command")?;
     if command.is_empty() || command[0].trim().is_empty() {
@@ -1024,7 +1044,7 @@ fn handle_sandbox_files(
     schema_doc: &Value,
     runner: RunnerFn<'_>,
 ) -> Result<Value, Value> {
-    let gates = parse_gates(args)?;
+    let gates = parse_gates(args, cfg)?;
     let action = req_non_flag_str(args, "action")?;
     let id = req_non_flag_str(args, "sandbox_id")?;
     if id.contains(':') {
@@ -1082,7 +1102,7 @@ fn handle_sandbox_jobs(
     schema_doc: &Value,
     runner: RunnerFn<'_>,
 ) -> Result<Value, Value> {
-    let gates = parse_gates(args)?;
+    let gates = parse_gates(args, cfg)?;
     let action = req_non_flag_str(args, "action")?;
     let id = req_non_flag_str(args, "sandbox_id")?;
     let mut cmd_args = Vec::new();
@@ -1132,7 +1152,7 @@ fn handle_sandbox_convert(
     schema_doc: &Value,
     runner: RunnerFn<'_>,
 ) -> Result<Value, Value> {
-    let gates = parse_gates(args)?;
+    let gates = parse_gates(args, cfg)?;
     let id = req_non_flag_str(args, "sandbox_id")?;
     let mut cmd_args = Vec::new();
     if let Some(name) = opt_non_flag_str(args, "name")? {
@@ -1179,7 +1199,7 @@ fn handle_compute_vms(
     schema_doc: &Value,
     runner: RunnerFn<'_>,
 ) -> Result<Value, Value> {
-    let gates = parse_gates(args)?;
+    let gates = parse_gates(args, cfg)?;
     let action = req_non_flag_str(args, "action")?;
     let mut cmd_args = Vec::new();
     let cmd = match action.as_str() {
@@ -1251,7 +1271,7 @@ fn handle_dns_zones(
     schema_doc: &Value,
     runner: RunnerFn<'_>,
 ) -> Result<Value, Value> {
-    let gates = parse_gates(args)?;
+    let gates = parse_gates(args, cfg)?;
     let action = req_non_flag_str(args, "action")?;
     let mut cmd_args = Vec::new();
     let cmd = match action.as_str() {
@@ -1289,7 +1309,7 @@ fn handle_dns_records(
     schema_doc: &Value,
     runner: RunnerFn<'_>,
 ) -> Result<Value, Value> {
-    let gates = parse_gates(args)?;
+    let gates = parse_gates(args, cfg)?;
     let action = req_non_flag_str(args, "action")?;
     let zone_id = req_non_flag_str(args, "zone_id")?;
     let mut cmd_args = Vec::new();
@@ -1382,7 +1402,7 @@ fn handle_cdn(
     schema_doc: &Value,
     runner: RunnerFn<'_>,
 ) -> Result<Value, Value> {
-    let gates = parse_gates(args)?;
+    let gates = parse_gates(args, cfg)?;
     let action = req_non_flag_str(args, "action")?;
     let mut cmd_args = Vec::new();
     let cmd = match action.as_str() {
@@ -1631,7 +1651,7 @@ fn handle_cli_run(
     schema_doc: &Value,
     runner: RunnerFn<'_>,
 ) -> Result<Value, Value> {
-    let gates = parse_gates(args)?;
+    let gates = parse_gates(args, cfg)?;
     let command = opt_str_vec(args, "command")?;
     if command.is_empty() {
         return Err(tool_err(
@@ -1640,10 +1660,33 @@ fn handle_cli_run(
             Some("call `hippius_cli_search` to find valid command paths"),
         ));
     }
+    if cfg.pin_scope && stores_scope(&command) {
+        return Err(tool_err(
+            "forbidden_command",
+            format!(
+                "`hippius {}` is refused: it stores a selection in the profile, and this server \
+                 was started with --pin-scope",
+                command.join(" ")
+            ),
+            Some("have the user run it in their own terminal"),
+        ));
+    }
     let raw_args = opt_str_vec(args, "args")?;
     validate_cli_run_command_and_args(&command, &raw_args, gates.dry_run)?;
     let (raw_args, _env_file) = env_in_a_file(&std::env::temp_dir(), &command, raw_args)?;
     execute_validated((cfg, schema_doc), runner, &command, &raw_args, &gates)
+}
+
+/// Whether `command` stores an account, project, or billing account selection in the
+/// profile, which every later call reads: on a server started with `--pin-scope` it would
+/// move the scope the server pins. `hippius_cli_run` takes only the canonical command path
+/// (`find_schema_command`), so no alias reaches these commands.
+fn stores_scope(command: &[String]) -> bool {
+    let words: Vec<&str> = command.iter().map(String::as_str).collect();
+    matches!(
+        words.as_slice(),
+        ["account", "use"] | ["account", "projects" | "billing-accounts", "use"]
+    )
 }
 
 /// The private directory of one `--env-file`, removed with the file when dropped.
@@ -1837,8 +1880,9 @@ fn validate_cli_run_flags(words: &[&str], raw_args: &[String]) -> Result<(), Val
             return Err(tool_err(
                 "forbidden_flag",
                 format!(
-                    "`{flag_name}` cannot be passed in raw `args`; use the typed `confirm`, \
-                     `dry_run`, and selector fields on `hippius_cli_run`"
+                    "`{flag_name}` cannot be passed in raw `args`; use the typed `confirm` and \
+                     `dry_run` fields on `hippius_cli_run`, and its `account`, `project`, and \
+                     `billing` fields where the server offers them"
                 ),
                 None,
             ));
@@ -1854,8 +1898,13 @@ fn args_before_dd(raw_args: &[String]) -> &[String] {
     }
 }
 
+/// Whether the flag `target` is given before `--`, alone or with its value joined to it
+/// (`--max-connections=5`), the two spellings clap takes for a long flag.
 fn before_dd_has(raw_args: &[String], target: &str) -> bool {
-    args_before_dd(raw_args).iter().any(|w| w == target)
+    args_before_dd(raw_args).iter().any(|w| {
+        w.strip_prefix(target)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with('='))
+    })
 }
 
 fn has_remote_cmd_after_dd(raw_args: &[String]) -> bool {

@@ -29,6 +29,7 @@ const PARSE_ERROR: i32 = -32700;
 const INVALID_REQUEST: i32 = -32600;
 const METHOD_NOT_FOUND: i32 = -32601;
 const INVALID_PARAMS: i32 = -32602;
+const INTERNAL_ERROR: i32 = -32603;
 
 /// Entrypoint for `hippius mcp [--read-only]`.
 pub(crate) fn run(ctx: &Context<'_>, args: McpArgs) -> Result<Printed> {
@@ -38,6 +39,7 @@ pub(crate) fn run(ctx: &Context<'_>, args: McpArgs) -> Result<Printed> {
             object([
                 ("transport", "stdio".into()),
                 ("read_only", args.read_only.into()),
+                ("pin_scope", args.pin_scope.into()),
             ]),
         )));
     }
@@ -45,6 +47,7 @@ pub(crate) fn run(ctx: &Context<'_>, args: McpArgs) -> Result<Printed> {
     let schema_doc = spec::schema(&[])?;
     let cfg = ServerConfig {
         read_only: args.read_only,
+        pin_scope: args.pin_scope,
         api_url: global.api_url.clone(),
         profile: global.profile.clone(),
         account: global.account.clone(),
@@ -227,13 +230,28 @@ fn handle_single_request(
         return None;
     }
     let params = obj.shift_remove("params");
-    Some(dispatch_method(
-        &method,
-        params,
-        reply_id,
-        (cfg, schema_doc),
-        runner,
-    ))
+    // A bug in one request ends that request alone, as an error its client can read, and
+    // the server goes on to the next. The panic's own text is not sent: it can quote a value
+    // from the server or a file. Nothing the server keeps between requests is left half
+    // changed: `cfg` and `schema_doc` are read only, and the runner keeps no state.
+    let dispatched = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        dispatch_method(&method, params, reply_id.clone(), (cfg, schema_doc), runner)
+    }));
+    Some(dispatched.unwrap_or_else(|_| {
+        // A tool call may have run a command that wrote before the bug, as `run::guarded`
+        // says of a command's own panic after a write. Only a tool call runs a command; the
+        // other requests get the same words, which ask nothing wrong of them.
+        jsonrpc_error(
+            reply_id,
+            INTERNAL_ERROR,
+            format!(
+                "the `{method}` request stopped on a bug in `hippius`; a command a tool call \
+                 ran may have changed something, so check before sending it again; report it at \
+                 `{}` with the request, without any secret",
+                hippius::ISSUES_URL
+            ),
+        )
+    }))
 }
 
 fn extract_params_object(params: Option<Value>) -> std::result::Result<Map<String, Value>, String> {
@@ -254,7 +272,7 @@ fn dispatch_method(
     match method {
         "initialize" => dispatch_initialize(params, id),
         "ping" => jsonrpc_ok(id, json!({})),
-        "tools/list" => jsonrpc_ok(id, tools_list(cfg.read_only)),
+        "tools/list" => jsonrpc_ok(id, tools_list(cfg)),
         "tools/call" => dispatch_tools_call(params, id, (cfg, schema_doc), runner),
         "resources/list" => jsonrpc_ok(id, resources_list()),
         "resources/templates/list" => jsonrpc_ok(id, json!({ "resourceTemplates": [] })),
@@ -394,6 +412,7 @@ mod tests {
     fn default_cfg(read_only: bool) -> ServerConfig {
         ServerConfig {
             read_only,
+            pin_scope: false,
             api_url: Some("https://api.hippius.com".to_owned()),
             profile: Some("default".to_owned()),
             account: Some("self".to_owned()),
@@ -473,7 +492,7 @@ mod tests {
         ] {
             let call = json!({"command": ["sandbox", command], "args": args, "confirm": true});
             let call = call.as_object().unwrap();
-            let result = dispatch::call_tool(
+            let result = call_tool(
                 "hippius_cli_run",
                 call,
                 &default_cfg(false),
@@ -541,6 +560,176 @@ mod tests {
         fn flush(&mut self) -> io::Result<()> {
             Ok(())
         }
+    }
+
+    /// A call never names a profile, which holds another token; a server started with
+    /// `--pin-scope` refuses account, project, and billing too, leaves them out of
+    /// `tools/list`, and refuses the commands that store a selection in the profile.
+    #[test]
+    fn a_call_cannot_leave_the_profile_nor_a_pinned_scope() {
+        let schema_doc = spec::schema(&[]).unwrap();
+        let open = default_cfg(false);
+        let pinned = ServerConfig {
+            pin_scope: true,
+            ..default_cfg(false)
+        };
+        let call = |cfg: &ServerConfig, tool: &str, arguments: Value| {
+            let mut ran = false;
+            let mut runner = |_: &[OsString]| -> io::Result<RunOutput> {
+                ran = true;
+                Ok(RunOutput {
+                    exit_code: 0,
+                    stdout: "{}".to_owned(),
+                    stderr: String::new(),
+                })
+            };
+            let result = call_tool(
+                tool,
+                arguments.as_object().unwrap(),
+                cfg,
+                &schema_doc,
+                &mut runner,
+            )
+            .unwrap();
+            (result, ran)
+        };
+        let (allowed, ran) = call(&open, "hippius_status", json!({"account": "acct_1"}));
+        assert_eq!(allowed["isError"], false);
+        assert!(ran);
+        let refused = |cfg: &ServerConfig, tool: &str, arguments: Value, needle: &str| {
+            let (result, ran) = call(cfg, tool, arguments);
+            assert!(!ran, "a refused call runs no command");
+            assert_eq!(result["isError"], true);
+            let text = result["content"][0]["text"].as_str().unwrap();
+            assert!(text.contains(needle), "{text}");
+        };
+        refused(
+            &open,
+            "hippius_status",
+            json!({"profile": "work"}),
+            "`profile` is not a tool argument",
+        );
+        refused(
+            &pinned,
+            "hippius_status",
+            json!({"profile": "work"}),
+            "`profile` is not a tool argument",
+        );
+        for key in ["account", "project", "billing"] {
+            refused(
+                &pinned,
+                "hippius_status",
+                json!({key: "x"}),
+                &format!("`{key}` is refused"),
+            );
+        }
+        // A command that stores a selection in the profile would move the scope of every
+        // later call, so a pinned server refuses it; an open one runs it.
+        for (command, id) in [
+            (json!(["account", "use"]), "acct_1"),
+            (json!(["account", "projects", "use"]), "proj_1"),
+            (json!(["account", "billing-accounts", "use"]), "bill_1"),
+        ] {
+            let arguments = json!({"command": command, "args": [id]});
+            let (allowed, ran) = call(&open, "hippius_cli_run", arguments.clone());
+            assert_eq!(allowed["isError"], false, "{allowed}");
+            assert!(ran);
+            refused(
+                &pinned,
+                "hippius_cli_run",
+                arguments,
+                "stores a selection in the profile",
+            );
+        }
+        let (allowed, ran) = call(
+            &pinned,
+            "hippius_cli_run",
+            json!({"command": ["account", "projects", "list"]}),
+        );
+        assert_eq!(allowed["isError"], false, "{allowed}");
+        assert!(ran, "a pinned server still runs the other commands");
+        // `stores_scope` passes an abbreviation of `use`; the schema lookup must refuse it.
+        let abbreviated = json!({"command": ["account", "us"], "args": ["acct_1"]});
+        refused(&pinned, "hippius_cli_run", abbreviated, "unknown_command");
+
+        let scope_keys = |cfg: &ServerConfig| {
+            tools_list(cfg)["tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .flat_map(|tool| {
+                    let props = tool["inputSchema"]["properties"].as_object().unwrap();
+                    ["profile", "account", "project", "billing"]
+                        .into_iter()
+                        .filter(|key| props.contains_key(*key))
+                })
+                .collect::<std::collections::BTreeSet<_>>()
+        };
+        assert_eq!(
+            scope_keys(&open).into_iter().collect::<Vec<_>>(),
+            ["account", "billing", "project"]
+        );
+        assert!(scope_keys(&pinned).is_empty());
+    }
+
+    /// Records what was written and how much of it each `flush` covered.
+    #[derive(Default)]
+    struct FlushRecorder {
+        written: Vec<u8>,
+        flushed_at: Vec<usize>,
+    }
+    impl Write for FlushRecorder {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            self.written.extend_from_slice(buf);
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            self.flushed_at.push(self.written.len());
+            Ok(())
+        }
+    }
+
+    /// Each reply is flushed before the next request is read: a client waits for its reply,
+    /// and stdout holds a `Content-Length` frame, which has no trailing newline, until a flush.
+    #[test]
+    fn each_reply_is_flushed_before_the_next_request_in_either_framing() {
+        let schema_doc = spec::schema(&[]).unwrap();
+        let cfg = default_cfg(false);
+        let mut runner = |_: &[OsString]| -> io::Result<RunOutput> {
+            Ok(RunOutput {
+                exit_code: 0,
+                stdout: "{}".to_owned(),
+                stderr: String::new(),
+            })
+        };
+        let line = json!({"jsonrpc": "2.0", "id": 1, "method": "ping"}).to_string();
+        let framed = json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": {"name": "hippius_status", "arguments": {}}
+        })
+        .to_string();
+        let session = format!("{line}\nContent-Length: {}\r\n\r\n{framed}", framed.len());
+        let mut out = FlushRecorder::default();
+        serve_stream(
+            (&mut Cursor::new(session.into_bytes()), &mut out),
+            (&cfg, &schema_doc),
+            &mut runner,
+            (1024, 1024),
+        )
+        .unwrap();
+
+        let first = 1 + out.written.iter().position(|&b| b == b'\n').unwrap();
+        let reply: Value = serde_json::from_slice(&out.written[..first]).unwrap();
+        assert_eq!(reply["id"], 1);
+        assert_eq!(out.flushed_at, [first, out.written.len()]);
+        let second = std::str::from_utf8(&out.written[first..]).unwrap();
+        let (header, body) = second.split_once("\r\n\r\n").unwrap();
+        assert_eq!(header, format!("Content-Length: {}", body.len()));
+        let reply: Value = serde_json::from_str(body).unwrap();
+        assert_eq!(reply["id"], 2);
+        assert_eq!(reply["result"]["isError"], false);
     }
 
     struct FailReader;
@@ -1118,14 +1307,21 @@ mod tests {
                 &cfg,
                 &schema_doc,
                 "hippius_status",
-                json!({"section": sec, "profile": "work", "account": "acct_1", "project": "proj_1", "billing": "bill_1"}),
+                json!({"section": sec, "account": "acct_1", "project": "proj_1", "billing": "bill_1"}),
                 ok_reply(),
             );
             assert_eq!(resp["result"]["isError"], false);
             assert!(
                 calls[0].ends_with(&expected.into_iter().map(str::to_owned).collect::<Vec<_>>())
             );
-            assert!(calls[0].contains(&"--profile=work".to_owned()));
+            for scope in [
+                "--profile=default",
+                "--account=acct_1",
+                "--project=proj_1",
+                "--billing=bill_1",
+            ] {
+                assert!(calls[0].contains(&scope.to_owned()), "{scope}");
+            }
         }
         assert_eq!(
             call_with_mock(
@@ -2061,5 +2257,152 @@ mod tests {
         assert_eq!(bounded.exit_code, 1);
         assert_eq!(bounded.stdout, "01234567");
         assert!(bounded.stderr.contains("exceeded MCP capture limit"));
+    }
+
+    /// `hippius_cli_run` takes a bounded `hermes tunnel` with `--max-connections` in either
+    /// spelling clap takes, and still refuses the unbounded one: the flag after `--`, or a
+    /// longer flag that starts with the same name, bounds nothing.
+    #[test]
+    fn a_daemon_is_bounded_by_its_flag_with_the_value_joined_or_apart() {
+        let schema_doc = spec::schema(&[]).unwrap();
+        let cfg = default_cfg(false);
+        let ok_reply = || RunOutput {
+            exit_code: 0,
+            stdout: "{}".to_owned(),
+            stderr: String::new(),
+        };
+        let run = |command: [&str; 2], args: Value| {
+            call_with_mock(
+                &cfg,
+                &schema_doc,
+                "hippius_cli_run",
+                json!({"command": command, "args": args}),
+                ok_reply(),
+            )
+        };
+        for args in [
+            json!(["vm-1", "--max-connections", "2"]),
+            json!(["vm-1", "--max-connections=2"]),
+        ] {
+            let (reply, calls) = run(["hermes", "tunnel"], args.clone());
+            assert_eq!(reply["result"]["isError"], false, "{args}: {reply}");
+            assert_eq!(calls.len(), 1, "{args}");
+        }
+        for args in [
+            json!(["vm-1"]),
+            json!(["vm-1", "--max-connectionsx=2"]),
+            json!(["vm-1", "--", "--max-connections=2"]),
+        ] {
+            let (reply, calls) = run(["hermes", "tunnel"], args.clone());
+            assert_eq!(reply["result"]["isError"], true, "{args}: {reply}");
+            assert!(
+                reply["result"]["content"][0]["text"]
+                    .as_str()
+                    .unwrap()
+                    .contains("forbidden_command"),
+                "{args}: {reply}"
+            );
+            assert!(calls.is_empty(), "{args}");
+        }
+    }
+
+    /// The start of the first price, size, or command count in `text`: `$` or `~` before a
+    /// digit, or a number before a unit or `commands`.
+    fn a_figure_in(text: &str) -> Option<String> {
+        let at = |i: usize| text[i..].chars().take(40).collect::<String>();
+        let bytes = text.as_bytes();
+        if let Some(i) = bytes
+            .windows(2)
+            .position(|w| matches!(w[0], b'$' | b'~') && w[1].is_ascii_digit())
+        {
+            return Some(at(i));
+        }
+        for unit in [" vCPU", " GiB", " MiB", " GB", " commands"] {
+            for (i, _) in text.match_indices(unit) {
+                if i > 0 && bytes[i - 1].is_ascii_digit() {
+                    return Some(at(i - 1));
+                }
+            }
+        }
+        None
+    }
+
+    /// What the server tells an agent names no price, flavor size, or command count: the
+    /// catalogs and `hippius schema` own those, and a copy here goes stale unseen.
+    #[test]
+    fn agent_facing_text_names_no_price_size_or_count() {
+        for stale in [
+            "card ($5+)",
+            "nano (1 vCPU / 2 GiB RAM)",
+            "all ~200 commands",
+            "200 commands",
+        ] {
+            assert!(a_figure_in(stale).is_some(), "{stale}");
+        }
+        assert_eq!(a_figure_in("nano, small, medium, or large"), None);
+
+        let schema_doc = spec::schema(&[]).unwrap();
+        let prompt_args = json!({"task": "t", "domain": "example.com", "origin": "photos"});
+        let mut texts = vec![
+            SERVER_INSTRUCTIONS.to_owned(),
+            resources_list().to_string(),
+            prompts_list().to_string(),
+            tools_list(&default_cfg(false)).to_string(),
+            tools_list(&default_cfg(true)).to_string(),
+            resource_read(content::QUICKSTART_URI, &schema_doc)
+                .unwrap()
+                .to_string(),
+        ];
+        for prompt in prompts_list()["prompts"].as_array().unwrap() {
+            let name = prompt["name"].as_str().unwrap();
+            texts.push(
+                prompt_get(name, prompt_args.as_object())
+                    .unwrap()
+                    .to_string(),
+            );
+        }
+        for text in texts {
+            assert_eq!(a_figure_in(&text), None, "{text}");
+        }
+    }
+
+    /// A bug in one request is that request's JSON-RPC error, with its `id`, and the server
+    /// answers the next request, in a batch and after it.
+    #[test]
+    fn a_panic_in_one_request_is_its_error_and_the_server_goes_on() {
+        let schema_doc = spec::schema(&[]).unwrap();
+        let cfg = default_cfg(false);
+        let mut runner = |_: &[OsString]| -> io::Result<RunOutput> { panic!("text-of-the-panic") };
+        let call = |id: i64| {
+            json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "method": "tools/call",
+                "params": {"name": "hippius_status", "arguments": {"section": "auth"}}
+            })
+        };
+        let ping = json!({"jsonrpc": "2.0", "id": 9, "method": "ping"});
+        let batch =
+            handle_jsonrpc_message(json!([call(7), ping]), &cfg, &schema_doc, &mut runner).unwrap();
+        assert_eq!(batch[0]["id"], 7);
+        assert_eq!(batch[0]["error"]["code"], INTERNAL_ERROR);
+        let message = batch[0]["error"]["message"].as_str().unwrap();
+        assert!(
+            message.starts_with(
+                "the `tools/call` request stopped on a bug in `hippius`; a command a tool"
+            ),
+            "{message}"
+        );
+        assert!(
+            message.ends_with(&format!(
+                "report it at `{}` with the request, without any secret",
+                hippius::ISSUES_URL
+            )),
+            "{message}"
+        );
+        assert!(!message.contains("text-of-the-panic"), "{message}");
+        assert_eq!(batch[1], json!({"jsonrpc": "2.0", "id": 9, "result": {}}));
+        let next = handle_jsonrpc_message(ping, &cfg, &schema_doc, &mut runner).unwrap();
+        assert_eq!(next["result"], json!({}));
     }
 }
