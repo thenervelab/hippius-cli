@@ -300,8 +300,7 @@ fn map_bind_err(bind: SocketAddr, err: &io::Error) -> Error {
             phrase::quote(bind),
             phrase::io_reason(err)
         ),
-        "choose an unused port with `--bind 127.0.0.1:<PORT>` (or `127.0.0.1:0` for an ephemeral \
-         port)",
+        "choose an unused port with `--bind 127.0.0.1:<PORT>` (or `:0` for an ephemeral port)",
     )
 }
 
@@ -632,6 +631,22 @@ mod tests {
     }
 
     #[test]
+    fn a_port_in_use_is_usage_and_its_hint_suggests_an_ephemeral_port() {
+        let bind_err = map_bind_err(
+            SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 9119),
+            &io::Error::from(io::ErrorKind::AddrInUse),
+        );
+        assert_eq!(bind_err.code(), Code::Usage);
+        assert!(
+            bind_err
+                .hint()
+                .unwrap()
+                .contains("(or `:0` for an ephemeral port)"),
+            "{bind_err:?}"
+        );
+    }
+
+    #[test]
     fn announce_and_serve_loop_cover_broken_pipe_disk_full_503_429_fatal_and_accept_err() {
         use std::io::Read as _;
 
@@ -667,12 +682,6 @@ mod tests {
             map_listener_io_err(io::Error::other("sock")).code(),
             Code::Unavailable
         );
-        let bind_err = map_bind_err(
-            SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 9119),
-            &io::Error::from(io::ErrorKind::AddrInUse),
-        );
-        assert_eq!(bind_err.code(), Code::Usage);
-
         // 503 when max_active_sessions == 0
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
