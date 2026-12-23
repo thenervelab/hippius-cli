@@ -24,6 +24,7 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- A negative number given to an option that takes a value (`hippius hermes usage --window -1`, `hermes caps --daily -5`, `--request-timeout -1`) is refused as an invalid value with the option's rule, exit 2 `usage`, where it was reported as an unknown argument `-1`. A positional argument still reads `-1` as a flag ([#291](https://github.com/thenervelab/hippius-cli/issues/291)).
 - `hippius mcp`: a bug in one request now ends that request alone, as a JSON-RPC `-32603` error with its `id` (saying a command a tool call ran may have changed something), and the server answers the next one. Before, the panic ended the server, which printed the `internal` error object on stderr and exited 1 without replying to the request. A panic on a thread a command starts (a tunnel's relay, the MCP server's pipe readers) prints its message again; only the panic of the command's own thread, which becomes the `internal` error object, stays silent.
 - `hippius mcp`: `hippius_cli_run` takes `hermes tunnel` with `--max-connections=N`, the value joined to the flag, as it took `--max-connections N`; it refused it as an unbounded daemon.
 - `hippius mcp`: the server instructions, the quickstart resource, the sandbox prompt, and the tool descriptions no longer name top-up minimums, flavor sizes, or a command count, which the catalogs and `hippius schema` own (tenet 11); a test fails when they name a `$` amount or a number followed by `vCPU`, `GiB`, `MiB`, `GB`, or `commands`.
