@@ -5,6 +5,12 @@
 //! - Blank-disk re-initialization (`share_c_version == None`) is permitted only on a VM's very
 //!   first grant (`!initialized && confirmed_stamp == 0`) or after an explicit one-shot
 //!   `hippius compute seal approve-reinit <vm_id> --yes`.
+//! - The kernel and initrd digests of a VM's first granted boot are pinned (trust on first use).
+//!   A later boot with other digests is refused (`release-not-pinned`) even when the control
+//!   plane's unlock ticket names the new digests: the control plane is the party this protects
+//!   against. If that boot passed every other gate, its attested digests are kept as
+//!   [`VmSealState::proposed_upgrade`] until the customer moves the pin with
+//!   `hippius compute seal approve-upgrade <vm_id>`, which shows the old and new digests first.
 //! - At most [`MAX_UNCONFIRMED_RELEASES`] (`8`) releases without a confirmed M2 volume stamp, so a
 //!   hostile relay dropping `/v1/guardian/stamp/confirm` cannot freeze `confirmed_stamp` forever.
 //! - Fresh random 32-byte single-use `stamp_token` per M2 release (storing only its SHA-256 hash),
@@ -187,12 +193,18 @@ pub struct VmSealState {
     /// Verified 96-hex SEV-SNP launch measurement observed on the most recent attested release.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_measurement: Option<String>,
-    /// Pinned 64-hex kernel SHA-256 recorded on Boot 1 (cleared by `approve-reinit`).
+    /// Pinned 64-hex kernel SHA-256 recorded on Boot 1 (cleared by `approve-reinit`, moved by
+    /// `approve-upgrade`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kernel_sha256: Option<String>,
-    /// Pinned 64-hex initrd SHA-256 recorded on Boot 1 (cleared by `approve-reinit`).
+    /// Pinned 64-hex initrd SHA-256 recorded on Boot 1 (cleared by `approve-reinit`, moved by
+    /// `approve-upgrade`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub initrd_sha256: Option<String>,
+    /// Kernel and initrd digests of the last refused boot that differed from the pin and passed
+    /// every other gate, waiting for `approve-upgrade`. Absent in files written before 0.34.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proposed_upgrade: Option<ProposedBootUpgrade>,
     /// Pinned 64-hex `dm-verity.root` hash recorded on Boot 1 (cleared by `approve-reinit`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub verity_root_hash: Option<String>,
@@ -225,6 +237,7 @@ impl VmSealState {
             last_measurement: None,
             kernel_sha256: None,
             initrd_sha256: None,
+            proposed_upgrade: None,
             verity_root_hash: None,
             userdata_sha256: None,
             releases_granted: 0,
@@ -236,6 +249,36 @@ impl VmSealState {
     pub const fn may_format(&self) -> bool {
         (!self.initialized && self.confirmed_stamp == 0) || self.reinit_allowed
     }
+}
+
+/// Kernel and initrd digests of an attested boot that differed from the pinned ones, recorded by
+/// [`SealStateFile::grant_release`] and accepted only by [`SealStateFile::approve_upgrade`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProposedBootUpgrade {
+    /// 64 lowercase hex kernel SHA-256 of the refused boot.
+    pub kernel_sha256: String,
+    /// 64 lowercase hex initrd SHA-256 of the refused boot.
+    pub initrd_sha256: String,
+    /// Unix time in seconds of the first refused boot of these digests.
+    pub observed_unix: u64,
+}
+
+impl ProposedBootUpgrade {
+    /// Whether this proposal holds exactly the `approved` digests.
+    pub fn has_digests(&self, approved: ApprovedBootDigests<'_>) -> bool {
+        self.kernel_sha256 == approved.kernel_sha256 && self.initrd_sha256 == approved.initrd_sha256
+    }
+}
+
+/// The kernel and initrd digests a customer approves with [`SealStateFile::approve_upgrade`]:
+/// the ones they checked, never read back from the state file.
+#[derive(Clone, Copy, Debug)]
+pub struct ApprovedBootDigests<'a> {
+    /// 64 lowercase hex kernel SHA-256.
+    pub kernel_sha256: &'a str,
+    /// 64 lowercase hex initrd SHA-256.
+    pub initrd_sha256: &'a str,
 }
 
 /// Top-level JSON document stored at `~/.config/hippius/seal_state.json`.
@@ -269,10 +312,6 @@ pub struct ObservedBootDigests<'a> {
     pub verity_root_hash: &'a str,
     /// Optional 64 lowercase hex `hippius.userdata_sha256` from measured cmdline.
     pub userdata_sha256: Option<&'a str>,
-    /// Whether `kernel_sha256` was explicitly confirmed by control-plane `measurement_artifacts`.
-    pub api_confirmed_kernel: bool,
-    /// Whether `initrd_sha256` was explicitly confirmed by control-plane `measurement_artifacts`.
-    pub api_confirmed_initrd: bool,
 }
 
 /// Request parameters for [`SealStateFile::grant_release`].
@@ -302,6 +341,27 @@ pub struct StateGrant {
     pub share_c_version: u32,
     /// M2 (`customer`) stamp fields: `(expected_volume_stamp_E, fresh_32B_stamp_token)`.
     pub m2_stamp: Option<(u64, [u8; 32])>,
+}
+
+/// Why [`SealStateFile::grant_release`] refused a release.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReleaseRefusal {
+    /// Refused for this reason; the state is unchanged.
+    Denied(GuardianDenyReason),
+    /// The boot passed every other check, but its kernel or initrd differs from the pin. Its
+    /// digests are now [`VmSealState::proposed_upgrade`], waiting for
+    /// [`SealStateFile::approve_upgrade`]. The guest is told `release-not-pinned`.
+    UpgradeAwaitingApproval,
+}
+
+impl ReleaseRefusal {
+    /// The reason sent to the guest in the signed denial.
+    pub const fn reason(self) -> GuardianDenyReason {
+        match self {
+            Self::Denied(reason) => reason,
+            Self::UpgradeAwaitingApproval => GuardianDenyReason::ReleaseNotPinned,
+        }
+    }
 }
 
 /// Confirmed M2 stamp ticket returned by [`SealStateFile::confirm_stamp`].
@@ -414,23 +474,102 @@ impl SealStateFile {
         rec.last_ack = None;
         rec.kernel_sha256 = None;
         rec.initrd_sha256 = None;
+        rec.proposed_upgrade = None;
         rec.verity_root_hash = None;
         rec.userdata_sha256 = None;
         Ok(rec)
     }
 
-    /// Evaluates anti-rollback and share-version state for an attested release request and mutates
-    /// `self` on grant. On `Err(GuardianDenyReason)`, `self` is left completely unchanged.
+    /// Moves `vm_id`'s kernel and initrd pin to the digests of its
+    /// [`VmSealState::proposed_upgrade`], which must equal `approved`: the digests the customer
+    /// checked, so a proposal the host replaced after they looked is not accepted in its place.
+    /// Clears the proposal. Leaves the `dm-verity.root` and userdata pins and the volume stamp as
+    /// they are.
     ///
     /// # Errors
     ///
-    /// Returns a [`GuardianDenyReason`] if `key_mode` mismatches, `unconfirmed_releases >= 8`,
-    /// blank-disk re-init is unauthorized, pinned boot digests mismatch, or
-    /// `requested_share_version` is unavailable.
+    /// Returns a `not_found` error if `vm_id` has no record or no proposed upgrade, and a
+    /// `conflict` error if the proposal's digests are not `approved`.
+    pub fn approve_upgrade(
+        &mut self,
+        vm_id: &str,
+        approved: ApprovedBootDigests<'_>,
+    ) -> Result<&VmSealState> {
+        let (_, proposed) = self.proposed_upgrade(vm_id)?;
+        if !proposed.has_digests(approved) {
+            return Err(Error::new(
+                Failure::Conflict,
+                format!(
+                    "the kernel and initrd change waiting for approval on the VM `{vm_id}` is \
+                     not the one approved"
+                ),
+            )
+            .with_hint(format!(
+                "run `hippius compute seal approve-upgrade {vm_id} --dry-run` to see the digests \
+                 waiting, and check them before approving"
+            )));
+        }
+        let rec = self
+            .vms
+            .get_mut(vm_id)
+            .expect("proposed_upgrade found the record above");
+        let ProposedBootUpgrade {
+            kernel_sha256,
+            initrd_sha256,
+            ..
+        } = rec
+            .proposed_upgrade
+            .take()
+            .expect("proposed_upgrade returned Some above");
+        rec.kernel_sha256 = Some(kernel_sha256);
+        rec.initrd_sha256 = Some(initrd_sha256);
+        Ok(rec)
+    }
+
+    /// `vm_id`'s record, whose `kernel_sha256` and `initrd_sha256` are the pinned digests, and the
+    /// kernel and initrd change waiting for approval on it.
+    ///
+    /// # Errors
+    ///
+    /// Returns a `not_found` error if `vm_id` is not recorded in `seal_state.json` yet, or no
+    /// change is waiting for approval on it.
+    pub fn proposed_upgrade(&self, vm_id: &str) -> Result<(&VmSealState, &ProposedBootUpgrade)> {
+        let Some(rec) = self.vms.get(vm_id) else {
+            return Err(Error::new(
+                Failure::NotFound,
+                format!("no seal state is recorded yet for the VM `{vm_id}`"),
+            )
+            .with_hint("a newly created VM pins its kernel and initrd on its first unlock"));
+        };
+        let Some(proposed) = rec.proposed_upgrade.as_ref() else {
+            return Err(Error::new(
+                Failure::NotFound,
+                format!("no kernel or initrd change is waiting for approval on the VM `{vm_id}`"),
+            )
+            .with_hint(
+                "a change is recorded when an unlock refuses a boot whose kernel or initrd \
+                 differs from the pinned digests; `hippius compute seal status` shows it",
+            ));
+        };
+        Ok((rec, proposed))
+    }
+
+    /// Evaluates anti-rollback and share-version state for an attested release request and mutates
+    /// `self` on grant. On [`ReleaseRefusal::Denied`], `self` is left completely unchanged; on
+    /// [`ReleaseRefusal::UpgradeAwaitingApproval`], only the VM's
+    /// [`VmSealState::proposed_upgrade`] changes.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ReleaseRefusal::Denied`] if `key_mode` mismatches, `unconfirmed_releases >= 8`,
+    /// blank-disk re-init is unauthorized, the pinned `dm-verity.root` or userdata digest
+    /// mismatches, or `requested_share_version` is unavailable, and
+    /// [`ReleaseRefusal::UpgradeAwaitingApproval`] if only the kernel or initrd differs from the
+    /// pin.
     pub fn grant_release(
         &mut self,
         input: ReleaseGrantInput<'_>,
-    ) -> std::result::Result<StateGrant, GuardianDenyReason> {
+    ) -> std::result::Result<StateGrant, ReleaseRefusal> {
         self.grant_release_with_rng(input, &mut draw_nonce)
     }
 
@@ -438,7 +577,7 @@ impl SealStateFile {
         &mut self,
         input: ReleaseGrantInput<'_>,
         mint_token: &mut dyn FnMut() -> std::result::Result<[u8; 32], String>,
-    ) -> std::result::Result<StateGrant, GuardianDenyReason> {
+    ) -> std::result::Result<StateGrant, ReleaseRefusal> {
         let ReleaseGrantInput {
             vm_id,
             key_mode,
@@ -451,31 +590,39 @@ impl SealStateFile {
         } = input;
         if let Some(existing) = self.vms.get(vm_id) {
             if existing.key_mode != key_mode {
-                return Err(GuardianDenyReason::ModeMismatch);
+                return Err(ReleaseRefusal::Denied(GuardianDenyReason::ModeMismatch));
             }
             if key_mode == KeyMode::Customer
                 && existing.unconfirmed_releases >= MAX_UNCONFIRMED_RELEASES
             {
-                return Err(GuardianDenyReason::AwaitingApproval);
+                return Err(ReleaseRefusal::Denied(GuardianDenyReason::AwaitingApproval));
             }
             if requested_share_version.is_none() && !existing.may_format() {
-                return Err(GuardianDenyReason::AwaitingApproval);
+                return Err(ReleaseRefusal::Denied(GuardianDenyReason::AwaitingApproval));
             }
             if requested_share_version.is_some_and(|v| v != existing.share_c_version) {
-                return Err(GuardianDenyReason::ShareVersionUnavailable);
+                return Err(ReleaseRefusal::Denied(
+                    GuardianDenyReason::ShareVersionUnavailable,
+                ));
             }
-            check_pinned_boot_digests(existing, &boot_digests)?;
+            check_pinned_boot_digests(existing, &boot_digests).map_err(ReleaseRefusal::Denied)?;
+            if !kernel_and_initrd_match_pin(existing, &boot_digests) {
+                self.propose_upgrade(vm_id, &boot_digests, now_unix);
+                return Err(ReleaseRefusal::UpgradeAwaitingApproval);
+            }
         } else if requested_share_version.is_some_and(|v| v != 1) {
-            return Err(GuardianDenyReason::ShareVersionUnavailable);
+            return Err(ReleaseRefusal::Denied(
+                GuardianDenyReason::ShareVersionUnavailable,
+            ));
         }
 
         let expected_stamp = self.vms.get(vm_id).map_or(0, |r| r.confirmed_stamp);
         let m2_stamp = if key_mode == KeyMode::Customer {
             let Some(target) = expected_stamp.checked_add(1) else {
-                return Err(GuardianDenyReason::UnknownVm);
+                return Err(ReleaseRefusal::Denied(GuardianDenyReason::UnknownVm));
             };
             let Ok(token) = mint_token() else {
-                return Err(GuardianDenyReason::Rate);
+                return Err(ReleaseRefusal::Denied(GuardianDenyReason::Rate));
             };
             Some((expected_stamp, target, token))
         } else {
@@ -505,19 +652,50 @@ impl SealStateFile {
         rec.last_chip_id = Some(chip_id_hex.to_owned());
         rec.last_product = Some(product_label.to_owned());
         rec.last_measurement = Some(measurement_hex.to_owned());
-        rec.kernel_sha256 = Some(boot_digests.kernel_sha256.to_owned());
-        rec.initrd_sha256 = Some(boot_digests.initrd_sha256.to_owned());
-        rec.verity_root_hash = Some(boot_digests.verity_root_hash.to_owned());
-        if rec.userdata_sha256.is_none()
-            && let Some(ud) = boot_digests.userdata_sha256
-        {
-            rec.userdata_sha256 = Some(ud.to_owned());
+        // Trust on first use: a pin is only ever set here when absent. A present pin equals the
+        // observed digest, as checked above, and moves only through `approve_upgrade`.
+        rec.kernel_sha256
+            .get_or_insert_with(|| boot_digests.kernel_sha256.to_owned());
+        rec.initrd_sha256
+            .get_or_insert_with(|| boot_digests.initrd_sha256.to_owned());
+        rec.verity_root_hash
+            .get_or_insert_with(|| boot_digests.verity_root_hash.to_owned());
+        if let Some(ud) = boot_digests.userdata_sha256 {
+            rec.userdata_sha256.get_or_insert_with(|| ud.to_owned());
         }
+        // The VM booted its pinned kernel and initrd, so an earlier proposal is stale.
+        rec.proposed_upgrade = None;
 
         Ok(StateGrant {
             share_c_version: rec.share_c_version,
             m2_stamp: out_stamp,
         })
+    }
+
+    /// Records the attested kernel and initrd of a boot refused for differing from `vm_id`'s
+    /// pin, the one refusal that writes: the customer reviews them with `approve-upgrade`. Other
+    /// digests replace an earlier proposal; the same digests keep it, with the time they were
+    /// first seen.
+    fn propose_upgrade(&mut self, vm_id: &str, d: &ObservedBootDigests<'_>, now_unix: u64) {
+        let observed = ApprovedBootDigests {
+            kernel_sha256: d.kernel_sha256,
+            initrd_sha256: d.initrd_sha256,
+        };
+        let rec = self
+            .vms
+            .get_mut(vm_id)
+            .expect("grant_release proposes only for a recorded VM");
+        if !rec
+            .proposed_upgrade
+            .as_ref()
+            .is_some_and(|p| p.has_digests(observed))
+        {
+            rec.proposed_upgrade = Some(ProposedBootUpgrade {
+                kernel_sha256: observed.kernel_sha256.to_owned(),
+                initrd_sha256: observed.initrd_sha256.to_owned(),
+                observed_unix: now_unix,
+            });
+        }
     }
 
     /// Processes an M2 `/v1/guardian/stamp/confirm` compare-and-swap for `(vm_id, target, token)`.
@@ -594,18 +772,6 @@ fn check_pinned_boot_digests(
     {
         return Err(GuardianDenyReason::ReleaseNotPinned);
     }
-    if let Some(kern) = existing.kernel_sha256.as_deref()
-        && !ct_eq(kern.as_bytes(), d.kernel_sha256.as_bytes())
-        && !d.api_confirmed_kernel
-    {
-        return Err(GuardianDenyReason::ReleaseNotPinned);
-    }
-    if let Some(initrd) = existing.initrd_sha256.as_deref()
-        && !ct_eq(initrd.as_bytes(), d.initrd_sha256.as_bytes())
-        && !d.api_confirmed_initrd
-    {
-        return Err(GuardianDenyReason::ReleaseNotPinned);
-    }
     if let Some(want_ud) = existing.userdata_sha256.as_deref() {
         let Some(got_ud) = d.userdata_sha256 else {
             return Err(GuardianDenyReason::Policy);
@@ -615,6 +781,15 @@ fn check_pinned_boot_digests(
         }
     }
     Ok(())
+}
+
+/// Whether the observed kernel and initrd equal the pinned ones. An absent pin matches anything:
+/// the grant pins it (trust on first use).
+fn kernel_and_initrd_match_pin(existing: &VmSealState, d: &ObservedBootDigests<'_>) -> bool {
+    let matches =
+        |pin: Option<&str>, seen: &str| pin.is_none_or(|p| ct_eq(p.as_bytes(), seen.as_bytes()));
+    matches(existing.kernel_sha256.as_deref(), d.kernel_sha256)
+        && matches(existing.initrd_sha256.as_deref(), d.initrd_sha256)
 }
 
 #[cfg(test)]
@@ -634,8 +809,6 @@ mod tests {
         initrd_sha256: "2222222222222222222222222222222222222222222222222222222222222222",
         verity_root_hash: "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
         userdata_sha256: None,
-        api_confirmed_kernel: false,
-        api_confirmed_initrd: false,
     };
 
     fn inp(
@@ -657,7 +830,7 @@ mod tests {
     }
 
     #[test]
-    fn pinned_boot_digests_enforce_kernel_initrd_verity_and_userdata_across_reboots() {
+    fn pinned_verity_and_userdata_deny_before_any_upgrade_is_proposed() {
         const ALT: &str = "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff";
         let mut st = SealStateFile::default();
         let ud = "c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3";
@@ -671,14 +844,6 @@ mod tests {
                     as fn(&mut ObservedBootDigests<'_>),
                 GuardianDenyReason::ReleaseNotPinned,
             ),
-            (
-                |d| d.kernel_sha256 = ALT,
-                GuardianDenyReason::ReleaseNotPinned,
-            ),
-            (
-                |d| d.initrd_sha256 = ALT,
-                GuardianDenyReason::ReleaseNotPinned,
-            ),
             (|d| d.userdata_sha256 = None, GuardianDenyReason::Policy),
             (
                 |d| d.userdata_sha256 = Some(ALT),
@@ -688,27 +853,282 @@ mod tests {
             let mut next = inp("vm-pin", KeyMode::Customer, Some(1), 101);
             next.boot_digests.userdata_sha256 = Some(ud);
             mut_fn(&mut next.boot_digests);
-            assert_eq!(st.grant_release(next), Err(expected_err));
+            // A verity root that differs as well is refused for that, with no upgrade proposed.
+            next.boot_digests.kernel_sha256 = ALT;
+            let before = st.clone();
+            assert_eq!(
+                st.grant_release(next),
+                Err(ReleaseRefusal::Denied(expected_err))
+            );
+            assert_eq!(st, before);
         }
-
-        // Legitimate API-confirmed initrd/kernel update is accepted and updates the pin.
-        let mut upgraded = inp("vm-pin", KeyMode::Customer, Some(1), 102);
-        upgraded.boot_digests.userdata_sha256 = Some(ud);
-        upgraded.boot_digests.initrd_sha256 = ALT;
-        upgraded.boot_digests.api_confirmed_initrd = true;
-        upgraded.boot_digests.kernel_sha256 = ALT;
-        upgraded.boot_digests.api_confirmed_kernel = true;
-        assert!(st.grant_release(upgraded).is_ok());
-        assert_eq!(st.vms["vm-pin"].initrd_sha256.as_deref(), Some(ALT));
-        assert_eq!(st.vms["vm-pin"].kernel_sha256.as_deref(), Some(ALT));
 
         // approve_reinit clears all pinned boot digests for a fresh volume format.
         st.approve_reinit("vm-pin").unwrap();
+        assert!(st.vms["vm-pin"].kernel_sha256.is_none());
         assert!(st.vms["vm-pin"].verity_root_hash.is_none());
         assert!(st.vms["vm-pin"].userdata_sha256.is_none());
         let mut fresh = inp("vm-pin", KeyMode::Customer, None, 103);
         fresh.boot_digests.verity_root_hash = ALT;
+        fresh.boot_digests.kernel_sha256 = ALT;
         assert!(st.grant_release(fresh).is_ok());
+        assert_eq!(st.vms["vm-pin"].verity_root_hash.as_deref(), Some(ALT));
+        assert_eq!(st.vms["vm-pin"].kernel_sha256.as_deref(), Some(ALT));
+    }
+
+    const NEW_KERNEL: &str = "3333333333333333333333333333333333333333333333333333333333333333";
+    const NEW_INITRD: &str = "4444444444444444444444444444444444444444444444444444444444444444";
+
+    fn upgraded(now_unix: u64) -> ReleaseGrantInput<'static> {
+        let mut next = inp("vm-up", KeyMode::Customer, Some(1), now_unix);
+        next.boot_digests.kernel_sha256 = NEW_KERNEL;
+        next.boot_digests.initrd_sha256 = NEW_INITRD;
+        next
+    }
+
+    fn pinned_vm() -> SealStateFile {
+        let mut st = SealStateFile::default();
+        st.grant_release(inp("vm-up", KeyMode::Customer, None, 100))
+            .unwrap();
+        st
+    }
+
+    #[test]
+    fn changed_kernel_or_initrd_is_refused_and_proposed_not_pinned() {
+        for (kernel, initrd) in [
+            (NEW_KERNEL, DEFAULT_DIGESTS.initrd_sha256),
+            (DEFAULT_DIGESTS.kernel_sha256, NEW_INITRD),
+            (NEW_KERNEL, NEW_INITRD),
+        ] {
+            let mut st = pinned_vm();
+            let mut next = inp("vm-up", KeyMode::Customer, Some(1), 101);
+            next.boot_digests.kernel_sha256 = kernel;
+            next.boot_digests.initrd_sha256 = initrd;
+            assert_eq!(
+                st.grant_release(next),
+                Err(ReleaseRefusal::UpgradeAwaitingApproval)
+            );
+            let rec = &st.vms["vm-up"];
+            assert_eq!(
+                rec.kernel_sha256.as_deref(),
+                Some(DEFAULT_DIGESTS.kernel_sha256)
+            );
+            assert_eq!(
+                rec.initrd_sha256.as_deref(),
+                Some(DEFAULT_DIGESTS.initrd_sha256)
+            );
+            assert_eq!(
+                rec.proposed_upgrade,
+                Some(ProposedBootUpgrade {
+                    kernel_sha256: kernel.to_owned(),
+                    initrd_sha256: initrd.to_owned(),
+                    observed_unix: 101,
+                })
+            );
+            // Nothing but the proposal changed: no release was counted or stamp issued.
+            assert_eq!(rec.releases_granted, 1);
+            assert_eq!(rec.unconfirmed_releases, 1);
+            assert_eq!(rec.last_release_unix, Some(100));
+            // Refused again until approved.
+            assert_eq!(
+                st.grant_release(next),
+                Err(ReleaseRefusal::UpgradeAwaitingApproval)
+            );
+        }
+        assert_eq!(
+            ReleaseRefusal::UpgradeAwaitingApproval.reason(),
+            GuardianDenyReason::ReleaseNotPinned
+        );
+        assert_eq!(
+            ReleaseRefusal::Denied(GuardianDenyReason::Tcb).reason(),
+            GuardianDenyReason::Tcb
+        );
+    }
+
+    const APPROVED: ApprovedBootDigests<'static> = ApprovedBootDigests {
+        kernel_sha256: NEW_KERNEL,
+        initrd_sha256: NEW_INITRD,
+    };
+
+    #[test]
+    fn approve_upgrade_moves_the_pin_to_the_approved_digests_only() {
+        let mut st = pinned_vm();
+        assert_eq!(
+            st.grant_release(upgraded(101)),
+            Err(ReleaseRefusal::UpgradeAwaitingApproval)
+        );
+        // A repeat refusal of the same digests keeps the proposal and its first time.
+        assert_eq!(
+            st.grant_release(upgraded(102)),
+            Err(ReleaseRefusal::UpgradeAwaitingApproval)
+        );
+        assert_eq!(st.proposed_upgrade("vm-up").unwrap().1.observed_unix, 101);
+
+        // A proposal replaced after the customer checked it is not approved in its place.
+        let mut other = upgraded(103);
+        other.boot_digests.kernel_sha256 =
+            "5555555555555555555555555555555555555555555555555555555555555555";
+        assert_eq!(
+            st.grant_release(other),
+            Err(ReleaseRefusal::UpgradeAwaitingApproval)
+        );
+        assert_eq!(st.proposed_upgrade("vm-up").unwrap().1.observed_unix, 103);
+        let before = st.clone();
+        let err = st.approve_upgrade("vm-up", APPROVED).unwrap_err();
+        assert_eq!(err.code(), crate::error::Code::Conflict);
+        assert_eq!(st, before);
+        // Each digest counts on its own.
+        let half = ApprovedBootDigests {
+            kernel_sha256: NEW_KERNEL,
+            initrd_sha256: DEFAULT_DIGESTS.initrd_sha256,
+        };
+        assert_eq!(
+            st.grant_release(upgraded(104)),
+            Err(ReleaseRefusal::UpgradeAwaitingApproval)
+        );
+        let err = st.approve_upgrade("vm-up", half).unwrap_err();
+        assert_eq!(err.code(), crate::error::Code::Conflict);
+
+        // The approved digests, proposed again, are pinned.
+        let rec = st.approve_upgrade("vm-up", APPROVED).unwrap();
+        assert_eq!(rec.kernel_sha256.as_deref(), Some(NEW_KERNEL));
+        assert_eq!(rec.initrd_sha256.as_deref(), Some(NEW_INITRD));
+        assert_eq!(rec.proposed_upgrade, None);
+        assert_eq!(
+            rec.verity_root_hash.as_deref(),
+            Some(DEFAULT_DIGESTS.verity_root_hash)
+        );
+        assert_eq!(rec.confirmed_stamp, 0);
+        assert_eq!(rec.stamp_epoch, 0);
+
+        assert!(st.grant_release(upgraded(104)).is_ok());
+        // The old kernel is now the changed one.
+        assert_eq!(
+            st.grant_release(inp("vm-up", KeyMode::Customer, Some(1), 105)),
+            Err(ReleaseRefusal::UpgradeAwaitingApproval)
+        );
+        // A boot of the pinned digests withdraws the stale proposal.
+        assert!(st.grant_release(upgraded(106)).is_ok());
+        assert_eq!(st.vms["vm-up"].proposed_upgrade, None);
+    }
+
+    #[test]
+    fn every_other_refusal_wins_over_a_changed_kernel_and_proposes_nothing() {
+        type Arrange = fn(&mut SealStateFile, &mut ReleaseGrantInput<'_>);
+        let cases: [(Arrange, GuardianDenyReason); 4] = [
+            (
+                |_, next| next.key_mode = KeyMode::Split,
+                GuardianDenyReason::ModeMismatch,
+            ),
+            (
+                |st, _| {
+                    st.vms.get_mut("vm-up").unwrap().unconfirmed_releases =
+                        MAX_UNCONFIRMED_RELEASES;
+                },
+                GuardianDenyReason::AwaitingApproval,
+            ),
+            (
+                |_, next| next.requested_share_version = None,
+                GuardianDenyReason::AwaitingApproval,
+            ),
+            (
+                |_, next| next.requested_share_version = Some(9),
+                GuardianDenyReason::ShareVersionUnavailable,
+            ),
+        ];
+        for (arrange, want) in cases {
+            let mut st = pinned_vm();
+            let mut next = upgraded(101);
+            arrange(&mut st, &mut next);
+            let before = st.clone();
+            assert_eq!(
+                st.grant_release(next),
+                Err(ReleaseRefusal::Denied(want)),
+                "{want:?}"
+            );
+            assert_eq!(st, before, "{want:?}");
+        }
+    }
+
+    #[test]
+    fn approve_upgrade_without_a_proposal_or_record_is_not_found() {
+        let mut st = pinned_vm();
+        assert_eq!(
+            st.proposed_upgrade("vm-up").unwrap_err().code(),
+            crate::error::Code::NotFound
+        );
+        let err = st.approve_upgrade("vm-up", APPROVED).unwrap_err();
+        assert_eq!(err.code(), crate::error::Code::NotFound);
+        let err = st.approve_upgrade("vm-missing", APPROVED).unwrap_err();
+        assert_eq!(err.code(), crate::error::Code::NotFound);
+        assert_eq!(
+            st.proposed_upgrade("vm-missing").unwrap_err().code(),
+            crate::error::Code::NotFound
+        );
+
+        // approve_reinit withdraws a proposal along with the pins.
+        assert_eq!(
+            st.grant_release(upgraded(101)),
+            Err(ReleaseRefusal::UpgradeAwaitingApproval)
+        );
+        st.approve_reinit("vm-up").unwrap();
+        assert_eq!(st.vms["vm-up"].proposed_upgrade, None);
+    }
+
+    #[test]
+    fn a_state_file_written_before_upgrade_proposals_still_loads() {
+        // A `seal_state.json` as 0.33.0 writes it: no `proposed_upgrade`.
+        let raw = br#"{
+  "version": 1,
+  "vms": {
+    "vm-old": {
+      "key_mode": "customer",
+      "share_c_version": 1,
+      "initialized": true,
+      "reinit_allowed": false,
+      "confirmed_stamp": 3,
+      "unconfirmed_releases": 0,
+      "stamp_epoch": 0,
+      "last_ack": {
+        "target": 3,
+        "token_hash_hex": "abababababababababababababababababababababababababababababababab"
+      },
+      "last_chip_id": "0102",
+      "last_product": "Genoa",
+      "kernel_sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+      "initrd_sha256": "2222222222222222222222222222222222222222222222222222222222222222",
+      "verity_root_hash": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+      "releases_granted": 3,
+      "last_release_unix": 1797000000
+    }
+  }
+}
+"#;
+        let mut st = SealStateFile::parse_bytes(raw, Path::new("seal_state.json")).unwrap();
+        let rec = &st.vms["vm-old"];
+        assert_eq!(rec.proposed_upgrade, None);
+        assert_eq!(rec.confirmed_stamp, 3);
+        assert_eq!(
+            rec.kernel_sha256.as_deref(),
+            Some(DEFAULT_DIGESTS.kernel_sha256)
+        );
+
+        // The old pins are enforced, and a change is proposed, not pinned.
+        let mut next = inp("vm-old", KeyMode::Customer, Some(1), 1_797_000_100);
+        next.boot_digests.kernel_sha256 = NEW_KERNEL;
+        assert_eq!(
+            st.grant_release(next),
+            Err(ReleaseRefusal::UpgradeAwaitingApproval)
+        );
+        let written = serde_json::to_vec(&st).unwrap();
+        let reread = SealStateFile::parse_bytes(&written, Path::new("seal_state.json")).unwrap();
+        assert_eq!(reread, st);
+        assert!(
+            st.grant_release(inp("vm-old", KeyMode::Customer, Some(1), 1_797_000_200))
+                .is_ok()
+        );
+        let written = serde_json::to_string(&st).unwrap();
+        assert!(!written.contains("proposed_upgrade"), "{written}");
     }
 
     #[test]
@@ -726,7 +1146,9 @@ mod tests {
         assert!(st.approve_reinit("vm-missing").is_err());
         assert_eq!(
             st.grant_release(inp("vm-new-v2", KeyMode::Customer, Some(2), 100)),
-            Err(GuardianDenyReason::ShareVersionUnavailable)
+            Err(ReleaseRefusal::Denied(
+                GuardianDenyReason::ShareVersionUnavailable
+            ))
         );
 
         let g1 = st
@@ -738,15 +1160,17 @@ mod tests {
 
         assert_eq!(
             st.grant_release(inp("vm-1", KeyMode::Customer, None, 101)),
-            Err(GuardianDenyReason::AwaitingApproval)
+            Err(ReleaseRefusal::Denied(GuardianDenyReason::AwaitingApproval))
         );
         assert_eq!(
             st.grant_release(inp("vm-1", KeyMode::Split, Some(1), 101)),
-            Err(GuardianDenyReason::ModeMismatch)
+            Err(ReleaseRefusal::Denied(GuardianDenyReason::ModeMismatch))
         );
         assert_eq!(
             st.grant_release(inp("vm-1", KeyMode::Customer, Some(9), 101)),
-            Err(GuardianDenyReason::ShareVersionUnavailable)
+            Err(ReleaseRefusal::Denied(
+                GuardianDenyReason::ShareVersionUnavailable
+            ))
         );
 
         assert!(matches!(
@@ -800,7 +1224,7 @@ mod tests {
         assert!(!st.vms["vm-1"].reinit_allowed);
         assert_eq!(
             st.grant_release(inp("vm-1", KeyMode::Customer, None, 104)),
-            Err(GuardianDenyReason::AwaitingApproval)
+            Err(ReleaseRefusal::Denied(GuardianDenyReason::AwaitingApproval))
         );
         st.approve_reinit("vm-1").unwrap();
         assert!(
@@ -818,7 +1242,7 @@ mod tests {
         );
         assert_eq!(
             st.grant_release(inp("vm-1", KeyMode::Customer, Some(1), 300)),
-            Err(GuardianDenyReason::AwaitingApproval)
+            Err(ReleaseRefusal::Denied(GuardianDenyReason::AwaitingApproval))
         );
 
         st.approve_reinit("vm-1").unwrap();
@@ -826,12 +1250,12 @@ mod tests {
             st.grant_release_with_rng(inp("vm-1", KeyMode::Customer, Some(1), 301), &mut || Err(
                 "rng-err".to_owned()
             ),),
-            Err(GuardianDenyReason::Rate)
+            Err(ReleaseRefusal::Denied(GuardianDenyReason::Rate))
         );
         st.vms.get_mut("vm-1").unwrap().confirmed_stamp = u64::MAX;
         assert_eq!(
             st.grant_release(inp("vm-1", KeyMode::Customer, Some(1), 301)),
-            Err(GuardianDenyReason::UnknownVm)
+            Err(ReleaseRefusal::Denied(GuardianDenyReason::UnknownVm))
         );
 
         let gs = st

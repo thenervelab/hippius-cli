@@ -10,8 +10,8 @@ use std::process::Stdio;
 
 use hippius::routes::compute;
 use hippius::seal::{
-    KeyMode, ObservedBootDigests, ReleaseGrantInput, SealStateFile, UnlockedSealVault,
-    default_state_path, default_vault_path,
+    KeyMode, ObservedBootDigests, ReleaseGrantInput, ReleaseRefusal, SealStateFile,
+    UnlockedSealVault, default_state_path, default_vault_path,
 };
 use serde_json::{Value, json};
 
@@ -210,8 +210,6 @@ fn verify_restore_status_and_approve_reinit(
                 initrd_sha256: &"22".repeat(32),
                 verity_root_hash: &pinned_verity,
                 userdata_sha256: None,
-                api_confirmed_kernel: false,
-                api_confirmed_initrd: false,
             },
             now_unix: 1000,
         })
@@ -825,4 +823,108 @@ fn exercise_extra_backup_export_branches(home: &Home) {
         ])
         .fails(1, "validation");
     art_t.join().expect("join");
+}
+
+/// Pins vm-up's first boot, then records a refused boot of another kernel and initrd: the state
+/// an unlock leaves when the provider upgraded them.
+fn record_proposed_upgrade(home: &Home, kernel: &str, initrd: &str) {
+    let spath = default_state_path(Some(home.path().to_path_buf())).expect("state path");
+    let verity = "a1".repeat(32);
+    let boot = |kernel_sha256, initrd_sha256, share, now_unix| ReleaseGrantInput {
+        vm_id: "vm-up",
+        key_mode: KeyMode::Customer,
+        requested_share_version: share,
+        product_label: "Genoa",
+        chip_id_hex: "0102",
+        measurement_hex: "aa",
+        boot_digests: ObservedBootDigests {
+            kernel_sha256,
+            initrd_sha256,
+            verity_root_hash: &verity,
+            userdata_sha256: None,
+        },
+        now_unix,
+    };
+    let (pinned_kernel, pinned_initrd) = ("11".repeat(32), "22".repeat(32));
+    SealStateFile::transact(&spath, |st| {
+        st.grant_release(boot(&pinned_kernel, &pinned_initrd, None, 1000))
+            .expect("first boot pins its digests");
+        let refused = st.grant_release(boot(kernel, initrd, Some(1), 2000));
+        assert_eq!(refused, Err(ReleaseRefusal::UpgradeAwaitingApproval));
+        Ok(())
+    })
+    .expect("persist seal state");
+}
+
+#[test]
+fn approve_upgrade_pins_only_the_digests_the_user_checked_and_confirmed() {
+    let home = Home::new();
+    let (kernel, initrd) = ("33".repeat(32), "44".repeat(32));
+    let seal = |args: &[&str]| {
+        let mut all = vec!["compute", "seal"];
+        all.extend_from_slice(args);
+        Hippius::new(&home).run(&all)
+    };
+    let approve = |kernel: &str, extra: &[&str]| {
+        let mut args = vec![
+            "approve-upgrade",
+            "vm-up",
+            "--kernel-sha256",
+            kernel,
+            "--initrd-sha256",
+            &initrd,
+        ];
+        args.extend_from_slice(extra);
+        seal(&args)
+    };
+
+    // Nothing recorded yet for the VM.
+    approve(&kernel, &["--yes"]).fails(1, "not_found");
+    let dry = seal(&["approve-upgrade", "vm-up", "--dry-run"]).ok();
+    assert_eq!(dry["kernel_sha256"], Value::Null);
+    assert_eq!(dry["previous_kernel_sha256"], Value::Null);
+
+    record_proposed_upgrade(&home, &kernel, &initrd);
+    let status = seal(&["status"]).ok();
+    assert_eq!(status["vms"][0]["kernel_sha256"], "11".repeat(32));
+    assert_eq!(
+        status["vms"][0]["proposed_upgrade"]["kernel_sha256"],
+        kernel
+    );
+
+    let expected = json!({
+        "vm_id": "vm-up",
+        "previous_kernel_sha256": "11".repeat(32),
+        "previous_initrd_sha256": "22".repeat(32),
+        "kernel_sha256": kernel,
+        "initrd_sha256": initrd,
+        "observed_unix": 2000,
+    });
+    let dry = seal(&["approve-upgrade", "vm-up", "--dry-run"]).ok();
+    assert_eq!(dry["dry_run"], true);
+    assert_eq!(dry["action"], "seal_approve_upgrade");
+    for (key, value) in expected.as_object().expect("object") {
+        assert_eq!(&dry[key], value, "{key}");
+    }
+
+    // A real run names the digests it approves; without them, or unconfirmed, or with digests
+    // other than those waiting, the pin stays.
+    seal(&["approve-upgrade", "vm-up", "--yes"]).fails(2, "usage");
+    approve(&kernel, &[]).fails(2, "confirmation_required");
+    approve(&"55".repeat(32), &["--yes"]).fails(1, "conflict");
+    let status = seal(&["status"]).ok();
+    assert_eq!(status["vms"][0]["kernel_sha256"], "11".repeat(32));
+
+    let approved = approve(&kernel.to_ascii_uppercase(), &["--yes"]).ok();
+    assert_eq!(approved, expected);
+    let status = seal(&["status"]).ok();
+    assert_eq!(status["vms"][0]["kernel_sha256"], kernel);
+    assert_eq!(status["vms"][0]["initrd_sha256"], initrd);
+    assert_eq!(status["vms"][0]["proposed_upgrade"], Value::Null);
+
+    // The proposal is spent; a dry run now shows the new pin and nothing waiting.
+    approve(&kernel, &["--yes"]).fails(1, "not_found");
+    let dry = seal(&["approve-upgrade", "vm-up", "--dry-run"]).ok();
+    assert_eq!(dry["previous_kernel_sha256"], kernel);
+    assert_eq!(dry["kernel_sha256"], Value::Null);
 }

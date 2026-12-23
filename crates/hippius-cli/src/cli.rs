@@ -146,7 +146,7 @@ pub(crate) use crate::cli::sandbox::{
     SandboxStop, SandboxVerifyReceipt,
 };
 pub(crate) use crate::cli::seal::{
-    Seal, SealAgent, SealBackupCheck, SealDeriveLuksKey, SealInit, SealRestore,
+    Seal, SealAgent, SealApproveUpgrade, SealBackupCheck, SealDeriveLuksKey, SealInit, SealRestore,
 };
 pub(crate) use crate::cli::support::{
     MessageAttach, Support, TicketBody, TicketCreate, TicketList, TicketMessages, TicketPriority,

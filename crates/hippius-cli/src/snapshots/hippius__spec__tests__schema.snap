@@ -8592,6 +8592,55 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
       "path": [
         "compute",
         "seal",
+        "approve-upgrade"
+      ],
+      "about": "Approve a sealed VM's changed kernel and initrd digests and pin them; needs --yes",
+      "effect": "idempotent",
+      "confirmation": true,
+      "reveal": false,
+      "pagination": false,
+      "confirmation_when": null,
+      "reveal_when": null,
+      "refused_when": null,
+      "guards": [],
+      "args": [
+        {
+          "name": "vm_id",
+          "value_name": "VM_ID",
+          "required": true,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "The vm_id from hippius compute vms list"
+        }
+      ],
+      "flags": [
+        {
+          "name": "--kernel-sha256",
+          "value_name": "HEX64",
+          "required": false,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "The new kernel SHA-256 you checked, as --dry-run shows it; needed to approve"
+        },
+        {
+          "name": "--initrd-sha256",
+          "value_name": "HEX64",
+          "required": false,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "The new initrd SHA-256 you checked, as --dry-run shows it; needed to approve"
+        }
+      ],
+      "required_groups": [],
+      "routes": []
+    },
+    {
+      "path": [
+        "compute",
+        "seal",
         "agent"
       ],
       "about": "Watch the account's sealed VMs and automatically unlock verified boots awaiting key release",

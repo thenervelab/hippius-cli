@@ -4228,6 +4228,7 @@ compute seal backup-check: verifies a 24-word recovery phrase against the local 
 compute seal status: reads the local seal vault and anti-rollback state files; the local seal vault is covered by the test suite
 compute seal derive-luks-key: derives a VM disk key offline from the local seal vault; the local seal vault is covered by the test suite
 compute seal approve-reinit: resets a sealed VM'\''s local anti-rollback volume stamp floor; the local seal vault is covered by the test suite
+compute seal approve-upgrade: moves a sealed VM'\''s local kernel and initrd pin to the digests of a refused boot; the local seal state is covered by the test suite
 compute seal agent: runs the local auto-unlock guardian loop for sealed VMs; the script launches no sealed VM
 compute vms unlock: verifies SEV-SNP attestation and releases a customer-held disk key over the guardian WebSocket relay; the script launches no sealed VM
 compute backups export: downloads and verifies encrypted VM backup disk artifacts into a local directory; the script takes no VM backup

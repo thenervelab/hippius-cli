@@ -10,18 +10,19 @@ use hippius::app_verify::amd::ct_eq;
 use hippius::routes::EmptyBody;
 use hippius::routes::compute::{self, BootPhase, Vm, VmStatus, VmUnlockTicketView};
 use hippius::seal::{
-    DEFAULT_PBKDF2_ITERATIONS, ExpectedBootArtifacts, GuardianEngineConfig, LocalGuardianEngine,
-    SealStateFile, SealVaultFile, UnlockSessionOutcome, UnlockedSealVault, WsUnlockTarget,
-    default_state_path, default_vault_path, generate_master_seed_and_mnemonic,
-    master_seed_from_mnemonic, run_unlock_ws_session, validate_passphrase_for_seal,
+    ApprovedBootDigests, DEFAULT_PBKDF2_ITERATIONS, ExpectedBootArtifacts, GuardianEngineConfig,
+    LocalGuardianEngine, ProposedBootUpgrade, SealStateFile, SealVaultFile, UnlockSessionOutcome,
+    UnlockedSealVault, VmSealState, WsUnlockTarget, default_state_path, default_vault_path,
+    generate_master_seed_and_mnemonic, master_seed_from_mnemonic, run_unlock_ws_session,
+    validate_passphrase_for_seal,
 };
 use hippius::{Client, Error, Failure, Request, Result, phrase, view_of};
 use serde_json::{Value, json};
 use zeroize::Zeroizing;
 
 use crate::cli::{
-    Seal, SealAgent, SealBackupCheck, SealDeriveLuksKey, SealInit, SealRestore, VmId, VmTarget,
-    VmUnlock,
+    Seal, SealAgent, SealApproveUpgrade, SealBackupCheck, SealDeriveLuksKey, SealInit, SealRestore,
+    VmId, VmTarget, VmUnlock,
 };
 use crate::commands::files::{NewFileError, write_new};
 use crate::commands::{Input, Printed, local_dry_run, object};
@@ -41,6 +42,7 @@ pub(super) fn run(ctx: &Context<'_>, command: &Seal) -> Result<Printed> {
         Seal::Status => status_cmd(ctx),
         Seal::DeriveLuksKey(args) => derive_luks_key_cmd(ctx, args),
         Seal::ApproveReinit(VmTarget { vm_id }) => approve_reinit_cmd(ctx, vm_id),
+        Seal::ApproveUpgrade(args) => approve_upgrade_cmd(ctx, args),
         Seal::Agent(args) => agent_cmd(ctx, args),
     }
 }
@@ -435,6 +437,11 @@ fn status_cmd(ctx: &Context<'_>) -> Result<Printed> {
                 "pending_stamp_target": rec.pending_stamp.as_ref().map(|p| p.target),
                 "kernel_sha256": rec.kernel_sha256,
                 "initrd_sha256": rec.initrd_sha256,
+                "proposed_upgrade": rec.proposed_upgrade.as_ref().map(|p| json!({
+                    "kernel_sha256": p.kernel_sha256,
+                    "initrd_sha256": p.initrd_sha256,
+                    "observed_unix": p.observed_unix,
+                })),
                 "verity_root_hash": rec.verity_root_hash,
                 "userdata_sha256": rec.userdata_sha256,
                 "last_chip_id": rec.last_chip_id,
@@ -507,6 +514,86 @@ fn approve_reinit_cmd(ctx: &Context<'_>, vm_id: &VmId) -> Result<Printed> {
         "confirmed_stamp": updated.confirmed_stamp,
         "stamp_epoch": updated.stamp_epoch,
     })))
+}
+
+/// `hippius compute seal approve-upgrade`: a dry run shows the pinned and the proposed kernel
+/// and initrd digests; a real run pins the digests the flags name, once confirmed, and only if
+/// they are the ones proposed.
+fn approve_upgrade_cmd(ctx: &Context<'_>, args: &SealApproveUpgrade) -> Result<Printed> {
+    let vm_id = args.vm.vm_id.as_str();
+    let spath = state_path()?;
+    if ctx.dry_run() {
+        let state = SealStateFile::load_or_default(&spath)?;
+        let rec = state.vms.get(vm_id);
+        let proposed = rec.and_then(|r| r.proposed_upgrade.as_ref());
+        let mut fields = upgrade_digests(vm_id, rec, proposed);
+        fields.insert("state_path".to_owned(), json!(spath.display().to_string()));
+        return Ok(Printed::Document(local_dry_run(
+            "seal_approve_upgrade",
+            fields,
+        )));
+    }
+    let (Some(kernel_sha256), Some(initrd_sha256)) = (&args.kernel_sha256, &args.initrd_sha256)
+    else {
+        return Err(Error::usage(
+            "`approve-upgrade` needs the approved digests as `--kernel-sha256` and \
+             `--initrd-sha256`",
+            format!(
+                "run `hippius compute seal approve-upgrade {vm_id} --dry-run` to see the digests \
+                 waiting, check them against the provider's announcement, and pass them"
+            ),
+        ));
+    };
+    let approved = ApprovedBootDigests {
+        kernel_sha256,
+        initrd_sha256,
+    };
+    let state = SealStateFile::load_or_default(&spath)?;
+    let (pinned, _) = state.proposed_upgrade(vm_id)?;
+    let unpinned = "(not pinned)";
+    ctx.confirm(Question {
+        action: &format!(
+            "pin the kernel `{kernel_sha256}` and initrd `{initrd_sha256}` for the sealed VM \
+             `{vm_id}`, in place of the kernel `{}` and initrd `{}`",
+            pinned.kernel_sha256.as_deref().unwrap_or(unpinned),
+            pinned.initrd_sha256.as_deref().unwrap_or(unpinned),
+        ),
+        consequence: Some(
+            "this VM's disk key is then released only to boots of the new kernel and initrd",
+        ),
+    })?;
+    // `approve_upgrade` compares the flags with the proposal under the state lock, so a boot the
+    // host swapped in since the dry run is refused, not approved.
+    SealStateFile::transact(&spath, |st| {
+        let (pinned, proposed) = st.proposed_upgrade(vm_id)?;
+        let doc = upgrade_digests(vm_id, Some(pinned), Some(proposed));
+        st.approve_upgrade(vm_id, approved)?;
+        Ok(doc)
+    })
+    .map(|doc| Printed::Document(Value::Object(doc)))
+}
+
+/// The `approve-upgrade` document: the pinned digests (`previous_*`) and the proposed ones, null
+/// where there are none.
+fn upgrade_digests(
+    vm_id: &str,
+    pinned: Option<&VmSealState>,
+    proposed: Option<&ProposedBootUpgrade>,
+) -> serde_json::Map<String, Value> {
+    object([
+        ("vm_id", json!(vm_id)),
+        (
+            "previous_kernel_sha256",
+            json!(pinned.and_then(|p| p.kernel_sha256.as_deref())),
+        ),
+        (
+            "previous_initrd_sha256",
+            json!(pinned.and_then(|p| p.initrd_sha256.as_deref())),
+        ),
+        ("kernel_sha256", json!(proposed.map(|p| &p.kernel_sha256))),
+        ("initrd_sha256", json!(proposed.map(|p| &p.initrd_sha256))),
+        ("observed_unix", json!(proposed.map(|p| p.observed_unix))),
+    ])
 }
 
 pub(super) fn unlock_vm_cmd(
