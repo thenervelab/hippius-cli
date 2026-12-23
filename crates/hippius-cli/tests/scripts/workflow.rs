@@ -33,17 +33,54 @@ pub(crate) fn release_build_action() -> Yaml {
     load(".github/actions/release-build/action.yml")
 }
 
-/// Every workflow file, by name.
-pub(crate) fn every_workflow() -> Vec<(&'static str, Yaml)> {
-    [
+/// Every workflow file under `.github/workflows`, by name ([`workflow_names`]), parsed.
+pub(crate) fn every_workflow() -> Vec<(String, Yaml)> {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.github/workflows");
+    workflow_names(&dir)
+        .into_iter()
+        .map(|name| {
+            let workflow = load(&format!(".github/workflows/{name}"));
+            (name, workflow)
+        })
+        .collect()
+}
+
+/// The workflow files in `dir`, read from the directory so a new one is checked too, in name
+/// order. GitHub runs `.yml` and `.yaml` files alike.
+fn workflow_names(dir: &Path) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(dir)
+        .unwrap_or_else(|e| panic!("read {}: {e}", dir.display()))
+        .map(|entry| {
+            let entry = entry.expect("a directory entry");
+            entry.file_name().into_string().expect("a UTF-8 file name")
+        })
+        .filter(|name| {
+            Path::new(name)
+                .extension()
+                .is_some_and(|ext| ext == "yml" || ext == "yaml")
+        })
+        .collect();
+    names.sort();
+    names
+}
+
+/// A workflow added beside the others is checked, whichever of the two extensions it has.
+#[test]
+fn every_workflow_file_in_the_directory_is_found() {
+    let dir = crate::support::TempDir::new();
+    for name in ["new.yaml", "ci.yml", "notes.md"] {
+        std::fs::write(dir.path().join(name), "on: push\n").expect("write a file");
+    }
+    assert_eq!(workflow_names(dir.path()), ["ci.yml", "new.yaml"]);
+    let repo: Vec<String> = every_workflow().into_iter().map(|(name, _)| name).collect();
+    for expected in [
         "ci.yml",
         "release-check.yml",
         "release.yml",
         "scheduled.yml",
-    ]
-    .into_iter()
-    .map(|name| (name, load(&format!(".github/workflows/{name}"))))
-    .collect()
+    ] {
+        assert!(repo.iter().any(|name| name == expected), "{repo:?}");
+    }
 }
 
 /// The string at `node`, which the file must hold there.

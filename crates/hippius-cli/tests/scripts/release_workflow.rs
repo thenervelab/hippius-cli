@@ -334,7 +334,7 @@ fn every_action_is_pinned_to_a_commit() {
         used.extend(
             jobs.chain(steps)
                 .filter_map(workflow::uses)
-                .map(|u| (*file, u)),
+                .map(|u| (file.as_str(), u)),
         );
     }
     assert!(used.len() > 20, "{used:?}");
