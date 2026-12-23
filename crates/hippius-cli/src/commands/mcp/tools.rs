@@ -3,6 +3,8 @@
 
 use serde_json::{Map, Value, json};
 
+use crate::commands::mcp::dispatch::ServerConfig;
+
 fn annotations(
     read_only_mode: bool,
     (ro, destructive, idempotent, open_world): (bool, bool, bool, bool),
@@ -18,10 +20,6 @@ fn annotations(
 }
 
 fn add_scope_props(props: &mut Map<String, Value>, include_project: bool, include_billing: bool) {
-    props.insert(
-        "profile".to_owned(),
-        json!({"type": "string", "description": "Optional hippius config profile override."}),
-    );
     props.insert(
         "account".to_owned(),
         json!({"type": "string", "description": "Optional account id (or self) override."}),
@@ -75,12 +73,24 @@ fn tool_obj(
     Value::Object(out)
 }
 
-/// Builds the full `tools/list` payload for the given `read_only` mode.
-pub(super) fn tools_list(read_only: bool) -> Value {
+/// Builds the full `tools/list` payload for the server's `read_only` mode, leaving out the
+/// scope arguments a server started with `--pin-scope` refuses.
+pub(super) fn tools_list(cfg: &ServerConfig) -> Value {
     let mut tools = Vec::with_capacity(17);
-    tools.extend(account_and_storage_tools(read_only));
-    tools.extend(sandbox_tools(read_only));
-    tools.extend(compute_dns_cdn_and_cli_tools(read_only));
+    tools.extend(account_and_storage_tools(cfg.read_only));
+    tools.extend(sandbox_tools(cfg.read_only));
+    tools.extend(compute_dns_cdn_and_cli_tools(cfg.read_only));
+    if cfg.pin_scope {
+        let schemas = tools.iter_mut().filter_map(|tool| {
+            tool.pointer_mut("/inputSchema/properties")
+                .and_then(Value::as_object_mut)
+        });
+        for props in schemas {
+            for key in ["account", "project", "billing"] {
+                props.shift_remove(key);
+            }
+        }
+    }
     json!({ "tools": tools })
 }
 
@@ -322,7 +332,7 @@ fn build_sandbox_create_tool(ro: bool) -> Value {
     );
     p.insert(
         "flavor".to_owned(),
-        json!({"type": "string", "enum": ["nano", "small", "medium", "large"], "description": "Sandbox size: nano (1 vCPU / 2 GiB RAM / 4 GiB encrypted NVMe), small (default), medium, or large."}),
+        json!({"type": "string", "enum": ["nano", "small", "medium", "large"], "description": "Sandbox size: nano, small (default), medium, or large."}),
     );
     p.insert(
         "ttl".to_owned(),
@@ -923,7 +933,7 @@ fn build_cli_search_tool(ro: bool) -> Value {
     );
     tool_obj(
         "hippius_cli_search",
-        "Search all ~200 hippius commands in hippius schema by keyword, service, and effect, returning arguments, flags, confirmation, and reveal rules.",
+        "Search every hippius command in hippius schema by keyword, service, and effect, returning arguments, flags, confirmation, and reveal rules.",
         p,
         &[],
         annotations(ro, (true, false, true, false)),
