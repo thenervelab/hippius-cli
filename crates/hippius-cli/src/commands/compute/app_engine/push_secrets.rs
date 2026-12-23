@@ -868,6 +868,22 @@ mod tests {
             assert_eq!(ip, "127.0.0.1");
         });
         assert_eq!(reads.load(Ordering::Relaxed), 3);
+
+        // A failure that is not retryable ends the wait at once.
+        let gone = ApiMock::start(Arc::new(|_, _| {
+            (
+                404,
+                "application/json",
+                br#"{"detail":"Not found."}"#.to_vec(),
+            )
+        }));
+        let cfg = fx.relay_cfg(&gone.url(), 9);
+        with_ctx(&cli.global, Mode::Json, Asks::Always, |ctx| {
+            let client = cfg.load_client(ctx).unwrap();
+            let deadline = Instant::now() + LONG_WAIT;
+            let error = wait_for_public_ip(ctx, &client, "vm-1a2b", deadline).unwrap_err();
+            assert_eq!(error.code(), Code::NotFound, "{}", error.message());
+        });
     }
 
     // A wait whose deadline has passed when the evidence fetch fails is a timeout that names

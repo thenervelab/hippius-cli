@@ -1759,6 +1759,37 @@ mod tests {
         let refused = http_get("127.0.0.1", port, "/x", 16, deadline()).unwrap_err();
         assert_eq!(refused.kind(), FetchErrorKind::Connect, "{refused}");
         assert_eq!(refused.status(), None);
+        assert_eq!(refused.to_string(), refused.message());
+
+        // A peer that ends the handshake with an alert (here: no ALPN in common) closed the
+        // connection from its side; it failed none of this client's checks.
+        let opts = CertOpts {
+            extn_value: None,
+            fault: CertFault::None,
+        };
+        let (cert, pkcs8, _) = build_p256_cert(opts);
+        let mut cfg = (*server_cfg(cert, pkcs8, false)).clone();
+        cfg.alpn_protocols = vec![b"other/1".to_vec()];
+        let cfg = Arc::new(cfg);
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let served = std::thread::spawn(move || {
+            let (mut s, _) = listener.accept().unwrap();
+            let mut c = ServerConnection::new(cfg).unwrap();
+            // The ClientHello is one small record, written at once by the client.
+            assert!(c.read_tls(&mut s).unwrap() > 0);
+            assert!(c.process_new_packets().is_err(), "no ALPN in common");
+            while c.wants_write() && c.write_tls(&mut s).is_ok() {}
+        });
+        let alert = connect_ra_tls(
+            "127.0.0.1",
+            port,
+            evidence_client_config().unwrap(),
+            deadline(),
+        )
+        .unwrap_err();
+        assert_eq!(alert.kind(), FetchErrorKind::Connect, "{alert}");
+        served.join().unwrap();
     }
 
     fn complete_srv_handshake(conn: &mut ServerConnection, sock: &mut TcpStream) {

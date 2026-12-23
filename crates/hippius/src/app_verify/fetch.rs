@@ -228,13 +228,12 @@ impl fmt::Display for FetchError {
 
 impl std::error::Error for FetchError {}
 
-/// The kind of a failed `ureq` request: a timeout, an answer over the cap, or else a host
-/// that could not be reached or read.
+/// The kind of a failed `ureq` request: a timeout, or else a host that could not be reached
+/// or read. The size cap is not ureq's: the body is read through `take`.
 fn ureq_kind(err: &ureq::Error) -> FetchErrorKind {
     match err {
         ureq::Error::Timeout(_) => FetchErrorKind::Timeout,
         ureq::Error::Io(io) => io_kind(io),
-        ureq::Error::BodyExceedsLimit(_) => FetchErrorKind::TooLarge,
         _ => FetchErrorKind::Connect,
     }
 }
@@ -591,7 +590,27 @@ mod tests {
         assert!(fetch_public_url(&url, 16, Duration::from_secs(2)).is_err());
         handle.join().unwrap();
         // Listener is dropped now: connection refused exercises `.call().map_err(...)`.
-        assert!(fetch_public_url(&url, 16, Duration::from_millis(200)).is_err());
+        let refused = fetch_public_url(&url, 16, Duration::from_millis(200)).unwrap_err();
+        assert_eq!(refused.kind(), FetchErrorKind::Connect, "{refused}");
+
+        // A host that accepts and never answers runs out the timeout; one that answers with
+        // something other than HTTP is a host that cannot be read.
+        let silent = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/item", silent.local_addr().unwrap());
+        let timed_out = fetch_public_url(&url, 16, Duration::from_millis(200)).unwrap_err();
+        assert_eq!(timed_out.kind(), FetchErrorKind::Timeout, "{timed_out}");
+        drop(silent);
+        let garbage = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/item", garbage.local_addr().unwrap());
+        let answered = std::thread::spawn(move || {
+            let (mut s, _) = garbage.accept().unwrap();
+            let mut buf = [0_u8; 512];
+            assert!(s.read(&mut buf).unwrap() > 0);
+            s.write_all(b"NOT-HTTP 9\r\n\r\n").unwrap();
+        });
+        let unread = fetch_public_url(&url, 16, Duration::from_secs(2)).unwrap_err();
+        assert_eq!(unread.kind(), FetchErrorKind::Connect, "{unread}");
+        answered.join().unwrap();
     }
 
     /// An empty directory of the current user, mode 0700.
