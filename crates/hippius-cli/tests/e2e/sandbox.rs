@@ -321,9 +321,11 @@ fn create_leaves_a_sigint_ignored_at_start_ignored() {
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
     // No wait between the two signals: an ignored signal is discarded when it is sent
-    // (signal(7)), and a caught one is pending before SIGTERM is sent, and handled first, since
-    // Linux delivers the lower-numbered of two pending standard signals first and the watcher
-    // reads them in that order. So the run ends by SIGTERM only when SIGINT was ignored.
+    // (signal(7)), so with SIGINT ignored the run always ends by SIGTERM. Were SIGINT caught,
+    // both would be pending on one thread, and which signal the run then dies by depends on
+    // which handler runs last and on what the watcher has read by then: the run usually, not
+    // always, ends by SIGINT. So this test never fails on correct code, and catches a caught
+    // SIGINT with high probability rather than certainty.
     let pid = rustix::process::Pid::from_child(&child);
     rustix::process::kill_process(pid, rustix::process::Signal::INT).expect("signal hippius");
     rustix::process::kill_process(pid, rustix::process::Signal::TERM).expect("signal hippius");
@@ -1387,6 +1389,22 @@ fn direct_mtls_commands_fail_closed_on_bad_attestation_and_invalid_paths() {
             "0644",
         ])
         .fails(2, "usage");
+    // An upload to a confinement root is refused before any request: the part file of a large
+    // upload would land in the root's parent, outside the roots.
+    for root in ["/workspace", "/home/sandbox/", "/tmp"] {
+        let dst = format!("{SBX}:{root}");
+        let refused = Hippius::against(&home, &empty_srv)
+            .run(&["sandbox", "cp", local_file.to_str().unwrap(), &dst])
+            .fails(2, "usage");
+        let root = root.trim_end_matches('/');
+        let message = format!(
+            "`<DST>` `{root}` is a directory the sandbox is confined to, and `hippius sandbox cp` writes a file"
+        );
+        assert_eq!(refused["message"], message.as_str(), "{refused}");
+        let hint = format!("name a file inside it, such as `{SBX}:{root}/file.txt`");
+        assert_eq!(refused["hint"], hint.as_str(), "{refused}");
+    }
+    assert!(empty_srv.requests().is_empty());
 }
 
 #[test]

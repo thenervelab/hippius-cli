@@ -903,35 +903,29 @@ fn create_private_temp_archive_dir(mode: Mode, base: &Path) -> Result<TempArchiv
     Ok(guard)
 }
 
-fn map_archive_write_err(res: std::result::Result<(), files::NewFileError>) -> Result<()> {
-    match res {
-        Ok(()) => Ok(()),
-        Err(files::NewFileError::Create(msg) | files::NewFileError::Write(msg)) => {
-            Err(Error::internal(msg))
-        }
+/// A failed write of the archive into its private temporary directory, which only this run
+/// writes to, said as an internal error.
+fn archive_write_err(err: files::NewFileError) -> Error {
+    match err {
+        files::NewFileError::Create(msg) | files::NewFileError::Write(msg) => Error::internal(msg),
     }
 }
 
+/// Downloads the guest archive the way `hippius sandbox cp` downloads a file: its size, read
+/// with `stat` first, picks one read or `dd` chunks ([`cp::download_verified`]).
 fn download_guest_archive(
     agent: &SandboxAgentClient<'_>,
     id: &SandboxId,
     guest_archive_path: &str,
     local_dst: &Path,
 ) -> Result<()> {
-    match agent.file_read(guest_archive_path, None) {
-        Ok(bytes) => map_archive_write_err(files::write_new(local_dst, &bytes)),
-        Err(err) if cp::is_file_too_large_error(&err) => {
-            let chunk_res = cp::download_chunked(
-                agent,
-                (id, guest_archive_path),
-                local_dst,
-                cp::UPLOAD_CHUNK_BYTES,
-            );
-            let _doc = chunk_res?;
-            Ok(())
-        }
-        Err(err) => Err(err),
-    }
+    let _doc = cp::download_verified(
+        agent,
+        (id, guest_archive_path),
+        local_dst,
+        archive_write_err,
+    )?;
+    Ok(())
 }
 
 fn hash_archive_file(path: &Path) -> Result<String> {
@@ -1280,10 +1274,17 @@ mod tests {
         assert!(
             conv_fs_ok::<()>(Err(std::io::Error::other("io")), "op", Path::new("/tmp/x")).is_err()
         );
-        map_archive_write_err(Ok(())).unwrap();
-        assert!(
-            map_archive_write_err(Err(files::NewFileError::Create("exists".to_owned()))).is_err()
-        );
+        for (err, message) in [
+            (files::NewFileError::Create("exists".to_owned()), "exists"),
+            (
+                files::NewFileError::Write("disk full".to_owned()),
+                "disk full",
+            ),
+        ] {
+            let mapped = archive_write_err(err);
+            assert_eq!(mapped.code(), Code::Internal);
+            assert_eq!(mapped.message(), message);
+        }
         assert_eq!(
             extract_printed_doc(Printed::Document(json!({"a": 1}))),
             json!({"a": 1})
@@ -1554,13 +1555,14 @@ with tarfile.open(out, 'w:gz') as tf:
         let (agent_addr, agent_spki, agent_handle) =
             hippius::sandbox::test_support::spawn_mock_agent(
                 &agent_key,
-                13,
+                17,
                 move |first_line, body| {
                     let cur = step_srv.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                    // Calls 0..3: normal export (exec tar+sha256sum, file_read, exec rm -rf)
-                    // Calls 3..9: too_large chunked fallback (exec tar, file_read 413, realpath, stat, dd, exec rm -rf)
-                    // Call 9: exec_failure (exit_code 1)
-                    // Calls 10..13: SHA-256 mismatch (exec tar+wrong sha, file_read, exec rm -rf)
+                    // Every download stats the archive before it reads it.
+                    // Calls 0..5: normal export (exec tar+sha256sum, realpath, stat, file_read, rm -rf)
+                    // Calls 5..11: too_large fallback (tar, realpath, stat, file_read 413, dd, rm -rf)
+                    // Call 11: the export fails (exit_code 1, `tar` on stderr)
+                    // Calls 12..17: SHA-256 mismatch (tar+wrong sha, realpath, stat, file_read, rm -rf)
                     if first_line.starts_with("POST /v1/exec HTTP/1.1") {
                         let body_str = String::from_utf8_lossy(body);
                         if body_str.contains("\"cmd\":\"rm\"") {
@@ -1570,9 +1572,17 @@ with tarfile.open(out, 'w:gz') as tf:
                                 ok_rm.len()
                             );
                         }
-                        let (exit_code, out) = if cur == 9 {
-                            (1, "tar failed\n".to_owned())
-                        } else if cur == 10 {
+                        if cur == 11 {
+                            let failed = format!(
+                                "{{\"type\":\"stderr\",\"data_b64\":\"{}\"}}\n{{\"type\":\"done\",\"exit_code\":1,\"timed_out\":false,\"duration_ms\":1}}\n",
+                                to_b64(b"tar: No space left on device\n")
+                            );
+                            return format!(
+                                "HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{failed}",
+                                failed.len()
+                            );
+                        }
+                        let (exit_code, out) = if cur == 12 {
                             (0, format!("{}  {SAMPLE_GUEST_ARCHIVE}\n", "00".repeat(32)))
                         } else if body_str.contains("\"realpath\"") {
                             (0, format!("{SAMPLE_GUEST_ARCHIVE}\n"))
@@ -1598,7 +1608,7 @@ with tarfile.open(out, 'w:gz') as tf:
                             "HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}",
                             payload.len()
                         )
-                    } else if cur == 4 {
+                    } else if cur == 8 {
                         let err_body = r#"{"code":"too_large","error":"too_large"}"#;
                         format!(
                             "HTTP/1.1 413 Payload Too Large\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{err_body}",
@@ -1744,6 +1754,27 @@ with tarfile.open(out, 'w:gz') as tf:
 
         let err3 = run_with_connect(&ctx, conv_args, &connect).unwrap_err();
         assert!(err3.stdout().is_none());
+        assert_eq!(err3.code(), Code::Validation);
+        assert_eq!(
+            err3.message(),
+            "cannot export `/workspace` and `/home/sandbox`: the command in the sandbox `sbx_conv99` exited with code `1`"
+        );
+        assert_eq!(
+            err3.hint(),
+            Some(
+                "run `hippius sandbox exec sbx_conv99 -- df -h /tmp` to check the space the archive needs"
+            )
+        );
+        assert_eq!(
+            err3.details(),
+            Some(&json!({
+                "step": "export_files",
+                "exit_code": 1,
+                "signal": null,
+                "timed_out": false,
+                "stderr": "tar: No space left on device\n",
+            }))
+        );
 
         let err4 = run_with_connect(&ctx, conv_args, &connect).unwrap_err();
         assert_eq!(err4.code(), Code::Validation);
@@ -1806,17 +1837,26 @@ with tarfile.open(out, 'w:gz') as tf:
         let n_calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let n_srv = std::sync::Arc::clone(&n_calls);
         let (agent_addr, agent_spki, agent_handle) =
-            hippius::sandbox::test_support::spawn_mock_agent(&agent_key, 6, move |line, body| {
+            hippius::sandbox::test_support::spawn_mock_agent(&agent_key, 10, move |line, body| {
+                // Each run: tar+sha256sum, realpath, stat, file_read, rm -rf; the second run's
+                // read (call 8) fails.
                 let c = n_srv.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 if line.starts_with("POST /v1/exec HTTP/1.1") {
-                    if String::from_utf8_lossy(body).contains("\"cmd\":\"rm\"") {
+                    let body_str = String::from_utf8_lossy(body);
+                    if body_str.contains("\"cmd\":\"rm\"") {
                         let rm_ok = "{\"type\":\"done\",\"exit_code\":0,\"timed_out\":false,\"duration_ms\":1}\n";
                         return format!(
                             "HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{rm_ok}",
                             rm_ok.len()
                         );
                     }
-                    let out = format!("{archive_sha_clone}  {SAMPLE_GUEST_ARCHIVE}\n");
+                    let out = if body_str.contains("\"realpath\"") {
+                        format!("{SAMPLE_GUEST_ARCHIVE}\n")
+                    } else if body_str.contains("\"stat\"") {
+                        format!("{}:regular file\n", archive_bytes.len())
+                    } else {
+                        format!("{archive_sha_clone}  {SAMPLE_GUEST_ARCHIVE}\n")
+                    };
                     let payload = format!(
                         "{{\"type\":\"stdout\",\"data_b64\":\"{}\"}}\n{{\"type\":\"done\",\"exit_code\":0,\"timed_out\":false,\"duration_ms\":1}}\n",
                         to_b64(out.as_bytes())
@@ -1825,7 +1865,7 @@ with tarfile.open(out, 'w:gz') as tf:
                         "HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}",
                         payload.len()
                     )
-                } else if c == 4 {
+                } else if c == 8 {
                     let err_body = r#"{"error":"disk read failed"}"#;
                     format!(
                         "HTTP/1.1 500 Internal Server Error\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{err_body}",
@@ -1839,8 +1879,11 @@ with tarfile.open(out, 'w:gz') as tf:
                     )
                 }
             });
-        let (ws_port, ws_handle) =
-            hippius::sandbox::test_support::spawn_mock_ws_tunnel_bridge(agent_addr, "tkt_conv_", 6);
+        let (ws_port, ws_handle) = hippius::sandbox::test_support::spawn_mock_ws_tunnel_bridge(
+            agent_addr,
+            "tkt_conv_",
+            10,
+        );
 
         let vm_id = "vm-sbx-ws-conv";
         let kem_pk = [0x44_u8; 32];
@@ -1904,13 +1947,17 @@ with tarfile.open(out, 'w:gz') as tf:
             mk_tkt(0),
             mk_tkt(1),
             mk_tkt(2),
+            mk_tkt(3),
+            mk_tkt(4),
             conv_body,
             ssh_tkt_body,
             json!({"sandbox_id": "sbx_ws_conv", "status": "stopped"}).to_string(),
             ready_doc.to_string(),
-            mk_tkt(3),
-            mk_tkt(4),
             mk_tkt(5),
+            mk_tkt(6),
+            mk_tkt(7),
+            mk_tkt(8),
+            mk_tkt(9),
         ];
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let ctrl_port = listener.local_addr().unwrap().port();

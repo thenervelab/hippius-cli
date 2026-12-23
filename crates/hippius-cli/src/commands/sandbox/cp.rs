@@ -1,7 +1,7 @@
 //! `hippius sandbox cp`: 12 MiB chunked file upload (`POST /v1/files/write`, `append=false` then
 //! `append=true`; a file of 12 MiB or more goes to a part file beside the destination, renamed over
-//! it with `mv -f -T` once whole) and seamless file download (`POST /v1/files/read` up to 16 MiB, automatically
-//! switching to 12 MiB chunked reads up to 512 MiB on large files) end-to-end encrypted between
+//! it with `mv -f -T` once whole) and file download (`realpath` and `stat` first, then
+//! `POST /v1/files/read` up to 16 MiB, or 12 MiB chunked reads up to 512 MiB) end-to-end encrypted between
 //! the local machine and a ready confidential sandbox over TLS 1.3 mTLS (reusing the verified
 //! SEV-SNP pinned RA-TLS endpoint across all chunks).
 
@@ -21,7 +21,7 @@ use rustix::fs::{AtFlags, Mode, OFlags};
 use serde_json::{Value, json};
 
 use super::{AgentConnect, AgentOptions, AgentStep, connect_verified_agent};
-use crate::cli::sandbox::guest_path;
+use crate::cli::sandbox::{guest_path, is_confinement_root};
 use crate::cli::{SandboxCp, SandboxId};
 use crate::commands::files::{self, NewFileError};
 use crate::commands::{Input, Printed};
@@ -34,8 +34,10 @@ pub(super) const UPLOAD_CHUNK_BYTES: usize = 12 * 1024 * 1024;
 /// Maximum total file size accepted by `hippius sandbox cp` for uploads and downloads (`512 MiB`).
 pub(super) const MAX_TRANSFER_BYTES: u64 = 512 * 1024 * 1024;
 
-/// Largest file in bytes read with one `POST /v1/files/read` (`16 MiB`, the agent's documented
-/// single-read cap); a larger one goes straight to chunked reads.
+/// Largest file in bytes read with one `POST /v1/files/read` (`16 MiB`, the agent's raw cap that
+/// [`UPLOAD_CHUNK_BYTES`] is sized under); a larger one goes straight to chunked reads. No agent
+/// source or recorded agent answer pins this cap, so an agent that refuses a smaller file as too
+/// large still gets chunks ([`is_file_too_large_error`]).
 const SINGLE_READ_BYTES: u64 = 16 * 1024 * 1024;
 
 /// Block size in bytes passed to `dd` during chunked large-file downloads (`1 MiB`).
@@ -85,17 +87,30 @@ pub(super) fn run_with_connect(
     let src = parse_endpoint(&args.src, "`<SRC>`")?;
     let dst = parse_endpoint(&args.dst, "`<DST>`")?;
     match (src, dst) {
-        (Endpoint::Local(local_src), Endpoint::Remote { sandbox_id, path }) => upload(
-            ctx,
-            &local_src,
-            (&sandbox_id, &path),
-            (
-                args.mode.as_deref(),
-                args.owner_key_file.as_deref(),
-                args.direct,
-            ),
-            connect,
-        ),
+        (Endpoint::Local(local_src), Endpoint::Remote { sandbox_id, path }) => {
+            // A root is a directory, so no write can land there, and the part file of a large
+            // upload would go to its parent, outside the roots.
+            if is_confinement_root(&path) {
+                return Err(Error::usage(
+                    format!(
+                        "`<DST>` `{path}` is a directory the sandbox is confined to, and \
+                         `hippius sandbox cp` writes a file"
+                    ),
+                    format!("name a file inside it, such as `{sandbox_id}:{path}/file.txt`"),
+                ));
+            }
+            upload(
+                ctx,
+                &local_src,
+                (&sandbox_id, &path),
+                (
+                    args.mode.as_deref(),
+                    args.owner_key_file.as_deref(),
+                    args.direct,
+                ),
+                connect,
+            )
+        }
         (Endpoint::Remote { sandbox_id, path }, Endpoint::Local(local_dst)) => {
             if args.mode.is_some() {
                 return Err(Error::usage(
@@ -298,10 +313,15 @@ fn rename_part(agent: &SandboxAgentClient<'_>, part: &str, remote_path: &str) ->
     if res.exit_code == Some(0) && !res.timed_out {
         return Ok(());
     }
+    let stderr = String::from_utf8_lossy(&res.stderr);
+    let why = match stderr.trim() {
+        _ if res.timed_out => "`mv` timed out",
+        "" => "`mv` failed and wrote nothing on stderr",
+        stderr => stderr,
+    };
     Err(Error::internal(format!(
-        "cannot rename the uploaded part file over {} in the sandbox: {}",
-        phrase::quote(remote_path),
-        String::from_utf8_lossy(&res.stderr).trim()
+        "cannot rename the uploaded part file over {} in the sandbox: {why}",
+        phrase::quote(remote_path)
     ))
     .with_side_effects(SideEffects::Partial)
     .with_hint(hippius::CHECK_FIRST_HINT))
@@ -390,35 +410,51 @@ fn download(
         AgentStep::DryRun(printed) => return Ok(printed),
         AgentStep::Connected(agent) => agent,
     };
-    // Every download, whatever its size, reads only a regular file inside the allowed roots,
-    // never a symlink out of them.
-    let size = verify_remote_regular_file(&agent, sandbox_id, remote_path)?;
-    let chunked = |agent: &SandboxAgentClient<'_>| {
-        download_chunks(
-            agent,
-            (sandbox_id, remote_path, size),
-            local_dst,
-            UPLOAD_CHUNK_BYTES,
-        )
-    };
-    if size > SINGLE_READ_BYTES {
-        return chunked(&agent);
-    }
-    match agent.file_read(remote_path, None) {
-        Ok(bytes) => {
-            files::write_new(local_dst, &bytes).map_err(map_download_write_error)?;
-            Ok(Printed::Document(json!({
-                "direction": "download",
-                "sandbox_id": sandbox_id.as_str(),
-                "remote_path": remote_path,
-                "local_path": local_dst.to_string_lossy(),
-                "bytes": bytes.len(),
-                "chunks": 1_u64,
-            })))
+    download_verified(
+        &agent,
+        (sandbox_id, remote_path),
+        local_dst,
+        map_download_write_error,
+    )
+}
+
+/// Downloads `remote_path` into the new file `local_dst`. It first checks, whatever the size,
+/// that `remote_path` is a regular file inside the allowed roots and not a symlink
+/// ([`verify_remote_regular_file`], two `/v1/exec` calls), then reads a file of at most
+/// [`SINGLE_READ_BYTES`] with one `POST /v1/files/read`, written with [`files::write_new`]
+/// (`write_err` says a failed write), and a larger one in `dd` chunks ([`download_chunks`]). The
+/// size, not the agent's answer, picks the chunks; an agent that still refuses the single read
+/// as too large ([`is_file_too_large_error`]) also gets chunks.
+pub(super) fn download_verified(
+    agent: &SandboxAgentClient<'_>,
+    (sandbox_id, remote_path): (&SandboxId, &str),
+    local_dst: &Path,
+    write_err: fn(NewFileError) -> Error,
+) -> Result<Printed> {
+    let size = verify_remote_regular_file(agent, sandbox_id, remote_path)?;
+    if size <= SINGLE_READ_BYTES {
+        match agent.file_read(remote_path, None) {
+            Ok(bytes) => {
+                files::write_new(local_dst, &bytes).map_err(write_err)?;
+                return Ok(Printed::Document(json!({
+                    "direction": "download",
+                    "sandbox_id": sandbox_id.as_str(),
+                    "remote_path": remote_path,
+                    "local_path": local_dst.to_string_lossy(),
+                    "bytes": bytes.len(),
+                    "chunks": 1_u64,
+                })));
+            }
+            Err(err) if !is_file_too_large_error(&err) => return Err(with_timeout_hint(err)),
+            Err(_too_large) => {}
         }
-        Err(err) if is_file_too_large_error(&err) => chunked(&agent),
-        Err(err) => Err(with_timeout_hint(err)),
     }
+    download_chunks(
+        agent,
+        (sandbox_id, remote_path, size),
+        local_dst,
+        UPLOAD_CHUNK_BYTES,
+    )
 }
 
 /// Returns `true` when `/v1/files/read` failed because the guest file exceeds the single-read cap:
@@ -543,23 +579,6 @@ fn verify_remote_regular_file(
         ));
     }
     parse_stat_output(&stat_res.stdout, remote_path)
-}
-
-/// Downloads `remote_path` in `dd` chunks once [`verify_remote_regular_file`] finds it a regular
-/// file inside the allowed roots ([`download_chunks`]).
-pub(super) fn download_chunked(
-    agent: &SandboxAgentClient<'_>,
-    (sandbox_id, remote_path): (&SandboxId, &str),
-    local_dst: &Path,
-    chunk_bytes: usize,
-) -> Result<Printed> {
-    let size = verify_remote_regular_file(agent, sandbox_id, remote_path)?;
-    download_chunks(
-        agent,
-        (sandbox_id, remote_path, size),
-        local_dst,
-        chunk_bytes,
-    )
 }
 
 /// Downloads `remote_path`, which [`verify_remote_regular_file`] found to be a regular file of
@@ -900,6 +919,23 @@ mod tests {
                 rustix::io::Errno::IO.raw_os_error(),
             ))
         }
+    }
+
+    /// [`download_verified`]'s chunked path with chunks of `chunk_bytes`, so a test can split a
+    /// small file into several chunks.
+    fn download_chunked(
+        agent: &SandboxAgentClient<'_>,
+        (sandbox_id, remote_path): (&SandboxId, &str),
+        local_dst: &Path,
+        chunk_bytes: usize,
+    ) -> Result<Printed> {
+        let size = verify_remote_regular_file(agent, sandbox_id, remote_path)?;
+        download_chunks(
+            agent,
+            (sandbox_id, remote_path, size),
+            local_dst,
+            chunk_bytes,
+        )
     }
 
     /// A client of the mock agent at `addr` (key `ak`, certificate digest `spki`), attested by
@@ -1436,8 +1472,9 @@ mod tests {
         let seen_srv = std::sync::Arc::clone(seen);
         // 0..=2: write, write, mv; 3..=6: write, write, `mv` exit 1, rm; 7..=10: write, write,
         // `mv` HTTP 500, rm; 11..=13: write, write HTTP 500, rm; 14: one write; 15..=16: write,
-        // then a local read fails, rm.
-        hippius::sandbox::test_support::spawn_mock_agent(agent_key, 17, move |line, body| {
+        // then a local read fails, rm; 17..=20: write, write, `mv` times out, rm; 21..=24: write,
+        // write, `mv` exit 1 with no stderr, rm.
+        hippius::sandbox::test_support::spawn_mock_agent(agent_key, 25, move |line, body| {
             let mut seen = seen_srv.lock().unwrap();
             let n = seen.len();
             seen.push(serde_json::from_slice(body).unwrap());
@@ -1447,8 +1484,20 @@ mod tests {
                     "json",
                     r#"{"error":"boom"}"#.to_owned(),
                 ),
+                19 => (
+                    "200 OK",
+                    "x-ndjson",
+                    "{\"type\":\"done\",\"exit_code\":null,\"timed_out\":true,\"duration_ms\":1}\n"
+                        .to_owned(),
+                ),
+                23 => (
+                    "200 OK",
+                    "x-ndjson",
+                    "{\"type\":\"done\",\"exit_code\":1,\"timed_out\":false,\"duration_ms\":1}\n"
+                        .to_owned(),
+                ),
                 _ if line.starts_with("POST /v1/exec ") => {
-                    // Only the `mv` at 5 fails; its stderr is the one read.
+                    // Only the `mv` at 5 fails here; its stderr is the one read.
                     let code = i32::from(n == 5);
                     let stderr = to_b64(b"mv: cannot overwrite directory\n");
                     let answer = format!(
@@ -1465,7 +1514,7 @@ mod tests {
         })
     }
 
-    /// #268 (F-18): an upload of more than one chunk writes a part file beside the destination
+    /// An upload of more than one chunk (#268) writes a part file beside the destination
     /// and renames it over it with `mv -f -T`; a failed chunk or rename removes the part file and
     /// never writes the destination. An upload under one chunk writes the destination directly.
     #[test]
@@ -1499,10 +1548,11 @@ mod tests {
         let refused = upload(b"sixsix").unwrap_err();
         assert_eq!(refused.code(), Code::Internal);
         assert!(matches!(refused.side_effects(), SideEffects::Partial));
-        let msg = refused.message();
-        assert!(
-            msg.contains("`/workspace/d/six.bin`") && msg.ends_with("cannot overwrite directory"),
-            "{msg}"
+        let rename_failed =
+            "cannot rename the uploaded part file over `/workspace/d/six.bin` in the sandbox: ";
+        assert_eq!(
+            refused.message(),
+            format!("{rename_failed}mv: cannot overwrite directory")
         );
         for _ in ["mv answers 500", "second write answers 500"] {
             let failed = upload(b"sixsix").unwrap_err();
@@ -1517,6 +1567,11 @@ mod tests {
             send_upload_chunks_with_size(&client, (&input, &mut unreadable), (&id, dst, None), 4)
                 .unwrap_err();
         assert!(matches!(unread.side_effects(), SideEffects::Partial));
+        for why in ["`mv` timed out", "`mv` failed and wrote nothing on stderr"] {
+            let failed = upload(b"sixsix").unwrap_err();
+            assert_eq!(failed.message(), format!("{rename_failed}{why}"));
+            assert!(matches!(failed.side_effects(), SideEffects::Partial));
+        }
         handle.join().unwrap();
 
         let seen = seen.lock().unwrap();
@@ -1526,6 +1581,8 @@ mod tests {
             (3, Some(5), Some(6)),
             (7, Some(9), Some(10)),
             (11, None, Some(13)),
+            (17, Some(19), Some(20)),
+            (21, Some(23), Some(24)),
         ] {
             let part = seen[first]["path"].as_str().unwrap().to_owned();
             assert!(
@@ -1549,9 +1606,9 @@ mod tests {
         }
         parts.sort();
         parts.dedup();
-        assert_eq!(parts.len(), 4, "every upload has its own part file");
+        assert_eq!(parts.len(), 6, "every upload has its own part file");
         assert_eq!(seen[14]["path"], json!(dst));
         assert_eq!(seen[16]["args"], json!(["-f", "--", seen[15]["path"]]));
-        assert_eq!(seen.len(), 17);
+        assert_eq!(seen.len(), 25);
     }
 }
