@@ -379,31 +379,17 @@ mod tests {
     /// parallel would otherwise restore over each other.
     static PANIC_HOOK: Mutex<()> = Mutex::new(());
 
-    /// Puts the panic hook it took back when dropped, so a failed assertion does not leave a
-    /// test's hook in place for the rest of the test binary.
-    struct RestoreHook(Arc<PanicHook>);
-
-    impl RestoreHook {
-        fn take() -> Self {
-            Self(Arc::new(std::panic::take_hook()))
-        }
-    }
-
-    impl Drop for RestoreHook {
-        fn drop(&mut self) {
-            drop(std::panic::take_hook());
-            let hook = std::mem::replace(&mut self.0, Arc::new(Box::new(|_| {})));
-            std::panic::set_hook(unshared(hook));
-        }
-    }
-
     /// A hook another clone still holds is put back behind that clone, and still runs.
     #[test]
     fn a_hook_still_shared_is_put_back_and_runs() {
         static CALLS: AtomicUsize = AtomicUsize::new(0);
 
         let _hook = PANIC_HOOK.lock().unwrap_or_else(PoisonError::into_inner);
-        let _original = RestoreHook::take();
+        // Nothing between taking the hook and putting it back may panic outside
+        // `catch_unwind`, so the assertions run after. A drop guard restoring the hook would
+        // abort the test binary on a failed assertion: `take_hook` and `set_hook` document
+        // "Panics if called from a panicking thread".
+        let original = std::panic::take_hook();
         let this_test = std::thread::current().id();
         let counting: Arc<PanicHook> = Arc::new(Box::new(move |_| {
             if std::thread::current().id() == this_test {
@@ -412,7 +398,10 @@ mod tests {
         }));
         let still_held = Arc::clone(&counting);
         std::panic::set_hook(unshared(counting));
-        assert!(std::panic::catch_unwind(|| panic!("a bug")).is_err());
+        let caught = std::panic::catch_unwind(|| panic!("a bug")).is_err();
+        drop(std::panic::take_hook());
+        std::panic::set_hook(original);
+        assert!(caught);
         assert_eq!(CALLS.load(Ordering::Relaxed), 1);
         drop(still_held);
     }
@@ -457,7 +446,15 @@ mod tests {
             .expect("libtest names its threads")
             .to_owned();
         let watched = this_test.clone();
-        let original = RestoreHook::take();
+        let cli = Cli::try_parse_from(["hippius", "version"]).unwrap();
+        let terminal = Terminal::detect();
+        let mode = terminal.resolve(&cli.global);
+        let ctx = Context::new(&cli.global, &terminal, mode, &[], spec::Asks::Never);
+        // Nothing between taking the hook and putting it back may panic outside `guarded`
+        // or `catch_unwind`, so the assertions run after. A drop guard restoring the hook would
+        // abort the test binary on a failed assertion: `take_hook` and `set_hook` document
+        // "Panics if called from a panicking thread".
+        let original = std::panic::take_hook();
         // Only this test's threads are counted: another test may panic meanwhile.
         std::panic::set_hook(Box::new(move |_| {
             let thread = std::thread::current();
@@ -468,10 +465,6 @@ mod tests {
                     .push(name.to_owned());
             }
         }));
-        let cli = Cli::try_parse_from(["hippius", "version"]).unwrap();
-        let terminal = Terminal::detect();
-        let mode = terminal.resolve(&cli.global);
-        let ctx = Context::new(&cli.global, &terminal, mode, &[], spec::Asks::Never);
         let ran = guarded(&ctx, || {
             let worker = std::thread::Builder::new()
                 .name(WORKER.to_owned())
@@ -480,10 +473,12 @@ mod tests {
             assert!(worker.join().is_err());
             panic!("a bug in the command")
         });
-        assert_eq!(ran.unwrap_err().code(), Code::Internal);
         // Back to the hook from before the run, on this thread too.
-        assert!(std::panic::catch_unwind(|| panic!("a bug after the run")).is_err());
-        drop(original);
+        let caught = std::panic::catch_unwind(|| panic!("a bug after the run")).is_err();
+        drop(std::panic::take_hook());
+        std::panic::set_hook(original);
+        assert_eq!(ran.unwrap_err().code(), Code::Internal);
+        assert!(caught);
         let seen = std::mem::take(&mut *SEEN.lock().unwrap_or_else(PoisonError::into_inner));
         assert_eq!(seen, [WORKER.to_owned(), this_test]);
     }
