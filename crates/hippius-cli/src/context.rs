@@ -255,6 +255,9 @@ pub(crate) struct Context<'a> {
     wrote: Cell<bool>,
     /// The warnings of [`Context::run_warning`], for the `warnings` array of JSON mode.
     warnings: RefCell<Vec<String>>,
+    /// The reports a signal prints, kept armed until the run's document is printed
+    /// ([`Context::arm_until_printed`]). Declared last, so they are dropped after the rest.
+    armed: RefCell<Vec<crate::interrupt::Armed>>,
 }
 
 impl<'a> Context<'a> {
@@ -273,7 +276,18 @@ impl<'a> Context<'a> {
             args,
             wrote: Cell::new(false),
             warnings: RefCell::new(Vec::new()),
+            armed: RefCell::new(Vec::new()),
         }
+    }
+
+    /// Keeps `armed` until this context is dropped, which the run does once it has printed
+    /// the command's document: a signal between the command's return and that print then
+    /// still prints the report, so a launch answer's id or one-time secret is not lost (#288).
+    pub(crate) fn arm_until_printed(
+        &self,
+        armed: impl IntoIterator<Item = crate::interrupt::Armed>,
+    ) {
+        self.armed.borrow_mut().extend(armed);
     }
 
     /// Prints a `note:` line for a person on stderr: a fact about a result that succeeded

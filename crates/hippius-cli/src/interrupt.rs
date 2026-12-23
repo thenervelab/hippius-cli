@@ -1,6 +1,7 @@
 //! What `hippius sandbox create` and `hippius sandbox convert-to-vm` print when SIGINT or SIGTERM
 //! ends them once their launch may have been sent (tenet 4): without it, Ctrl-C after the launch
-//! left a billed sandbox or VM and printed nothing, not even its id (#228, #239). And what a
+//! left a billed sandbox or VM and printed nothing, not even its id (#228, #239); `hippius hermes
+//! launch` the same, which also lost the instance's one-time dashboard password (#288). And what a
 //! foreground `hippius sandbox exec` prints when one ends it while the command runs in the
 //! sandbox, where the command goes on running (#234). It also removes the plaintext archive of a
 //! sandbox's files that `convert-to-vm` keeps in the temporary directory, which an interrupt
@@ -70,6 +71,8 @@ static WATCH: Once = Once::new();
 pub(crate) fn report_on_signal(mode: Mode, error: Error) -> Armed {
     #[cfg(test)]
     ARMED_HERE.with_borrow_mut(|armed| armed.push(Some(error.message().to_owned())));
+    #[cfg(test)]
+    ARMED_STDOUT_HERE.with_borrow_mut(|armed| armed.push(error.stdout().cloned()));
     *REPORT.lock().unwrap_or_else(PoisonError::into_inner) = Some((mode, error));
     watch();
     Armed
@@ -212,6 +215,21 @@ thread_local! {
 #[cfg(test)]
 pub(crate) fn take_armed_here() -> Vec<Option<String>> {
     ARMED_HERE.with_borrow_mut(std::mem::take)
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The document each failure this thread armed prints on stdout, if any, in order, so a
+    /// test can see that no armed report holds a secret it should not.
+    static ARMED_STDOUT_HERE: std::cell::RefCell<Vec<Option<serde_json::Value>>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Takes the stdout documents of what this thread armed since the last call
+/// ([`ARMED_STDOUT_HERE`]).
+#[cfg(test)]
+pub(crate) fn take_armed_stdout_here() -> Vec<Option<serde_json::Value>> {
+    ARMED_STDOUT_HERE.with_borrow_mut(std::mem::take)
 }
 
 /// Removes the registered directories, prints the armed failure, if any, and ends `hippius` by

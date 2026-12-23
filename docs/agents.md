@@ -61,7 +61,7 @@ A failure prints one JSON object as the last line of stderr: `{"error":{"code","
 
 When a failed command still printed a document on stdout, keep it: it is what was done, and may hold a new id or a one-time secret. When `side_effects` is `partial`, read the resource before running the write again; it may have happened. `hippius` never retries on its own.
 
-A signal ends `hippius` the default way (exit 130 on Ctrl-C, 143 on SIGTERM). Once its launch may have been sent, `hippius sandbox create` or `hippius sandbox convert-to-vm` prints `unavailable` with `side_effects` `partial` (no answer yet) or a `partial_failure` with the answer or the VM's `vm_id` on stdout, then dies by the signal. A sandbox or VM may be billed: follow the hint before a retry, or reuse a create's `--idempotency-key`. An interrupted `hippius sandbox exec` says how to stop its command, which may still run.
+A signal ends `hippius` the default way (exit 130 on Ctrl-C, 143 on SIGTERM). Once its launch may have been sent, `hippius sandbox create`, `sandbox convert-to-vm` or `hermes launch` prints `unavailable` with `side_effects` `partial` (no answer yet) or a `partial_failure` with the answer or the VM's `vm_id` on stdout, then dies by the signal. A sandbox, VM or instance may be billed: follow the hint before a retry, or reuse a create's `--idempotency-key`. An interrupted `hippius sandbox exec` says how to stop its command, which may still run.
 
 ## Safety rules
 

@@ -83,6 +83,8 @@ pub(crate) fn run(args: &[OsString]) -> ExitCode {
         output::add_warnings(mode, &mut document, &warnings);
         output::document(mode, &document, ctx.side_effects(), layout)
     };
+    // The reports a command keeps armed until its document is printed
+    // ([`Context::arm_until_printed`]) are disarmed when `ctx` is dropped, after this.
     match ran {
         // Only a run given `--dry-run` printed a dry run; a server's answer with the same
         // fields is printed as it came. A list command's dry run is a document too.
