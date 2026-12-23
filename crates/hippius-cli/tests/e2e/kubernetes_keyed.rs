@@ -1870,18 +1870,22 @@ fn clusters_create_writes_mode_0600_key_file_and_cleans_up_only_on_zero_side_eff
         answer(202, &cluster(Some(GUEST))),
     )]);
 
-    let locked = home.path().join("locked");
-    std::fs::create_dir(&locked).unwrap();
-    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o500)).unwrap();
-    let locked_key = locked.join("cluster.key");
-    hippius(
-        &home,
-        &server,
-        &create_args("prod", &locked_key.to_string_lossy(), &["--yes"]),
-    )
-    .fails(2, "usage");
-    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o700)).unwrap();
-    assert!(server.requests().is_empty());
+    // A directory the key cannot be written into is refused before anything is sent; root is
+    // not stopped by the bits, so that case runs only for a normal user.
+    if common::permission_bits_apply() {
+        let locked = home.path().join("locked");
+        std::fs::create_dir(&locked).unwrap();
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o500)).unwrap();
+        let locked_key = locked.join("cluster.key");
+        hippius(
+            &home,
+            &server,
+            &create_args("prod", &locked_key.to_string_lossy(), &["--yes"]),
+        )
+        .fails(2, "usage");
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(server.requests().is_empty());
+    }
 
     let saved_key = home.path().join("hippius-cluster-created.key");
     let saved_str = saved_key.to_string_lossy();
@@ -1963,6 +1967,9 @@ fn clusters_create_writes_mode_0600_key_file_and_cleans_up_only_on_zero_side_eff
 
 #[test]
 fn clusters_create_warns_when_unused_key_file_cannot_be_removed_on_4xx() {
+    if !common::permission_bits_apply() {
+        return;
+    }
     let home = Home::new();
     let freeze_dir = home.path().join("freeze");
     std::fs::create_dir(&freeze_dir).unwrap();

@@ -535,7 +535,9 @@ impl<'a> Context<'a> {
     /// does; a row that always asks never sends one open.
     pub(crate) fn call(&self, client: &Client, request: &Request, gate: Gate<'_>) -> Result<Step> {
         match gate {
-            Gate::Open if !request.is_read() && matches!(self.asks, Confirmation::When(_)) => {
+            Gate::Open
+                if !asks_no_question(request) && matches!(self.asks, Confirmation::When(_)) =>
+            {
                 match self.check_write(client, &WritePlan::new(&[], request))? {
                     Write::DryRun(doc) => Ok(Step::DryRun(doc)),
                     Write::Checked(checked) => {
@@ -551,7 +553,7 @@ impl<'a> Context<'a> {
             // An open request meets the same refusals in `transmit`.
             Gate::Open => {
                 assert!(
-                    sendable_unconfirmed(self.asks, request.is_read()),
+                    sendable_unconfirmed(self.asks, asks_no_question(request)),
                     "a command whose schema row always asks sends no write open"
                 );
                 self.transmit(client, request).map(Step::Sent)
@@ -761,7 +763,7 @@ impl<'a> Context<'a> {
     /// For a write of a command whose row asks, and under `--dry-run`.
     pub(crate) fn send(&self, client: &Client, request: &Request) -> Result<Response> {
         assert!(
-            sendable_unconfirmed(self.asks, request.is_read()),
+            sendable_unconfirmed(self.asks, asks_no_question(request)),
             "a write of a command whose schema row asks is sent with its Confirmed"
         );
         self.transmit(client, request)
@@ -818,7 +820,7 @@ impl<'a> Context<'a> {
     fn transmit(&self, client: &Client, request: &Request) -> Result<Response> {
         self.before_transmit(client, request)?;
         let sent = client.send(request);
-        if may_have_written(request.is_read(), &sent) {
+        if may_have_written(asks_no_question(request), &sent) {
             self.wrote.set(true);
         }
         let status = match &sent {
@@ -936,8 +938,17 @@ impl<'a> Context<'a> {
     }
 }
 
+/// Whether `request` is a read, or a step of a sign-in or a sign-out
+/// ([`Request::exchanges_credential`]): the command that sends it is itself the sign-in the
+/// person asked for, so it needs no question of its own, and its caller, not the run, states
+/// whether a credential changed.
+fn asks_no_question(request: &Request) -> bool {
+    request.is_read() || request.is_credential_exchange()
+}
+
 /// Whether a request goes out without a [`Confirmed`] from a command whose row asks as `asks`
-/// says: a read always does, and a write only when the row never asks.
+/// says: a read or a sign-in step ([`asks_no_question`]) always does, and a write only when
+/// the row never asks.
 fn sendable_unconfirmed(asks: Confirmation, is_read: bool) -> bool {
     is_read || asks == Confirmation::Never
 }
@@ -1110,6 +1121,18 @@ mod tests {
             assert!(!sendable_unconfirmed(asks, false), "{asks:?}");
         }
         assert!(sendable_unconfirmed(Confirmation::Never, false));
+    }
+
+    /// A sign-in step goes out without a question, and the run does not count it as a write,
+    /// whose failure would say `partial`; a plain POST does neither.
+    #[test]
+    fn a_sign_in_step_is_sent_unasked_and_its_caller_states_its_side_effects() {
+        let poll = || Request::to(&hippius::routes::auth::DEVICE_POLL, []);
+        let step = poll().exchanges_credential();
+        assert!(!step.is_read());
+        assert!(asks_no_question(&step));
+        assert!(!asks_no_question(&poll()));
+        assert!(asks_no_question(&poll().changes_nothing()));
     }
 
     /// `unasked` is for a row that asks only sometimes; on a row that always asks it is a bug

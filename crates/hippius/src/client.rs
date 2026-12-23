@@ -340,6 +340,20 @@ impl Request {
         self
     }
 
+    /// Marks a POST that is a step of a sign-in or a sign-out, such as the start or a poll of a
+    /// browser sign-in, a wallet sign-in challenge, or a token's revocation of itself. It may
+    /// mint or revoke a credential, so it is not a read, but its command is the sign-in or
+    /// sign-out the person asked for, so it needs no confirmation of its own (tenet 5). A failure
+    /// after it is not called `partial` and stays retryable as a read's is: only the caller
+    /// knows from the protocol whether a credential may have changed (a poll whose answer was
+    /// lost, [`Error::answer_was_lost`], may have issued a token; a lost challenge issued
+    /// nothing), so the caller sets the side effects.
+    #[must_use]
+    pub fn exchanges_credential(mut self) -> Self {
+        self.access = Access::CredentialExchange;
+        self
+    }
+
     /// Marks a GET that can create something on the server, such as the private network a
     /// first `GET /api/network/me/` provisions, for a request built from a written target
     /// ([`Request::to`] takes it from the route's row): it is then a write for the selector rules,
@@ -362,6 +376,11 @@ impl Request {
     /// request may change state.
     pub fn is_read(&self) -> bool {
         self.access == Access::Read
+    }
+
+    /// Whether the request is marked with [`Request::exchanges_credential`].
+    pub fn is_credential_exchange(&self) -> bool {
+        self.access == Access::CredentialExchange
     }
 
     pub(crate) fn access(&self) -> Access {
@@ -1415,7 +1434,9 @@ impl Client {
         check_if_match(request)?;
         check_payment_header(request)?;
         let builder = self.builder(request, &resolved);
-        let write = !request.is_read();
+        // A credential exchange's caller states its side effects (see
+        // `Request::exchanges_credential`), so only a write is `partial` here.
+        let write = request.access() == Access::Write;
         // A POST, PUT, or PATCH without a body still goes out with `Content-Length: 0`, as
         // curl sends it. Without a body ureq frames those methods as chunked with one empty
         // chunk, which servers and proxies handle inconsistently.

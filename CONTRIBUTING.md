@@ -30,7 +30,8 @@ cargo build --locked
 ## Checks
 
 Every pull request passes these. CI runs fmt, clippy, doc, test, deny, coverage and the script
-and workflow linters on every pull request.
+and workflow linters on every pull request. It also runs `mutants` over the library lines a
+pull request changes, which is advisory: a red `mutants` check does not block a merge.
 
 ```sh
 cargo fmt --all --check
