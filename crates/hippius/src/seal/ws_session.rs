@@ -555,6 +555,18 @@ mod tests {
     }
 
     #[test]
+    fn a_changed_kernel_is_a_validation_error_naming_approve_upgrade() {
+        let err = upgrade_awaiting_approval("vm-1a2b");
+        assert_eq!(err.code(), Code::Validation);
+        assert!(err.message().contains("release-not-pinned"), "{err:?}");
+        let hint = err.hint().expect("a hint");
+        assert!(
+            hint.contains("hippius compute seal approve-upgrade vm-1a2b"),
+            "{hint}"
+        );
+    }
+
+    #[test]
     fn ws_unlock_session_completes_customer_and_split_flows_and_handles_errors() {
         let dir = std::env::temp_dir().join(format!("hippius-seal-ws-{}", std::process::id()));
         drop(std::fs::remove_dir_all(&dir));

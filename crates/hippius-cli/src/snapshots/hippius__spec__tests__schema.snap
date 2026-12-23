@@ -8614,7 +8614,26 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "help": "The vm_id from hippius compute vms list"
         }
       ],
-      "flags": [],
+      "flags": [
+        {
+          "name": "--kernel-sha256",
+          "value_name": "HEX64",
+          "required": false,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "The new kernel SHA-256 you checked, as --dry-run shows it; needed to approve"
+        },
+        {
+          "name": "--initrd-sha256",
+          "value_name": "HEX64",
+          "required": false,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "The new initrd SHA-256 you checked, as --dry-run shows it; needed to approve"
+        }
+      ],
       "required_groups": [],
       "routes": []
     },

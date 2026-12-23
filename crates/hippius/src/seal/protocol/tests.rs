@@ -10,6 +10,7 @@ use crate::app_verify::amd::tests::{PAST, SyntheticAmd, VALID};
 use crate::app_verify::digest::tests::synthetic_ovmf;
 use crate::seal::grammar::{GuardianEndpoint, encode_guardian_ep_token};
 use crate::seal::hpke::derive_x25519_keypair;
+use crate::seal::state::ApprovedBootDigests;
 
 const ROOT_HEX: &str = "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1";
 
@@ -1674,10 +1675,17 @@ fn a_kernel_the_ticket_confirms_is_refused_until_the_customer_approves_it() {
     assert_eq!(proposed.kernel_sha256, "33".repeat(32));
     assert_eq!(proposed.initrd_sha256, "22".repeat(32));
 
+    // Refused again until approved.
+    assert_eq!(send(&mut eng, [0x33; 32], Some(1)).0, 403);
+
     // Approved locally, the new kernel is released.
-    let shown = proposed.clone();
+    let (kernel, initrd) = ("33".repeat(32), "22".repeat(32));
+    let approved = ApprovedBootDigests {
+        kernel_sha256: &kernel,
+        initrd_sha256: &initrd,
+    };
     SealStateFile::transact(&state_path, |st| {
-        st.approve_upgrade("vm-kup", &shown).map(drop)
+        st.approve_upgrade("vm-kup", approved).map(drop)
     })
     .unwrap();
     assert_eq!(send(&mut eng, [0x33; 32], Some(1)).0, 200);

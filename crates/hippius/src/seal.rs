@@ -43,10 +43,10 @@ pub use self::protocol::{
     signing_input, verify_stamp_ack,
 };
 pub use self::state::{
-    GuardianDenyReason, MAX_UNCONFIRMED_RELEASES, ObservedBootDigests, ProposedBootUpgrade,
-    ReleaseGrantInput, ReleaseRefusal, SEAL_STATE_VERSION, SealStateFile, StampConfirmError,
-    StampConfirmOutcome, StampTicket, StateGrant, VmSealState, default_state_path,
-    stamp_token_hash,
+    ApprovedBootDigests, GuardianDenyReason, MAX_UNCONFIRMED_RELEASES, ObservedBootDigests,
+    ProposedBootUpgrade, ReleaseGrantInput, ReleaseRefusal, SEAL_STATE_VERSION, SealStateFile,
+    StampConfirmError, StampConfirmOutcome, StampTicket, StateGrant, VmSealState,
+    default_state_path, stamp_token_hash,
 };
 pub use self::vault::{
     DEFAULT_PBKDF2_ITERATIONS, GUARDIAN_KEY_INFO, GUARDIAN_KEY_SALT, KEK_CUSTOMER_SALT,

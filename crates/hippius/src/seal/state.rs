@@ -260,8 +260,25 @@ pub struct ProposedBootUpgrade {
     pub kernel_sha256: String,
     /// 64 lowercase hex initrd SHA-256 of the refused boot.
     pub initrd_sha256: String,
-    /// Unix time in seconds of the refused boot.
+    /// Unix time in seconds of the first refused boot of these digests.
     pub observed_unix: u64,
+}
+
+impl ProposedBootUpgrade {
+    /// Whether this proposal holds exactly the `approved` digests.
+    pub fn has_digests(&self, approved: ApprovedBootDigests<'_>) -> bool {
+        self.kernel_sha256 == approved.kernel_sha256 && self.initrd_sha256 == approved.initrd_sha256
+    }
+}
+
+/// The kernel and initrd digests a customer approves with [`SealStateFile::approve_upgrade`]:
+/// the ones they checked, never read back from the state file.
+#[derive(Clone, Copy, Debug)]
+pub struct ApprovedBootDigests<'a> {
+    /// 64 lowercase hex kernel SHA-256.
+    pub kernel_sha256: &'a str,
+    /// 64 lowercase hex initrd SHA-256.
+    pub initrd_sha256: &'a str,
 }
 
 /// Top-level JSON document stored at `~/.config/hippius/seal_state.json`.
@@ -464,31 +481,32 @@ impl SealStateFile {
     }
 
     /// Moves `vm_id`'s kernel and initrd pin to the digests of its
-    /// [`VmSealState::proposed_upgrade`], which must equal `shown`: the digests the customer
-    /// approved, so a proposal replaced after it was shown is not accepted in its place. Clears
-    /// the proposal. Leaves the `dm-verity.root` and userdata pins and the volume stamp as they
-    /// are.
+    /// [`VmSealState::proposed_upgrade`], which must equal `approved`: the digests the customer
+    /// checked, so a proposal the host replaced after they looked is not accepted in its place.
+    /// Clears the proposal. Leaves the `dm-verity.root` and userdata pins and the volume stamp as
+    /// they are.
     ///
     /// # Errors
     ///
     /// Returns a `not_found` error if `vm_id` has no record or no proposed upgrade, and a
-    /// `conflict` error if the proposal is not `shown`.
+    /// `conflict` error if the proposal's digests are not `approved`.
     pub fn approve_upgrade(
         &mut self,
         vm_id: &str,
-        shown: &ProposedBootUpgrade,
+        approved: ApprovedBootDigests<'_>,
     ) -> Result<&VmSealState> {
         let (_, proposed) = self.proposed_upgrade(vm_id)?;
-        if proposed != shown {
+        if !proposed.has_digests(approved) {
             return Err(Error::new(
                 Failure::Conflict,
                 format!(
-                    "the kernel and initrd change waiting for approval on the VM `{vm_id}` \
-                     changed after it was shown"
+                    "the kernel and initrd change waiting for approval on the VM `{vm_id}` is \
+                     not the one approved"
                 ),
             )
             .with_hint(format!(
-                "run `hippius compute seal approve-upgrade {vm_id}` again to review the new digests"
+                "run `hippius compute seal approve-upgrade {vm_id} --dry-run` to see the digests \
+                 waiting, and check them before approving"
             )));
         }
         let rec = self
@@ -589,17 +607,7 @@ impl SealStateFile {
             }
             check_pinned_boot_digests(existing, &boot_digests).map_err(ReleaseRefusal::Denied)?;
             if !kernel_and_initrd_match_pin(existing, &boot_digests) {
-                // The one refusal that writes: the customer reviews these attested digests with
-                // `approve-upgrade`. A later proposal replaces an earlier one.
-                let rec = self
-                    .vms
-                    .get_mut(vm_id)
-                    .expect("`existing` is this VM's record");
-                rec.proposed_upgrade = Some(ProposedBootUpgrade {
-                    kernel_sha256: boot_digests.kernel_sha256.to_owned(),
-                    initrd_sha256: boot_digests.initrd_sha256.to_owned(),
-                    observed_unix: now_unix,
-                });
+                self.propose_upgrade(vm_id, &boot_digests, now_unix);
                 return Err(ReleaseRefusal::UpgradeAwaitingApproval);
             }
         } else if requested_share_version.is_some_and(|v| v != 1) {
@@ -662,6 +670,32 @@ impl SealStateFile {
             share_c_version: rec.share_c_version,
             m2_stamp: out_stamp,
         })
+    }
+
+    /// Records the attested kernel and initrd of a boot refused for differing from `vm_id`'s
+    /// pin, the one refusal that writes: the customer reviews them with `approve-upgrade`. Other
+    /// digests replace an earlier proposal; the same digests keep it, with the time they were
+    /// first seen.
+    fn propose_upgrade(&mut self, vm_id: &str, d: &ObservedBootDigests<'_>, now_unix: u64) {
+        let observed = ApprovedBootDigests {
+            kernel_sha256: d.kernel_sha256,
+            initrd_sha256: d.initrd_sha256,
+        };
+        let rec = self
+            .vms
+            .get_mut(vm_id)
+            .expect("grant_release proposes only for a recorded VM");
+        if !rec
+            .proposed_upgrade
+            .as_ref()
+            .is_some_and(|p| p.has_digests(observed))
+        {
+            rec.proposed_upgrade = Some(ProposedBootUpgrade {
+                kernel_sha256: observed.kernel_sha256.to_owned(),
+                initrd_sha256: observed.initrd_sha256.to_owned(),
+                observed_unix: now_unix,
+            });
+        }
     }
 
     /// Processes an M2 `/v1/guardian/stamp/confirm` compare-and-swap for `(vm_id, target, token)`.
@@ -911,35 +945,52 @@ mod tests {
         );
     }
 
+    const APPROVED: ApprovedBootDigests<'static> = ApprovedBootDigests {
+        kernel_sha256: NEW_KERNEL,
+        initrd_sha256: NEW_INITRD,
+    };
+
     #[test]
-    fn approve_upgrade_moves_the_pin_to_the_shown_proposal_only() {
+    fn approve_upgrade_moves_the_pin_to_the_approved_digests_only() {
         let mut st = pinned_vm();
         assert_eq!(
             st.grant_release(upgraded(101)),
             Err(ReleaseRefusal::UpgradeAwaitingApproval)
         );
-        let shown = st.proposed_upgrade("vm-up").unwrap().1.clone();
+        // A repeat refusal of the same digests keeps the proposal and its first time.
+        assert_eq!(
+            st.grant_release(upgraded(102)),
+            Err(ReleaseRefusal::UpgradeAwaitingApproval)
+        );
+        assert_eq!(st.proposed_upgrade("vm-up").unwrap().1.observed_unix, 101);
 
-        // A proposal replaced after it was shown is not approved in its place.
-        let mut other = upgraded(102);
+        // A proposal replaced after the customer checked it is not approved in its place.
+        let mut other = upgraded(103);
         other.boot_digests.kernel_sha256 =
             "5555555555555555555555555555555555555555555555555555555555555555";
         assert_eq!(
             st.grant_release(other),
             Err(ReleaseRefusal::UpgradeAwaitingApproval)
         );
+        assert_eq!(st.proposed_upgrade("vm-up").unwrap().1.observed_unix, 103);
         let before = st.clone();
-        let err = st.approve_upgrade("vm-up", &shown).unwrap_err();
+        let err = st.approve_upgrade("vm-up", APPROVED).unwrap_err();
         assert_eq!(err.code(), crate::error::Code::Conflict);
         assert_eq!(st, before);
-
-        // Back to the shown digests, then approved.
+        // Each digest counts on its own.
+        let half = ApprovedBootDigests {
+            kernel_sha256: NEW_KERNEL,
+            initrd_sha256: DEFAULT_DIGESTS.initrd_sha256,
+        };
         assert_eq!(
-            st.grant_release(upgraded(103)),
+            st.grant_release(upgraded(104)),
             Err(ReleaseRefusal::UpgradeAwaitingApproval)
         );
-        let shown = st.proposed_upgrade("vm-up").unwrap().1.clone();
-        let rec = st.approve_upgrade("vm-up", &shown).unwrap();
+        let err = st.approve_upgrade("vm-up", half).unwrap_err();
+        assert_eq!(err.code(), crate::error::Code::Conflict);
+
+        // The approved digests, proposed again, are pinned.
+        let rec = st.approve_upgrade("vm-up", APPROVED).unwrap();
         assert_eq!(rec.kernel_sha256.as_deref(), Some(NEW_KERNEL));
         assert_eq!(rec.initrd_sha256.as_deref(), Some(NEW_INITRD));
         assert_eq!(rec.proposed_upgrade, None);
@@ -962,20 +1013,53 @@ mod tests {
     }
 
     #[test]
+    fn every_other_refusal_wins_over_a_changed_kernel_and_proposes_nothing() {
+        type Arrange = fn(&mut SealStateFile, &mut ReleaseGrantInput<'_>);
+        let cases: [(Arrange, GuardianDenyReason); 4] = [
+            (
+                |_, next| next.key_mode = KeyMode::Split,
+                GuardianDenyReason::ModeMismatch,
+            ),
+            (
+                |st, _| {
+                    st.vms.get_mut("vm-up").unwrap().unconfirmed_releases =
+                        MAX_UNCONFIRMED_RELEASES;
+                },
+                GuardianDenyReason::AwaitingApproval,
+            ),
+            (
+                |_, next| next.requested_share_version = None,
+                GuardianDenyReason::AwaitingApproval,
+            ),
+            (
+                |_, next| next.requested_share_version = Some(9),
+                GuardianDenyReason::ShareVersionUnavailable,
+            ),
+        ];
+        for (arrange, want) in cases {
+            let mut st = pinned_vm();
+            let mut next = upgraded(101);
+            arrange(&mut st, &mut next);
+            let before = st.clone();
+            assert_eq!(
+                st.grant_release(next),
+                Err(ReleaseRefusal::Denied(want)),
+                "{want:?}"
+            );
+            assert_eq!(st, before, "{want:?}");
+        }
+    }
+
+    #[test]
     fn approve_upgrade_without_a_proposal_or_record_is_not_found() {
         let mut st = pinned_vm();
-        let shown = ProposedBootUpgrade {
-            kernel_sha256: NEW_KERNEL.to_owned(),
-            initrd_sha256: NEW_INITRD.to_owned(),
-            observed_unix: 101,
-        };
         assert_eq!(
             st.proposed_upgrade("vm-up").unwrap_err().code(),
             crate::error::Code::NotFound
         );
-        let err = st.approve_upgrade("vm-up", &shown).unwrap_err();
+        let err = st.approve_upgrade("vm-up", APPROVED).unwrap_err();
         assert_eq!(err.code(), crate::error::Code::NotFound);
-        let err = st.approve_upgrade("vm-missing", &shown).unwrap_err();
+        let err = st.approve_upgrade("vm-missing", APPROVED).unwrap_err();
         assert_eq!(err.code(), crate::error::Code::NotFound);
         assert_eq!(
             st.proposed_upgrade("vm-missing").unwrap_err().code(),

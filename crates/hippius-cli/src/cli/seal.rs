@@ -87,16 +87,18 @@ pub(crate) enum Seal {
     ApproveReinit(VmTarget),
     /// Approve a sealed VM's changed kernel and initrd digests and pin them; needs --yes
     ///
-    /// Shows the kernel and initrd SHA-256 pinned for VM_ID in ~/.config/hippius/seal_state.json
-    /// and the digests of the last attested boot that was refused because they differ, and, once
-    /// confirmed, pins the new digests. The control plane cannot move the pin itself, even when its
-    /// unlock ticket names the new digests. Approve only a change your provider announced. Sends
-    /// nothing.
+    /// --dry-run shows the kernel and initrd SHA-256 pinned for VM_ID in
+    /// ~/.config/hippius/seal_state.json and those of the last attested boot that was refused
+    /// because they differ. Check the new digests against your provider's announcement, then pass
+    /// them as --kernel-sha256 and --initrd-sha256: they are pinned only if they are the ones
+    /// waiting, so a boot the host swaps in after you looked is not approved in their place. The
+    /// control plane cannot move the pin itself, even when its unlock ticket names the new
+    /// digests. Sends nothing.
     #[command(after_help = examples(&[
         "hippius compute seal approve-upgrade vm-1a2b --dry-run",
-        "hippius compute seal approve-upgrade vm-1a2b --yes",
+        "hippius compute seal approve-upgrade vm-1a2b --kernel-sha256 3333333333333333333333333333333333333333333333333333333333333333 --initrd-sha256 4444444444444444444444444444444444444444444444444444444444444444 --yes",
     ]))]
-    ApproveUpgrade(VmTarget),
+    ApproveUpgrade(SealApproveUpgrade),
     /// Watch the account's sealed VMs and automatically unlock verified boots awaiting key release
     ///
     /// Unlocks the local seal vault once in memory, polls GET /api/compute/vms/ every --interval
@@ -135,6 +137,27 @@ pub(crate) struct SealBackupCheck {
     /// Read the 24-word BIP-39 recovery phrase from a private regular file instead of prompting
     #[arg(long, value_name = "PATH")]
     pub(crate) phrase_file: Option<PathBuf>,
+}
+
+#[derive(Debug, Args)]
+pub(crate) struct SealApproveUpgrade {
+    #[command(flatten)]
+    pub(crate) vm: VmTarget,
+    /// The new kernel SHA-256 you checked, as --dry-run shows it; needed to approve
+    #[arg(long, value_name = "HEX64", value_parser = sha256_hex_arg)]
+    pub(crate) kernel_sha256: Option<String>,
+    /// The new initrd SHA-256 you checked, as --dry-run shows it; needed to approve
+    #[arg(long, value_name = "HEX64", value_parser = sha256_hex_arg)]
+    pub(crate) initrd_sha256: Option<String>,
+}
+
+/// A SHA-256 digest as 64 hex digits, lowercased as `seal_state.json` stores it.
+fn sha256_hex_arg(value: &str) -> Result<String, String> {
+    if value.len() == 64 && value.bytes().all(|b| b.is_ascii_hexdigit()) {
+        Ok(value.to_ascii_lowercase())
+    } else {
+        Err("a SHA-256 digest is 64 hex digits".to_owned())
+    }
 }
 
 #[derive(Debug, Args)]

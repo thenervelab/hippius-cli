@@ -857,7 +857,7 @@ fn record_proposed_upgrade(home: &Home, kernel: &str, initrd: &str) {
 }
 
 #[test]
-fn approve_upgrade_shows_old_and_new_digests_and_pins_only_when_confirmed() {
+fn approve_upgrade_pins_only_the_digests_the_user_checked_and_confirmed() {
     let home = Home::new();
     let (kernel, initrd) = ("33".repeat(32), "44".repeat(32));
     let seal = |args: &[&str]| {
@@ -865,9 +865,21 @@ fn approve_upgrade_shows_old_and_new_digests_and_pins_only_when_confirmed() {
         all.extend_from_slice(args);
         Hippius::new(&home).run(&all)
     };
+    let approve = |kernel: &str, extra: &[&str]| {
+        let mut args = vec![
+            "approve-upgrade",
+            "vm-up",
+            "--kernel-sha256",
+            kernel,
+            "--initrd-sha256",
+            &initrd,
+        ];
+        args.extend_from_slice(extra);
+        seal(&args)
+    };
 
     // Nothing recorded yet for the VM.
-    seal(&["approve-upgrade", "vm-up", "--yes"]).fails(1, "not_found");
+    approve(&kernel, &["--yes"]).fails(1, "not_found");
     let dry = seal(&["approve-upgrade", "vm-up", "--dry-run"]).ok();
     assert_eq!(dry["kernel_sha256"], Value::Null);
     assert_eq!(dry["previous_kernel_sha256"], Value::Null);
@@ -895,18 +907,24 @@ fn approve_upgrade_shows_old_and_new_digests_and_pins_only_when_confirmed() {
         assert_eq!(&dry[key], value, "{key}");
     }
 
-    // Unconfirmed and dry runs leave the pin where it was.
-    seal(&["approve-upgrade", "vm-up"]).fails(2, "confirmation_required");
+    // A real run names the digests it approves; without them, or unconfirmed, or with digests
+    // other than those waiting, the pin stays.
+    seal(&["approve-upgrade", "vm-up", "--yes"]).fails(2, "usage");
+    approve(&kernel, &[]).fails(2, "confirmation_required");
+    approve(&"55".repeat(32), &["--yes"]).fails(1, "conflict");
     let status = seal(&["status"]).ok();
     assert_eq!(status["vms"][0]["kernel_sha256"], "11".repeat(32));
 
-    let approved = seal(&["approve-upgrade", "vm-up", "--yes"]).ok();
+    let approved = approve(&kernel.to_ascii_uppercase(), &["--yes"]).ok();
     assert_eq!(approved, expected);
     let status = seal(&["status"]).ok();
     assert_eq!(status["vms"][0]["kernel_sha256"], kernel);
     assert_eq!(status["vms"][0]["initrd_sha256"], initrd);
     assert_eq!(status["vms"][0]["proposed_upgrade"], Value::Null);
 
-    // The proposal is spent.
-    seal(&["approve-upgrade", "vm-up", "--yes"]).fails(1, "not_found");
+    // The proposal is spent; a dry run now shows the new pin and nothing waiting.
+    approve(&kernel, &["--yes"]).fails(1, "not_found");
+    let dry = seal(&["approve-upgrade", "vm-up", "--dry-run"]).ok();
+    assert_eq!(dry["previous_kernel_sha256"], kernel);
+    assert_eq!(dry["kernel_sha256"], Value::Null);
 }
