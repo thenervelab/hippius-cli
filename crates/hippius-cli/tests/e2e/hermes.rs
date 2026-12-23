@@ -1569,3 +1569,68 @@ fn tunnel_splices_once(
     ws_thread.join().expect("the mock relay does not panic");
     (out, gate_cert_pem, spki_hex)
 }
+
+/// A `hermes launch --sealed` with no `--guardian-endpoint` is still sent, but warns that no
+/// `hippius` command can release the instance's disk key yet, in text and in JSON's
+/// `warnings` (issue 294); one with its own `--guardian-endpoint` warns of nothing.
+#[test]
+fn a_relayed_sealed_launch_warns_it_will_not_boot_and_one_with_an_endpoint_does_not() {
+    let home = Home::new();
+    let created = json!({
+        "vm_id": VM_ID,
+        "state": "provisioning",
+        "key_mode": "customer",
+        "dashboard_password": "one-time-launch-pw-xyz",
+    })
+    .to_string();
+    let server = Server::start(vec![route_of(
+        &hermes::INSTANCE_CREATE,
+        [],
+        Reply::json(201, &created),
+    )]);
+    let pubkey = "ab".repeat(32);
+    let relayed = [
+        "hermes",
+        "launch",
+        "--sealed",
+        "--guardian-pubkey",
+        &pubkey,
+        "--reveal",
+        "--yes",
+    ];
+    let warning = format!(
+        "no `hippius` command can release the disk key of the sealed Hermes instance `{VM_ID}` \
+         yet, so it will not boot and is billed until `hippius hermes delete {VM_ID} --yes`"
+    );
+
+    let doc = Hippius::against(&home, &server).run(&relayed).ok();
+    assert_eq!(doc["warnings"], json!([warning]));
+
+    let mut text_args = vec!["--output", "text"];
+    text_args.extend(relayed);
+    let text = Hippius::against(&home, &server).run(&text_args);
+    assert_eq!(text.code(), Some(0), "{}", text.stderr());
+    assert!(
+        text.stderr().contains(&format!("warning: {warning}\n")),
+        "{}",
+        text.stderr()
+    );
+
+    let mut own_guardian = relayed.to_vec();
+    own_guardian.extend(["--guardian-endpoint", "100.64.0.10:7443"]);
+    let doc = Hippius::against(&home, &server).run(&own_guardian).ok();
+    assert!(doc.get("warnings").is_none(), "{doc}");
+    let mut own_guardian_text = vec!["--output", "text"];
+    own_guardian_text.extend(own_guardian);
+    let text = Hippius::against(&home, &server).run(&own_guardian_text);
+    assert_eq!(text.code(), Some(0), "{}", text.stderr());
+    assert!(!text.stderr().contains("warning:"), "{}", text.stderr());
+
+    let requests = server.requests();
+    assert_eq!(requests.len(), 4);
+    for (request, endpoint) in requests.iter().zip([false, false, true, true]) {
+        let body: Value = serde_json::from_slice(&request.body).unwrap();
+        assert_eq!(body["key_mode"], "customer");
+        assert_eq!(body.get("guardian_endpoint").is_some(), endpoint, "{body}");
+    }
+}

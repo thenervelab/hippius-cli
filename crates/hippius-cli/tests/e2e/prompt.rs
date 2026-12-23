@@ -1278,3 +1278,37 @@ fn a_signal_at_the_sandbox_launch_question_sends_nothing() {
             .exists()
     );
 }
+
+/// A `hermes launch --sealed` with no `--guardian-endpoint` says in its question that no
+/// `hippius` command can release the instance's disk key yet, so it will not boot and is
+/// billed (issue 294); a no sends nothing.
+#[test]
+fn a_relayed_sealed_hermes_launch_says_it_will_not_boot_before_it_is_billed() {
+    let server = Server::start(vec![]);
+    let pubkey = "ab".repeat(32);
+    let args = [
+        "--output",
+        "text",
+        "hermes",
+        "launch",
+        "--sealed",
+        "--guardian-pubkey",
+        &pubkey,
+        "--reveal",
+    ];
+    let env = [
+        ("HIPPIUS_API_URL", server.url()),
+        ("HIPPIUS_TOKEN", TOKEN),
+        ("HIPPIUS_TOKEN_ORIGIN", server.url()),
+    ];
+    let (output, shown) = at_a_terminal(&args, &env, b"n\n", true);
+    assert_eq!(output.status.code(), Some(2), "{shown:?}");
+    assert!(
+        shown.contains(
+            "and no `hippius` command can release the disk key of a sealed Hermes instance yet, \
+             so it will not boot and is billed until deleted; continue? [y/N] "
+        ),
+        "{shown:?}"
+    );
+    assert!(server.requests().is_empty());
+}

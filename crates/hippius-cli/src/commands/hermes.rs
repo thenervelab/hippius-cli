@@ -115,9 +115,11 @@ fn launch(ctx: &Context<'_>, client: &Client, args: &HermesLaunch) -> Result<Pri
     let _ovmf = crate::commands::compute::seal::load_ovmf_override(args.ovmf_file.as_deref())?;
     let guardian_pk = resolve_launch_guardian_pubkey(ctx, args)?;
     let create_req = build_launch_request(args, guardian_pk.as_deref());
+    let relayed = args.sealed && args.guardian_endpoint.is_none();
     let consequence = format!(
-        "the Hermes instance is billed per second until deleted, and {}",
-        shown_once("its one-time dashboard password", secret_file)
+        "the Hermes instance is billed per second until deleted, and {}{}",
+        shown_once("its one-time dashboard password", secret_file),
+        if relayed { SEALED_BOOT_CONSEQUENCE } else { "" }
     );
 
     let response = match ctx
@@ -130,7 +132,30 @@ fn launch(ctx: &Context<'_>, client: &Client, args: &HermesLaunch) -> Result<Pri
 
     let answer = response.document()?;
     let (printed_doc, _saved) = finalize_password_document(ctx, answer, secret_file, true)?;
+    if relayed {
+        warn_sealed_boot(ctx, &printed_doc);
+    }
     Ok(Printed::Document(printed_doc))
+}
+
+/// Added to a relayed `--sealed` launch's confirmation (issue 294).
+const SEALED_BOOT_CONSEQUENCE: &str = ", and no `hippius` command can release the disk key of a \
+     sealed Hermes instance yet, so it will not boot and is billed until deleted";
+
+/// Warns, in JSON's `warnings` too, that a relayed sealed instance cannot boot: `hippius compute
+/// seal agent` and `hippius compute vms unlock` reach only `/api/compute/vms/`, which does not
+/// serve Hermes instances, and `/api/hermes/instances/` has no unlock-ticket route (issue 294).
+fn warn_sealed_boot(ctx: &Context<'_>, doc: &Value) {
+    let view: HermesInstanceView = view_of(doc);
+    let vm_id = view
+        .vm_id
+        .as_deref()
+        .and_then(|id| as_argument(id, VmId::parse))
+        .unwrap_or("<vm_id>");
+    ctx.run_warning(&format!(
+        "no `hippius` command can release the disk key of the sealed Hermes instance `{vm_id}` \
+         yet, so it will not boot and is billed until `hippius hermes delete {vm_id} --yes`"
+    ));
 }
 
 fn resolve_launch_guardian_pubkey(
