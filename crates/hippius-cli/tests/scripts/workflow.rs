@@ -8,10 +8,17 @@ use yaml_rust2::{Yaml, YamlLoader};
 
 /// The file at `path`, relative to the repository root, parsed as one YAML document.
 pub(crate) fn load(path: &str) -> Yaml {
-    let file = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../..")
-        .join(path);
-    let text = std::fs::read_to_string(&file).unwrap_or_else(|e| panic!("read {path}: {e}"));
+    parse(
+        &Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../..")
+            .join(path),
+    )
+}
+
+/// The file at `file` parsed as one YAML document.
+fn parse(file: &Path) -> Yaml {
+    let path = file.display();
+    let text = std::fs::read_to_string(file).unwrap_or_else(|e| panic!("read {path}: {e}"));
     let mut documents =
         YamlLoader::load_from_str(&text).unwrap_or_else(|e| panic!("{path} is YAML: {e}"));
     assert_eq!(documents.len(), 1, "{path} holds one document");
@@ -33,13 +40,17 @@ pub(crate) fn release_build_action() -> Yaml {
     load(".github/actions/release-build/action.yml")
 }
 
-/// Every workflow file under `.github/workflows`, by name ([`workflow_names`]), parsed.
+/// Every workflow file under `.github/workflows` ([`workflows_in`]).
 pub(crate) fn every_workflow() -> Vec<(String, Yaml)> {
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.github/workflows");
-    workflow_names(&dir)
+    workflows_in(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.github/workflows"))
+}
+
+/// Every workflow file in `dir`, by name ([`workflow_names`]), parsed.
+fn workflows_in(dir: &Path) -> Vec<(String, Yaml)> {
+    workflow_names(dir)
         .into_iter()
         .map(|name| {
-            let workflow = load(&format!(".github/workflows/{name}"));
+            let workflow = parse(&dir.join(&name));
             (name, workflow)
         })
         .collect()
@@ -71,7 +82,11 @@ fn every_workflow_file_in_the_directory_is_found() {
     for name in ["new.yaml", "ci.yml", "notes.md"] {
         std::fs::write(dir.path().join(name), "on: push\n").expect("write a file");
     }
-    assert_eq!(workflow_names(dir.path()), ["ci.yml", "new.yaml"]);
+    let found: Vec<String> = workflows_in(dir.path())
+        .into_iter()
+        .map(|(name, _)| name)
+        .collect();
+    assert_eq!(found, ["ci.yml", "new.yaml"]);
     let repo: Vec<String> = every_workflow().into_iter().map(|(name, _)| name).collect();
     for expected in [
         "ci.yml",

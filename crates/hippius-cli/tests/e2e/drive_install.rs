@@ -973,7 +973,9 @@ fn two_installs_at_once_take_turns() {
                         &file,
                         rustix::fs::FlockOperation::NonBlockingLockExclusive,
                     );
-                    if free.is_err() {
+                    let held = free == Err(rustix::io::Errno::WOULDBLOCK);
+                    assert!(held || free.is_ok(), "flock: {free:?}");
+                    if held {
                         locked.fetch_add(1, Ordering::SeqCst);
                     }
                 }),

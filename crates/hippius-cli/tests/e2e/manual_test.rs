@@ -2771,7 +2771,7 @@ fn a_hung_or_leaking_run_fails_fast_with_its_evidence() {
 /// those loops took 12 seconds on this log, and the scan now takes about 1. The bound is there
 /// to catch the minutes, not to time the scan: the hosted macOS runners of a public repository
 /// take up to 9 seconds for it, so macOS allows 30. Linux runs this test only in the coverage
-/// job, instrumented and with every core busy, where a 6-second bound failed with no change to
+/// job, instrumented and with every core busy, where a 6-second bound can fail with no change to
 /// the script, so Linux allows 60.
 #[test]
 fn the_log_scan_of_a_big_log_takes_seconds() {

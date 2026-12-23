@@ -305,7 +305,7 @@ fn a_top_up_answered_502_503_or_not_at_all_is_partial() {
 
 #[test]
 fn the_schema_calls_a_top_up_a_confirmed_spend() {
-    let schema = Hippius::new(&Home::new()).run(&["schema"]).json();
+    let schema = Hippius::new(&Home::new()).run(&["schema"]).ok();
     let row = schema["commands"]
         .as_array()
         .unwrap()
@@ -492,7 +492,8 @@ fn x402_signed_settlement_and_flag_validation_cover_v2_v1_and_errors() {
 }
 
 /// A 202 is a settlement still under way: the document says `processing` and claims no
-/// credits, in JSON and in text, and v1 sends only `X-PAYMENT`.
+/// credits, in JSON and in text, where the note says the top-up was submitted, not paid; and
+/// v1 sends only `X-PAYMENT`.
 #[test]
 fn x402_a_202_is_reported_as_processing_and_v1_sends_only_x_payment() {
     let home = Home::new();
@@ -549,10 +550,13 @@ fn x402_a_202_is_reported_as_processing_and_v1_sends_only_x_payment() {
         "{}",
         processing_text.stderr()
     );
-    assert!(
-        processing_text.stdout().contains("processing"),
-        "{}",
-        processing_text.stdout()
+    assert_eq!(
+        processing_text.stderr(),
+        "note: submitted the x402 USDC top-up of `1.00` USD\n"
+    );
+    assert_eq!(
+        processing_text.stdout(),
+        "transaction_id  tx-2\nstatus          processing\n"
     );
 }
 

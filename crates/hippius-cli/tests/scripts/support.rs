@@ -147,10 +147,15 @@ pub(crate) fn missing_tool<'a>(names: &[&'a str]) -> Option<&'a str> {
 /// Says on stderr that the running test skips because `why`, as a person's machine may lack
 /// a tool. Under `CI` it panics instead: a skip in CI would read as a pass.
 pub(crate) fn skip_outside_ci(why: &str) {
+    skip_unless_ci(std::env::var_os("CI").as_deref(), why);
+}
+
+/// [`skip_outside_ci`] with `ci`, the value of the `CI` variable, given.
+fn skip_unless_ci(ci: Option<&std::ffi::OsStr>, why: &str) {
     let test = std::thread::current();
     let test = test.name().unwrap_or("a test");
     assert!(
-        std::env::var_os("CI").is_none(),
+        ci.is_none(),
         "{test} would skip in CI, where it must run: {why}"
     );
     // Shown with --nocapture; a skipped test otherwise reads as a pass.
@@ -184,13 +189,11 @@ pub(crate) fn sha256(path: &Path) -> String {
 /// A skip outside CI says so and lets the test return; under `CI` it fails the test.
 #[test]
 fn a_skip_fails_under_ci_only() {
-    let skipped = std::panic::catch_unwind(|| skip_outside_ci("a tool is missing"));
-    if std::env::var_os("CI").is_some() {
-        let panic = skipped.expect_err("a skip under CI fails");
-        let message = panic.downcast_ref::<String>().expect("a formatted message");
-        assert!(message.contains("would skip in CI"), "{message}");
-        assert!(message.ends_with(": a tool is missing"), "{message}");
-    } else {
-        assert!(skipped.is_ok());
-    }
+    let ci = Some(std::ffi::OsStr::new("true"));
+    let panic = std::panic::catch_unwind(|| skip_unless_ci(ci, "a tool is missing"))
+        .expect_err("a skip under CI fails");
+    let message = panic.downcast_ref::<String>().expect("a formatted message");
+    assert!(message.contains("would skip in CI"), "{message}");
+    assert!(message.ends_with(": a tool is missing"), "{message}");
+    skip_unless_ci(None, "a tool is missing");
 }

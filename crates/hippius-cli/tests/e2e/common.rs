@@ -464,8 +464,10 @@ fn snapshot(requests: &Mutex<Vec<Recorded>>) -> Vec<Recorded> {
 
 fn serve(stream: &TcpStream, routes: &[Route], recorded: &Mutex<Vec<Recorded>>, base: &str) {
     let mut reader = BufReader::new(stream);
-    // A connection closed before its first byte sent no request: the drop of a [`Server`]
-    // wakes its accept thread that way.
+    // A connection closed before its first byte sent no request, so it is not recorded: a
+    // client that connects and gives up, as a port probe does, did nothing the drop of a
+    // [`Server`] should fail. The drop's own wake-up connection never gets here: the accept
+    // loop sees the stop flag first.
     if reader.fill_buf().is_ok_and(<[u8]>::is_empty) {
         return;
     }
@@ -576,8 +578,8 @@ fn read_request(reader: &mut BufReader<&TcpStream>) -> Option<Recorded> {
         routed: false,
         received: Instant::now(),
     };
-    // The server thread reads the first of a repeated header and never panics: a panic
-    // there would end the accept loop, not fail the test.
+    // The connection's thread reads the first of a repeated header and never panics: a panic
+    // there would end only that thread and its connection, not fail the test.
     request.body = if request
         .values("transfer-encoding")
         .first()
@@ -1846,6 +1848,9 @@ fn a_server_records_an_unreadable_request_and_serves_connections_apart() {
     let head = |path: &str| format!("GET {path} HTTP/1.1\r\nUser-Agent: {USER_AGENT}\r\n\r\n");
     held.write_all(head("/slow/").as_bytes()).expect("send");
     let mut fast = TcpStream::connect(&address).expect("connect");
+    // A server that serves one connection at a time never answers: fail, not hang.
+    fast.set_read_timeout(Some(Duration::from_secs(60)))
+        .expect("set a read timeout");
     fast.write_all(head("/fast/").as_bytes()).expect("send");
     let mut answer = String::new();
     fast.read_to_string(&mut answer)
@@ -1857,6 +1862,14 @@ fn a_server_records_an_unreadable_request_and_serves_connections_apart() {
     let mut refused = String::new();
     garbled.read_to_string(&mut refused).expect("an answer");
     assert!(refused.starts_with("HTTP/1.1 400 "), "{refused}");
+    // The garbled request is recorded before its 400 goes out; the empty connection is not
+    // recorded at all.
+    let unreadable = server
+        .requests()
+        .into_iter()
+        .filter(|request| request.method == "<unreadable>")
+        .count();
+    assert_eq!(unreadable, 1, "{:#?}", server.requests());
     let payload = catch_unwind(AssertUnwindSafe(|| drop(server)))
         .expect_err("an unreadable request fails the drop");
     let message = payload
