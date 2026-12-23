@@ -539,7 +539,7 @@ impl PrivateFile {
     /// Writes `bytes` to the new file `temporary` with mode `0600`, syncs it, and links it to
     /// the file's name, failing with `AlreadyExists` when the name is taken.
     fn link_new(&self, temporary: &str, bytes: &[u8]) -> std::io::Result<()> {
-        let flags = OFlags::WRONLY | CREATE_NEW | OFlags::CLOEXEC;
+        let flags = OFlags::WRONLY.union(CREATE_NEW).union(OFlags::CLOEXEC);
         let fd = rustix::fs::openat(&self.dir, temporary, flags, PRIVATE)?;
         // The umask may have cleared owner bits at the open; this puts `0600` back.
         rustix::fs::fchmod(&fd, PRIVATE)?;
@@ -1049,6 +1049,56 @@ mod tests {
         );
         assert_eq!(std::fs::read(&path).unwrap(), b"old");
         assert_eq!(std::fs::read(dir.join("other")).unwrap(), b"old");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// The edit gets the bytes the file holds (none when it does not exist yet), and its
+    /// answer replaces them; an edit that fails writes nothing.
+    #[test]
+    fn a_rewrite_hands_the_old_bytes_to_the_edit_and_writes_its_answer() {
+        let dir =
+            std::env::temp_dir().join(format!("hippius-private-rewrite-{}", std::process::id()));
+        drop(std::fs::remove_dir_all(&dir));
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let path = dir.join("known_hosts");
+        let about = ("the known_hosts file", "host keys");
+        rewrite_private_file(&path, "HOME", about, |old| {
+            assert_eq!(old, b"");
+            Ok(b"a\n".to_vec())
+        })
+        .unwrap();
+        rewrite_private_file(&path, "HOME", about, |old| {
+            assert_eq!(old, b"a\n");
+            Ok(b"a\nb\n".to_vec())
+        })
+        .unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"a\nb\n");
+        let refused = rewrite_private_file(&path, "HOME", about, |_| {
+            Err(Error::usage("refused", "nothing to do"))
+        });
+        assert_eq!(refused.unwrap_err().to_string(), "refused");
+        assert_eq!(std::fs::read(&path).unwrap(), b"a\nb\n");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Only a name that is taken makes [`PrivateFile::write_new`] answer `false`: a directory
+    /// the owner cannot write is an error with the `chmod` that fixes it.
+    #[test]
+    fn a_new_file_in_a_directory_it_cannot_write_is_usage_not_taken() {
+        skip_if_root!();
+        let dir =
+            std::env::temp_dir().join(format!("hippius-private-new-denied-{}", std::process::id()));
+        drop(std::fs::remove_dir_all(&dir));
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let path = dir.join("key");
+        let file = PrivateFile::existing(&path, CONFIG_FILE).unwrap().unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o500)).unwrap();
+        let denied = file.write_new(b"k");
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(denied.unwrap_err().code(), crate::Code::Usage);
+        assert!(!path.exists());
         std::fs::remove_dir_all(dir).unwrap();
     }
 }
