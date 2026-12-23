@@ -1897,24 +1897,24 @@ mod tests {
         let (agent_addr, agent_spki, agent_handle) =
             hippius::sandbox::test_support::spawn_mock_agent(
                 &agent_key,
-                13,
+                16,
                 move |first_line, body| {
                     let n = req_count_srv.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                    if n == 10 {
+                    if n == 12 {
                         let body = r#"{"error":"agent write failed"}"#;
                         return format!(
                             "HTTP/1.1 500 Internal Server Error\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
                             body.len()
                         );
                     }
-                    if n == 11 {
+                    if n == 14 {
                         let body = r#"{"error":"secrets failed"}"#;
                         return format!(
                             "HTTP/1.1 500 Internal Server Error\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
                             body.len()
                         );
                     }
-                    if n == 12 {
+                    if n == 15 {
                         let body = "[]";
                         return format!(
                             "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
@@ -1922,7 +1922,7 @@ mod tests {
                         );
                     }
                     if first_line.starts_with("POST /v1/exec HTTP/1.1") {
-                        // A download first resolves and stats its path (agent req #8, #9).
+                        // A download first resolves and stats its path (agent req #10, #11).
                         let cmd = serde_json::from_slice::<Value>(body).unwrap()["cmd"].clone();
                         let out: &[u8] = match cmd.as_str() {
                             Some("realpath") => b"/workspace/out.bin\n",
@@ -2110,7 +2110,7 @@ mod tests {
         };
         assert!(rm_with_connect(&ctx_yes, &rm_args, &connect).is_ok());
 
-        // 5. cp upload exact 1 MiB (--direct) (agent req #5)
+        // 5. cp upload of exactly one chunk, via a part file and `mv` (agent req #5, #6)
         let exact_1m = dir.join("exact_1m.bin");
         std::fs::write(&exact_1m, vec![b'a'; cp::UPLOAD_CHUNK_BYTES]).unwrap();
         assert!(
@@ -2128,7 +2128,7 @@ mod tests {
             .is_ok()
         );
 
-        // 6. cp upload 1 MiB + 1 byte -> 2 chunks (--direct) (agent req #6, #7)
+        // 6. cp upload of one chunk + 1 byte: 2 chunks and `mv` (agent req #7, #8, #9)
         let two_chunks = dir.join("two_chunks.bin");
         std::fs::write(&two_chunks, vec![b'b'; cp::UPLOAD_CHUNK_BYTES + 1]).unwrap();
         assert!(
@@ -2146,7 +2146,7 @@ mod tests {
             .is_ok()
         );
 
-        // 7. cp download (--direct) (agent req #8)
+        // 7. cp download (--direct) (agent req #10, #11, #12)
         let dl_path = dir.join("downloaded.bin");
         assert!(
             cp::run_with_connect(
@@ -2164,7 +2164,7 @@ mod tests {
         );
         assert_eq!(std::fs::read(&dl_path).unwrap(), b"downloaded-bytes");
 
-        // 8. cp upload error (agent req #8 -> 500)
+        // 8. cp upload error (agent req #13 -> 500, then the part file's `rm` #14)
         assert_eq!(
             cp::run_with_connect(
                 &ctx_yes,
@@ -2182,7 +2182,7 @@ mod tests {
             Code::Internal
         );
 
-        // 9. deliver_create_env attestation error & push_secrets error (agent req #9 -> 500)
+        // 9. deliver_create_env attestation error & push_secrets error (agent req #15 -> 500)
         let mut env_map = BTreeMap::new();
         env_map.insert("K".to_owned(), "V".to_owned());
         assert_eq!(
@@ -2210,7 +2210,7 @@ mod tests {
             Code::Internal
         );
 
-        // 10. ls_with_connect non-object JSON array response (agent req #10 -> [])
+        // 10. ls_with_connect non-object JSON array response (agent req #16 -> [])
         assert!(ls_with_connect(&ctx_yes, &ls_args, &connect).is_ok());
 
         // Cover AgentConnect::production().apply_override (None) and load_client (None)
@@ -2227,7 +2227,7 @@ mod tests {
         );
         drop(prod_connect.load_client(&ctx_yes));
 
-        // Cover send_upload_chunks read_chunk error closure
+        // A source whose first read fails is a usage error, with nothing sent
         let dummy_agent = SandboxAgentClient::new(verified_ep, &owner, Duration::from_secs(1));
         let dummy_input = commands::Input {
             path: Path::new("fail.bin"),
@@ -2384,10 +2384,10 @@ mod tests {
         let (agent_addr, agent_spki, agent_handle) =
             hippius::sandbox::test_support::spawn_mock_agent(
                 &agent_key,
-                5,
+                6,
                 move |first_line, _body| {
                     let n = req_count_srv.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                    if n == 4 {
+                    if n == 5 {
                         let body = r#"{"error":"secrets tunnel 500"}"#;
                         return format!(
                             "HTTP/1.1 500 Internal Server Error\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
@@ -2410,7 +2410,7 @@ mod tests {
                 },
             );
         let (ws_port, ws_handle) =
-            hippius::sandbox::test_support::spawn_mock_ws_tunnel_bridge(agent_addr, "tkt_cli_", 5);
+            hippius::sandbox::test_support::spawn_mock_ws_tunnel_bridge(agent_addr, "tkt_cli_", 6);
 
         let vm_id = "vm-sbx-ws-1";
         let kem_pk = [0x44_u8; 32];
@@ -2460,9 +2460,10 @@ mod tests {
         // Sequence of control-plane responses:
         // 1. create_with_connect: SANDBOX_CREATE -> ready_str, SANDBOX_TUNNEL_TICKET -> tkt_0
         // 2. exec_with_connect: SANDBOX -> ready_str, SANDBOX_TUNNEL_TICKET -> tkt_1
-        // 3. cp 2-chunk upload: SANDBOX -> ready_str, SANDBOX_TUNNEL_TICKET -> tkt_2, SANDBOX_TUNNEL_TICKET -> tkt_3
+        // 3. cp 2-chunk upload: SANDBOX -> ready_str, SANDBOX_TUNNEL_TICKET -> tkt_2, tkt_3 for
+        //    the chunks and tkt_4 for the `mv` of the part file
         // 4. ls_with_connect malformed ticket body: SANDBOX -> ready_str, SANDBOX_TUNNEL_TICKET -> "{}"
-        // 5. create_with_connect push_secrets 500: SANDBOX_CREATE -> ready_str, SANDBOX_TUNNEL_TICKET -> tkt_4
+        // 5. create_with_connect push_secrets 500: SANDBOX_CREATE -> ready_str, SANDBOX_TUNNEL_TICKET -> tkt_5
         let responses = vec![
             ready_str.clone(),
             mk_tkt(0),
@@ -2471,10 +2472,11 @@ mod tests {
             ready_str.clone(),
             mk_tkt(2),
             mk_tkt(3),
+            mk_tkt(4),
             ready_str.clone(),
             "{}".to_owned(),
             ready_str,
-            mk_tkt(4),
+            mk_tkt(5),
         ];
         let (ctrl_port, ctrl_handle) = spawn_mock_control_plane(responses);
         let api_url = format!("http://127.0.0.1:{ctrl_port}");
@@ -2746,13 +2748,14 @@ mod tests {
             );
         // The cp downloads run on their own mock agent, so its request count is exact: realpath,
         // stat, a `413` read and one `dd` for the large file; realpath, stat and a `404` read for
-        // the missing one; realpath alone for the symlink.
+        // the missing one; realpath alone for the symlink; realpath, stat and one `dd` for the
+        // file over 16 MiB.
         let agent_key_cp = SandboxOwnerKey::generate().unwrap();
         let cp_req_seq = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let cp_req_srv = std::sync::Arc::clone(&cp_req_seq);
         let (cp_addr, cp_spki, cp_handle) = hippius::sandbox::test_support::spawn_mock_agent(
             &agent_key_cp,
-            8,
+            11,
             move |first_line, body| {
                 let k = cp_req_srv.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 if first_line.starts_with("POST /v1/files/read HTTP/1.1") {
@@ -2761,14 +2764,6 @@ mod tests {
                         return format!(
                             "HTTP/1.1 404 Not Found\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{nf}",
                             nf.len()
-                        );
-                    }
-                    // Read without the check, the symlink would be copied.
-                    if String::from_utf8_lossy(body).contains("/workspace/link.bin") {
-                        let doc = format!("{{\"content_b64\":\"{}\"}}", to_b64(b"root:x:0:0"));
-                        return format!(
-                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{doc}",
-                            doc.len()
                         );
                     }
                     // No `too_large` slug: the status alone sends the download to chunks.
@@ -2785,8 +2780,10 @@ mod tests {
                     "/workspace/link.bin" => "/etc/passwd\n".to_owned(),
                     path => format!("{path}\n"),
                 };
+                let huge = String::from_utf8_lossy(body).contains("/workspace/huge.bin");
                 let out: &[u8] = match req["cmd"].as_str().unwrap_or_default() {
                     "realpath" => resolved.as_bytes(),
+                    "stat" if huge => b"16777217:regular file\n",
                     "stat" => b"6:regular file\n",
                     _ => b"chunk!",
                 };
@@ -2844,9 +2841,9 @@ mod tests {
         let ready_main = mk_ready_str(&agent_key, agent_spki);
         let ready_cp = mk_ready_str(&agent_key_cp, cp_spki);
         // 25 control-plane GETs on main (16 + 9 error-branch calls; a forward whose port is in
-        // use fails before its GET) + 3 on cp
+        // use fails before its GET) + 4 on cp
         let mut ctrl_replies = vec![ready_main; 25];
-        ctrl_replies.extend([ready_cp.clone(), ready_cp.clone(), ready_cp]);
+        ctrl_replies.extend(vec![ready_cp; 4]);
         let (ctrl_port, ctrl_handle) = spawn_mock_control_plane(ctrl_replies);
         let api_url = format!("http://127.0.0.1:{ctrl_port}");
         let cfg_path = dir.join("config.toml");
@@ -3258,7 +3255,7 @@ mod tests {
                 dst: link_dst.to_string_lossy().into_owned(),
                 mode: None,
                 direct: true,
-                owner_key_file: Some(owner_key_path),
+                owner_key_file: Some(owner_key_path.clone()),
             },
             &connect_cp,
         )
@@ -3266,6 +3263,24 @@ mod tests {
         assert_eq!(link.code(), Code::Validation);
         assert!(link.message().contains("/etc/passwd"), "{}", link.message());
         assert!(!link_dst.exists());
+        assert_eq!(cp_req_seq.load(std::sync::atomic::Ordering::SeqCst), 8);
+        // A file over 16 MiB goes straight to `dd` chunks, with no `files/read` first: the mock's
+        // first chunk is short, so the download fails after realpath, stat and one `dd`.
+        let huge = cp::run_with_connect(
+            &ctx_yes,
+            &crate::cli::SandboxCp {
+                src: "sbx_lot2:/workspace/huge.bin".to_owned(),
+                dst: dir.join("huge_dl.bin").to_string_lossy().into_owned(),
+                mode: None,
+                direct: true,
+                owner_key_file: Some(owner_key_path),
+            },
+            &connect_cp,
+        )
+        .unwrap_err();
+        let msg = huge.message();
+        assert!(msg.contains("shrank mid-transfer"), "{msg}");
+        assert_eq!(cp_req_seq.load(std::sync::atomic::Ordering::SeqCst), 11);
         assert_eq!(printed_doc(Printed::Body(b"{}".to_vec())), json!({}));
         cp_handle.join().unwrap();
 

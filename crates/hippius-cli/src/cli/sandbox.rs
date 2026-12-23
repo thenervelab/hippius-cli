@@ -186,7 +186,13 @@ pub(crate) enum Sandbox {
     /// the hippius config, the sandbox owner key, the file --owner-key-file names, and the AWS CLI
     /// files under any name) and sends 12 MiB chunks to POST /v1/files/write (append=false on the
     /// first chunk, append=true on subsequent chunks, with optional --mode). A relative SRC starts
-    /// at the working directory, whatever links led there.
+    /// at the working directory, whatever links led there. A file of less than 12 MiB is one write
+    /// to DST. A larger one is written to a temporary file beside DST (.hippius-cp-<uuid>.part),
+    /// then renamed over DST with mv -f -T once every chunk is written, so a failed chunk or
+    /// rename leaves DST as it was and removes the temporary file, best effort. The rename
+    /// replaces DST rather than writing into it: an existing DST loses its owner and mode for
+    /// those of the new file (--mode, or the agent's default), and a symbolic link at DST is
+    /// replaced, not followed. A directory at DST fails the rename.
     ///
     /// Download (sandbox SRC to local DST): fetches files up to 16 MiB in one call via
     /// POST /v1/files/read, and seamlessly switches to 12 MiB chunked reads up to 512 MiB (after
