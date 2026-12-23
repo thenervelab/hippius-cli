@@ -81,14 +81,13 @@ pub(super) fn tools_list(cfg: &ServerConfig) -> Value {
     tools.extend(sandbox_tools(cfg.read_only));
     tools.extend(compute_dns_cdn_and_cli_tools(cfg.read_only));
     if cfg.pin_scope {
-        for tool in &mut tools {
-            if let Some(props) = tool
-                .pointer_mut("/inputSchema/properties")
+        let schemas = tools.iter_mut().filter_map(|tool| {
+            tool.pointer_mut("/inputSchema/properties")
                 .and_then(Value::as_object_mut)
-            {
-                for key in ["account", "project", "billing"] {
-                    props.shift_remove(key);
-                }
+        });
+        for props in schemas {
+            for key in ["account", "project", "billing"] {
+                props.shift_remove(key);
             }
         }
     }

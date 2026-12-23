@@ -458,18 +458,14 @@ mod tests {
             .to_owned();
         let watched = this_test.clone();
         let original = RestoreHook::take();
-        let others = Arc::clone(&original.0);
-        // Only this test's threads are counted: another test may panic meanwhile, and its
-        // message still reaches the hook from before.
-        std::panic::set_hook(Box::new(move |info| {
+        // Only this test's threads are counted: another test may panic meanwhile.
+        std::panic::set_hook(Box::new(move |_| {
             let thread = std::thread::current();
             let name = thread.name().unwrap_or_default();
             if name == WORKER || name == watched {
                 SEEN.lock()
                     .unwrap_or_else(PoisonError::into_inner)
                     .push(name.to_owned());
-            } else {
-                others(info);
             }
         }));
         let cli = Cli::try_parse_from(["hippius", "version"]).unwrap();

@@ -573,11 +573,15 @@ mod tests {
             pin_scope: true,
             ..default_cfg(false)
         };
-        let refused = |cfg: &ServerConfig, arguments: Value, needle: &str| {
+        let call = |cfg: &ServerConfig, arguments: Value| {
             let mut ran = false;
             let mut runner = |_: &[OsString]| -> io::Result<RunOutput> {
                 ran = true;
-                Err(io::Error::other("a refused call runs no command"))
+                Ok(RunOutput {
+                    exit_code: 0,
+                    stdout: "{}".to_owned(),
+                    stderr: String::new(),
+                })
             };
             let result = call_tool(
                 "hippius_status",
@@ -587,7 +591,14 @@ mod tests {
                 &mut runner,
             )
             .unwrap();
-            assert!(!ran);
+            (result, ran)
+        };
+        let (allowed, ran) = call(&open, json!({"account": "acct_1"}));
+        assert_eq!(allowed["isError"], false);
+        assert!(ran);
+        let refused = |cfg: &ServerConfig, arguments: Value, needle: &str| {
+            let (result, ran) = call(cfg, arguments);
+            assert!(!ran, "a refused call runs no command");
             assert_eq!(result["isError"], true);
             let text = result["content"][0]["text"].as_str().unwrap();
             assert!(text.contains(needle), "{text}");
@@ -650,10 +661,20 @@ mod tests {
         let schema_doc = spec::schema(&[]).unwrap();
         let cfg = default_cfg(false);
         let mut runner = |_: &[OsString]| -> io::Result<RunOutput> {
-            Err(io::Error::other("a ping runs no command"))
+            Ok(RunOutput {
+                exit_code: 0,
+                stdout: "{}".to_owned(),
+                stderr: String::new(),
+            })
         };
-        let ping = |id: u8| format!("{{\"jsonrpc\":\"2.0\",\"id\":{id},\"method\":\"ping\"}}");
-        let (line, framed) = (ping(1), ping(2));
+        let line = json!({"jsonrpc": "2.0", "id": 1, "method": "ping"}).to_string();
+        let framed = json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": {"name": "hippius_status", "arguments": {}}
+        })
+        .to_string();
         let session = format!("{line}\nContent-Length: {}\r\n\r\n{framed}", framed.len());
         let mut out = FlushRecorder::default();
         serve_stream(
@@ -669,8 +690,11 @@ mod tests {
         assert_eq!(reply["id"], 1);
         assert_eq!(out.flushed_at, [first, out.written.len()]);
         let second = std::str::from_utf8(&out.written[first..]).unwrap();
-        assert!(second.starts_with("Content-Length: "), "{second}");
-        assert!(second.ends_with("\"result\":{}}"), "{second}");
+        let (header, body) = second.split_once("\r\n\r\n").unwrap();
+        assert_eq!(header, format!("Content-Length: {}", body.len()));
+        let reply: Value = serde_json::from_str(body).unwrap();
+        assert_eq!(reply["id"], 2);
+        assert_eq!(reply["result"]["isError"], false);
     }
 
     struct FailReader;
