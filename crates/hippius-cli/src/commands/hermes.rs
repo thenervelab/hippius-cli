@@ -13,7 +13,7 @@ use hippius::routes::{
         HermesUpdateBody, HermesUsageLimitsBody, HermesUsageLimitsView, HermesUsageView,
     },
 };
-use hippius::{Client, Request, Result, phrase, view_of};
+use hippius::{Client, Error, Failure, Request, Result, SideEffects, phrase, view_of};
 use serde_json::{Value, json};
 
 use crate::cli::hermes::format_micros_as_usd;
@@ -28,7 +28,7 @@ use crate::commands::{
     Decided, Printed, keyed_list, print_body, print_body_or, print_list_with, print_with,
     read_then_write, require_reveal_or_file, with_query,
 };
-use crate::context::{ConfirmedStep, Context, Gate, WritePlan};
+use crate::context::{Asked, Context, Gate, WritePlan};
 
 /// Command that lists the account's Hermes instances, named in 404 hints.
 pub(super) const HERMES_LIST_COMMAND: &str = "hippius hermes list";
@@ -120,17 +120,91 @@ fn launch(ctx: &Context<'_>, client: &Client, args: &HermesLaunch) -> Result<Pri
         shown_once("its one-time dashboard password", secret_file)
     );
 
-    let response = match ctx
-        .call_confirmed(client, &create_req, Some(&consequence))
+    let plan = WritePlan::new(&[], &create_req);
+    let confirmed = match ctx
+        .check_and_confirm(client, &plan, Some(&consequence))
         .map_err(balance_hint)?
     {
-        ConfirmedStep::DryRun(doc) => return Ok(doc.into()),
-        ConfirmedStep::Sent(res, _confirmed) => res,
+        Asked::DryRun(doc) => return Ok(doc.into()),
+        Asked::Confirmed(confirmed) => confirmed,
     };
+    // From here a signal may end the run after the launch went out (#288), so it reports what
+    // may have been done, and keeps the one-time secret, instead of ending silently.
+    let sent = crate::interrupt::report_on_signal(ctx.mode(), launch_interrupted());
+    let response = ctx
+        .send_confirmed(client, &create_req, &confirmed)
+        .map_err(balance_hint)?;
 
     let answer = response.document()?;
-    let (printed_doc, _saved) = finalize_password_document(ctx, answer, secret_file, true)?;
+    let answered = crate::interrupt::report_on_signal(ctx.mode(), launched_interrupted(&answer));
+    // Every guard stays armed until the result, document or failure, is printed: dropping any
+    // one of them disarms the report armed last. `sent` stays here until the answer came, so a
+    // refused launch never says it may have been launched.
+    ctx.arm_until_printed([sent, answered]);
+    let (printed_doc, saved) = finalize_password_document(ctx, answer, secret_file, true)?;
+    ctx.arm_until_printed(saved);
     Ok(Printed::Document(printed_doc))
+}
+
+/// What a signal prints once the launch was sent and before its answer came: an instance may
+/// have been launched and billed, and its one-time secret is lost, so the hint names how to
+/// find it, get a new secret, and delete it.
+fn launch_interrupted() -> Error {
+    Error::new(
+        Failure::Unavailable,
+        "the run was interrupted after the Hermes instance launch was sent and before its answer \
+         came, so an instance may have been launched and billed, and its one-time dashboard \
+         password was not shown",
+    )
+    .with_side_effects(SideEffects::Partial)
+    .with_hint(format!(
+        "run `{HERMES_LIST_COMMAND}` to see whether it was launched, then `hippius hermes \
+         rotate-password <vm_id> --secret-file <path>` for a new dashboard password, or \
+         `hippius hermes delete <vm_id> --yes` to delete it"
+    ))
+}
+
+/// What a signal prints once the launch was answered: `doc` on stdout, so the instance's id is
+/// not lost, nor its one-time secret while `doc` still holds it (tenet 9), and
+/// `partial_failure`.
+fn launched_interrupted(doc: &Value) -> Error {
+    let view: HermesInstanceView = view_of(doc);
+    let vm_id = view
+        .vm_id
+        .as_deref()
+        .and_then(|id| as_argument(id, VmId::parse));
+    let (named, next) = vm_id.map_or_else(
+        || {
+            (
+                "a Hermes instance".to_owned(),
+                format!("run `{HERMES_LIST_COMMAND}` to find it"),
+            )
+        },
+        |id| {
+            (
+                format!("the Hermes instance {}", phrase::quote(id)),
+                format!(
+                    "run `hippius hermes info {id}` to see where it stands, or `hippius hermes \
+                     delete {id} --yes` to delete it"
+                ),
+            )
+        },
+    );
+    let hint = match view.one_time_secret_entry() {
+        Some((label, _)) => {
+            format!("save `{label}` from stdout now, since no command shows it again; {next}")
+        }
+        None => next,
+    };
+    Error::new(
+        Failure::PartialFailure,
+        format!(
+            "the run was interrupted after it launched {named}, which is billed until it is \
+             deleted"
+        ),
+    )
+    .with_hint(hint)
+    .after_write(doc.clone())
 }
 
 fn resolve_launch_guardian_pubkey(
@@ -199,12 +273,16 @@ fn strip_empty_one_time_secrets(mut answer: Value) -> Value {
 /// Moves `session_token` / `dashboard_password` into `secret_file` when provided, and emits
 /// helpful text-mode notes showing `vm_id`, `model`, `status`, optional `public_url`, one-time
 /// credential notice, and the exact `hippius hermes tunnel <vm_id>` command to connect.
+///
+/// For a launch whose secret went to `secret_file`, it re-arms the signal's report with the
+/// document left, so an interrupt from then on does not print the secret on stdout (#288), and
+/// returns that guard.
 fn finalize_password_document(
     ctx: &Context<'_>,
     answer: Value,
     secret_file: Option<&Path>,
     is_launch: bool,
-) -> Result<(Value, bool)> {
+) -> Result<(Value, Option<crate::interrupt::Armed>)> {
     let view: HermesInstanceView = view_of(&answer);
     let secret_entry = view.one_time_secret_entry();
     let (doc, saved) = match secret_file {
@@ -214,6 +292,8 @@ fn finalize_password_document(
         }
         None => (answer, false),
     };
+    let rearmed = (is_launch && saved)
+        .then(|| crate::interrupt::report_on_signal(ctx.mode(), launched_interrupted(&doc)));
 
     let safe_vm_id = view
         .vm_id
@@ -258,7 +338,7 @@ fn finalize_password_document(
              `{tunnel_cmd}`"
         ));
     }
-    Ok((doc, saved))
+    Ok((doc, rearmed))
 }
 
 /// `GET /api/hermes/instances/<vm_id>/`
@@ -679,5 +759,172 @@ mod tests {
             json!({ "dashboard_password": "legacy-secret" })
         );
         assert_eq!(strip_empty_one_time_secrets(Value::Null), Value::Null);
+    }
+
+    /// A signal after the launch answer (#288) keeps the answer on stdout, its one-time secret
+    /// with it, and names the instance; once the secret was saved, the hint no longer asks
+    /// for it, and an answer without a usable id points at the list.
+    #[test]
+    fn launched_interrupted_keeps_the_answer_and_names_the_instance() {
+        let answer = json!({"vm_id": "vm-h-1", "dashboard_password": "pw"});
+        let error = launched_interrupted(&answer);
+        assert_eq!(error.code(), hippius::Code::PartialFailure);
+        assert_eq!(error.stdout(), Some(&answer));
+        assert_eq!(
+            error.message(),
+            "the run was interrupted after it launched the Hermes instance `vm-h-1`, which is \
+             billed until it is deleted"
+        );
+        assert_eq!(
+            error.hint(),
+            Some(
+                "save `dashboard_password` from stdout now, since no command shows it again; run \
+                 `hippius hermes info vm-h-1` to see where it stands, or `hippius hermes delete \
+                 vm-h-1 --yes` to delete it"
+            )
+        );
+
+        let saved = launched_interrupted(&json!({"vm_id": "vm-h-1"}));
+        assert!(
+            saved
+                .hint()
+                .is_some_and(|hint| hint.starts_with("run `hippius hermes info"))
+        );
+
+        let unnamed = launched_interrupted(&json!({"vm_id": "-x"}));
+        assert!(unnamed.stdout().is_some());
+        assert_eq!(unnamed.hint(), Some("run `hippius hermes list` to find it"));
+    }
+
+    /// Answers one request with `201` and `body`, then stops.
+    fn answer_once(body: String) -> (String, std::thread::JoinHandle<()>) {
+        use std::io::{Read as _, Write as _};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let handle = std::thread::spawn(move || {
+            let (mut sock, _) = listener.accept().unwrap();
+            let mut buf = [0_u8; 8192];
+            drop(sock.read(&mut buf));
+            let resp = format!(
+                "HTTP/1.1 201 Created\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\
+                 Connection: close\r\n\r\n{body}",
+                body.len()
+            );
+            sock.write_all(resp.as_bytes()).unwrap();
+        });
+        (url, handle)
+    }
+
+    /// Writes a mode-0600 config at `path` whose default profile signs in to `url`.
+    fn write_config(path: &Path, url: &str) -> std::path::PathBuf {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::write(
+            path,
+            format!(
+                "[profiles.default]\napi_url = \"{url}\"\ntoken = \
+                 \"tok_unit_0123456789abcdef0123456789ab\"\ntoken_origin = \"{url}\"\n"
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        path.to_path_buf()
+    }
+
+    /// A launch arms its report before it sends (#288), re-arms it with the answer, then with
+    /// the document left once `--secret-file` holds the secret, which no report from then on
+    /// carries; and all stay armed until the run has printed its document.
+    #[test]
+    fn launch_arms_its_reports_in_order_and_keeps_them_until_printed() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let dir = std::env::temp_dir().join(format!("hippius-hermes-armed-{}", std::process::id()));
+        drop(std::fs::remove_dir_all(&dir));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let answer = json!({"vm_id": "vm-h-1", "status": "provisioning", "session_token": "pw-1"});
+        let (url, server) = answer_once(answer.to_string());
+        let config = write_config(&dir.join("config.toml"), &url);
+        let secret = dir.join("launch.secret");
+        let cli = <crate::cli::Cli as clap::Parser>::try_parse_from([
+            "hippius",
+            "--yes",
+            "hermes",
+            "launch",
+            "--secret-file",
+            secret.to_str().unwrap(),
+        ])
+        .unwrap();
+        let crate::cli::Command::Hermes(Hermes::Launch(args)) = &cli.command else {
+            panic!("not a launch: {:?}", cli.command);
+        };
+        let terminal = crate::output::Terminal::detect();
+        let words: Vec<String> = Vec::new();
+        let ctx = Context::new(
+            &cli.global,
+            &terminal,
+            crate::output::Mode::Json,
+            &words,
+            crate::spec::Asks::Always,
+        );
+        let client = ctx
+            .authed_client(&hippius::ConfigFile::load(config).unwrap())
+            .unwrap();
+        drop(crate::interrupt::take_armed_here());
+        drop(crate::interrupt::take_armed_stdout_here());
+
+        let printed = launch(&ctx, &client, args.as_ref()).unwrap();
+        server.join().unwrap();
+        let Printed::Document(printed) = printed else {
+            panic!("launch printed no document");
+        };
+        let saved = json!({
+            "vm_id": "vm-h-1",
+            "status": "provisioning",
+            "session_token_file": secret.to_str().unwrap(),
+        });
+        assert_eq!(printed, saved);
+        assert!(std::fs::read_to_string(&secret).unwrap().contains("pw-1"));
+        assert_eq!(
+            crate::interrupt::take_armed_here(),
+            [
+                Some(launch_interrupted().message().to_owned()),
+                Some(launched_interrupted(&answer).message().to_owned()),
+                Some(launched_interrupted(&saved).message().to_owned()),
+            ]
+        );
+        assert_eq!(
+            crate::interrupt::take_armed_stdout_here(),
+            [None, Some(answer.clone()), Some(saved)]
+        );
+        // The run drops the context once it has printed the document, which disarms them.
+        drop(ctx);
+        assert_eq!(crate::interrupt::take_armed_here(), [None, None, None]);
+
+        // A secret file that cannot be written fails the launch, and the report with the
+        // answer stays armed until that failure is printed.
+        let (url, server) = answer_once(answer.to_string());
+        let config = write_config(&dir.join("config2.toml"), &url);
+        let ctx = Context::new(
+            &cli.global,
+            &terminal,
+            crate::output::Mode::Json,
+            &words,
+            crate::spec::Asks::Always,
+        );
+        let client = ctx
+            .authed_client(&hippius::ConfigFile::load(config).unwrap())
+            .unwrap();
+        assert!(launch(&ctx, &client, args.as_ref()).is_err());
+        server.join().unwrap();
+        assert_eq!(
+            crate::interrupt::take_armed_here(),
+            [
+                Some(launch_interrupted().message().to_owned()),
+                Some(launched_interrupted(&answer).message().to_owned()),
+            ]
+        );
+        drop(ctx);
+        assert_eq!(crate::interrupt::take_armed_here(), [None, None]);
+        drop(std::fs::remove_dir_all(&dir));
     }
 }

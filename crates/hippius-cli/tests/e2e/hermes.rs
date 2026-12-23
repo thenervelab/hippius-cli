@@ -548,6 +548,51 @@ fn launch_and_rotate_password_handle_one_time_secrets_caps_and_sealed_flags() {
     assert_eq!(rot_req, json!({ "rotate_dashboard_password": true }));
 }
 
+/// Ctrl-C while the launch waits for its answer (#288): an instance may have been launched and
+/// billed and its one-time secret is lost, so the run says so, names how to find it, get a new
+/// secret and delete it, writes no secret file, and dies by the signal; SIGTERM in text mode the
+/// same.
+#[test]
+fn launch_interrupted_before_its_answer_says_an_instance_may_have_launched() {
+    let home = Home::new();
+    let start = || Server::start(vec![route_of(&hermes::INSTANCE_CREATE, [], Reply::never())]);
+    let secret = home.path().join("launch.secret");
+    let secret_arg = secret.to_str().expect("a UTF-8 path");
+    let args = ["hermes", "launch", "--secret-file", secret_arg, "--yes"];
+    let hint = "run `hippius hermes list` to see whether it was launched, then `hippius hermes \
+                rotate-password <vm_id> --secret-file <path>` for a new dashboard password, or \
+                `hippius hermes delete <vm_id> --yes` to delete it";
+
+    let srv = start();
+    let run =
+        Hippius::against(&home, &srv).run_signalled(&args, &srv, 1, rustix::process::Signal::INT);
+    run.assert_ended_by(rustix::process::Signal::INT);
+    assert_eq!(run.stdout(), "");
+    assert!(!secret.exists());
+    let err: Value = serde_json::from_str(run.stderr()).expect("one JSON error object");
+    let err = &err["error"];
+    assert_eq!(err["code"], json!("unavailable"));
+    assert_eq!(err["side_effects"], json!("partial"));
+    assert_eq!(err["retryable"], json!(false));
+    assert_eq!(err["hint"], json!(hint));
+
+    let srv = start();
+    let mut text = vec!["--output", "text"];
+    text.extend(args);
+    let run =
+        Hippius::against(&home, &srv).run_signalled(&text, &srv, 1, rustix::process::Signal::TERM);
+    run.assert_ended_by(rustix::process::Signal::TERM);
+    assert_eq!(run.stdout(), "");
+    assert_eq!(
+        run.stderr(),
+        format!(
+            "error: the run was interrupted after the Hermes instance launch was sent and before \
+             its answer came, so an instance may have been launched and billed, and its one-time \
+             dashboard password was not shown\nhint: {hint}\n"
+        )
+    );
+}
+
 #[test]
 #[expect(
     clippy::too_many_lines,
