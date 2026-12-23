@@ -189,9 +189,10 @@ impl WalletKey {
     /// Signs `message`, which the API at `api_origin` sent, with both EIP-191 `personal_sign`
     /// (`secp256k1` recoverable ECDSA) and raw-bytes Substrate `sr25519` (never
     /// `<Bytes>`-wrapped), once it reads as a Hippius wallet sign-in challenge of this wallet
-    /// key for that API: the domain-less legacy form only from `https://api.hippius.com` or an
-    /// API on this machine, and a Sign-In with Ethereum message only for the API's own host or
-    /// the `console.` host beside an `api.` one.
+    /// key for that API: the domain-less legacy form only from `https://api.hippius.com` (or,
+    /// in the `test-support` build the e2e suite runs, an API on this machine), and a Sign-In
+    /// with Ethereum message only for the API's own host or the `console.` host beside an
+    /// `api.` one.
     ///
     /// The challenge is bound to `api_origin` so that an API origin set by `--api-url` or
     /// `HIPPIUS_API_URL` cannot relay another site's challenge, or the Hippius API's own, and
@@ -200,7 +201,8 @@ impl WalletKey {
     /// # Errors
     ///
     /// `internal` when `message` does not read as a Hippius wallet sign-in challenge for this
-    /// wallet key carrying `challenge` from the API at `api_origin`; nothing is signed.
+    /// wallet key carrying `challenge` from the API at `api_origin`; nothing is signed, and the
+    /// hint names the sign-in routes that need no challenge.
     pub fn sign_wallet_login(
         &self,
         message: &str,
@@ -214,6 +216,9 @@ impl WalletKey {
                  that is not a Hippius sign-in challenge of this API could be a sign-in \
                  relayed from another site, a hotkey link, or an extrinsic payload"
             ))
+            .with_hint(
+                "sign in to this API with `hippius auth login --web` or a token file instead",
+            )
         })?;
         let signature = Zeroizing::new(self.evm.sign_eip191(message.as_bytes()));
         let substrate_signature = Zeroizing::new(format!(
@@ -315,8 +320,9 @@ const SUBSTRATE_PREAMBLE_SUFFIX: &str = " wants you to sign in with your Substra
 ///   and optional `Resources: - urn:substrate:<expected_ss58>`, with zero unknown or trailing
 ///   lines;
 /// - the challenge must belong to `api_origin` (see [`SignInOrigin`]): the legacy form names no
-///   site, so it is signed only for the default API and for an API on this machine, and the
-///   SIWE `domain`, which the `URI` repeats, must be a host of that API.
+///   site, so it is signed only for the default API (and, in the `test-support` build, for an
+///   API on this machine, see [`LEGACY_ON_THIS_MACHINE`]), and the SIWE `domain`, which the
+///   `URI` repeats, must be a host of that API.
 pub(crate) fn check_wallet_login(
     message: &str,
     challenge: &str,
@@ -353,16 +359,35 @@ pub(crate) fn check_wallet_login(
         return Err("message is a gamma link challenge, not a wallet sign-in");
     }
     if message.strip_prefix(WALLET_OWNERSHIP_PREFIX) == Some(challenge) {
-        return match origin {
-            SignInOrigin::Default | SignInOrigin::ThisMachine => Ok(()),
-            SignInOrigin::Other { .. } => Err(
-                "names no site, and `hippius` signs that form only for `https://api.hippius.com` \
-                 or an API on this machine",
-            ),
+        return if origin.signs_legacy_form(LEGACY_ON_THIS_MACHINE) {
+            Ok(())
+        } else {
+            Err("names no site, and `hippius` signs that form only for `https://api.hippius.com`")
         };
     }
     check_structured_sign_in(message, challenge, &origin, (expected_evm, expected_ss58))
 }
+
+/// Whether the domain-less legacy challenge is signed for an API on this machine.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LegacyOnThisMachine {
+    /// Refused, as for any API but the default one.
+    Refused,
+    /// Signed, as for the default API.
+    Signed,
+}
+
+/// The legacy form names no site, so an API on this machine that relays the default API's
+/// legacy challenge gets a sign-in there. Such an API need not be run by the phrase file's
+/// owner: another user on a shared host, a container's published port, or an `ssh -L` or
+/// `kubectl port-forward` to a remote API all listen on loopback, and none of them can read a
+/// 0600 phrase file. So only the `test-support` build, which the e2e suite runs against its
+/// loopback fake API and which no release enables, signs it there.
+const LEGACY_ON_THIS_MACHINE: LegacyOnThisMachine = if cfg!(any(test, feature = "test-support")) {
+    LegacyOnThisMachine::Signed
+} else {
+    LegacyOnThisMachine::Refused
+};
 
 /// The console host of the default API, where its sign-in page is.
 const CONSOLE_HOST: &str = "console.hippius.com";
@@ -374,8 +399,8 @@ enum SignInOrigin<'a> {
     /// `console.hippius.com`, or one in the legacy form, which names no site.
     Default,
     /// `http://` or `https://` to `127.0.0.1` or `[::1]`: a challenge of `localhost` or
-    /// `127.0.0.1` on any port, or one in the legacy form. Whoever runs an API on this
-    /// machine can read the phrase file too, so relaying a challenge gains them nothing.
+    /// `127.0.0.1` on any port, and one in the legacy form only as
+    /// [`LEGACY_ON_THIS_MACHINE`] says.
     ThisMachine,
     /// Any other `https` origin: a challenge of its own host and port, or of the `console.`
     /// host beside an `api.` one, on the default port.
@@ -402,6 +427,15 @@ impl<'a> SignInOrigin<'a> {
             return Some(Self::ThisMachine);
         }
         Some(Self::Other { host, port })
+    }
+
+    /// Whether a challenge in the legacy form, which names no site, is signed for this API.
+    fn signs_legacy_form(&self, on_this_machine: LegacyOnThisMachine) -> bool {
+        match self {
+            Self::Default => true,
+            Self::ThisMachine => on_this_machine == LegacyOnThisMachine::Signed,
+            Self::Other { .. } => false,
+        }
     }
 
     /// Whether a SIWE `domain` (`host` or `host:port`, already checked by
@@ -1556,7 +1590,28 @@ mod tests {
             let err = wkey.sign_wallet_login(message, nonce, origin).unwrap_err();
             assert_eq!(err.code(), crate::error::Code::Internal);
             assert!(err.message().contains(why), "{origin}: {}", err.message());
+            assert!(
+                err.hint()
+                    .is_some_and(|hint| hint.contains("hippius auth login --web")),
+                "{origin}: {:?}",
+                err.hint()
+            );
         }
+    }
+
+    /// The legacy form is signed for an API on this machine only in the `test-support` build
+    /// (which this unit test build is): a release build signs it only for the default API.
+    #[test]
+    fn the_legacy_form_is_signed_on_this_machine_only_in_the_test_support_build() {
+        assert_eq!(LEGACY_ON_THIS_MACHINE, LegacyOnThisMachine::Signed);
+        let this_machine = SignInOrigin::of("http://127.0.0.1:8080").unwrap();
+        assert_eq!(this_machine, SignInOrigin::ThisMachine);
+        assert!(this_machine.signs_legacy_form(LegacyOnThisMachine::Signed));
+        assert!(!this_machine.signs_legacy_form(LegacyOnThisMachine::Refused));
+        let default = SignInOrigin::of(DEFAULT_ORIGIN).unwrap();
+        assert!(default.signs_legacy_form(LegacyOnThisMachine::Refused));
+        let other = SignInOrigin::of("https://api.staging.example").unwrap();
+        assert!(!other.signs_legacy_form(LegacyOnThisMachine::Signed));
     }
 
     #[test]

@@ -1464,6 +1464,12 @@ fn wallet_login_refuses_a_challenge_of_another_site() {
         "{err}"
     );
     assert!(text.contains("signed nothing"), "{err}");
+    assert!(
+        err["hint"]
+            .as_str()
+            .is_some_and(|hint| hint.contains("hippius auth login --web")),
+        "{err}"
+    );
     assert_eq!(err["side_effects"], "none");
     assert_eq!(server.only_request().path(), "/api/auth/mnemonic/");
 }
