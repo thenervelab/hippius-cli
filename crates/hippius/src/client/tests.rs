@@ -2765,3 +2765,43 @@ fn payment_signature_headers_redact_secret_values_and_validate_header_chars() {
     assert_eq!(err.code(), Code::Usage);
     assert!(!err.message().contains("bad"));
 }
+
+/// A 5xx answer to a POST marked as a sign-in step is not `partial`, as a write's is: the
+/// caller states its side effects from the protocol (`Request::exchanges_credential`).
+#[test]
+fn a_server_error_on_a_sign_in_step_is_left_to_its_caller() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let server = std::thread::spawn(move || {
+        use std::io::{Read as _, Write as _};
+        for _ in 0..2 {
+            let (mut sock, _) = listener.accept().unwrap();
+            let mut received = Vec::new();
+            let mut buf = [0_u8; 4096];
+            while !received.windows(4).any(|w| w == b"\r\n\r\n") {
+                let n = sock.read(&mut buf).unwrap();
+                assert_ne!(n, 0, "the request ended before its headers");
+                received.extend_from_slice(&buf[..n]);
+            }
+            sock.write_all(
+                b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            )
+            .unwrap();
+        }
+    });
+    let live = Client::new(
+        &settings(&format!("http://127.0.0.1:{port}"), Selection::Own),
+        Duration::from_secs(5),
+    )
+    .unwrap();
+    let sign_in = Request::new(Method::Post, "/auth/mnemonic/").exchanges_credential();
+    assert!(sign_in.is_credential_exchange());
+    let error = live.send(&sign_in).unwrap_err();
+    assert_eq!(error.http_status(), Some(503));
+    assert!(matches!(error.side_effects(), SideEffects::None));
+    let write = Request::new(Method::Post, "/auth/mnemonic/");
+    assert!(!write.is_credential_exchange());
+    let error = live.send(&write).unwrap_err();
+    assert!(matches!(error.side_effects(), SideEffects::Partial));
+    server.join().unwrap();
+}
