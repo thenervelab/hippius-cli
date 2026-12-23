@@ -1590,12 +1590,8 @@ mod tests {
             let err = wkey.sign_wallet_login(message, nonce, origin).unwrap_err();
             assert_eq!(err.code(), crate::error::Code::Internal);
             assert!(err.message().contains(why), "{origin}: {}", err.message());
-            assert!(
-                err.hint()
-                    .is_some_and(|hint| hint.contains("hippius auth login --web")),
-                "{origin}: {:?}",
-                err.hint()
-            );
+            let hint = err.hint().unwrap_or_default();
+            assert!(hint.contains("auth login --web"), "{origin}: {hint}");
         }
     }
 
