@@ -648,6 +648,9 @@ mod tests {
         );
         assert_eq!(allowed["isError"], false, "{allowed}");
         assert!(ran, "a pinned server still runs the other commands");
+        // `stores_scope` passes an abbreviation of `use`; the schema lookup must refuse it.
+        let abbreviated = json!({"command": ["account", "us"], "args": ["acct_1"]});
+        refused(&pinned, "hippius_cli_run", abbreviated, "unknown_command");
 
         let scope_keys = |cfg: &ServerConfig| {
             tools_list(cfg)["tools"]

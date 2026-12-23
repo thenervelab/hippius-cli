@@ -1668,7 +1668,7 @@ fn handle_cli_run(
                  was started with --pin-scope",
                 command.join(" ")
             ),
-            Some("have the user run it in their own terminal, then restart the server"),
+            Some("have the user run it in their own terminal"),
         ));
     }
     let raw_args = opt_str_vec(args, "args")?;

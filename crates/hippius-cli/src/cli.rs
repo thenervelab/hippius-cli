@@ -380,8 +380,9 @@ pub(crate) struct McpArgs {
     pub(crate) read_only: bool,
     /// Refuse a tool call's account, project, and billing arguments, and the commands that
     /// store a selection in the profile (account use, account projects use, account
-    /// billing-accounts use), so no tool call changes the scope the server acts in: --account,
-    /// --project, --billing, or the profile's selection
+    /// billing-accounts use). Still open: auth logout clears the selection with the token,
+    /// deleting the stored project falls back to Default, and a selection changed outside the
+    /// server applies to its next call
     #[arg(long)]
     pub(crate) pin_scope: bool,
 }
