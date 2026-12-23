@@ -113,11 +113,22 @@ pub(super) fn assert_listed(args: &[&str], request: &Recorded) {
     if command.path == ["api"] {
         return;
     }
-    let listed = command.routes.iter().any(|(method, template)| {
-        *method == request.method
-            && hippius::routes::all()
-                .any(|endpoint| endpoint.template() == template && endpoint.matches(request.path()))
-    });
+    // `hippius mcp` sends nothing itself: the commands its tools run do, so its requests are
+    // checked against the routes of every command.
+    let senders: Vec<&Listed> = if command.path == ["mcp"] {
+        schema().commands.iter().collect()
+    } else {
+        vec![command]
+    };
+    let listed = senders
+        .iter()
+        .flat_map(|sender| &sender.routes)
+        .any(|(method, template)| {
+            *method == request.method
+                && hippius::routes::all().any(|endpoint| {
+                    endpoint.template() == template && endpoint.matches(request.path())
+                })
+        });
     assert!(
         listed,
         "`hippius {}` sent {} {}, which its `routes` in `hippius schema` do not list: {:?}",
