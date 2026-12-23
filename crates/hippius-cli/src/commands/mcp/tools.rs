@@ -3,6 +3,8 @@
 
 use serde_json::{Map, Value, json};
 
+use crate::commands::mcp::dispatch::ServerConfig;
+
 fn annotations(
     read_only_mode: bool,
     (ro, destructive, idempotent, open_world): (bool, bool, bool, bool),
@@ -18,10 +20,6 @@ fn annotations(
 }
 
 fn add_scope_props(props: &mut Map<String, Value>, include_project: bool, include_billing: bool) {
-    props.insert(
-        "profile".to_owned(),
-        json!({"type": "string", "description": "Optional hippius config profile override."}),
-    );
     props.insert(
         "account".to_owned(),
         json!({"type": "string", "description": "Optional account id (or self) override."}),
@@ -75,12 +73,25 @@ fn tool_obj(
     Value::Object(out)
 }
 
-/// Builds the full `tools/list` payload for the given `read_only` mode.
-pub(super) fn tools_list(read_only: bool) -> Value {
+/// Builds the full `tools/list` payload for the server's `read_only` mode, leaving out the
+/// scope arguments a server started with `--pin-scope` refuses.
+pub(super) fn tools_list(cfg: &ServerConfig) -> Value {
     let mut tools = Vec::with_capacity(17);
-    tools.extend(account_and_storage_tools(read_only));
-    tools.extend(sandbox_tools(read_only));
-    tools.extend(compute_dns_cdn_and_cli_tools(read_only));
+    tools.extend(account_and_storage_tools(cfg.read_only));
+    tools.extend(sandbox_tools(cfg.read_only));
+    tools.extend(compute_dns_cdn_and_cli_tools(cfg.read_only));
+    if cfg.pin_scope {
+        for tool in &mut tools {
+            if let Some(props) = tool
+                .pointer_mut("/inputSchema/properties")
+                .and_then(Value::as_object_mut)
+            {
+                for key in ["account", "project", "billing"] {
+                    props.shift_remove(key);
+                }
+            }
+        }
+    }
     json!({ "tools": tools })
 }
 

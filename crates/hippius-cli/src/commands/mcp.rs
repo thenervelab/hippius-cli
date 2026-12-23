@@ -39,6 +39,7 @@ pub(crate) fn run(ctx: &Context<'_>, args: McpArgs) -> Result<Printed> {
             object([
                 ("transport", "stdio".into()),
                 ("read_only", args.read_only.into()),
+                ("pin_scope", args.pin_scope.into()),
             ]),
         )));
     }
@@ -46,6 +47,7 @@ pub(crate) fn run(ctx: &Context<'_>, args: McpArgs) -> Result<Printed> {
     let schema_doc = spec::schema(&[])?;
     let cfg = ServerConfig {
         read_only: args.read_only,
+        pin_scope: args.pin_scope,
         api_url: global.api_url.clone(),
         profile: global.profile.clone(),
         account: global.account.clone(),
@@ -270,7 +272,7 @@ fn dispatch_method(
     match method {
         "initialize" => dispatch_initialize(params, id),
         "ping" => jsonrpc_ok(id, json!({})),
-        "tools/list" => jsonrpc_ok(id, tools_list(cfg.read_only)),
+        "tools/list" => jsonrpc_ok(id, tools_list(cfg)),
         "tools/call" => dispatch_tools_call(params, id, (cfg, schema_doc), runner),
         "resources/list" => jsonrpc_ok(id, resources_list()),
         "resources/templates/list" => jsonrpc_ok(id, json!({ "resourceTemplates": [] })),
@@ -410,6 +412,7 @@ mod tests {
     fn default_cfg(read_only: bool) -> ServerConfig {
         ServerConfig {
             read_only,
+            pin_scope: false,
             api_url: Some("https://api.hippius.com".to_owned()),
             profile: Some("default".to_owned()),
             account: Some("self".to_owned()),
@@ -489,7 +492,7 @@ mod tests {
         ] {
             let call = json!({"command": ["sandbox", command], "args": args, "confirm": true});
             let call = call.as_object().unwrap();
-            let result = dispatch::call_tool(
+            let result = call_tool(
                 "hippius_cli_run",
                 call,
                 &default_cfg(false),
@@ -557,6 +560,117 @@ mod tests {
         fn flush(&mut self) -> io::Result<()> {
             Ok(())
         }
+    }
+
+    /// A call never names a profile, which holds another token; a server started with
+    /// `--pin-scope` refuses account, project, and billing too, and leaves them out of
+    /// `tools/list`.
+    #[test]
+    fn a_call_cannot_leave_the_profile_nor_a_pinned_scope() {
+        let schema_doc = spec::schema(&[]).unwrap();
+        let open = default_cfg(false);
+        let pinned = ServerConfig {
+            pin_scope: true,
+            ..default_cfg(false)
+        };
+        let refused = |cfg: &ServerConfig, arguments: Value, needle: &str| {
+            let mut ran = false;
+            let mut runner = |_: &[OsString]| -> io::Result<RunOutput> {
+                ran = true;
+                Err(io::Error::other("a refused call runs no command"))
+            };
+            let result = call_tool(
+                "hippius_status",
+                arguments.as_object().unwrap(),
+                cfg,
+                &schema_doc,
+                &mut runner,
+            )
+            .unwrap();
+            assert!(!ran);
+            assert_eq!(result["isError"], true);
+            let text = result["content"][0]["text"].as_str().unwrap();
+            assert!(text.contains(needle), "{text}");
+        };
+        refused(
+            &open,
+            json!({"profile": "work"}),
+            "`profile` is not a tool argument",
+        );
+        refused(
+            &pinned,
+            json!({"profile": "work"}),
+            "`profile` is not a tool argument",
+        );
+        for key in ["account", "project", "billing"] {
+            refused(&pinned, json!({key: "x"}), &format!("`{key}` is refused"));
+        }
+
+        let scope_keys = |cfg: &ServerConfig| {
+            tools_list(cfg)["tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .flat_map(|tool| {
+                    let props = tool["inputSchema"]["properties"].as_object().unwrap();
+                    ["profile", "account", "project", "billing"]
+                        .into_iter()
+                        .filter(|key| props.contains_key(*key))
+                })
+                .collect::<std::collections::BTreeSet<_>>()
+        };
+        assert_eq!(
+            scope_keys(&open).into_iter().collect::<Vec<_>>(),
+            ["account", "billing", "project"]
+        );
+        assert!(scope_keys(&pinned).is_empty());
+    }
+
+    /// Records what was written and how much of it each `flush` covered.
+    #[derive(Default)]
+    struct FlushRecorder {
+        written: Vec<u8>,
+        flushed_at: Vec<usize>,
+    }
+    impl Write for FlushRecorder {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            self.written.extend_from_slice(buf);
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            self.flushed_at.push(self.written.len());
+            Ok(())
+        }
+    }
+
+    /// Each reply is flushed before the next request is read: a client waits for its reply,
+    /// and stdout holds a `Content-Length` frame, which has no trailing newline, until a flush.
+    #[test]
+    fn each_reply_is_flushed_before_the_next_request_in_either_framing() {
+        let schema_doc = spec::schema(&[]).unwrap();
+        let cfg = default_cfg(false);
+        let mut runner = |_: &[OsString]| -> io::Result<RunOutput> {
+            Err(io::Error::other("a ping runs no command"))
+        };
+        let ping = |id: u8| format!("{{\"jsonrpc\":\"2.0\",\"id\":{id},\"method\":\"ping\"}}");
+        let (line, framed) = (ping(1), ping(2));
+        let session = format!("{line}\nContent-Length: {}\r\n\r\n{framed}", framed.len());
+        let mut out = FlushRecorder::default();
+        serve_stream(
+            (&mut Cursor::new(session.into_bytes()), &mut out),
+            (&cfg, &schema_doc),
+            &mut runner,
+            (1024, 1024),
+        )
+        .unwrap();
+
+        let first = 1 + out.written.iter().position(|&b| b == b'\n').unwrap();
+        let reply: Value = serde_json::from_slice(&out.written[..first]).unwrap();
+        assert_eq!(reply["id"], 1);
+        assert_eq!(out.flushed_at, [first, out.written.len()]);
+        let second = std::str::from_utf8(&out.written[first..]).unwrap();
+        assert!(second.starts_with("Content-Length: "), "{second}");
+        assert!(second.ends_with("\"result\":{}}"), "{second}");
     }
 
     struct FailReader;
@@ -1134,14 +1248,21 @@ mod tests {
                 &cfg,
                 &schema_doc,
                 "hippius_status",
-                json!({"section": sec, "profile": "work", "account": "acct_1", "project": "proj_1", "billing": "bill_1"}),
+                json!({"section": sec, "account": "acct_1", "project": "proj_1", "billing": "bill_1"}),
                 ok_reply(),
             );
             assert_eq!(resp["result"]["isError"], false);
             assert!(
                 calls[0].ends_with(&expected.into_iter().map(str::to_owned).collect::<Vec<_>>())
             );
-            assert!(calls[0].contains(&"--profile=work".to_owned()));
+            for scope in [
+                "--profile=default",
+                "--account=acct_1",
+                "--project=proj_1",
+                "--billing=bill_1",
+            ] {
+                assert!(calls[0].contains(&scope.to_owned()), "{scope}");
+            }
         }
         assert_eq!(
             call_with_mock(
@@ -2167,8 +2288,8 @@ mod tests {
             SERVER_INSTRUCTIONS.to_owned(),
             resources_list().to_string(),
             prompts_list().to_string(),
-            tools_list(false).to_string(),
-            tools_list(true).to_string(),
+            tools_list(&default_cfg(false)).to_string(),
+            tools_list(&default_cfg(true)).to_string(),
             resource_read(content::QUICKSTART_URI, &schema_doc)
                 .unwrap()
                 .to_string(),
@@ -2211,6 +2332,13 @@ mod tests {
             message.starts_with(
                 "the `tools/call` request stopped on a bug in `hippius`; a command a tool"
             ),
+            "{message}"
+        );
+        assert!(
+            message.ends_with(&format!(
+                "report it at `{}` with the request, without any secret",
+                hippius::ISSUES_URL
+            )),
             "{message}"
         );
         assert!(!message.contains("text-of-the-panic"), "{message}");
