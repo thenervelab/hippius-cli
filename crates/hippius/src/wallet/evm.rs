@@ -139,9 +139,10 @@ impl EvmKey {
     ///
     /// One departure from BIP-32: where BIP-32 calls a master or child key invalid (its
     /// left half `IL` is `n` or more, or the key it gives is zero) and moves to the next index,
-    /// this derivation reduces `IL` modulo `n` and goes on. Each case has a chance of about
-    /// `2^-127` per step, so no phrase anyone holds is known to meet one, and a phrase that did
-    /// would get an address other BIP-32 wallets do not derive.
+    /// this derivation reduces `IL` modulo `n` and goes on. Per step, `IL >= n` has a chance
+    /// of about `2^-127.6` (`(2^256 - n) / 2^256`) and a zero key about `2^-256`, so no
+    /// phrase anyone holds is known to meet one, and a phrase that did would get an address
+    /// other BIP-32 wallets do not derive.
     pub(crate) fn from_normalized_mnemonic(normalized_words: &str) -> Self {
         let mut seed = Zeroizing::new([0_u8; 64]);
         pbkdf2::pbkdf2_hmac::<Sha512>(

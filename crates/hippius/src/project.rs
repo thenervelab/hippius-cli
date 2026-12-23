@@ -1051,6 +1051,18 @@ mod tests {
             error.hint(),
             Some("pass `--project default` to act in the Default project")
         );
+        // A sign-in step acts on the caller, in no project, so the stored project is left off
+        // its POST as off a read, not refused as on a write.
+        assert_eq!(
+            project_header(
+                Some(&project),
+                Method::Post,
+                Access::CredentialExchange,
+                balance
+            )
+            .unwrap(),
+            None
+        );
         // A stored billing account is left off a write to a route that takes none, as on a
         // read; only a stored project is refused there.
         for method in [Method::Post, Method::Put, Method::Patch, Method::Delete] {
