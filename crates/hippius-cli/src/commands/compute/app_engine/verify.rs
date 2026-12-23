@@ -59,8 +59,10 @@ fn parse_verify_url(url: &str) -> Result<TargetEndpoint> {
     }
 }
 
-/// The error of a failed exchange with an app VM, before anything was written to it, from the
-/// kind of the failure, never from its message (which holds host names and the peer's text).
+/// The error of a failed exchange with an app VM or a public trust-material host, from the kind
+/// of the failure, never from its message (which holds host names and the peer's text). It
+/// says nothing about what was written; a caller whose request may have changed something
+/// marks that on the error it returns.
 pub(super) fn transport_err(action: &str, err: &FetchError) -> Error {
     fetch_failure(
         err.kind(),

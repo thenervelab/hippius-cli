@@ -709,8 +709,7 @@ fn protocol(message: impl Into<String>) -> FetchError {
 }
 
 /// A TLS check of this client refused the session: the handshake state, the leaf, or the
-/// negotiated ALPN. A named function, not a closure at each `map_err`: the coverage gate
-/// counts a closure on a path no test reaches as an uncovered function.
+/// negotiated ALPN.
 fn tls_refused(why: impl Into<String>) -> FetchError {
     FetchError::new(FetchErrorKind::Tls, why)
 }
@@ -1732,6 +1731,32 @@ mod tests {
             s.write_all(answer).unwrap();
         });
         (port, served)
+    }
+
+    // An owner exchange keeps the session open, so its answer is framed by `Content-Length`
+    // alone: one over the cap is refused before the body is read, and one at the cap is read
+    // whole. The `POST /secrets` answer is the largest the owner path reads.
+    #[test]
+    fn a_keep_alive_answer_over_its_cap_is_too_large() {
+        let answer = |length: usize, body: &[u8]| {
+            let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {length}\r\n\r\n");
+            let mut pieces = vec![head.into_bytes()];
+            pieces.extend(body.chunks(4096).map(<[u8]>::to_vec));
+            let mut it = pieces.into_iter();
+            read_http_response(
+                &mut |dst| {
+                    let src = it.next().unwrap_or_default();
+                    dst[..src.len()].copy_from_slice(&src);
+                    Ok(src.len())
+                },
+                true,
+                MAX_SECRETS_ANSWER,
+            )
+        };
+        let over = answer(MAX_SECRETS_ANSWER + 1, &[]).unwrap_err();
+        assert_eq!(over.kind(), FetchErrorKind::TooLarge, "{over}");
+        let full = vec![b'x'; MAX_SECRETS_ANSWER];
+        assert_eq!(answer(MAX_SECRETS_ANSWER, &full).unwrap(), (200, full));
     }
 
     // The kind of each failure comes from where it failed, not from its message.

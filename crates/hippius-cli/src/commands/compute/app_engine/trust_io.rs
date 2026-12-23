@@ -135,8 +135,9 @@ fn read_loc(
     }
 }
 
-/// The error of a public trust-material fetch that failed: the code of the status it was
-/// answered with, or `unavailable` (retryable) when it got no answer.
+/// The error of a public trust-material fetch that failed, with the code tenet 4 gives its
+/// kind ([`super::verify::transport_err`]): a status takes its own code, no answer is
+/// `unavailable` (retryable), a deadline `timeout`, an answer over its cap `internal`.
 fn fetch_err(what: &str, why: &FetchError) -> Error {
     super::verify::transport_err(&format!("fetch {what}"), why)
 }

@@ -146,14 +146,16 @@ pub enum FetchErrorKind {
     /// The deadline passed, or the peer stopped answering before it.
     Timeout,
     /// The host could not be resolved or reached, or the connection broke or was refused
-    /// before a whole answer arrived.
+    /// before a whole answer arrived. A public URL whose answer is not HTTP is this kind too:
+    /// every `ureq` error other than a timeout maps here.
     Connect,
     /// The peer's certificate or TLS handshake failed a check of the RA-TLS client: a
     /// certificate the verifier refuses, TLS 1.2, a resumed handshake, or a missing ALPN.
     Tls,
     /// The server answered with this HTTP status in place of `200`.
     Status(u16),
-    /// The answer is larger than the cap the caller gave.
+    /// The answer is larger than the cap the caller gave, or a request body is larger than the
+    /// cap on what the runner accepts.
     TooLarge,
     /// The answer is not the HTTP or JSON the protocol expects, or the request could not be
     /// formed from its parts.
@@ -505,6 +507,17 @@ mod tests {
     use std::net::TcpListener;
 
     use super::*;
+
+    // A socket error that ureq passes through keeps its timeout: only the kind of the inner
+    // `io::Error` tells a deadline from a broken connection.
+    #[test]
+    fn a_ureq_io_error_keeps_its_timeout() {
+        let io = |kind| ureq::Error::Io(std::io::Error::from(kind));
+        let timed_out = io(std::io::ErrorKind::TimedOut);
+        assert_eq!(ureq_kind(&timed_out), FetchErrorKind::Timeout);
+        let reset = io(std::io::ErrorKind::ConnectionReset);
+        assert_eq!(ureq_kind(&reset), FetchErrorKind::Connect);
+    }
 
     #[test]
     fn pinned_release_key_v1_parses_and_nonce_and_clock_work() {

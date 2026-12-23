@@ -987,8 +987,7 @@ mod tests {
     }
 
     /// Issue 144: the dry run lists the requests a real run sends, in the order it first sends
-    /// each, the reads of the trust material and the requests to the VM included. The runtime
-    /// read, sent only after a failed evidence poll, is the one a real run here skips.
+    /// each, the reads of the trust material and the requests to the VM included.
     #[test]
     fn push_secrets_dry_run_lists_what_a_real_run_sends() {
         use std::sync::Mutex;
@@ -1063,7 +1062,6 @@ mod tests {
                 ("/artefacts/", "ovmf"),
                 ("/manifests/", "manifest"),
                 ("/kds/", "kds"),
-                ("/runtime/", "runtime"),
                 ("app-evidence", "evidence"),
                 ("/secrets/nonce", "secrets nonce"),
                 ("POST /secrets", "secrets"),
@@ -1091,9 +1089,7 @@ mod tests {
                 let path = rest.find('/').map_or(rest, |at| &rest[at..]);
                 format!("{} {path}", r["method"].as_str().unwrap())
             });
-            let mut kinds = firsts(lines.collect());
-            kinds.retain(|k| *k != "runtime");
-            kinds
+            firsts(lines.collect())
         };
         assert!(matches!(&printed, Printed::Document(doc) if dry(doc) == real));
         assert_eq!(real.last(), Some(&"secrets"));
@@ -1183,17 +1179,22 @@ mod tests {
         args.min_guest_release = Some(1);
 
         with_ctx(&yes_cli.global, Mode::Json, Asks::Always, |ctx| {
-            for (sc, ms, code) in [
-                (0_usize, 3000_u64, Code::Validation),
-                (1, 3000, Code::Validation),
-                (2, 2500, Code::Timeout),
-                (3, 2500, Code::Timeout),
+            // `pushed`: the failure comes after the secrets were sent, so it keeps their record.
+            for (sc, ms, code, pushed) in [
+                (0_usize, 3000_u64, Code::Validation, false),
+                (1, 3000, Code::Validation, true),
+                (2, 2500, Code::Timeout, false),
+                (3, 2500, Code::Timeout, true),
             ] {
                 scenario.store(sc, Ordering::Relaxed);
                 step.store(0, Ordering::Relaxed);
                 let err =
                     push_secrets_with(ctx, &args, &cfg, Duration::from_millis(ms)).unwrap_err();
                 assert_eq!(err.code(), code, "{sc}: {}", err.message());
+                let partial = matches!(err.side_effects(), SideEffects::Partial);
+                assert_eq!(partial, pushed, "{sc}: {}", err.message());
+                let kept = err.stdout().map(|doc| doc["status"].clone());
+                assert_eq!(kept, pushed.then(|| "secrets-pushed".into()), "{sc}");
             }
         });
     }
