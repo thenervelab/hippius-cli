@@ -2,7 +2,7 @@
 //! `apps logs`, `apps push-secrets`, and owner-secrets `apps create` / `apps update`.
 
 use std::fmt::Write as _;
-use std::io::{Read as _, Write as _};
+use std::io::Write as _;
 use std::net::TcpListener;
 
 use ed25519_dalek::{Signer as _, SigningKey};
@@ -315,40 +315,14 @@ fn verify_and_verify_quote_enforce_usage_and_return_structured_verdict_details()
 fn live_http_verify_challenges_endpoint_with_fresh_nonce() {
     let home = Home::new();
     let fx = setup_fixture(&home);
-    let listener = TcpListener::bind("127.0.0.1:0").expect("bind http");
-    let addr = listener.local_addr().expect("addr");
     let ev_template: Value = serde_json::from_str(&fx.evidence).expect("json");
-
-    let server_thread = std::thread::spawn(move || {
-        let (mut stream, _) = listener.accept().expect("accept");
-        let mut buf = [0_u8; 1024];
-        let n = stream.read(&mut buf).expect("read req");
-        let req = String::from_utf8_lossy(&buf[..n]);
-        let nonce = req
-            .lines()
-            .next()
-            .and_then(|l| l.split("nonce=").nth(1))
-            .and_then(|r| r.split_whitespace().next())
-            .expect("nonce query");
-        let mut body = ev_template;
-        body["nonce_hex"] = Value::from(nonce);
-        let payload = body.to_string();
-        let resp = format!(
-            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{payload}",
-            payload.len()
-        );
-        stream.write_all(resp.as_bytes()).expect("write resp");
-    });
-
-    let url = format!("http://{addr}");
-    let err = Hippius::new(&home)
-        .current_dir(home.path())
-        .run(&[
+    let verify = |url: &str| {
+        Hippius::new(&home).current_dir(home.path()).run(&[
             "compute",
             "app-engine",
             "verify",
             "--url",
-            &url,
+            url,
             "--compose-file",
             "owner-compose.yaml",
             "--manifest-file",
@@ -356,9 +330,98 @@ fn live_http_verify_challenges_endpoint_with_fresh_nonce() {
             "--ovmf-file",
             "ovmf.fd",
         ])
-        .fails(1, "validation");
-    server_thread.join().expect("join");
-    assert_eq!(err["details"]["failed_step"], "chain");
+    };
+
+    // Each run asks with a nonce of its own and reports the nonce it asked with. No e2e run gets
+    // past `chain`, which needs a genuine AMD chain: the report's binding of the nonce, checked
+    // after the chain, is tested in the library's unit tests.
+    let (url, nonces) = evidence_server(ev_template, 2);
+    let reported: Vec<Value> = (0..2)
+        .map(|_| {
+            let err = verify(&url).fails(1, "validation");
+            assert_eq!(err["details"]["failed_step"], "chain", "{err}");
+            assert_eq!(err["details"]["facts"]["nonce_source"], "fresh", "{err}");
+            err["details"]["facts"]["nonce_hex"].clone()
+        })
+        .collect();
+    let nonces = nonces.join().expect("the evidence server does not panic");
+    let [first, second] = &nonces[..] else {
+        panic!("two challenges: {nonces:?}");
+    };
+    assert_ne!(first, second, "each challenge is fresh");
+    for nonce in &nonces {
+        assert_eq!(nonce.len(), 64, "{nonce}");
+        assert!(nonce.bytes().all(|b| b.is_ascii_hexdigit()), "{nonce}");
+    }
+    assert_eq!(
+        reported, nonces,
+        "each verdict names the nonce its run asked with"
+    );
+}
+
+/// A server for `count` evidence challenges: each answer is `template` with `nonce_hex` set to
+/// the request's nonce. Returns its origin and the thread that serves, which returns
+/// each request's nonce. Each request head is read to its blank line, and an accept that does
+/// not come within the run deadline fails the test instead of hanging it.
+fn evidence_server(
+    template: Value,
+    count: usize,
+) -> (String, std::thread::JoinHandle<Vec<String>>) {
+    use std::io::BufRead as _;
+
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind http");
+    let url = format!("http://{}", listener.local_addr().expect("addr"));
+    listener
+        .set_nonblocking(true)
+        .expect("a non-blocking listener");
+    let server = std::thread::spawn(move || {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
+        (0..count)
+            .map(|_| {
+                let stream = loop {
+                    match listener.accept() {
+                        Ok((stream, _)) => break stream,
+                        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                            assert!(std::time::Instant::now() < deadline, "no challenge came");
+                            std::thread::sleep(std::time::Duration::from_millis(5));
+                        }
+                        Err(e) => panic!("accept: {e}"),
+                    }
+                };
+                stream.set_nonblocking(false).expect("a blocking stream");
+                let mut reader = std::io::BufReader::new(stream);
+                let mut head = Vec::new();
+                loop {
+                    let mut line = String::new();
+                    reader.read_line(&mut line).expect("read the request head");
+                    if line.trim_end().is_empty() {
+                        break;
+                    }
+                    head.push(line);
+                }
+                let nonce = head
+                    .first()
+                    .and_then(|l| l.split("nonce=").nth(1))
+                    .and_then(|r| r.split(['&', ' ']).next())
+                    .expect("nonce query")
+                    .to_owned();
+                let mut body = template.clone();
+                body["nonce_hex"] = Value::from(nonce.as_str());
+                let payload = body.to_string();
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\
+                     Connection: close\r\n\r\n{payload}",
+                    payload.len()
+                );
+                reader
+                    .get_mut()
+                    .write_all(resp.as_bytes())
+                    .expect("write resp");
+                nonce
+            })
+            .collect()
+    });
+    (url, server)
 }
 
 #[test]

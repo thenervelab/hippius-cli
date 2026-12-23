@@ -1,7 +1,6 @@
 //! `scripts/package.sh`, which packs a release binary into the tarball a release publishes:
 //! the same bytes from the same binary, whatever the files' times, modes and owner.
 
-use std::io::Write as _;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::Path;
 use std::process::{Command, Output};
@@ -14,7 +13,7 @@ const PACKAGE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../scripts/packag
 const EPOCH: &str = "1700000000";
 
 /// Whether GNU tar is installed, as `gtar` or `tar`: a stock Mac has neither, and the test
-/// then skips and says so.
+/// then skips and says so, except under `CI`, where it fails.
 fn gnu_tar() -> bool {
     let found = ["gtar", "tar"].iter().any(|name| {
         Command::new(name)
@@ -23,11 +22,7 @@ fn gnu_tar() -> bool {
             .is_ok_and(|out| String::from_utf8_lossy(&out.stdout).contains("GNU tar"))
     });
     if !found {
-        // Shown with --nocapture; a skipped test otherwise reads as a pass.
-        drop(writeln!(
-            std::io::stderr(),
-            "skipped: GNU tar is not installed"
-        ));
+        crate::support::skip_outside_ci("GNU tar is not installed");
     }
     found
 }
