@@ -28,7 +28,9 @@ use crate::cli::{
 };
 use crate::commands::compute::launch::balance_hint;
 use crate::commands::files::{NewFileError, write_new};
-use crate::commands::{Printed, keyed_list, print_list_with, print_with, require_reveal_or_file};
+use crate::commands::{
+    CREDENTIALS_DIR, Printed, keyed_list, print_list_with, print_with, require_reveal_or_file,
+};
 use crate::context::{Context, Gate};
 
 /// `DELETE /api/databases/<id>/`, which names in its question and a text-mode note what the
@@ -203,7 +205,12 @@ fn without_credentials(response: &Response) -> Result<Value> {
 /// wait, here `get` of the new id. A wait would be worse: a run killed mid-wait would lose the
 /// one-time credentials.
 fn create(ctx: &Context<'_>, args: &DatabaseCreate) -> Result<Printed> {
-    require_reveal_or_file(ctx, args.reveal, args.credentials_dir.is_some())?;
+    require_reveal_or_file(
+        ctx,
+        args.reveal,
+        CREDENTIALS_DIR,
+        args.credentials_dir.is_some(),
+    )?;
     let request = Request::to(&databases::DATABASE_CREATE, [])
         .json(&databases::DatabaseCreateBody {
             tier: &args.tier,
@@ -459,7 +466,12 @@ fn env_file(
 /// included. It does not wait: operations that finish later get a status read, here `get` of the
 /// new id.
 fn restore(ctx: &Context<'_>, args: &DatabaseRestore) -> Result<Printed> {
-    require_reveal_or_file(ctx, args.reveal, args.credentials_dir.is_some())?;
+    require_reveal_or_file(
+        ctx,
+        args.reveal,
+        CREDENTIALS_DIR,
+        args.credentials_dir.is_some(),
+    )?;
     let id = args.database.database_id;
     let request =
         Request::to(&databases::DATABASE_RESTORE, [&id]).listed_by(DATABASES_LIST_COMMAND);

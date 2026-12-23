@@ -548,6 +548,31 @@ impl Error {
         .with_hint(rerun_hint(REVEAL, argv))
     }
 
+    /// [`Error::reveal_required`] for a command that can also write the secret to new files:
+    /// `file` is the flag and an example value, one shell word a caller can run as it is
+    /// (`--secret-file`, `secret.txt`), and `place` says where that puts the secret. The hint
+    /// puts the file first, since it keeps the secret off stdout and out of any transcript
+    /// (tenet 9), and names `--reveal` as the other way.
+    pub fn reveal_or_file_required(argv: &[String], file: [&str; 2], place: &str) -> Self {
+        let [file_flag, example] = file;
+        let hint = if argv.iter().any(|word| word.contains('?')) {
+            format!("pass `{file_flag} {example}` after the command")
+        } else {
+            format!("run `{}`", crate::phrase::command_line(argv, &file))
+        };
+        Self::without_hint(
+            Code::RevealRequired,
+            format!(
+                "the answer holds a secret, so the command needs `{file_flag}` to write it to a \
+                 file or `{REVEAL}` to print it"
+            ),
+        )
+        .with_hint(format!(
+            "{hint} to write the secret to {place} instead of stdout, or pass `{REVEAL}` to \
+             print it"
+        ))
+    }
+
     /// Subscribing to Hub again would charge twice (`replace_required`, exit 2). `argv` is
     /// the command line as given, which the hint repeats with `--replace`; a refusal the flag
     /// cannot get past (the double-subscribe window) replaces that hint with
@@ -1314,6 +1339,41 @@ mod tests {
         assert_eq!(Error::new(Failure::NotFound, "x").hint(), None);
         assert_eq!(Error::internal("x").code(), Code::Internal);
         assert_eq!(Error::usage("x", "y").http_status(), None);
+    }
+
+    /// A command that can write its secret to a file is refused with a hint that repeats it
+    /// with the file flag first, and names `--reveal` as the other way; one that cannot names
+    /// `--reveal` alone.
+    #[test]
+    fn a_reveal_refusal_names_the_file_flag_first_when_there_is_one() {
+        let argv = ["hermes", "launch", "--name", "t", "--yes"].map(String::from);
+        let file = ["--secret-file", "secret.txt"];
+        let error = Error::reveal_or_file_required(&argv, file, "a new file");
+        assert_eq!(error.code(), Code::RevealRequired);
+        assert_eq!(
+            error.hint(),
+            Some(
+                "run `hippius hermes launch --name t --yes --secret-file secret.txt` to write the \
+                 secret to a new file instead of stdout, or pass `--reveal` to print it"
+            )
+        );
+        assert!(error.message().contains("`--secret-file`"), "{error}");
+        // A command line with a query is not repeated (tenet 9): the hint names the flag alone.
+        let query = ["x", "/a/?token=t"].map(String::from);
+        let error = Error::reveal_or_file_required(&query, file, "a new file");
+        assert_eq!(
+            error.hint(),
+            Some(
+                "pass `--secret-file secret.txt` after the command to write the secret to a new \
+                 file instead of stdout, or pass `--reveal` to print it"
+            )
+        );
+        assert!(!error.hint().unwrap().contains("token"), "{error}");
+        let error = Error::reveal_required(&argv);
+        assert_eq!(
+            error.hint(),
+            Some("run `hippius hermes launch --name t --yes --reveal`")
+        );
     }
 
     /// A list-replace refusal repeats the command with `--remove-others` and names what that

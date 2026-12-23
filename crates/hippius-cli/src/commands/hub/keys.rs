@@ -16,7 +16,7 @@ use crate::commands::files::shown_once;
 use crate::commands::hub::{
     Issued, docker_login_command, issued_robot, with_provision_hint, without_robot_secrets,
 };
-use crate::commands::{Printed, print_list_with, print_with, require_reveal_or_file};
+use crate::commands::{Printed, SECRET_FILE, print_list_with, print_with, require_reveal_or_file};
 use crate::context::{Context, Gate};
 
 const KEYS_LIST_COMMAND: &str = "hippius hub keys list";
@@ -100,7 +100,12 @@ fn listed_key(row: Value, what: &str) -> Result<Value> {
 /// `POST /api/registry/keys/` (swagger `registry_keys_create`), body `{name, role,
 /// expires_days?}` as swagger's description gives it, `expires_days` only when the flag is.
 fn create(ctx: &Context<'_>, args: &KeyCreate) -> Result<Printed> {
-    require_reveal_or_file(ctx, args.secret.reveal, args.secret.path.is_some())?;
+    require_reveal_or_file(
+        ctx,
+        args.secret.reveal,
+        SECRET_FILE,
+        args.secret.path.is_some(),
+    )?;
     let body = hub::KeyCreateBody {
         name: &args.name,
         role: &args.role,
@@ -142,7 +147,7 @@ fn create(ctx: &Context<'_>, args: &KeyCreate) -> Result<Printed> {
 
 /// `POST /api/registry/keys/<id>/rotate/` (swagger `registry_keys_rotate_create`), no body.
 fn rotate(ctx: &Context<'_>, id: u64, reveal: bool, secret_file: Option<&Path>) -> Result<Printed> {
-    require_reveal_or_file(ctx, reveal, secret_file.is_some())?;
+    require_reveal_or_file(ctx, reveal, SECRET_FILE, secret_file.is_some())?;
     let request = Request::to(&hub::KEY_ROTATE, [&id])
         .listed_by(KEYS_LIST_COMMAND)
         .about(format!("rotate the secret of the Hub key `{id}`"));

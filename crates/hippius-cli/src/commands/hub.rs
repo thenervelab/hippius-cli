@@ -23,8 +23,8 @@ use crate::cli::{
 use crate::commands::files::{save_secret, shown_once};
 use crate::commands::list;
 use crate::commands::{
-    Printed, failed_part, print_body, print_body_or, print_envelope, print_with, require_public,
-    require_reveal_or_file, run_hint, set_up_first,
+    Printed, SECRET_FILE, failed_part, print_body, print_body_or, print_envelope, print_with,
+    require_public, require_reveal_or_file, run_hint, set_up_first,
 };
 use crate::context::{self, Context, Gate, Write, WritePlan};
 
@@ -817,7 +817,7 @@ fn update_namespace(ctx: &Context<'_>, visibility: Visibility, public: bool) -> 
 /// The secret keys stay, since printing the new secret is what the command is for, unless
 /// `--secret-file` names the file it goes to instead.
 fn rotate_robot(ctx: &Context<'_>, reveal: bool, secret_file: Option<&Path>) -> Result<Printed> {
-    require_reveal_or_file(ctx, reveal, secret_file.is_some())?;
+    require_reveal_or_file(ctx, reveal, SECRET_FILE, secret_file.is_some())?;
     let request = Request::to(&hub::ROBOT_ROTATE, [])
         .listed_by("hippius hub namespace robot get")
         .about("rotate the Hub robot secret");

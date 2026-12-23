@@ -240,9 +240,11 @@ pub(crate) enum Hermes {
     /// storage, and SayGM PAYG inference routing; hippius does not verify the attestation. When --monthly-cap or --daily-cap is passed, monthly_cap_micros and
     /// routine_daily_cap_micros are included atomically in the launch request body.
     ///
-    /// Because the answer carries the one-time dashboard_password, pass --reveal to print it on
-    /// stdout (alongside the exact hippius hermes tunnel <vm_id> command on stderr in text mode)
-    /// or --secret-file <path> to write dashboard_password exclusively to a new mode-0600 file.
+    /// Because the answer carries the one-time password, as session_token, dashboard_password,
+    /// or both, pass --secret-file <path> to write it exclusively to a new mode-0600 file, the
+    /// document naming it in session_token_file or dashboard_password_file, or --reveal to print
+    /// it on stdout; with both, it goes to the file only. Text mode notes the exact hippius
+    /// hermes tunnel <vm_id> command on stderr.
     /// With --sealed, the instance boots in customer key_mode bound to --guardian-pubkey or the
     /// local seal vault at ~/.config/hippius/seal_vault.json.
     #[command(alias = "create", after_help = examples(&[
@@ -304,9 +306,10 @@ pub(crate) enum Hermes {
     Model(HermesSetModel),
     /// Rotate a Hermes instance's dashboard password and return the new one-time password; needs --yes and --reveal or --secret-file
     ///
-    /// PATCH /api/hermes/instances/<vm_id>/ with rotate_dashboard_password true. Pass --reveal to
-    /// print the new one-time dashboard_password on stdout or --secret-file <path> to write it
-    /// exclusively to a new mode-0600 file.
+    /// PATCH /api/hermes/instances/<vm_id>/ with rotate_dashboard_password true. The answer
+    /// carries the new one-time password as session_token, dashboard_password, or both: pass
+    /// --secret-file <path> to write it exclusively to a new mode-0600 file, or --reveal to print
+    /// it on stdout; with both, it goes to the file only.
     #[command(after_help = examples(&[
         "hippius hermes rotate-password vm-1a2b --reveal --yes",
         "hippius hermes rotate-password vm-1a2b --secret-file hermes-new-pass.txt --yes",

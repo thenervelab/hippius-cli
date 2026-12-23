@@ -1,6 +1,6 @@
-//! `--secret-file`: the S3 token and Hub key creates and rotates, the Hub namespace create, and
-//! the Hub robot rotate write their one-time secret to a new private file instead of stdout
-//! (tenet 9), so it never reaches a log or an agent's transcript.
+//! `--secret-file`: the S3 token and Hub key creates and rotates, the Hub namespace create, the
+//! Hub robot rotate, and the Hermes launch write their one-time secret to a new private file
+//! instead of stdout (tenet 9), so it never reaches a log or an agent's transcript.
 
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
@@ -31,6 +31,13 @@ const KEY_ISSUED: &str = concat!(
 );
 
 const ROBOT_ROTATED: &str = r#"{"robot_login":"robot$acme","robot_secret":"s3cr3t-rotated"}"#;
+
+const HERMES_SECRET: &str = "one-time-hermes-pw";
+
+const HERMES_LAUNCHED: &str = concat!(
+    r#"{"vm_id":"vm-1a2b","state":"provisioning","default_model":"claude-opus-5-5","#,
+    r#""session_token":"one-time-hermes-pw"}"#
+);
 
 const PROVISIONED: &str =
     r#"{"namespace":"acme","robot_name":"robot$acme+push","robot_secret":"s3cr3t-rotated"}"#;
@@ -89,6 +96,13 @@ fn issuers() -> Vec<Issuer> {
             secret: ROBOT_SECRET,
             field: "robot_secret",
         },
+        Issuer {
+            path: "/api/hermes/instances/".to_owned(),
+            answer: HERMES_LAUNCHED.to_owned(),
+            argv: vec!["hermes", "launch", "--name", "t"],
+            secret: HERMES_SECRET,
+            field: "session_token",
+        },
     ]
 }
 
@@ -120,7 +134,8 @@ fn mode(path: &Path) -> u32 {
 
 /// Each command writes the secret alone, with no newline, to a new file of mode 0600, names
 /// the file in its place, and prints the secret nowhere. Naming the file is the reveal, so
-/// `--reveal` is not needed beside it, and is still taken.
+/// `--reveal` is not needed beside it, and is still taken: the file wins, and stdout still holds
+/// no secret (tenet 9).
 #[test]
 fn each_issuer_writes_the_secret_only_to_the_file() {
     for issuer in issuers() {
@@ -174,10 +189,10 @@ fn each_issuer_writes_the_secret_only_to_the_file() {
             let error = Hippius::against(&home, &server)
                 .run(&argv)
                 .fails(2, "reveal_required");
-            assert!(
-                error["hint"].as_str().expect("a hint").contains("--reveal"),
-                "{what}: {error}"
-            );
+            // The hint offers the file first, as it keeps the secret off stdout (tenet 9).
+            let hint = error["hint"].as_str().expect("a hint");
+            let file_at = hint.find("--secret-file secret.txt`").expect(hint);
+            assert!(hint[file_at..].contains("`--reveal`"), "{what}: {error}");
             assert!(server.requests().is_empty(), "{what}");
         }
     }
@@ -248,7 +263,8 @@ fn text_mode_notes_name_the_file() {
         "{}",
         run.stderr()
     );
-    for (n, issuer) in issuers[2..].iter().enumerate() {
+    // The Hub issuers; the Hermes launch's notes are checked in its own tests.
+    for (n, issuer) in issuers[2..6].iter().enumerate() {
         let what = issuer.argv.join(" ");
         let server = server_for(issuer, Reply::json(201, &issuer.answer));
         let file = home.path().join(format!("{n}.secret"));

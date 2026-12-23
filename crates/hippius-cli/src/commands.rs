@@ -1166,17 +1166,45 @@ pub(crate) fn status(ctx: &Context<'_>) -> Result<Printed> {
 /// Refuses a call that returns a secret unless `--reveal` was given (tenet 9).
 /// Under `--dry-run` nothing is sent, so nothing is revealed and the flag is not needed.
 pub(crate) fn require_reveal(ctx: &Context<'_>, reveal: bool) -> Result<()> {
-    require_reveal_or_file(ctx, reveal, false)
-}
-
-/// [`require_reveal`] for a command that can write the secret to new private files the
-/// caller named (`--secret-file`, `--credentials-dir`): naming them asks for the secret as
-/// plainly as `--reveal` does, and keeps it off stdout, so `to_file` counts as the reveal.
-pub(crate) fn require_reveal_or_file(ctx: &Context<'_>, reveal: bool, to_file: bool) -> Result<()> {
-    if reveal || to_file || ctx.dry_run() {
+    if reveal || ctx.dry_run() {
         Ok(())
     } else {
         Err(Error::reveal_required(ctx.args()))
+    }
+}
+
+/// A flag that writes a one-time secret to new private files in place of `--reveal`, as the
+/// `reveal_required` hint names it: the flag and an example value, a plain shell word, so the
+/// hint runs as written, and where that puts the secret.
+#[derive(Clone, Copy)]
+pub(crate) struct FileFlag([&'static str; 2], &'static str);
+
+/// `--secret-file` ([`crate::cli::OneTimeSecret`]).
+pub(crate) const SECRET_FILE: FileFlag = FileFlag(
+    ["--secret-file", "secret.txt"],
+    "that new file (any new path works)",
+);
+
+/// `--credentials-dir` of a database create and restore.
+pub(crate) const CREDENTIALS_DIR: FileFlag = FileFlag(
+    ["--credentials-dir", "db-credentials"],
+    "new files in that directory (an existing private one)",
+);
+
+/// [`require_reveal`] for a command that can write the secret to new private files the
+/// caller named (`file`): naming them asks for the secret as plainly as `--reveal` does, and
+/// keeps it off stdout, so `to_file` counts as the reveal, and wins when both are given. The
+/// refusal names `file` first, since it keeps the secret out of any transcript (tenet 9).
+pub(crate) fn require_reveal_or_file(
+    ctx: &Context<'_>,
+    reveal: bool,
+    file: FileFlag,
+    to_file: bool,
+) -> Result<()> {
+    if reveal || to_file || ctx.dry_run() {
+        Ok(())
+    } else {
+        Err(Error::reveal_or_file_required(ctx.args(), file.0, file.1))
     }
 }
 
