@@ -22,6 +22,7 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- `hippius mcp`: `hippius_cli_run` takes `hermes tunnel` with `--max-connections=N`, the value joined to the flag, as it took `--max-connections N`; it refused it as an unbounded daemon.
 - The Python (`hippius-sandbox`) and TypeScript (`@hippius/sandbox`) SDKs ran the first `hippius` on `PATH` with `HIPPIUS_TOKEN` in its environment and checked nothing about it, so the unrelated `hippius` script of the retired IPFS Python SDK (PyPI `hippius` 0.2.x) received the token. Before they run an executable, they now run `hippius --version` with no `HIPPIUS_*` variable in its environment and raise `HippiusBinaryError` unless it reports `hippius` `0.29.0` or newer (`MIN_CLI_VERSION`, as in `@hippius/mcp`). Output without the `hippius ` prefix, and prerelease or dev versions, are refused.
 
 ## [0.33.0] - 2026-12-21

@@ -2062,4 +2062,51 @@ mod tests {
         assert_eq!(bounded.stdout, "01234567");
         assert!(bounded.stderr.contains("exceeded MCP capture limit"));
     }
+
+    /// `hippius_cli_run` takes a bounded `hermes tunnel` with `--max-connections` in either
+    /// spelling clap takes, and still refuses the unbounded one: the flag after `--`, or a
+    /// longer flag that starts with the same name, bounds nothing.
+    #[test]
+    fn a_daemon_is_bounded_by_its_flag_with_the_value_joined_or_apart() {
+        let schema_doc = spec::schema(&[]).unwrap();
+        let cfg = default_cfg(false);
+        let ok_reply = || RunOutput {
+            exit_code: 0,
+            stdout: "{}".to_owned(),
+            stderr: String::new(),
+        };
+        let run = |command: [&str; 2], args: Value| {
+            call_with_mock(
+                &cfg,
+                &schema_doc,
+                "hippius_cli_run",
+                json!({"command": command, "args": args}),
+                ok_reply(),
+            )
+        };
+        for args in [
+            json!(["vm-1", "--max-connections", "2"]),
+            json!(["vm-1", "--max-connections=2"]),
+        ] {
+            let (reply, calls) = run(["hermes", "tunnel"], args.clone());
+            assert_eq!(reply["result"]["isError"], false, "{args}: {reply}");
+            assert_eq!(calls.len(), 1, "{args}");
+        }
+        for args in [
+            json!(["vm-1"]),
+            json!(["vm-1", "--max-connectionsx=2"]),
+            json!(["vm-1", "--", "--max-connections=2"]),
+        ] {
+            let (reply, calls) = run(["hermes", "tunnel"], args.clone());
+            assert_eq!(reply["result"]["isError"], true, "{args}: {reply}");
+            assert!(
+                reply["result"]["content"][0]["text"]
+                    .as_str()
+                    .unwrap()
+                    .contains("forbidden_command"),
+                "{args}: {reply}"
+            );
+            assert!(calls.is_empty(), "{args}");
+        }
+    }
 }

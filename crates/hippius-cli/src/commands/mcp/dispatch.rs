@@ -1854,8 +1854,13 @@ fn args_before_dd(raw_args: &[String]) -> &[String] {
     }
 }
 
+/// Whether the flag `target` is given before `--`, alone or with its value joined to it
+/// (`--max-connections=5`), the two spellings clap takes for a long flag.
 fn before_dd_has(raw_args: &[String], target: &str) -> bool {
-    args_before_dd(raw_args).iter().any(|w| w == target)
+    args_before_dd(raw_args).iter().any(|w| {
+        w.strip_prefix(target)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with('='))
+    })
 }
 
 fn has_remote_cmd_after_dd(raw_args: &[String]) -> bool {
