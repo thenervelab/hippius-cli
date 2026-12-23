@@ -401,10 +401,19 @@ fn vms_ssh_enforces_pre_auth_sha256_kex_probe_hash_known_hosts_no_and_secret_sto
         "vm-1a2b ssh-ed25519 YWJj\n"
     );
 
-    // 3b. Any other status is the remote command's: validation, with the status.
+    // 3b. Any other status is the remote command's: validation, with the status. The old
+    // `HIPPIUS_SSH_BIN` override is gone: the program it names never runs.
     drop(std::fs::remove_file(&argv_out));
+    let old_ran = home.path().join("old_ssh_ran");
+    let old_ssh = home.file(
+        "old_ssh.sh",
+        format!("#!/bin/sh\ntouch '{}'\n", old_ran.display()).as_bytes(),
+    );
+    std::fs::set_permissions(&old_ssh, std::fs::Permissions::from_mode(0o700))
+        .expect("chmod old ssh");
     let remote = Hippius::against(&home, &srv)
         .env("HIPPIUS_TEST_SSH_BIN", mock_ssh.to_str().expect("utf8"))
+        .env("HIPPIUS_SSH_BIN", old_ssh.to_str().expect("utf8"))
         .env("MOCK_SSH_EXIT", "3")
         .run(&["compute", "vms", "ssh", "vm-1a2b", "--", "false"])
         .fails(1, "validation");
@@ -413,6 +422,7 @@ fn vms_ssh_enforces_pre_auth_sha256_kex_probe_hash_known_hosts_no_and_secret_sto
     let ran = std::fs::read_to_string(&argv_out).expect("read ssh argv");
     assert!(ran.contains("===REAL===\n"), "{ran}");
     assert!(ran.ends_with("--\nvm-1a2b\nfalse\n"), "{ran}");
+    assert!(!old_ran.exists(), "HIPPIUS_SSH_BIN still runs");
 
     // 4. An unsupported fingerprint format fails closed.
     Hippius::against(&home, &srv)

@@ -82,19 +82,20 @@ runs:
         file "target/${TARGET}/release/hippius" | grep -Eq 'statically linked|static-pie linked'
 
     - name: No test seam
-      # A debug build reads HIPPIUS_TEST_POLL_INTERVAL_MS, which the test suite sets to shorten
-      # every wait (crates/hippius-cli/src/commands/poll.rs). The code that reads it is
-      # compiled only with debug assertions, so a release binary that holds the name was
-      # built with them on and would honour it. A missing binary fails too (grep exits 2).
+      # A debug build reads test hooks named HIPPIUS_TEST_*: the poll interval
+      # (crates/hippius-cli/src/commands/poll.rs), the ssh and ssh-keygen programs, the browser
+      # opener, and the extension release URL. The code that reads them is compiled only with
+      # debug assertions, so a release binary that holds the prefix was built with them on, or
+      # had a hook's cfg dropped, and would honour it. A missing binary fails too (grep exits 2).
       if: inputs.package == 'tarball'
       shell: bash
       env:
         TARGET: ${{ inputs.target }}
       run: |
         status=0
-        grep -qF HIPPIUS_TEST_POLL_INTERVAL_MS "target/${TARGET}/release/hippius" || status=$?
+        grep -qF HIPPIUS_TEST_ "target/${TARGET}/release/hippius" || status=$?
         if [ "${status}" -eq 0 ]; then
-          echo "::error::the release binary reads HIPPIUS_TEST_POLL_INTERVAL_MS: it was built with debug assertions"
+          echo "::error::the release binary holds a HIPPIUS_TEST_ test hook: it was built with debug assertions, or a hook lost its cfg"
           exit 1
         fi
         [ "${status}" -eq 1 ]

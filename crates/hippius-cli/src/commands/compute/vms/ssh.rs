@@ -212,7 +212,7 @@ fn session_failure(vm_id: &VmId, status: std::process::ExitStatus) -> Option<Err
     let failure = match (status.code(), status.signal()) {
         (Some(code), _) if code != SSH_OWN_FAILURE => Error::new(
             Failure::Validation,
-            format!("the remote command on the VM `{vm_id}` exited with status `{code}`"),
+            format!("the remote command or shell on the VM `{vm_id}` exited with status `{code}`"),
         ),
         (_, Some(signal)) => Error::new(
             Failure::Unavailable,
@@ -832,8 +832,9 @@ fn read_known_host_entries_for_vm(
             "remove the non-regular `known_hosts` entry",
         ));
     };
-    let mut text = String::new();
-    fs_ok(file.read_to_string(&mut text), "read", known_hosts)?;
+    let mut bytes = Vec::new();
+    fs_ok(file.read_to_end(&mut bytes), "read", known_hosts)?;
+    let text = known_hosts_text(&bytes, known_hosts)?;
     let mut entries = Vec::new();
     for line in text.lines() {
         let trimmed = line.trim();
@@ -851,6 +852,18 @@ fn read_known_host_entries_for_vm(
     Ok(entries)
 }
 
+/// Reads `known_hosts` bytes as text. A file that is not UTF-8 is `usage`, on the read that
+/// checks a pinned fingerprint as on the rewrite, and is left as it is.
+fn known_hosts_text<'b>(bytes: &'b [u8], known_hosts: &Path) -> Result<&'b str> {
+    let quoted = phrase::quote(known_hosts.display());
+    std::str::from_utf8(bytes).map_err(|_| {
+        Error::usage(
+            format!("{quoted} is not UTF-8 text, so hippius leaves it as it is"),
+            format!("remove the lines that are not UTF-8 text from {quoted}"),
+        )
+    })
+}
+
 /// Replaces every line of `known_hosts` whose host field names `vm_id` with `append_line`, or
 /// only removes them. The file is read and rewritten under its lock, through a temporary file,
 /// a sync, and a rename, so a crash or a concurrent run never leaves it cut short. A file that
@@ -861,19 +874,10 @@ fn write_filtered_known_hosts(
     vm_id: &str,
     append_line: Option<&str>,
 ) -> Result<()> {
-    rewrite_private_file(known_hosts, "HOME", KNOWN_HOSTS_GUARDED, |existing| {
-        let Ok(existing) = std::str::from_utf8(existing) else {
-            return Err(Error::usage(
-                format!(
-                    "{} is not UTF-8 text, so hippius does not rewrite it",
-                    phrase::quote(known_hosts.display())
-                ),
-                format!(
-                    "remove the lines that are not UTF-8 text from {}",
-                    phrase::quote(known_hosts.display())
-                ),
-            ));
-        };
+    let what = "the VM SSH `known_hosts` file";
+    let holds = "the host keys pinned for your VMs";
+    rewrite_private_file(known_hosts, "HOME", what, holds, |existing| {
+        let existing = known_hosts_text(existing, known_hosts)?;
         let mut out = String::with_capacity(existing.len());
         for line in existing.lines() {
             let host_field = line.split_ascii_whitespace().next().unwrap_or_default();
@@ -889,12 +893,6 @@ fn write_filtered_known_hosts(
         Ok(out.into_bytes())
     })
 }
-
-/// How the messages of [`rewrite_private_file`] name `known_hosts`, and what it holds.
-const KNOWN_HOSTS_GUARDED: (&str, &str) = (
-    "the VM SSH `known_hosts` file",
-    "the host keys pinned for your VMs",
-);
 
 /// Creates the probe's own `known_hosts` file, empty and mode `0600`, under a name no file has
 /// yet, never through a symlink.
@@ -1361,6 +1359,16 @@ mod tests {
             write_filtered_known_hosts(&kh, "vm-1", Some("vm-1 ssh-ed25519 TkVX")).unwrap_err();
         assert_eq!(refused.code(), hippius::Code::Usage, "{refused}");
         assert!(refused.message().contains("not UTF-8"), "{refused}");
+        assert_eq!(std::fs::read(&kh).unwrap(), not_utf8);
+
+        // A `SHA256:` fingerprint reads the file first, to look for a pinned key: the same
+        // file is the same `usage` refusal there, with the hint, and is not touched.
+        let sha = "SHA256:ungWv48Bz+pBQUDeXa4iI7ADYaOWF3qctBD/YfIAFa0";
+        let refused = prepare_host_key_checking(&kh, "vm-1", Some(sha)).unwrap_err();
+        assert_eq!(refused.code(), hippius::Code::Usage, "{refused}");
+        let (msg, hint) = (refused.message(), refused.hint().unwrap_or_default());
+        assert!(msg.contains("leaves it as it is"), "{refused}");
+        assert!(hint.starts_with("remove the lines"), "{refused}");
         assert_eq!(std::fs::read(&kh).unwrap(), not_utf8);
         let leftovers: Vec<_> = std::fs::read_dir(kh.parent().unwrap())
             .unwrap()
