@@ -1493,15 +1493,21 @@ mod tests {
             "{refused}"
         );
         std::fs::remove_dir(&kh).unwrap();
-        // Root is not stopped by the mode, so the create would succeed.
-        if !rustix::process::geteuid().is_root() {
-            std::fs::set_permissions(&vm_ssh_dir, Permissions::from_mode(0o500)).unwrap();
-            let denied = ensure_private_known_hosts_file(&vm_ssh_dir, &kh);
-            std::fs::set_permissions(&vm_ssh_dir, Permissions::from_mode(0o700)).unwrap();
-            let denied = denied.unwrap_err();
-            assert_eq!(denied.code(), hippius::Code::Internal, "{denied}");
-            assert!(denied.message().starts_with("cannot create "), "{denied}");
-        }
+        // Root is not stopped by the mode, so its create succeeds. No branch on it: a branch
+        // that CI never takes would be an uncovered line.
+        let root = rustix::process::geteuid().is_root();
+        std::fs::set_permissions(&vm_ssh_dir, Permissions::from_mode(0o500)).unwrap();
+        let denied = ensure_private_known_hosts_file(&vm_ssh_dir, &kh);
+        std::fs::set_permissions(&vm_ssh_dir, Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(denied.is_ok(), root, "{denied:?}");
+        let denied = denied.err().map(|e| (e.code(), e.message().to_owned()));
+        assert!(
+            root || denied
+                .as_ref()
+                .is_some_and(|(code, message)| *code == hippius::Code::Internal
+                    && message.starts_with("cannot create ")),
+            "{denied:?}"
+        );
         drop(std::fs::remove_dir_all(&home));
     }
 
