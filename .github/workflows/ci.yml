@@ -68,13 +68,11 @@ jobs:
     # src/ and build.rs must run under it: unit tests and the binary that the integration
     # tests spawn both count. Linux, because the /dev/full test is the only way to reach the
     # failed-write path. On macOS the gate misses that path. Linux has no second,
-    # uninstrumented run: the code under test is the same.
+    # uninstrumented run: the code under test is the same. It is built unoptimized, unlike
+    # test-macos: at opt-level 1 the same suite reported 189 lines and 22 functions as never
+    # run (measured on #285), so the gate would read optimized-away counters as missing tests.
     runs-on: ubuntu-latest
     timeout-minutes: 60
-    #
-    # Unoptimized, unlike test-macos: at opt-level 1 the same suite reported 189 lines and 22
-    # functions as never run (measured on #285), so the gate would read optimized-away
-    # counters as missing tests.
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
