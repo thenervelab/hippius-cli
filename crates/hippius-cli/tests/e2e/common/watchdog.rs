@@ -13,19 +13,26 @@ use std::time::{Duration, Instant};
 /// out, plus a VM wait's 2 s polls, on a loaded host running a debug build.
 pub(crate) const RUN_DEADLINE: Duration = Duration::from_secs(120);
 
+/// How long the output pipes may stay open once `hippius` has ended, in seconds. Arbitrary: a
+/// process that `hippius` started and that still holds its stdout or stderr (a mock `ssh`, a
+/// browser opener) would otherwise keep the pipe readers, and so the test, waiting for ever.
+const DRAIN: Duration = Duration::from_secs(10);
+
 /// Waits for `child`, which runs `hippius <args>`, writing `stdin` to its piped stdin and
 /// reading its piped stdout and stderr meanwhile, so no pipe fills while another is
 /// waited on. A pipe the child does not have reads as empty.
 ///
 /// Past [`RUN_DEADLINE`] the child is killed and the test fails, naming itself, the
-/// arguments, and the stderr read so far.
+/// arguments, and the stderr read so far. When a pipe is still open [`DRAIN`] after the child
+/// ended, the test fails naming the run, rather than wait on it.
 pub(crate) fn finish(child: Child, stdin: Option<Vec<u8>>, args: &[&str]) -> Output {
-    finish_within(RUN_DEADLINE, child, stdin, args)
+    finish_within(RUN_DEADLINE, DRAIN, child, stdin, args)
 }
 
-/// [`finish`] with the deadline `limit`.
+/// [`finish`] with the deadline `limit` and the drain limit `drain_limit`.
 fn finish_within(
     limit: Duration,
+    drain_limit: Duration,
     mut child: Child,
     stdin: Option<Vec<u8>>,
     args: &[&str],
@@ -50,23 +57,45 @@ fn finish_within(
     let stdout = child.stdout.take().map(|pipe| drain(pipe, closed.clone()));
     let stderr = child.stderr.take().map(|pipe| drain(pipe, closed.clone()));
     drop(closed);
-    // The pipes close when `hippius` exits, so this waits without polling, and the exit
-    // itself follows at once.
+    // The pipes close when `hippius` exits, so this mostly waits on them, checking for the
+    // exit every 50 ms in case a process `hippius` started keeps a pipe open.
     let pipes = usize::from(stdout.is_some()) + usize::from(stderr.is_some());
-    let closed_in_time = (0..pipes).all(|_| eof.recv_timeout(left(deadline)).is_ok());
+    let mut closed = 0;
     let exited = loop {
+        if closed < pipes {
+            if eof
+                .recv_timeout(left(deadline).min(Duration::from_millis(50)))
+                .is_ok()
+            {
+                closed += 1;
+                continue;
+            }
+        } else {
+            std::thread::sleep(Duration::from_millis(2));
+        }
         if let Some(status) = child.try_wait().expect("poll hippius") {
             break Some(status);
         }
-        if !closed_in_time || Instant::now() >= deadline {
+        if Instant::now() >= deadline {
             break None;
         }
-        std::thread::sleep(Duration::from_millis(2));
     };
     let status = exited.unwrap_or_else(|| {
         child.kill().expect("kill a hippius past its deadline");
         child.wait().expect("reap the killed hippius")
     });
+    // Only `hippius` is killed: a process it started may still hold a pipe, and a reader of
+    // that pipe would never return. Such a test fails here, its reader threads left behind.
+    while closed < pipes && eof.recv_timeout(drain_limit).is_ok() {
+        closed += 1;
+    }
+    assert!(
+        closed == pipes,
+        "{}: `hippius {}` ended, but a process it started still held its stdout or stderr \
+         open {drain_limit:?} later",
+        std::thread::current().name().unwrap_or("a test"),
+        args.join(" ")
+    );
     let joined = |reader: Option<JoinHandle<Vec<u8>>>| {
         reader.map_or_else(Vec::new, |r| {
             r.join().expect("a pipe reader does not panic")
@@ -138,7 +167,7 @@ fn a_run_past_its_deadline_is_killed_and_named() {
     };
     let limit = Duration::from_millis(300);
     let waiting = spawn("echo started >&2; exec sleep 600");
-    let failed = std::panic::catch_unwind(|| finish_within(limit, waiting, None, &["wait"]))
+    let failed = std::panic::catch_unwind(|| finish_within(limit, DRAIN, waiting, None, &["wait"]))
         .expect_err("a run past its deadline fails");
     let message = failed
         .downcast_ref::<String>()
@@ -149,8 +178,46 @@ fn a_run_past_its_deadline_is_killed_and_named() {
         "{message}"
     );
     let echo = spawn("cat; echo done >&2");
-    let output = finish_within(RUN_DEADLINE, echo, Some(b"typed".to_vec()), &["echo"]);
+    let output = finish_within(
+        RUN_DEADLINE,
+        DRAIN,
+        echo,
+        Some(b"typed".to_vec()),
+        &["echo"],
+    );
     assert_eq!(output.stdout, b"typed");
     assert_eq!(output.stderr, b"done\n");
     assert!(output.status.success());
+}
+
+/// A run whose child left a process holding its stdout fails, naming the run, instead of
+/// waiting for that process; a killed run's own pipes close at once.
+#[test]
+fn a_pipe_held_past_the_run_fails_the_test_instead_of_hanging() {
+    use std::process::{Command, Stdio};
+
+    // `sh` stands in for a `hippius` that starts a process which outlives it, as a mock
+    // `ssh` can; the process holds stdout and stderr for 5 seconds, past the 200 ms drain.
+    let started = Instant::now();
+    let child = Command::new("sh")
+        .args(["-c", "sleep 5 & exit 0"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn sh");
+    let drain = Duration::from_millis(200);
+    let failed =
+        std::panic::catch_unwind(|| finish_within(RUN_DEADLINE, drain, child, None, &["leak"]))
+            .expect_err("a held pipe fails the run");
+    let message = failed
+        .downcast_ref::<String>()
+        .expect("a formatted message");
+    assert!(
+        message.contains("`hippius leak` ended, but a process it started still held its stdout"),
+        "{message}"
+    );
+    assert!(
+        started.elapsed() < Duration::from_secs(5),
+        "it did not wait for the process"
+    );
 }
