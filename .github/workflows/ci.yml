@@ -130,7 +130,9 @@ jobs:
     # changed function in small ways and fails when the library's tests still pass, which
     # means they do not check that code. The library crate only: every mutant reruns the tests
     # of its crate, which take seconds for `hippius` and many minutes for the binary's e2e
-    # suite. Advisory until it has run green for a while.
+    # suite. Advisory: it is not a required check and has no continue-on-error, so a missed
+    # mutant shows a red check that does not block a merge. Much library code is checked only
+    # by the binary's e2e suite, so expect missed mutants on library diffs for a while.
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 60
@@ -140,10 +142,9 @@ jobs:
           # The whole history, so the diff against the base branch can be taken.
           fetch-depth: 0
           persist-credentials: false
+      # No rust-cache: its key holds the job id, and this job runs only on pull requests, so
+      # no run on main would ever save a cache for it to restore.
       - run: rustup toolchain install
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0  # v2.9.3
-        with:
-          save-if: false
       - uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112  # v2.91.5
         with:
           tool: cargo-mutants@27.1.0

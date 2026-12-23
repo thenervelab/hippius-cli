@@ -23,7 +23,7 @@ pub(crate) use fixtures::{
     BILLING, OWN_ACCOUNT, PROJECT, VM, docker_logins, imf_fixdate, parsed, permission_bits_apply,
     unix_now,
 };
-pub(crate) use watchdog::{finish, finished};
+pub(crate) use watchdog::{RUN_DEADLINE, finish, finished};
 
 /// The token every test uses. Every run asserts it never appears in any output.
 pub(crate) const TOKEN: &str = "tok_secret_0123456789abcdefghijklmnopqrstuv";
@@ -770,7 +770,7 @@ pub(crate) const POLL_MS: u64 = 50;
 
 /// The stream on which a serving run ([`Hippius::run_serving`]) prints the line that says where
 /// it listens: stdout in JSON mode, stderr in text mode.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug)]
 pub(crate) enum Announced {
     OnStdout,
     OnStderr,
@@ -927,7 +927,10 @@ impl Hippius {
     /// tunnel`: `serve` gets the first line `hippius` prints on the `announced` stream (where it
     /// listens) while it runs, and the run's output then holds every line, that one included. A
     /// run that ends before it prints a line is not served; its output says why. The run keeps
-    /// the deadline and the checks of every run, and is killed when `serve` panics.
+    /// the checks of every run. Its deadline ([`RUN_DEADLINE`]) bounds the wait for the first
+    /// line, and then starts again once `serve` returns: `serve` itself has none, so it bounds
+    /// its own I/O, as a stream with read and write timeouts does. `hippius` is killed and
+    /// reaped when no first line comes in time or `serve` panics.
     pub(crate) fn run_serving(
         self,
         args: &[&str],
@@ -950,9 +953,11 @@ impl Hippius {
                 drop(pipe.read_to_end(&mut bytes));
                 bytes
             });
-            let line = line
-                .recv_timeout(watchdog::RUN_DEADLINE)
-                .expect("hippius prints a line or closes the stream in time");
+            let Ok(line) = line.recv_timeout(RUN_DEADLINE) else {
+                drop(child.kill());
+                drop(child.wait());
+                panic!("hippius {args:?} printed no line on {announced:?} within {RUN_DEADLINE:?}");
+            };
             if !line.is_empty() {
                 let served =
                     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| serve(&line)));

@@ -16,8 +16,8 @@ use hippius::sandbox::test_support::{spawn_mock_hermes_gate, test_hermes_gate_ce
 use serde_json::{Value, json};
 
 use crate::common::{
-    Announced, BILLING, Hippius, Home, MEMBER, PROJECT, Reply, Run, Server, no_server,
-    route_each_of, route_of,
+    Announced, BILLING, Hippius, Home, MEMBER, PROJECT, RUN_DEADLINE, Reply, Run, Server,
+    no_server, route_each_of, route_of,
 };
 
 fn hex_lower(bytes: &[u8]) -> String {
@@ -1047,7 +1047,10 @@ fn closed_ws_origin() -> String {
 }
 
 /// A connection to the tunnel that `listening`, its first line, says it listens on: the JSON
-/// `listening` document on stdout, or the text-mode `forwarding` line on stderr.
+/// `listening` document on stdout, or the text-mode `forwarding` line on stderr. Each read and
+/// write on it fails after [`RUN_DEADLINE`], because the run's own deadline does not cover a
+/// `serve` closure ([`Hippius::run_serving`]): a tunnel that accepts and then stalls fails the
+/// test instead of holding the test binary.
 fn connect_to_tunnel(listening: &str) -> TcpStream {
     let port = match serde_json::from_str::<Value>(listening) {
         Ok(document) => document["listening"]["local_port"]
@@ -1060,7 +1063,14 @@ fn connect_to_tunnel(listening: &str) -> TcpStream {
             .and_then(|(port, _)| port.parse().ok())
             .unwrap_or_else(|| panic!("no loopback address in {listening}")),
     };
-    TcpStream::connect(("127.0.0.1", port)).expect("connect to the tunnel's listener")
+    let stream = TcpStream::connect(("127.0.0.1", port)).expect("connect to the tunnel's listener");
+    stream
+        .set_read_timeout(Some(RUN_DEADLINE))
+        .expect("a nonzero read timeout");
+    stream
+        .set_write_timeout(Some(RUN_DEADLINE))
+        .expect("a nonzero write timeout");
+    stream
 }
 
 /// Asserts that a JSON-mode tunnel run printed its `listening` line, then the final document

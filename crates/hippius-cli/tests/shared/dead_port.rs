@@ -38,7 +38,8 @@ fn closed_port() -> SocketAddrV4 {
 /// So the port is one below the range the kernel picks a port 0 from
 /// (`net.inet.ip.portrange.first`, 49152 by default): no socket this process binds to port
 /// 0 can get it. Where nothing listens there, a connection is refused at once; the first such
-/// port counting down from the range is used, and it is checked to refuse.
+/// port counting down from the range is used, and it is checked to refuse. The port is not
+/// held: another process that binds that exact port after the check could still take it.
 #[cfg(not(target_os = "linux"))]
 fn closed_port() -> SocketAddrV4 {
     use std::net::{SocketAddr, TcpStream};
@@ -57,7 +58,7 @@ fn closed_port() -> SocketAddrV4 {
 /// The lowest port the kernel picks for a socket bound to port 0.
 #[cfg(not(target_os = "linux"))]
 fn ephemeral_first() -> u16 {
-    let output = std::process::Command::new("sysctl")
+    let output = std::process::Command::new("/usr/sbin/sysctl")
         .args(["-n", "net.inet.ip.portrange.first"])
         .output()
         .expect("run sysctl");
@@ -69,7 +70,7 @@ fn ephemeral_first() -> u16 {
 }
 
 /// No socket this process binds to port 0 can take the closed port, and a connection to it is
-/// refused at once (hippius-cli#257: on macOS the port was released and could be reused).
+/// refused at once (on macOS the port used to be released and could be reused).
 #[test]
 fn no_socket_bound_to_port_0_can_take_the_closed_port() {
     use std::net::{SocketAddr, TcpListener, TcpStream};
