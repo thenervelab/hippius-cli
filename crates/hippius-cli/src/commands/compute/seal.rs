@@ -332,7 +332,7 @@ fn init_cmd(ctx: &Context<'_>, args: &SealInit) -> Result<Printed> {
             "write down this 24-word BIP-39 recovery phrase offline; Hippius holds zero copy of \
              customer disk keys",
         );
-        output::note_or_fail(&phrase_words).map_err(|err| phrase_not_shown(&err))?;
+        output::note_or_fail(&phrase_words).map_err(phrase_not_shown)?;
         let created =
             SealVaultFile::create_exclusive(&vpath, &seed, &passphrase, DEFAULT_PBKDF2_ITERATIONS)
                 .map_err(disown_shown_phrase)?;
@@ -345,10 +345,14 @@ fn init_cmd(ctx: &Context<'_>, args: &SealInit) -> Result<Printed> {
 
 /// The failure of a `seal init` whose phrase could not be written to stderr: no vault exists
 /// yet, so the command can run again with `--mnemonic-out`.
-fn phrase_not_shown(err: &std::io::Error) -> Error {
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "a `map_err` adapter: it takes the error as `map_err` hands it over"
+)]
+fn phrase_not_shown(err: std::io::Error) -> Error {
     Error::internal(format!(
         "cannot show the 24-word recovery phrase on stderr, so no seal vault was created: {}",
-        phrase::io_reason(err)
+        phrase::io_reason(&err)
     ))
     .with_hint(
         "run the command again with `--mnemonic-out <path>` to save the phrase to a new \
@@ -757,7 +761,7 @@ pub(in crate::commands) fn auto_unlock_sealed_first_boot(
     vault_and_ovmf: (&UnlockedSealVault, Option<&[u8]>),
     timeout: Duration,
 ) -> Result<(Value, Duration)> {
-    let spath = state_path().map_err(|err| after_launch(err, launched.clone()))?;
+    let spath = launched_state_path(home_dir(), &launched)?;
     auto_unlock_sealed_first_boot_with_roots(
         ctx,
         client,
@@ -819,6 +823,15 @@ fn auto_unlock_sealed_first_boot_with_roots(
         .saturating_sub(start.elapsed())
         .max(Duration::from_secs(1));
     Ok((latest, remaining))
+}
+
+/// The seal state path under `home`, for the first-boot unlock of the launched VM `launched`:
+/// a failure keeps the VM on stdout ([`after_launch`]).
+fn launched_state_path(home: Option<PathBuf>, launched: &Value) -> Result<PathBuf> {
+    match default_state_path(home) {
+        Ok(path) => Ok(path),
+        Err(err) => Err(after_launch(err, launched.clone())),
+    }
 }
 
 /// `err`, a failure after the launch went through, with the launched VM `doc` on stdout and
@@ -1200,7 +1213,7 @@ mod tests {
     /// Each way `seal init` can fail after it made the phrase says what became of the phrase.
     #[test]
     fn init_failures_say_what_became_of_the_phrase() {
-        let shown = phrase_not_shown(&std::io::Error::other("closed"));
+        let shown = phrase_not_shown(std::io::Error::other("closed"));
         assert_eq!(shown.code(), Code::Internal);
         assert!(
             shown.message().contains("no seal vault was created"),
@@ -1244,6 +1257,19 @@ mod tests {
         assert_eq!(
             ListRead(None).timed_out().unwrap_err().code(),
             Code::Timeout
+        );
+    }
+
+    #[test]
+    fn a_launch_without_home_keeps_the_vm() {
+        let vm = json!({"vm_id": "vm-1"});
+        let err = launched_state_path(None, &vm).unwrap_err();
+        assert_eq!(err.code(), Code::PartialFailure);
+        assert_eq!(err.stdout(), Some(&vm));
+        assert!(
+            launched_state_path(Some(PathBuf::from("/home/u")), &vm)
+                .unwrap()
+                .ends_with("seal_state.json")
         );
     }
 
