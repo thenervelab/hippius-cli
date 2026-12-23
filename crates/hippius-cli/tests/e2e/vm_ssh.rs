@@ -244,7 +244,19 @@ fn vms_ssh_enforces_pre_auth_sha256_kex_probe_hash_known_hosts_no_and_secret_sto
             id_file.to_str().expect("utf8"),
         ])
         .ok();
-    assert_eq!(dry["requests"].as_array().expect("reqs").len(), 1);
+    // Each connection mints its own single-use ticket: this run's read of the login user and
+    // host key, the host-key probe's, and the session's.
+    let reqs = dry["requests"].as_array().expect("reqs");
+    assert_eq!(reqs.len(), 3, "{dry}");
+    for req in reqs {
+        assert!(
+            req["url"]
+                .as_str()
+                .expect("url")
+                .ends_with("/api/compute/vms/vm-1a2b/ssh-ticket/"),
+            "{req}"
+        );
+    }
 
     let expected_sha = "SHA256:ungWv48Bz+pBQUDeXa4iI7ADYaOWF3qctBD/YfIAFa0";
     let srv = Server::start(vec![route_each_of(
@@ -277,11 +289,24 @@ fn vms_ssh_enforces_pre_auth_sha256_kex_probe_hash_known_hosts_no_and_secret_sto
                 })
                 .to_string(),
             ),
-            // 3. Subsequent non-zero real ssh exit maps to exit 1 unavailable.
+            // 3. `ssh` itself fails (255): unavailable, after the pinned session started.
             Reply::json(
                 200,
                 &json!({
                     "ticket": "tkt_ssh_cmd_3",
+                    "ws_url": "ws://127.0.0.1:19999/ws/compute/vms/vm-1a2b/terminal/",
+                    "vm_id": "vm-1a2b",
+                    "default_user": "ubuntu",
+                    "host_key_fingerprint": "ssh-ed25519 YWJj server",
+                    "expires_in": 60,
+                })
+                .to_string(),
+            ),
+            // 3b. The remote command fails (3): validation, with its status.
+            Reply::json(
+                200,
+                &json!({
+                    "ticket": "tkt_ssh_cmd_3b",
                     "ws_url": "ws://127.0.0.1:19999/ws/compute/vms/vm-1a2b/terminal/",
                     "vm_id": "vm-1a2b",
                     "default_user": "ubuntu",
@@ -354,18 +379,48 @@ fn vms_ssh_enforces_pre_auth_sha256_kex_probe_hash_known_hosts_no_and_secret_sto
         "{real_part}"
     );
 
-    // 3. Non-zero ssh exit maps to exit 1 unavailable, and bad fingerprint format fails closed.
-    Hippius::against(&home, &srv)
+    // 3. `ssh`'s own failure (255) is unavailable; the session ran, pinned to the API's key.
+    drop(std::fs::remove_file(&argv_out));
+    let own = Hippius::against(&home, &srv)
         .env("HIPPIUS_SSH_BIN", mock_ssh.to_str().expect("utf8"))
         .env("MOCK_SSH_EXIT", "255")
         .run(&["compute", "vms", "ssh", "vm-1a2b"])
         .fails(1, "unavailable");
+    assert_eq!(own["side_effects"], "partial", "{own}");
+    assert_eq!(own["details"]["exit_status"], 255, "{own}");
+    let pinned = std::fs::read_to_string(&argv_out).expect("read ssh argv");
+    let pinned_real = pinned.split("===REAL===\n").nth(1).expect("real ssh ran");
+    assert!(!pinned.contains("===PROBE==="), "{pinned}");
+    assert!(
+        pinned_real.contains("StrictHostKeyChecking=yes"),
+        "{pinned_real}"
+    );
+    let known_hosts = home.path().join(".config/hippius/vm_ssh/known_hosts");
+    assert_eq!(
+        std::fs::read_to_string(&known_hosts).expect("read known_hosts"),
+        "vm-1a2b ssh-ed25519 YWJj\n"
+    );
+
+    // 3b. Any other status is the remote command's: validation, with the status.
+    drop(std::fs::remove_file(&argv_out));
+    let remote = Hippius::against(&home, &srv)
+        .env("HIPPIUS_SSH_BIN", mock_ssh.to_str().expect("utf8"))
+        .env("MOCK_SSH_EXIT", "3")
+        .run(&["compute", "vms", "ssh", "vm-1a2b", "--", "false"])
+        .fails(1, "validation");
+    assert_eq!(remote["side_effects"], "partial", "{remote}");
+    assert_eq!(remote["details"]["exit_status"], 3, "{remote}");
+    let ran = std::fs::read_to_string(&argv_out).expect("read ssh argv");
+    assert!(ran.contains("===REAL===\n"), "{ran}");
+    assert!(ran.ends_with("--\nvm-1a2b\nfalse\n"), "{ran}");
+
+    // 4. An unsupported fingerprint format fails closed.
     Hippius::against(&home, &srv)
         .env("HIPPIUS_SSH_BIN", mock_ssh.to_str().expect("utf8"))
         .run(&["compute", "vms", "ssh", "vm-1a2b"])
         .fails(1, "validation");
 
-    // 4. `~/.config/hippius/vm_ssh/id_ed25519` is protected in `secret_store_paths()`:
+    // 5. `~/.config/hippius/vm_ssh/id_ed25519` is protected in `secret_store_paths()`:
     // `sandbox cp` refuses uploading it, while `vms ssh --dry-run` accepts it as `--identity-file`.
     let default_vm_key = home.path().join(".config/hippius/vm_ssh/id_ed25519");
     std::fs::write(

@@ -83,6 +83,46 @@ pub fn read_private_file(
     PrivateFile::load(path, guarded)
 }
 
+/// Rewrites the private file at `path` under its lock: reads it as [`read_private_file`]
+/// does (empty when it does not exist yet), hands the bytes to `edit`, and writes what
+/// `edit` returns through a temporary file, a sync, and a rename, as the config file is
+/// written (tenet 8). `variable` is the environment variable whose value names the file's
+/// place, such as `HOME`, for the hints. The directory must exist already; nothing is
+/// created above the file. An error from `edit` writes nothing. Blocks while another run of
+/// `hippius` holds the lock.
+///
+/// # Errors
+///
+/// `usage` when a check refuses the file or its directory, or the directory is missing, with
+/// the `chmod` that fixes it where one does; the error `edit` returns; `internal` when the
+/// write or sync fails for another reason.
+pub fn rewrite_private_file(
+    path: &Path,
+    variable: &'static str,
+    (what, holds): (&'static str, &'static str),
+    edit: impl FnOnce(&[u8]) -> Result<Vec<u8>>,
+) -> Result<()> {
+    let guarded = Guarded {
+        what,
+        holds,
+        included: None,
+        named_by: NamedBy::Variable(variable),
+    };
+    let Some(file) = PrivateFile::existing(path, guarded)? else {
+        return Err(Error::usage(
+            format!(
+                "the directory of {what} {} does not exist",
+                quote_path(path)
+            ),
+            format!("create the directory with `chmod 700`, or set `{variable}` to another one"),
+        ));
+    };
+    let _lock = file.lock()?;
+    let old = file.read()?.unwrap_or_default();
+    let new = edit(&old)?;
+    file.write(&new)
+}
+
 /// Creates `dir` and each missing directory above it, each with mode `0700`, and sets that
 /// mode again on each one it created, since `mkdir` masks it with the umask: under `0277`
 /// the directory would be `0500`, and no file could be created in it. A directory that

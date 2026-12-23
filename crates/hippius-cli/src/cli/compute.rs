@@ -303,9 +303,13 @@ pub(crate) enum Vms {
     /// Preflights POST /api/compute/vms/<vm_id>/ssh-ticket/ to verify the VM is running and read
     /// its default_user and host_key_fingerprint, prepares ~/.config/hippius/vm_ssh/ (mode 0700)
     /// and ~/.config/hippius/vm_ssh/known_hosts (mode 0600), and starts system ssh with
-    /// ProxyCommand pointing back to hippius compute vms ssh-proxy <vm_id>. API tokens stay in the
-    /// config file or HIPPIUS_TOKEN environment variable and never appear in argv. Pass remote
-    /// command arguments after -- to run one command and exit.
+    /// ProxyCommand pointing back to hippius compute vms ssh-proxy <vm_id>, which mints its own
+    /// single-use ticket for each connection: the session, and a host-key probe first when
+    /// known_hosts does not pin the key the API names. API tokens stay in the config file or
+    /// HIPPIUS_TOKEN environment variable and never appear in argv. Pass remote command
+    /// arguments after -- to run one command and exit. A status of 255 from ssh is unavailable;
+    /// any other non-zero status is the remote command's, validation with the status in
+    /// details.exit_status.
     #[command(after_help = examples(&[
         "hippius compute vms ssh vm-1a2b",
         "hippius compute vms ssh vm-1a2b --user ubuntu --identity-file id_ed25519",
