@@ -377,12 +377,19 @@ impl Server {
         let base = url.clone();
         let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let stopped = Arc::clone(&stop);
+        let routes = Arc::new(routes);
+        let base = Arc::new(base);
+        // Each connection on a thread of its own, so a `Reply::never` or a hook that waits
+        // holds only its own request, not every other one sent to the server meanwhile.
         std::thread::spawn(move || {
             for stream in listener.incoming().flatten() {
                 if stopped.load(std::sync::atomic::Ordering::Acquire) {
                     break;
                 }
-                serve(&stream, &routes, &recorded, &base);
+                let routes = Arc::clone(&routes);
+                let recorded = Arc::clone(&recorded);
+                let base = Arc::clone(&base);
+                std::thread::spawn(move || serve(&stream, &routes, &recorded, &base));
             }
         });
         Self {
@@ -457,7 +464,24 @@ fn snapshot(requests: &Mutex<Vec<Recorded>>) -> Vec<Recorded> {
 
 fn serve(stream: &TcpStream, routes: &[Route], recorded: &Mutex<Vec<Recorded>>, base: &str) {
     let mut reader = BufReader::new(stream);
+    // A connection closed before its first byte sent no request: the drop of a [`Server`]
+    // wakes its accept thread that way.
+    if reader.fill_buf().is_ok_and(<[u8]>::is_empty) {
+        return;
+    }
     let Some(mut request) = read_request(&mut reader) else {
+        // Recorded unrouted, so the drop of the server fails the test: a request the server
+        // cannot read would otherwise pass for a network failure.
+        recorded
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(unreadable());
+        let mut stream = stream;
+        drop(
+            stream.write_all(
+                b"HTTP/1.1 400 Scripted\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            ),
+        );
         return;
     };
     let route = routes.iter().find(|r| {
@@ -513,6 +537,18 @@ fn serve(stream: &TcpStream, routes: &[Route], recorded: &Mutex<Vec<Recorded>>, 
     head.push_str("\r\n");
     drop(stream.write_all(head.as_bytes()));
     drop(stream.write_all(&body));
+}
+
+/// The record of a request the server could not read: an unrouted one, named so.
+fn unreadable() -> Recorded {
+    Recorded {
+        method: "<unreadable>".to_owned(),
+        target: "<a request the test server could not read>".to_owned(),
+        headers: Vec::new(),
+        body: Vec::new(),
+        routed: false,
+        received: Instant::now(),
+    }
 }
 
 fn read_request(reader: &mut BufReader<&TcpStream>) -> Option<Recorded> {
@@ -1258,6 +1294,9 @@ impl Run {
         std::str::from_utf8(&self.0.stderr).expect("stderr is UTF-8")
     }
 
+    /// The stdout document, with no check of the exit code or of stderr: a run that fails
+    /// and still prints a document passes. Use [`Run::ok`] or [`Run::fails`], which check
+    /// both, unless the test asserts the exit code itself.
     pub(crate) fn json(&self) -> Value {
         serde_json::from_slice(&self.0.stdout)
             .unwrap_or_else(|e| panic!("stdout is not JSON ({e}): {}", self.stdout()))
@@ -1714,6 +1753,45 @@ fn a_server_refuses_an_unscripted_request_when_it_drops() {
     assert_eq!(
         payload.downcast_ref::<&str>(),
         Some(&"the test's own failure")
+    );
+}
+
+/// A request the server cannot read is recorded, so it fails the test when the server drops,
+/// and a connection that sends nothing is not; a request held by `Reply::never` does not hold
+/// the next one.
+#[test]
+fn a_server_records_an_unreadable_request_and_serves_connections_apart() {
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+
+    let server = Server::start(vec![
+        route("GET", "/slow/", Reply::never()),
+        route("GET", "/fast/", Reply::json(200, "{}")),
+    ]);
+    let address = server.url().trim_start_matches("http://").to_owned();
+    drop(TcpStream::connect(&address).expect("connect"));
+    let mut held = TcpStream::connect(&address).expect("connect");
+    let head = |path: &str| format!("GET {path} HTTP/1.1\r\nUser-Agent: {USER_AGENT}\r\n\r\n");
+    held.write_all(head("/slow/").as_bytes()).expect("send");
+    let mut fast = TcpStream::connect(&address).expect("connect");
+    fast.write_all(head("/fast/").as_bytes()).expect("send");
+    let mut answer = String::new();
+    fast.read_to_string(&mut answer)
+        .expect("an answer while /slow/ is held");
+    assert!(answer.starts_with("HTTP/1.1 200 "), "{answer}");
+    drop(held);
+    let mut garbled = TcpStream::connect(&address).expect("connect");
+    garbled.write_all(b"GET\r\n\r\n").expect("send");
+    let mut refused = String::new();
+    garbled.read_to_string(&mut refused).expect("an answer");
+    assert!(refused.starts_with("HTTP/1.1 400 "), "{refused}");
+    let payload = catch_unwind(AssertUnwindSafe(|| drop(server)))
+        .expect_err("an unreadable request fails the drop");
+    let message = payload
+        .downcast_ref::<String>()
+        .expect("a formatted panic message");
+    assert!(
+        message.starts_with("no route for <unreadable> <a request the test server could not read>"),
+        "{message}"
     );
 }
 
