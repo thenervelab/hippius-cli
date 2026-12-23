@@ -31,9 +31,11 @@ pub(crate) enum Seal {
     /// ~/.config/hippius/seal_vault.json (mode 0600) under PBKDF2-HMAC-SHA256 (600000 iterations)
     /// and ChaCha20-Poly1305. Refuses to overwrite an existing seal vault.
     ///
-    /// At a terminal without --mnemonic-out, the 24-word recovery phrase is shown once on stderr
-    /// and never written to stdout. In automation or when stderr is not a terminal, pass
-    /// --mnemonic-out to write the phrase exclusively to a new mode-0600 file.
+    /// --mnemonic-out is required: the 24-word recovery phrase is written only to that new
+    /// mode-0600 file, never to the terminal, stdout or stderr. The file is written and synced
+    /// before the vault is created, so a failed phrase write leaves no vault. When the vault then
+    /// cannot be created, the file is removed if no vault was left behind, and kept, with an
+    /// error saying the vault may exist, if one may have been.
     #[command(after_help = examples(&[
         "hippius compute seal init --passphrase-stdin --mnemonic-out new-recovery-phrase.txt",
     ]))]
@@ -90,7 +92,10 @@ pub(crate) enum Seal {
     /// Unlocks the local seal vault once in memory, polls GET /api/compute/vms/ every --interval
     /// seconds (or once with --once), and for each sealed VM bound to this vault's guardian_pubkey
     /// that is waiting in awaiting_guardian, opens an unlock-ticket WebSocket session and releases
-    /// share_C only after all 6 local AMD SEV-SNP and anti-rollback gates pass.
+    /// share_C only after all 6 local AMD SEV-SNP and anti-rollback gates pass. Each list read
+    /// goes on through up to three retryable failures in a row; a list answer it cannot read
+    /// is 1 internal. With --once, a sweep in which an unlock failed exits 1 partial_failure
+    /// with the sweep document on stdout.
     #[command(after_help = examples(&[
         "hippius compute seal agent --once --passphrase-stdin",
         "hippius compute seal agent --interval 10 --passphrase-stdin --ovmf-file ovmf.fd",
@@ -103,9 +108,9 @@ pub(crate) struct SealInit {
     /// Read the vault passphrase as a single line from stdin instead of prompting at the terminal
     #[arg(long)]
     pub(crate) passphrase_stdin: bool,
-    /// Write the 24-word BIP-39 recovery phrase to a new mode-0600 file at this path
+    /// Write the 24-word BIP-39 recovery phrase to a new mode-0600 file at this path (required)
     #[arg(long, value_name = "PATH", value_parser = mnemonic_out_file)]
-    pub(crate) mnemonic_out: Option<PathBuf>,
+    pub(crate) mnemonic_out: PathBuf,
 }
 
 #[derive(Debug, Args)]

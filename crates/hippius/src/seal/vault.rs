@@ -356,7 +356,7 @@ impl SealVaultFile {
         let Some(stored) = Self::read_optional_with_min(path, min_iterations)? else {
             return Err(Error::usage(
                 format!("the seal vault `{}` does not exist", path.display()),
-                "run `hippius compute seal init` to create a new vault, or `hippius compute seal \
+                "run `hippius compute seal init --mnemonic-out <path>` to create a new vault, or `hippius compute seal \
                  restore` to recover from the 24-word phrase",
             ));
         };
@@ -508,7 +508,7 @@ pub fn master_seed_from_mnemonic(phrase: &str) -> Result<Zeroizing<[u8; 32]>> {
                 "a seal recovery phrase has 24 BIP-39 words, and `{}` words were given",
                 words.len()
             ),
-            "provide the exact 24 English BIP-39 words printed by `hippius compute seal init`",
+            "provide the exact 24 English BIP-39 words `hippius compute seal init` wrote to its `--mnemonic-out` file",
         ));
     }
     let joined = Zeroizing::new(words.join(" "));
