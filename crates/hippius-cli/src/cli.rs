@@ -1008,15 +1008,15 @@ pub(crate) fn new_file(text: &str, what: &str) -> Result<PathBuf, String> {
 }
 
 /// The file `--secret-file` writes a one-time secret to ([`new_file`]), on the commands that
-/// issue one: S3 token and Hub key create and rotate, the Hub namespace create, and the Hub
-/// robot rotate.
+/// issue one: S3 token and Hub key create and rotate, the Hub namespace create, the Hub robot
+/// rotate, and the Hermes launch and password rotate.
 fn secret_file(text: &str) -> Result<PathBuf, String> {
     new_file(text, "the secret")
 }
 
 /// `--reveal` and `--secret-file`, on every command that issues a one-time secret but a
 /// database's, whose several secrets go to `--credentials-dir`: one of them is required before
-/// anything is sent (tenet 9).
+/// anything is sent (tenet 9). With both, the file flag wins: the secret goes to the file only.
 #[derive(Debug, Args)]
 pub(crate) struct OneTimeSecret {
     /// Print the one-time secret on stdout; without it or --secret-file nothing is sent
@@ -1025,13 +1025,15 @@ pub(crate) struct OneTimeSecret {
     /// Write the one-time secret to a new file of mode 0600 at this path instead of stdout; in
     /// place of --reveal
     ///
+    /// With --reveal too, the secret still goes to the file only, not to stdout.
     /// Nothing may be at the path yet, not even a symbolic link, and its directory must exist
     /// and must not be writable by other users; it is checked before anything is sent. The file
     /// holds the secret alone, with no newline, and the document names the file in its place:
-    /// secret becomes secret_file, and robot_secret becomes robot_secret_file. If the answer
-    /// holds no secret, no file is written. If the file cannot be written after the secret was
-    /// issued, the whole answer is printed on stdout instead, so the secret is not lost. Delete
-    /// the file once the secret is stored where it is used.
+    /// secret becomes secret_file, robot_secret becomes robot_secret_file, and a Hermes
+    /// session_token or dashboard_password becomes session_token_file or dashboard_password_file.
+    /// If the answer holds no secret, no file is written. If the file cannot be written after the
+    /// secret was issued, the whole answer is printed on stdout instead, so the secret is not
+    /// lost. Delete the file once the secret is stored where it is used.
     #[arg(long = "secret-file", value_name = "PATH", value_parser = secret_file)]
     pub(crate) path: Option<PathBuf>,
 }

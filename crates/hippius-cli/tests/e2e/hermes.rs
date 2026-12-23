@@ -301,10 +301,18 @@ fn launch_and_rotate_password_handle_one_time_secrets_caps_and_sealed_flags() {
         ),
     ]);
 
-    // Missing --reveal / --secret-file fails with reveal_required before sending
-    Hippius::against(&home, &server)
-        .run(&["hermes", "launch", "--yes"])
+    // Missing --reveal / --secret-file fails with reveal_required before sending, and the
+    // hint repeats the command line as given, global flags included, with --secret-file and an
+    // example path, then names --reveal
+    let error = Hippius::against(&home, &server)
+        .run(&["--json", "hermes", "launch", "--name", "my agent", "--yes"])
         .fails(2, "reveal_required");
+    assert_eq!(
+        error["hint"],
+        "run `hippius --json hermes launch --name 'my agent' --yes --secret-file secret.txt` to \
+         write the secret to that new file (any new path works) instead of stdout, or pass \
+         `--reveal` to print it"
+    );
 
     // Missing --yes fails with confirmation_required before sending
     Hippius::against(&home, &server)

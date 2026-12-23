@@ -142,6 +142,7 @@ pub(crate) struct DatabaseCreate {
     /// Write the one-time credentials to new files of mode 0600 in this directory instead of
     /// printing them; in place of --reveal
     ///
+    /// With --reveal too, the credentials still go to the files only, not to stdout.
     /// The files are client.crt, client.key, and ca.crt, the TLS client certificate, its key,
     /// and the CA; credentials.json, the whole credentials object as the server answered it,
     /// the password and the backup passphrase included; and .env, the libpq settings PGUSER,
@@ -269,6 +270,7 @@ pub(crate) struct DatabaseRestore {
     /// Write the new database's one-time credentials to new files of mode 0600 in this
     /// directory instead of printing them; in place of --reveal
     ///
+    /// With --reveal too, the credentials still go to the files only, not to stdout.
     /// The same files and rules as databases create --credentials-dir: client.crt, client.key,
     /// ca.crt, credentials.json, and .env, in a directory that exists, is not itself a symbolic
     /// link or writable by others, holds none of the five names yet, and has no single quote,

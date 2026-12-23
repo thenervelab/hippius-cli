@@ -21,8 +21,8 @@ use crate::cli::{
 };
 use crate::commands::files::{save_secret, shown_once};
 use crate::commands::{
-    Input, Printed, list, local_dry_run, object, plan_setting, print_body, print_body_or,
-    print_envelope, print_keyed_list, print_with, require_public, require_reveal,
+    Input, Printed, SECRET_FILE, list, local_dry_run, object, plan_setting, print_body,
+    print_body_or, print_envelope, print_keyed_list, print_with, require_public, require_reveal,
     require_reveal_or_file, subscribed, with_query,
 };
 use crate::context::{self, Context, Gate, Question};
@@ -542,7 +542,12 @@ fn in_status(token: &Value, statuses: &[TokenStatus]) -> bool {
 
 fn create_token(ctx: &Context<'_>, args: &TokenCreate) -> Result<Printed> {
     let body = token_body(args)?;
-    require_reveal_or_file(ctx, args.secret.reveal, args.secret.path.is_some())?;
+    require_reveal_or_file(
+        ctx,
+        args.secret.reveal,
+        SECRET_FILE,
+        args.secret.path.is_some(),
+    )?;
     let request = Request::to(&TokenRoutes::of(args.kind).create, [])
         .json(&body)
         .about(format!("create an S3 `{}` token", args.kind.code()));
@@ -643,7 +648,12 @@ fn revoke_token(ctx: &Context<'_>, target: &TokenTarget) -> Result<Printed> {
 }
 
 fn rotate_token(ctx: &Context<'_>, args: &TokenRotate) -> Result<Printed> {
-    require_reveal_or_file(ctx, args.secret.reveal, args.secret.path.is_some())?;
+    require_reveal_or_file(
+        ctx,
+        args.secret.reveal,
+        SECRET_FILE,
+        args.secret.path.is_some(),
+    )?;
     let request = Request::to(
         &TokenRoutes::of(args.target.kind).rotate,
         [&args.target.token_id],

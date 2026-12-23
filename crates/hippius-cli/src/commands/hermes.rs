@@ -25,8 +25,8 @@ use crate::cli::{
 use crate::commands::compute::balance_hint;
 use crate::commands::files::{save_secret, shown_once};
 use crate::commands::{
-    Decided, Printed, keyed_list, print_body, print_body_or, print_list_with, print_with,
-    read_then_write, require_reveal_or_file, with_query,
+    Decided, Printed, SECRET_FILE, keyed_list, print_body, print_body_or, print_list_with,
+    print_with, read_then_write, require_reveal_or_file, with_query,
 };
 use crate::context::{ConfirmedStep, Context, Gate, WritePlan};
 
@@ -111,7 +111,7 @@ fn note_list_public_urls(ctx: &Context<'_>, envelope: &Value) {
 /// `routine_daily_cap_micros` when `--monthly-cap` or `--daily-cap` is passed).
 fn launch(ctx: &Context<'_>, client: &Client, args: &HermesLaunch) -> Result<Printed> {
     let secret_file = args.secret.path.as_deref();
-    require_reveal_or_file(ctx, args.secret.reveal, secret_file.is_some())?;
+    require_reveal_or_file(ctx, args.secret.reveal, SECRET_FILE, secret_file.is_some())?;
     let _ovmf = crate::commands::compute::seal::load_ovmf_override(args.ovmf_file.as_deref())?;
     let guardian_pk = resolve_launch_guardian_pubkey(ctx, args)?;
     let create_req = build_launch_request(args, guardian_pk.as_deref());
@@ -386,7 +386,7 @@ fn rotate_password(
     args: &HermesRotatePassword,
 ) -> Result<Printed> {
     let secret_file = args.secret.path.as_deref();
-    require_reveal_or_file(ctx, args.secret.reveal, secret_file.is_some())?;
+    require_reveal_or_file(ctx, args.secret.reveal, SECRET_FILE, secret_file.is_some())?;
     let vm_id = &args.vm.vm_id;
     let body = HermesUpdateBody {
         default_model: None,

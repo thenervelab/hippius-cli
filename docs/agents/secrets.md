@@ -2,13 +2,13 @@
 
 Read this before a command that creates or rotates a key, or creates a database.
 
-An issued S3 or Hub secret is printed once and never again: a later read shows `secret: null` and a short preview. If it is lost, rotate it. A presigned URL and a Kubernetes backup's download links are made fresh on each call, and are secrets too. A command whose answer holds a secret needs `--reveal`, or it exits 2 `reveal_required` and sends nothing. `hippius schema` marks them with `reveal`.
+An issued S3 or Hub secret is printed once and never again: a later read shows `secret: null` and a short preview. If it is lost, rotate it. A Hermes password is shown once too; `hippius hermes rotate-password` makes a new one. A presigned URL and a Kubernetes backup's download links are made fresh on each call, and are secrets too. A command whose answer holds a secret needs `--reveal`, or the file flag below where it takes one, or it exits 2 `reveal_required` and sends nothing. `hippius schema` marks them with `reveal`, and `reveal_when` names the file flag.
 
 ## Keep it out of the transcript
 
 Don't print a secret to stdout you read. Send it to a file:
 
-- **`--secret-file <path>`.** Taken by the commands that issue an S3 token, a Hub key, or a Hub robot secret; their `--help` shows it. It writes the secret alone to a new file of mode 0600 and prints the path in its place. It counts as the reveal, so `--reveal` isn't needed beside it.
+- **`--secret-file <path>`.** Taken by the commands that issue an S3 token, a Hub key, a Hub robot secret, or a Hermes password; their `--help` shows it. It writes the secret alone to a new file of mode 0600 and prints the path in its place. It counts as the reveal: `--reveal` isn't needed beside it, and changes nothing there, as beside `--credentials-dir`.
 - **`--credentials-dir <dir>`.** Taken by the database create and restore. It writes `client.crt`, `client.key`, `ca.crt`, `credentials.json`, and a `.env` with the `PG*` variables into an existing private directory. Load the variables with `set -a; . <dir>/.env; set +a`.
 
 `--secret-file` refuses a path where anything exists. `--credentials-dir` refuses a symlink or a directory that already holds one of the five files. Both refuse a directory others can write. If writing fails after the secret was issued, the whole answer goes to stdout so the secret is not lost: that output then holds it.

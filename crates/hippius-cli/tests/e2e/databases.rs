@@ -312,7 +312,9 @@ fn create_checks_usage_then_reveal_then_the_token_then_confirmation_with_zero_re
     run.fails(2, "usage");
     for extra in [&[][..], &["--yes"]] {
         let error = create(&server, extra).fails(2, "reveal_required");
-        assert!(error["hint"].as_str().expect("a hint").contains("--reveal"));
+        let hint = error["hint"].as_str().expect("a hint");
+        assert!(hint.contains("--credentials-dir db-credentials`"), "{hint}");
+        assert!(hint.contains("`--reveal`"), "{hint}");
     }
     let error = create(&server, &["--reveal"]).fails(2, "confirmation_required");
     assert_eq!(
@@ -632,7 +634,13 @@ fn restore_checks_reveal_then_confirmation_and_sends_the_target_time() {
     )]);
     let time = "2026-10-27T09:30:00Z";
     hippius(&server, &["restore", "7"]).fails(2, "reveal_required");
-    hippius(&server, &["restore", "7", "--yes"]).fails(2, "reveal_required");
+    let error = hippius(&server, &["restore", "7", "--yes"]).fails(2, "reveal_required");
+    assert_eq!(
+        error["hint"],
+        "run `hippius compute databases restore 7 --yes --credentials-dir db-credentials` to \
+         write the secret to new files in that directory (an existing private one) instead of \
+         stdout, or pass `--reveal` to print it"
+    );
     let error = hippius(&server, &["restore", "7", "--reveal"]).fails(2, "confirmation_required");
     assert_eq!(
         error["message"],
@@ -1236,7 +1244,8 @@ fn credentials_dir_writes_the_tls_files_and_the_document_names_them() {
 }
 
 /// `--credentials-dir` is the reveal: without `--reveal` a create and a restore still send,
-/// and write every credential only to the directory's files.
+/// and write every credential only to the directory's files; with `--reveal` beside it too,
+/// the directory wins and stdout still holds no credential.
 #[test]
 fn credentials_dir_needs_no_reveal() {
     let server = Server::start(vec![
@@ -1273,7 +1282,22 @@ fn credentials_dir_needs_no_reveal() {
     assert_eq!(run.ok(), saved_in(&dir));
     files_written(&dir);
     no_secret(&run);
-    assert_eq!(server.requests().len(), 2);
+    let dir = empty_dir(&home, "restored-revealed");
+    let path = dir.to_str().unwrap();
+    let run = Hippius::against(&home, &server).run(&[
+        "compute",
+        "databases",
+        "restore",
+        "7",
+        "--credentials-dir",
+        path,
+        "--reveal",
+        "--yes",
+    ]);
+    assert_eq!(run.ok(), saved_in(&dir));
+    files_written(&dir);
+    no_secret(&run);
+    assert_eq!(server.requests().len(), 3);
 }
 
 /// A relative directory is named as given in the document, and by its absolute path in
