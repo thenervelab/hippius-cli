@@ -8,6 +8,7 @@ use std::io::{Read as _, Write as _};
 use std::os::fd::OwnedFd;
 use std::os::unix::fs::{DirBuilderExt as _, MetadataExt as _, PermissionsExt as _};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use rustix::fs::{AtFlags, FileType, FlockOperation, Mode, OFlags};
 use rustix::io::Errno;
@@ -80,6 +81,48 @@ pub fn read_private_file(
         named_by: NamedBy::Flag(flag),
     };
     PrivateFile::load(path, guarded)
+}
+
+/// Rewrites the private file at `path` under its lock: reads it as [`read_private_file`]
+/// does (empty when it does not exist yet), hands the bytes to `edit`, and writes what
+/// `edit` returns through a temporary file, a sync, and a rename, as the config file is
+/// written (tenet 8). `variable` is the environment variable whose value names the file's
+/// place, such as `HOME`, for the hints; `what` and `holds` name the file and its contents
+/// in a refusal, as for [`read_private_file`]. The directory must exist already; nothing is
+/// created above the file. An error from `edit` writes nothing. Blocks while another run of
+/// `hippius` holds the lock.
+///
+/// # Errors
+///
+/// `usage` when a check refuses the file or its directory, or the directory is missing, with
+/// the `chmod` that fixes it where one does; the error `edit` returns; `internal` when the
+/// write or sync fails for another reason.
+pub fn rewrite_private_file(
+    path: &Path,
+    variable: &'static str,
+    what: &'static str,
+    holds: &'static str,
+    edit: impl FnOnce(&[u8]) -> Result<Vec<u8>>,
+) -> Result<()> {
+    let guarded = Guarded {
+        what,
+        holds,
+        included: None,
+        named_by: NamedBy::Variable(variable),
+    };
+    let Some(file) = PrivateFile::existing(path, guarded)? else {
+        return Err(Error::usage(
+            format!(
+                "the directory of {what} {} does not exist",
+                quote_path(path)
+            ),
+            format!("create the directory with `chmod 700`, or set `{variable}` to another one"),
+        ));
+    };
+    let _lock = file.lock()?;
+    let old = file.read()?.unwrap_or_default();
+    let new = edit(&old)?;
+    file.write(&new)
 }
 
 /// Creates `dir` and each missing directory above it, each with mode `0700`, and sets that
@@ -452,6 +495,74 @@ impl PrivateFile {
                 Denied::Chmod("700", dir),
             )
         })
+    }
+
+    /// Creates the file with `bytes` and mode `0600` only when nothing is at the name, and
+    /// returns whether it did: `false` when something is there, a symlink included, which is
+    /// left as it is. Exclusive even against a file another process creates at the name
+    /// meanwhile: the bytes go to a temporary file (`O_CREAT | O_EXCL | O_NOFOLLOW`), which
+    /// is synced and then hard-linked to the name (`linkat`, which never replaces a name:
+    /// POSIX `link` fails with `EEXIST`,
+    /// <https://pubs.opengroup.org/onlinepubs/9799919799/functions/link.html>). The temporary
+    /// name is then removed and the directory synced, so the file appears whole or not at
+    /// all. A file system without hard links refuses it with the error the system gives.
+    ///
+    /// # Errors
+    ///
+    /// `usage`, naming the `chmod` that fixes it, when the system denies creating the file;
+    /// `internal` when a write, sync, or link fails for another reason.
+    pub(crate) fn write_new(&self, bytes: &[u8]) -> Result<bool> {
+        // One name per call, not the pid's `.tmp` name of a write: two threads may create the
+        // same file at once, and the lock holder's sweep of stale `.tmp` files (this takes no
+        // lock) must not remove it mid-write.
+        static CALLS: AtomicU64 = AtomicU64::new(0);
+        let call = CALLS.fetch_add(1, Ordering::Relaxed);
+        let temporary = self.sibling(&format!("{}.{call}.new", std::process::id()));
+        self.write_new_through(&temporary, bytes)
+    }
+
+    /// [`PrivateFile::write_new`] through the temporary name `temporary`. A file already at
+    /// that name is a crashed run's, since the name holds this process's id and a call number
+    /// it never used: it is removed first, so it is not taken for a file at the name.
+    fn write_new_through(&self, temporary: &str, bytes: &[u8]) -> Result<bool> {
+        self.unlink(temporary);
+        let linked = self.link_new(temporary, bytes);
+        self.unlink(temporary);
+        let dir = directory(&self.path);
+        match linked {
+            Ok(()) => {
+                // Best effort: some file systems refuse `fsync` of a directory (`EINVAL` on
+                // some FUSE and network mounts), and the file is whole and synced already.
+                drop(self.dir.sync_all());
+                Ok(true)
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => Ok(false),
+            Err(error) => Err(file_error(
+                "create",
+                &self.path,
+                &error,
+                Denied::Chmod("700", dir),
+            )),
+        }
+    }
+
+    /// Writes `bytes` to the new file `temporary` with mode `0600`, syncs it, and links it to
+    /// the file's name, failing with `AlreadyExists` when the name is taken.
+    fn link_new(&self, temporary: &str, bytes: &[u8]) -> std::io::Result<()> {
+        let flags = OFlags::WRONLY.union(CREATE_NEW).union(OFlags::CLOEXEC);
+        let fd = rustix::fs::openat(&self.dir, temporary, flags, PRIVATE)?;
+        // The umask may have cleared owner bits at the open; this puts `0600` back.
+        rustix::fs::fchmod(&fd, PRIVATE)?;
+        let mut file = fs::File::from(fd);
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        Ok(rustix::fs::linkat(
+            &self.dir,
+            temporary,
+            &self.dir,
+            &self.name,
+            AtFlags::empty(),
+        )?)
     }
 
     /// Proves that [`PrivateFile::write`] could replace the file now, writing nothing: the
@@ -948,6 +1059,127 @@ mod tests {
         );
         assert_eq!(std::fs::read(&path).unwrap(), b"old");
         assert_eq!(std::fs::read(dir.join("other")).unwrap(), b"old");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// The edit gets the bytes the file holds (none when it does not exist yet), and its
+    /// answer replaces them; an edit that fails writes nothing.
+    #[test]
+    fn a_rewrite_hands_the_old_bytes_to_the_edit_and_writes_its_answer() {
+        let dir =
+            std::env::temp_dir().join(format!("hippius-private-rewrite-{}", std::process::id()));
+        drop(std::fs::remove_dir_all(&dir));
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let path = dir.join("known_hosts");
+        let (what, holds) = ("the known_hosts file", "host keys");
+        rewrite_private_file(&path, "HOME", what, holds, |old| {
+            assert_eq!(old, b"");
+            Ok(b"a\n".to_vec())
+        })
+        .unwrap();
+        rewrite_private_file(&path, "HOME", what, holds, |old| {
+            assert_eq!(old, b"a\n");
+            Ok(b"a\nb\n".to_vec())
+        })
+        .unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"a\nb\n");
+        let refused = rewrite_private_file(&path, "HOME", what, holds, |_| {
+            Err(Error::usage("refused", "nothing to do"))
+        });
+        assert_eq!(refused.unwrap_err().to_string(), "refused");
+        assert_eq!(std::fs::read(&path).unwrap(), b"a\nb\n");
+        let missing = dir.join("gone").join("known_hosts");
+        let refused = rewrite_private_file(&missing, "HOME", what, holds, |_| Ok(Vec::new()));
+        let refused = refused.unwrap_err();
+        assert_eq!(refused.code(), crate::Code::Usage);
+        assert!(refused.to_string().ends_with("does not exist"), "{refused}");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A rewrite reads and writes under the file's lock: while another descriptor holds it,
+    /// the rewrite waits, says so, and has not read the file yet.
+    #[test]
+    fn a_rewrite_waits_for_the_lock_before_it_reads() {
+        let dir =
+            std::env::temp_dir().join(format!("hippius-private-rw-lock-{}", std::process::id()));
+        drop(std::fs::remove_dir_all(&dir));
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let path = dir.join("known_hosts");
+        let held = PrivateFile::existing(&path, CONFIG_FILE)
+            .unwrap()
+            .unwrap()
+            .lock()
+            .unwrap();
+        let (told, waiting) = std::sync::mpsc::channel();
+        let (read_tx, read) = std::sync::mpsc::channel();
+        let run = {
+            let path = path.clone();
+            std::thread::spawn(move || {
+                on_lock_wait(move |note| told.send(note.to_owned()).unwrap());
+                rewrite_private_file(&path, "HOME", "the known_hosts file", "host keys", |old| {
+                    read_tx.send(old.to_vec()).unwrap();
+                    Ok(b"new\n".to_vec())
+                })
+            })
+        };
+        let note = waiting
+            .recv_timeout(std::time::Duration::from_secs(30))
+            .unwrap();
+        assert!(note.starts_with("waiting for another run"), "{note}");
+        // Written while the rewrite waits: it reads this, so it read after the lock.
+        std::fs::write(&path, b"old\n").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        assert!(read.try_recv().is_err(), "read before the lock");
+        drop(held);
+        run.join().unwrap().unwrap();
+        assert_eq!(read.recv().unwrap(), b"old\n");
+        assert_eq!(std::fs::read(&path).unwrap(), b"new\n");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A crashed run's file at the temporary name, left by a run with the same process id, is
+    /// removed, not taken for a file at the name: the key is written and nothing is left.
+    #[test]
+    fn a_stale_temporary_file_is_not_a_taken_name() {
+        let dir =
+            std::env::temp_dir().join(format!("hippius-private-new-stale-{}", std::process::id()));
+        drop(std::fs::remove_dir_all(&dir));
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let path = dir.join("key");
+        let file = PrivateFile::existing(&path, CONFIG_FILE).unwrap().unwrap();
+        std::fs::write(dir.join(".key.1.0.new"), b"crashed").unwrap();
+        assert!(file.write_new_through(".key.1.0.new", b"k").unwrap());
+        assert_eq!(std::fs::read(&path).unwrap(), b"k");
+        assert!(!file.write_new_through(".key.1.1.new", b"again").unwrap());
+        assert_eq!(std::fs::read(&path).unwrap(), b"k");
+        let names: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(names, ["key"]);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Only a name that is taken makes [`PrivateFile::write_new`] answer `false`: a directory
+    /// the owner cannot write is an error with the `chmod` that fixes it.
+    #[test]
+    fn a_new_file_in_a_directory_it_cannot_write_is_usage_not_taken() {
+        skip_if_root!();
+        let dir =
+            std::env::temp_dir().join(format!("hippius-private-new-denied-{}", std::process::id()));
+        drop(std::fs::remove_dir_all(&dir));
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let path = dir.join("key");
+        let file = PrivateFile::existing(&path, CONFIG_FILE).unwrap().unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o500)).unwrap();
+        let denied = file.write_new(b"k");
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(denied.unwrap_err().code(), crate::Code::Usage);
+        assert!(!path.exists());
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

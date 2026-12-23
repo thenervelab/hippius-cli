@@ -1299,6 +1299,51 @@ fn generated_cluster_key_roundtrips_through_load_and_redacts_debug() {
     fs::remove_dir_all(&dir).unwrap();
 }
 
+/// Two runs that write a key to one new path at once: exactly one wins, the other is refused,
+/// and the file holds the winner's key whole. Before the link-into-place write, both passed
+/// the existence check and the second rename replaced the first key.
+#[test]
+fn write_exclusive_never_replaces_a_key_written_meanwhile() {
+    let dir = temp_dir("write-race");
+    for round in 0..64 {
+        let path = dir.join(format!("race-{round}.key"));
+        let keys = [
+            ClusterKey::generate("race-a").unwrap(),
+            ClusterKey::generate("race-b").unwrap(),
+        ];
+        let start = std::sync::Barrier::new(2);
+        let results: Vec<Result<()>> = std::thread::scope(|scope| {
+            let writers: Vec<_> = keys
+                .iter()
+                .map(|key| {
+                    let (path, start) = (&path, &start);
+                    scope.spawn(move || {
+                        start.wait();
+                        key.write_exclusive(path, "--output-file")
+                    })
+                })
+                .collect();
+            writers.into_iter().map(|w| w.join().unwrap()).collect()
+        });
+        let won: Vec<usize> = (0..2).filter(|&i| results[i].is_ok()).collect();
+        assert_eq!(won.len(), 1, "round {round}: {results:?}");
+        let lost = 1 - won[0];
+        assert_eq!(
+            results[lost].as_ref().unwrap_err().code(),
+            Code::Usage,
+            "round {round}"
+        );
+        assert_eq!(fs::read(&path).unwrap(), keys[won[0]].as_bytes());
+    }
+    let leftovers: Vec<_> = fs::read_dir(&dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|name| name.starts_with('.'))
+        .collect();
+    assert_eq!(leftovers, Vec::<String>::new(), "no temporary file is left");
+    fs::remove_dir_all(&dir).unwrap();
+}
+
 #[test]
 fn reissue_kubeconfig_clock_errors_name_reissuance() {
     let key = vector_key();

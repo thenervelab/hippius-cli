@@ -1,10 +1,10 @@
 //! `hippius compute vms ssh` and `hippius compute vms ssh-proxy`: zero-install encrypted OpenSSH
 //! access to running VMs over the private overlay network via single-use WebSocket SSH tickets.
 
-use std::ffi::OsString;
 use std::fs::{File, Permissions};
-use std::io::{Read as _, Write as _};
-use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
+use std::io::Read as _;
+use std::os::unix::fs::{DirBuilderExt as _, MetadataExt as _, PermissionsExt as _};
+use std::os::unix::process::ExitStatusExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Instant;
@@ -13,8 +13,8 @@ use hippius::app_verify::amd::ct_eq;
 use hippius::routes::compute::{self, VmSshTicket};
 use hippius::sandbox::{WsByteStream, validate_ws_url_for_api};
 use hippius::{
-    Client, Error, Failure, Result, new_idempotency_key, open_regular, openssh_sha256_fingerprint,
-    phrase,
+    Client, Error, Failure, Result, SideEffects, new_idempotency_key, open_regular,
+    openssh_sha256_fingerprint, phrase, rewrite_private_file,
 };
 use rustix::fs::{Mode, OFlags};
 
@@ -75,9 +75,11 @@ pub(super) fn ssh_cmd(ctx: &Context<'_>, client: &Client, args: &VmSsh) -> Resul
         Some(p) => Some(validate_private_identity_file(p, "--identity-file")?),
         None => None,
     };
-    let tkt_req = compute::create_vm_ssh_ticket(&args.vm.vm_id).listed_by(VMS_LIST_COMMAND);
     if ctx.dry_run() {
-        return ctx.dry_run_of(client, &[&tkt_req]).map(Printed::from);
+        let [own, probe, session] = session_ticket_requests(&args.vm.vm_id);
+        return ctx
+            .dry_run_of(client, &[&own, &probe, &session])
+            .map(Printed::from);
     }
     let spec = VmSshSessionSpec {
         vm_id: &args.vm.vm_id,
@@ -91,13 +93,38 @@ pub(super) fn ssh_cmd(ctx: &Context<'_>, client: &Client, args: &VmSsh) -> Resul
     Ok(Printed::Raw(Vec::new()))
 }
 
+/// The `ssh-ticket` mints of one SSH session, in the order a run sends them. Each ticket is
+/// single-use, so each connection mints its own: this process's, which reads the login user
+/// and host key and opens no connection; the host-key probe's, which its `ssh-proxy` sends
+/// only when the API names a `SHA256:` fingerprint that `known_hosts` does not pin yet; and
+/// the session's, which its `ssh-proxy` sends.
+fn session_ticket_requests(vm_id: &VmId) -> [hippius::Request; 3] {
+    let mint = |about: String| {
+        compute::create_vm_ssh_ticket(vm_id)
+            .listed_by(VMS_LIST_COMMAND)
+            .about(about)
+    };
+    [
+        mint(format!(
+            "mint an SSH ticket to read the login user and host key of the VM `{vm_id}`"
+        )),
+        mint(format!(
+            "mint the host-key probe's SSH ticket for the VM `{vm_id}`, when `known_hosts` \
+             does not pin its key yet"
+        )),
+        mint(format!(
+            "mint the SSH session's ticket for the VM `{vm_id}`"
+        )),
+    ]
+}
+
 pub(in crate::commands) fn run_vm_ssh_session(
     ctx: &Context<'_>,
     client: &Client,
     spec: &VmSshSessionSpec<'_>,
     stdin_file: Option<File>,
 ) -> Result<()> {
-    let tkt_req = compute::create_vm_ssh_ticket(spec.vm_id).listed_by(VMS_LIST_COMMAND);
+    let [tkt_req, ..] = session_ticket_requests(spec.vm_id);
     let tkt = fetch_verified_ssh_ticket(ctx, client, spec.vm_id, &tkt_req)?;
     let user = resolve_ssh_user(spec.user, tkt.default_user.as_deref())?;
     let (vm_ssh_dir, known_hosts) = ensure_vm_ssh_dir_and_known_hosts(home_dir())?;
@@ -113,7 +140,7 @@ pub(in crate::commands) fn run_vm_ssh_session(
     let proxy_cmd = build_proxy_command(exe, ctx, spec.vm_id)?;
     let ssh_bin = match spec.ssh_bin_override {
         Some(p) => p.to_path_buf(),
-        None => resolve_bin_override("HIPPIUS_SSH_BIN", "ssh")?,
+        None => ssh_program(),
     };
 
     if let HostKeyPlan::ProbeSha256BeforeAuth(expected_sha) = &host_plan {
@@ -158,21 +185,55 @@ pub(in crate::commands) fn run_vm_ssh_session(
     }
 
     let status = spawn_status(&mut cmd, &ssh_bin, "OpenSSH client (`ssh`)")?;
-    if status.success() {
-        return Ok(());
+    match session_failure(spec.vm_id, status) {
+        None => Ok(()),
+        Some(failure) => Err(failure),
     }
-    let code = status.code().unwrap_or(255);
-    Err(Error::new(
-        Failure::Unavailable,
-        format!(
-            "the SSH session to the VM `{}` exited with status `{code}`",
-            spec.vm_id
+}
+
+/// The status `ssh` exits with when it fails itself: it could not connect or authenticate, or
+/// the connection dropped. Any other status is the remote command's (ssh(1), EXIT STATUS: "ssh
+/// exits with the exit status of the remote command or with 255 if an error occurred").
+const SSH_OWN_FAILURE: i32 = 255;
+
+/// The failure an `ssh` session that ended with `status` reports, or `None` for a success.
+/// OpenSSH's own failure, or an `ssh` ended by a signal, is `unavailable`; any other status is
+/// the remote command's, `validation` as a sandbox command's is. Both are `partial`: the
+/// remote command may have run, and a dropped connection also exits 255.
+fn session_failure(vm_id: &VmId, status: std::process::ExitStatus) -> Option<Error> {
+    if status.success() {
+        return None;
+    }
+    let details = serde_json::json!({
+        "vm_id": vm_id.as_str(),
+        "exit_status": status.code(),
+        "signal": status.signal(),
+    });
+    let failure = match (status.code(), status.signal()) {
+        (Some(code), _) if code != SSH_OWN_FAILURE => Error::new(
+            Failure::Validation,
+            format!("the remote command or shell on the VM `{vm_id}` exited with status `{code}`"),
         ),
+        (_, Some(signal)) => Error::new(
+            Failure::Unavailable,
+            format!("the SSH client for the VM `{vm_id}` was ended by signal `{signal}`"),
+        ),
+        _ => Error::new(
+            Failure::Unavailable,
+            format!(
+                "the SSH session to the VM `{vm_id}` failed: `ssh` exited with status \
+                 `{SSH_OWN_FAILURE}`"
+            ),
+        )
+        .with_hint(format!(
+            "check that the SSH key is authorized on `{vm_id}` and the VM has finished booting"
+        )),
+    };
+    Some(
+        failure
+            .with_details(details)
+            .with_side_effects(SideEffects::Partial),
     )
-    .with_hint(format!(
-        "check that the SSH key is authorized on `{}` and the VM has finished booting",
-        spec.vm_id
-    )))
 }
 
 /// Runs a zero-auth OpenSSH key-exchange probe (`PubkeyAuthentication=no`,
@@ -189,7 +250,7 @@ fn probe_and_pin_sha256_host_key(
 ) -> Result<()> {
     let probe_token = new_idempotency_key()?;
     let probe_kh = vm_ssh_dir.join(format!(".probe_known_hosts.{probe_token}"));
-    let _probe_file = open_regular_write_trunc(&probe_kh)?;
+    let _probe_file = create_probe_known_hosts(&probe_kh)?;
     let _cleanup = TempKnownHostsCleanup(probe_kh.clone());
     let probe_kh_opt = format_known_hosts_option(&probe_kh)?;
 
@@ -225,8 +286,7 @@ fn probe_and_pin_sha256_host_key(
         .stderr(Stdio::null());
     let _probe_status = spawn_status(&mut probe, ssh_bin, "OpenSSH client (`ssh`)")?;
     let probed = read_known_host_entries_for_vm(&probe_kh, vm_id)?;
-    verify_sha256_entries(&probed, expected_sha, vm_id, &probe_kh)?;
-    let (kind, blob) = &probed[0];
+    let (kind, blob) = verify_sha256_entries(&probed, expected_sha, vm_id, &probe_kh)?;
     write_filtered_known_hosts(known_hosts, vm_id, Some(&format!("{vm_id} {kind} {blob}")))
 }
 
@@ -299,30 +359,27 @@ fn home_dir() -> Option<PathBuf> {
     context::env_os("HOME").map(PathBuf::from)
 }
 
-pub(in crate::commands) fn resolve_bin_override(
-    env_var: &'static str,
-    default_bin: &'static str,
-) -> Result<PathBuf> {
-    parse_bin_override(env_var, context::env_os(env_var), default_bin)
+/// The OpenSSH client to run: `ssh` on `PATH`. A debug build runs the program
+/// `HIPPIUS_TEST_SSH_BIN` names instead, so the test suite runs a fake; a release build has no
+/// such variable, as with the poll interval (`commands::poll`).
+fn ssh_program() -> PathBuf {
+    #[cfg(debug_assertions)]
+    let program = context::env_os("HIPPIUS_TEST_SSH_BIN");
+    #[cfg(not(debug_assertions))]
+    let program: Option<std::ffi::OsString> = None;
+    let on_path = PathBuf::from("ssh");
+    program.map_or(on_path, PathBuf::from)
 }
 
-fn parse_bin_override(
-    env_var: &'static str,
-    raw: Option<OsString>,
-    default_bin: &'static str,
-) -> Result<PathBuf> {
-    if let Some(val) = raw {
-        let Ok(text) = val.into_string() else {
-            return Err(Error::usage(
-                format!("`{env_var}` is not valid UTF-8"),
-                format!("unset `{env_var}` or set it to a valid executable path"),
-            ));
-        };
-        if !text.is_empty() {
-            return Ok(PathBuf::from(text));
-        }
-    }
-    Ok(PathBuf::from(default_bin))
+/// The key generator to run: `ssh-keygen` on `PATH`, or in a debug build the program
+/// `HIPPIUS_TEST_SSH_KEYGEN_BIN` names, as [`ssh_program`] does.
+fn ssh_keygen_program() -> PathBuf {
+    #[cfg(debug_assertions)]
+    let program = context::env_os("HIPPIUS_TEST_SSH_KEYGEN_BIN");
+    #[cfg(not(debug_assertions))]
+    let program: Option<std::ffi::OsString> = None;
+    let on_path = PathBuf::from("ssh-keygen");
+    program.map_or(on_path, PathBuf::from)
 }
 
 fn resolve_ssh_user(flag_user: Option<&str>, ticket_user: Option<&str>) -> Result<String> {
@@ -332,12 +389,21 @@ fn resolve_ssh_user(flag_user: Option<&str>, ticket_user: Option<&str>) -> Resul
             Err(why) => Err(Error::usage(why, "pass a valid `--user <LOGIN>`")),
         };
     }
-    if let Some(u) = ticket_user.map(str::trim).filter(|s| !s.is_empty())
-        && let Ok(valid) = ssh_login_user(u)
-    {
-        return Ok(valid);
-    }
-    Ok(DEFAULT_SSH_USER.to_owned())
+    let Some(u) = ticket_user.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(DEFAULT_SSH_USER.to_owned());
+    };
+    // A login the API names that `ssh` cannot take is refused, not swapped for the default
+    // user, which would log in as someone the caller did not choose.
+    ssh_login_user(u).map_err(|why| {
+        Error::new(
+            Failure::Validation,
+            format!(
+                "the API names the login user {} for the VM, and {why}",
+                phrase::quote(u)
+            ),
+        )
+        .with_hint("pass `--user <LOGIN>` to choose the login user")
+    })
 }
 
 pub(in crate::commands) fn validate_private_identity_file(
@@ -432,8 +498,15 @@ fn ensure_dir_step(dir: &Path, tighten_to_0700: bool) -> Result<()> {
         }
         Err(err) => {
             check_not_found_or_internal(&err, dir)?;
-            fs_ok(std::fs::create_dir(dir), "create directory", dir)?;
+            // Created `0700` at once, so the directory is never open to others; the umask can
+            // only clear bits. `~/.config` is the user's, so it gets the umask's mode.
+            let mut builder = std::fs::DirBuilder::new();
             if tighten_to_0700 {
+                builder.mode(0o700);
+            }
+            fs_ok(builder.create(dir), "create directory", dir)?;
+            if tighten_to_0700 {
+                // A directory this run created: a umask that cleared owner bits is undone.
                 let perm_res = std::fs::set_permissions(dir, Permissions::from_mode(0o700));
                 fs_ok(perm_res, "set mode `0700` on", dir)?;
             }
@@ -469,6 +542,10 @@ fn check_not_found_or_internal(err: &std::io::Error, path: &Path) -> Result<()> 
     }
 }
 
+/// Creates `known_hosts` empty with mode `0600` when it is missing, or checks the one that is
+/// there: a regular file of this user with no bits for the group or others. An existing
+/// file's mode is never changed (tenet 8); one open to others is refused with the `chmod`
+/// that fixes it.
 fn ensure_private_known_hosts_file(vm_ssh_dir: &Path, known_hosts: &Path) -> Result<()> {
     let raw_dir = rustix::fs::open(
         vm_ssh_dir,
@@ -476,16 +553,45 @@ fn ensure_private_known_hosts_file(vm_ssh_dir: &Path, known_hosts: &Path) -> Res
         Mode::empty(),
     );
     let dir_fd = rustix_ok(raw_dir, "open", vm_ssh_dir)?;
-    let flags =
-        OFlags::WRONLY | OFlags::CREATE | OFlags::APPEND | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    let create_new =
+        OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    match rustix::fs::openat(&dir_fd, "known_hosts", create_new, Mode::RUSR | Mode::WUSR) {
+        Ok(fd) => {
+            // A file this run created: the umask may have cleared owner bits at the open.
+            let perm_res = File::from(fd).set_permissions(Permissions::from_mode(0o600));
+            return fs_ok(perm_res, "set mode `0600` on", known_hosts);
+        }
+        Err(rustix::io::Errno::EXIST) => {}
+        Err(e) => return rustix_ok(Err(e), "create", known_hosts),
+    }
+    let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
     let file = openat_known_hosts(&dir_fd, "known_hosts", flags, known_hosts)?;
     let meta = fs_ok(file.metadata(), "stat", known_hosts)?;
     check_file_uid(meta.uid(), rustix::process::geteuid().as_raw(), known_hosts)?;
-    fs_ok(
-        file.set_permissions(Permissions::from_mode(0o600)),
-        "set mode `0600` on",
-        known_hosts,
-    )
+    if !meta.is_file() {
+        return Err(Error::usage(
+            format!(
+                "{} is not a regular file",
+                phrase::quote(known_hosts.display())
+            ),
+            "remove the non-regular `known_hosts` entry",
+        ));
+    }
+    let mode = meta.permissions().mode() & 0o777;
+    if mode & 0o077 != 0 {
+        return Err(Error::usage(
+            format!(
+                "{} has mode `{mode:04o}`, with bits for the group or others, and it holds the \
+                 host keys pinned for your VMs",
+                phrase::quote(known_hosts.display())
+            ),
+            format!(
+                "run `chmod 600 {}`",
+                phrase::shell_word(&known_hosts.to_string_lossy())
+            ),
+        ));
+    }
+    Ok(())
 }
 
 fn openat_known_hosts(
@@ -524,13 +630,35 @@ fn check_file_uid(uid: u32, euid: u32, path: &Path) -> Result<()> {
 }
 
 /// Resolves or auto-generates `~/.config/hippius/vm_ssh/id_ed25519` (`0600`) and `.pub` via
-/// `ssh-keygen` (overridable via `HIPPIUS_SSH_KEYGEN_BIN`), never deleting an existing
+/// `ssh-keygen` ([`ssh_keygen_program`]), never deleting an existing
 /// `id_ed25519` private key if `id_ed25519.pub` is missing.
 pub(in crate::commands) fn ensure_or_generate_default_vm_ssh_keypair(
     vm_ssh_dir: &Path,
 ) -> Result<(PathBuf, String)> {
-    let keygen_bin = resolve_bin_override("HIPPIUS_SSH_KEYGEN_BIN", "ssh-keygen")?;
+    let keygen_bin = ssh_keygen_program();
     ensure_or_generate_vm_ssh_keypair_with_bin(vm_ssh_dir, &keygen_bin)
+}
+
+/// The error of a public key that was derived from `priv_path` and could not be saved at
+/// `pub_path`: `usage` when the file could not be created, since removing what is there fixes
+/// it, and `internal` when it was created and could not be written.
+fn unsaved_public_key(error: files::NewFileError, priv_path: &Path, pub_path: &Path) -> Error {
+    let derived = |why: String| {
+        format!(
+            "the public key of the SSH private key {} was derived, and {why}",
+            phrase::quote(priv_path.display())
+        )
+    };
+    match error {
+        files::NewFileError::Create(why) => Error::usage(
+            derived(why),
+            format!(
+                "remove what is at {}, or pass `--ssh-identity-file <PATH>`",
+                phrase::quote(pub_path.display())
+            ),
+        ),
+        files::NewFileError::Write(why) => Error::internal(derived(why)),
+    }
 }
 
 fn ensure_or_generate_vm_ssh_keypair_with_bin(
@@ -594,9 +722,12 @@ fn derive_and_save_missing_pubkey(
     if let Some(out) = out_opt.filter(|o| o.status.success()) {
         let text = String::from_utf8_lossy(&out.stdout);
         let trimmed = text.trim();
-        let valid_pub = trimmed.lines().count() == 1 && is_public_key(trimmed);
-        if valid_pub && files::write_new(pub_path, format!("{trimmed}\n").as_bytes()).is_ok() {
-            return Ok(trimmed.to_owned());
+        if trimmed.lines().count() == 1 && is_public_key(trimmed) {
+            // Derived: a failure now is the write's, and says so.
+            return match files::write_new(pub_path, format!("{trimmed}\n").as_bytes()) {
+                Ok(()) => Ok(trimmed.to_owned()),
+                Err(error) => Err(unsaved_public_key(error, priv_path, pub_path)),
+            };
         }
     }
     Err(Error::new(
@@ -648,13 +779,15 @@ fn prepare_host_key_checking(
     ))
 }
 
-fn verify_sha256_entries(
-    entries: &[(String, String)],
+/// Checks that every entry's key has the fingerprint `expected_sha`, and returns the first:
+/// an empty list is refused, so the caller never indexes one.
+fn verify_sha256_entries<'e>(
+    entries: &'e [(String, String)],
     expected_sha: &str,
     vm_id: &str,
     known_hosts: &Path,
-) -> Result<()> {
-    if entries.is_empty() {
+) -> Result<&'e (String, String)> {
+    let Some(first) = entries.first() else {
         return Err(Error::new(
             Failure::Validation,
             format!(
@@ -663,14 +796,14 @@ fn verify_sha256_entries(
                 phrase::quote(known_hosts.display())
             ),
         ));
-    }
+    };
     let all_match = entries.iter().all(|(kind, blob)| {
         is_public_key(&format!("{kind} {blob}"))
             && openssh_sha256_fingerprint(blob)
                 .is_some_and(|fp| ct_eq(fp.as_bytes(), expected_sha.as_bytes()))
     });
     if all_match {
-        return Ok(());
+        return Ok(first);
     }
     Err(Error::new(
         Failure::Validation,
@@ -699,8 +832,9 @@ fn read_known_host_entries_for_vm(
             "remove the non-regular `known_hosts` entry",
         ));
     };
-    let mut text = String::new();
-    fs_ok(file.read_to_string(&mut text), "read", known_hosts)?;
+    let mut bytes = Vec::new();
+    fs_ok(file.read_to_end(&mut bytes), "read", known_hosts)?;
+    let text = known_hosts_text(&bytes, known_hosts)?;
     let mut entries = Vec::new();
     for line in text.lines() {
         let trimmed = line.trim();
@@ -718,47 +852,65 @@ fn read_known_host_entries_for_vm(
     Ok(entries)
 }
 
+/// Reads `known_hosts` bytes as text. A file that is not UTF-8 is `usage`, on the read that
+/// checks a pinned fingerprint as on the rewrite, and is left as it is.
+fn known_hosts_text<'b>(bytes: &'b [u8], known_hosts: &Path) -> Result<&'b str> {
+    let quoted = phrase::quote(known_hosts.display());
+    std::str::from_utf8(bytes).map_err(|_| {
+        Error::usage(
+            format!("{quoted} is not UTF-8 text, so hippius leaves it as it is"),
+            format!("remove the lines that are not UTF-8 text from {quoted}"),
+        )
+    })
+}
+
+/// Replaces every line of `known_hosts` whose host field names `vm_id` with `append_line`, or
+/// only removes them. The file is read and rewritten under its lock, through a temporary file,
+/// a sync, and a rename, so a crash or a concurrent run never leaves it cut short. A file that
+/// cannot be read, or is not UTF-8 text, is refused and left as it is: rewriting it from what
+/// could be read would drop every other VM's pinned key.
 fn write_filtered_known_hosts(
     known_hosts: &Path,
     vm_id: &str,
     append_line: Option<&str>,
 ) -> Result<()> {
-    let mut existing = String::new();
-    if let Ok(mut f) = open_regular(known_hosts) {
-        drop(f.read_to_string(&mut existing));
-    }
-    let mut out = String::new();
-    for line in existing.lines() {
-        let host_field = line.split_ascii_whitespace().next().unwrap_or_default();
-        if !host_field.split(',').any(|h| h == vm_id) {
-            out.push_str(line);
+    let what = "the VM SSH `known_hosts` file";
+    let holds = "the host keys pinned for your VMs";
+    rewrite_private_file(known_hosts, "HOME", what, holds, |existing| {
+        let existing = known_hosts_text(existing, known_hosts)?;
+        let mut out = String::with_capacity(existing.len());
+        for line in existing.lines() {
+            let host_field = line.split_ascii_whitespace().next().unwrap_or_default();
+            if !host_field.split(',').any(|h| h == vm_id) {
+                out.push_str(line);
+                out.push('\n');
+            }
+        }
+        if let Some(added) = append_line {
+            out.push_str(added);
             out.push('\n');
         }
-    }
-    if let Some(added) = append_line {
-        out.push_str(added);
-        out.push('\n');
-    }
-    let mut file = open_regular_write_trunc(known_hosts)?;
-    fs_ok(file.write_all(out.as_bytes()), "update", known_hosts)?;
-    fs_ok(file.sync_all(), "sync", known_hosts)
+        Ok(out.into_bytes())
+    })
 }
 
-fn open_regular_write_trunc(known_hosts: &Path) -> Result<File> {
-    let parent = parent_or_dot(known_hosts);
-    let name = known_hosts.file_name().unwrap_or_default();
+/// Creates the probe's own `known_hosts` file, empty and mode `0600`, under a name no file has
+/// yet, never through a symlink.
+fn create_probe_known_hosts(probe_kh: &Path) -> Result<File> {
+    let parent = parent_or_dot(probe_kh);
+    let name = probe_kh.file_name().unwrap_or_default();
     let raw_dir = rustix::fs::open(
         parent,
         OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
         Mode::empty(),
     );
     let dir_fd = rustix_ok(raw_dir, "open", parent)?;
-    let flags =
-        OFlags::WRONLY | OFlags::CREATE | OFlags::TRUNC | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    let flags = OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC;
     let raw_file = rustix::fs::openat(&dir_fd, name, flags, Mode::RUSR | Mode::WUSR);
-    let file = File::from(rustix_ok(raw_file, "open for writing", known_hosts)?);
+    let file = File::from(rustix_ok(raw_file, "create", probe_kh)?);
+    // A new file: the umask may have cleared owner bits at the open.
     let perm_res = file.set_permissions(Permissions::from_mode(0o600));
-    fs_ok(perm_res, "set mode `0600` on", known_hosts)?;
+    fs_ok(perm_res, "set mode `0600` on", probe_kh)?;
     Ok(file)
 }
 
@@ -840,7 +992,7 @@ fn single_quote_proxy_word(word: &str, what: &str) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use std::ffi::OsStr;
-    use std::os::unix::ffi::{OsStrExt as _, OsStringExt as _};
+    use std::os::unix::ffi::OsStrExt as _;
 
     use clap::Parser as _;
 
@@ -848,10 +1000,6 @@ mod tests {
     use crate::cli::Cli;
 
     #[test]
-    #[expect(
-        clippy::too_many_lines,
-        reason = "exercises ProxyCommand escaping, known_hosts formatting, and low-level error helpers"
-    )]
     fn proxy_command_and_low_level_helpers_cover_every_branch() {
         let cli = Cli::try_parse_from([
             "hippius",
@@ -908,27 +1056,6 @@ mod tests {
         assert_eq!(
             prefix_leading_dash_path(Path::new("normal")),
             Path::new("normal")
-        );
-        assert_eq!(
-            parse_bin_override("HIPPIUS_SSH_BIN", None, "ssh").unwrap(),
-            Path::new("ssh")
-        );
-        assert_eq!(
-            parse_bin_override("HIPPIUS_SSH_BIN", Some(OsString::new()), "ssh").unwrap(),
-            Path::new("ssh")
-        );
-        assert_eq!(
-            parse_bin_override("HIPPIUS_SSH_BIN", Some(OsString::from("/bin/myssh")), "ssh")
-                .unwrap(),
-            Path::new("/bin/myssh")
-        );
-        assert!(
-            parse_bin_override(
-                "HIPPIUS_SSH_BIN",
-                Some(OsString::from_vec(vec![0xff])),
-                "ssh"
-            )
-            .is_err()
         );
         check_file_uid(1000, 1000, Path::new("/tmp/kh")).unwrap();
         check_file_uid(1000, 0, Path::new("/tmp/kh")).unwrap();
@@ -999,7 +1126,7 @@ mod tests {
         assert!(ensure_vm_ssh_dir_and_known_hosts(Some(bad_home)).is_err());
         let missing_parent = dir.join("no_such_parent/child_dir");
         assert!(ensure_dir_step(&missing_parent, true).is_err());
-        assert!(open_regular_write_trunc(&dir.join("no_such_parent/known_hosts")).is_err());
+        assert!(create_probe_known_hosts(&dir.join("no_such_parent/known_hosts")).is_err());
 
         std::fs::set_permissions(&vm_ssh_dir, Permissions::from_mode(0o777)).unwrap();
         assert!(ensure_dir_step(&vm_ssh_dir, true).is_err());
@@ -1020,15 +1147,15 @@ mod tests {
         let sym_kh = vm_ssh_dir.join("sym_kh");
         std::os::unix::fs::symlink(&kh, &sym_kh).unwrap();
         assert!(read_known_host_entries_for_vm(&sym_kh, "vm-1").is_err());
-        assert!(open_regular_write_trunc(&sym_kh).is_err());
+        assert!(create_probe_known_hosts(&sym_kh).is_err());
 
         assert_eq!(
             resolve_ssh_user(Some("debian"), Some("ubuntu")).unwrap(),
             "debian"
         );
         assert_eq!(resolve_ssh_user(None, Some("debian")).unwrap(), "debian");
-        assert_eq!(resolve_ssh_user(None, Some("-invalid")).unwrap(), "ubuntu");
         assert_eq!(resolve_ssh_user(None, None).unwrap(), "ubuntu");
+        assert_eq!(resolve_ssh_user(None, Some("  ")).unwrap(), "ubuntu");
         assert!(resolve_ssh_user(Some("-bad"), None).is_err());
 
         assert_eq!(
@@ -1194,5 +1321,210 @@ mod tests {
         assert_eq!(resolve_session_identity(None, &vm_ssh_dir).unwrap(), None);
 
         drop(std::fs::remove_dir_all(&dir));
+    }
+
+    /// A fresh `HOME` with `~/.config/hippius/vm_ssh/known_hosts` made by the real code.
+    fn fresh_home(name: &str) -> (PathBuf, PathBuf, PathBuf) {
+        let home =
+            std::env::temp_dir().join(format!("hippius-vmssh-{name}-{}", std::process::id()));
+        drop(std::fs::remove_dir_all(&home));
+        std::fs::create_dir_all(&home).unwrap();
+        let (vm_ssh_dir, kh) = ensure_vm_ssh_dir_and_known_hosts(Some(home.clone())).unwrap();
+        (home, vm_ssh_dir, kh)
+    }
+
+    #[test]
+    fn known_hosts_rewrite_keeps_other_vms_and_refuses_what_it_cannot_read() {
+        let (home, _, kh) = fresh_home("rewrite");
+        std::fs::write(
+            &kh,
+            "vm-other ssh-ed25519 T1RIRVI=\nvm-1 ssh-ed25519 T0xE\n",
+        )
+        .unwrap();
+        write_filtered_known_hosts(&kh, "vm-1", Some("vm-1 ssh-ed25519 TkVX")).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&kh).unwrap(),
+            "vm-other ssh-ed25519 T1RIRVI=\nvm-1 ssh-ed25519 TkVX\n"
+        );
+        assert_eq!(
+            std::fs::metadata(&kh).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+
+        // One byte that is not UTF-8 used to make the read fail silently, and the rewrite
+        // kept only the new line, dropping every other VM's pinned key.
+        let not_utf8 = b"vm-other ssh-ed25519 T1RIRVI=\n# caf\xe9\nvm-1 ssh-ed25519 T0xE\n";
+        std::fs::write(&kh, not_utf8).unwrap();
+        let refused =
+            write_filtered_known_hosts(&kh, "vm-1", Some("vm-1 ssh-ed25519 TkVX")).unwrap_err();
+        assert_eq!(refused.code(), hippius::Code::Usage, "{refused}");
+        assert!(refused.message().contains("not UTF-8"), "{refused}");
+        assert_eq!(std::fs::read(&kh).unwrap(), not_utf8);
+
+        // A `SHA256:` fingerprint reads the file first, to look for a pinned key: the same
+        // file is the same `usage` refusal there, with the hint, and is not touched.
+        let sha = "SHA256:ungWv48Bz+pBQUDeXa4iI7ADYaOWF3qctBD/YfIAFa0";
+        let refused = prepare_host_key_checking(&kh, "vm-1", Some(sha)).unwrap_err();
+        assert_eq!(refused.code(), hippius::Code::Usage, "{refused}");
+        let (msg, hint) = (refused.message(), refused.hint().unwrap_or_default());
+        assert!(msg.contains("leaves it as it is"), "{refused}");
+        assert!(hint.starts_with("remove the lines"), "{refused}");
+        assert_eq!(std::fs::read(&kh).unwrap(), not_utf8);
+        let leftovers: Vec<_> = std::fs::read_dir(kh.parent().unwrap())
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|n| n.starts_with(".known_hosts.") && n != ".known_hosts.lock")
+            .collect();
+        assert_eq!(leftovers, Vec::<String>::new());
+        drop(std::fs::remove_dir_all(&home));
+    }
+
+    #[test]
+    fn an_existing_known_hosts_mode_is_refused_never_changed() {
+        let (home, _, kh) = fresh_home("mode");
+        std::fs::set_permissions(&kh, Permissions::from_mode(0o644)).unwrap();
+        let refused = ensure_vm_ssh_dir_and_known_hosts(Some(home.clone())).unwrap_err();
+        assert_eq!(refused.code(), hippius::Code::Usage, "{refused}");
+        assert!(
+            refused
+                .hint()
+                .is_some_and(|h| h.starts_with("run `chmod 600 ")),
+            "{refused:?}"
+        );
+        assert_eq!(
+            std::fs::metadata(&kh).unwrap().permissions().mode() & 0o777,
+            0o644
+        );
+        std::fs::set_permissions(&kh, Permissions::from_mode(0o400)).unwrap();
+        ensure_vm_ssh_dir_and_known_hosts(Some(home.clone())).unwrap();
+        assert_eq!(
+            std::fs::metadata(&kh).unwrap().permissions().mode() & 0o777,
+            0o400
+        );
+        drop(std::fs::remove_dir_all(&home));
+    }
+
+    #[test]
+    fn ssh_own_failure_and_a_remote_command_failure_are_told_apart() {
+        let vm = VmId::parse("vm-1a2b").unwrap();
+        assert!(session_failure(&vm, std::process::ExitStatus::from_raw(0)).is_none());
+
+        let remote = session_failure(&vm, std::process::ExitStatus::from_raw(3 << 8)).unwrap();
+        assert_eq!(remote.code(), hippius::Code::Validation);
+        assert!(matches!(remote.side_effects(), SideEffects::Partial));
+        assert_eq!(
+            remote.details().unwrap()["exit_status"],
+            serde_json::json!(3)
+        );
+        assert!(remote.message().contains("remote command"), "{remote}");
+
+        let own = session_failure(&vm, std::process::ExitStatus::from_raw(255 << 8)).unwrap();
+        assert_eq!(own.code(), hippius::Code::Unavailable);
+        assert!(matches!(own.side_effects(), SideEffects::Partial));
+        assert_eq!(
+            own.details().unwrap()["exit_status"],
+            serde_json::json!(255)
+        );
+        assert!(own.hint().is_some_and(|h| h.contains("authorized")));
+
+        let killed = session_failure(&vm, std::process::ExitStatus::from_raw(9)).unwrap();
+        assert_eq!(killed.code(), hippius::Code::Unavailable);
+        assert_eq!(killed.details().unwrap()["signal"], serde_json::json!(9));
+        assert_eq!(
+            killed.details().unwrap()["exit_status"],
+            serde_json::Value::Null
+        );
+    }
+
+    #[test]
+    fn a_login_user_the_api_names_that_ssh_cannot_take_is_refused() {
+        let refused = resolve_ssh_user(None, Some("-oProxyCommand=x")).unwrap_err();
+        assert_eq!(refused.code(), hippius::Code::Validation);
+        assert!(refused.hint().is_some_and(|h| h.contains("--user")));
+        assert_eq!(
+            resolve_ssh_user(Some("admin"), Some("-oProxyCommand=x")).unwrap(),
+            "admin"
+        );
+    }
+
+    #[test]
+    fn a_derived_public_key_that_cannot_be_saved_says_so() {
+        let (home, vm_ssh_dir, _) = fresh_home("pubsave");
+        let priv_path = vm_ssh_dir.join("id_ed25519");
+        std::fs::write(&priv_path, b"key").unwrap();
+        std::fs::set_permissions(&priv_path, Permissions::from_mode(0o600)).unwrap();
+        // A dangling link: `exists()` is false, and the exclusive create refuses it.
+        std::os::unix::fs::symlink(home.join("nowhere"), vm_ssh_dir.join("id_ed25519.pub"))
+            .unwrap();
+        let keygen = home.join("keygen.sh");
+        std::fs::write(
+            &keygen,
+            b"#!/bin/sh\nprintf 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8g d\\n'\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&keygen, Permissions::from_mode(0o700)).unwrap();
+        let refused = ensure_or_generate_vm_ssh_keypair_with_bin(&vm_ssh_dir, &keygen).unwrap_err();
+        assert_eq!(refused.code(), hippius::Code::Usage, "{refused}");
+        assert!(refused.message().contains("was derived"), "{refused}");
+        assert!(
+            !refused.message().contains("could not be derived"),
+            "{refused}"
+        );
+        drop(std::fs::remove_dir_all(&home));
+    }
+
+    #[test]
+    fn a_public_key_created_but_not_written_is_internal() {
+        let unsaved = unsaved_public_key(
+            files::NewFileError::Write("disk full".to_owned()),
+            Path::new("/h/id"),
+            Path::new("/h/id.pub"),
+        );
+        assert_eq!(unsaved.code(), hippius::Code::Internal);
+        assert!(
+            unsaved.message().ends_with("was derived, and disk full"),
+            "{unsaved}"
+        );
+    }
+
+    /// A `known_hosts` that is not a regular file is refused, and one that cannot be created
+    /// fails with the system's reason.
+    #[test]
+    fn a_known_hosts_that_is_no_file_or_cannot_be_created_is_refused() {
+        let (home, vm_ssh_dir, kh) = fresh_home("nofile");
+        std::fs::remove_file(&kh).unwrap();
+        std::fs::create_dir(&kh).unwrap();
+        let refused = ensure_private_known_hosts_file(&vm_ssh_dir, &kh).unwrap_err();
+        assert_eq!(refused.code(), hippius::Code::Usage, "{refused}");
+        assert!(
+            refused.message().ends_with("is not a regular file"),
+            "{refused}"
+        );
+        std::fs::remove_dir(&kh).unwrap();
+        // Root is not stopped by the mode, so its create succeeds. No branch on it: a branch
+        // that CI never takes would be an uncovered line.
+        let root = rustix::process::geteuid().is_root();
+        std::fs::set_permissions(&vm_ssh_dir, Permissions::from_mode(0o500)).unwrap();
+        let denied = ensure_private_known_hosts_file(&vm_ssh_dir, &kh);
+        std::fs::set_permissions(&vm_ssh_dir, Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(denied.is_ok(), root, "{denied:?}");
+        let denied = denied.err().map(|e| (e.code(), e.message().to_owned()));
+        assert!(
+            root || denied
+                .as_ref()
+                .is_some_and(|(code, message)| *code == hippius::Code::Internal
+                    && message.starts_with("cannot create ")),
+            "{denied:?}"
+        );
+        drop(std::fs::remove_dir_all(&home));
+    }
+
+    #[test]
+    fn a_verified_probe_returns_the_key_it_pins() {
+        let blob = "AAAAC3NzaC1lZDI1NTE5AAAAIAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8g";
+        let sha = openssh_sha256_fingerprint(blob).unwrap();
+        let entries = vec![("ssh-ed25519".to_owned(), blob.to_owned())];
+        let first = verify_sha256_entries(&entries, &sha, "vm-1", Path::new("/kh")).unwrap();
+        assert_eq!(first, &entries[0]);
     }
 }

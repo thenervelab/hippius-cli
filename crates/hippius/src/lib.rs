@@ -71,7 +71,9 @@ pub use crate::json::{Next, Page, cursor_page, envelope, envelope_beside, page, 
 pub use crate::kubernetes::{ClusterKey, GeneratedClusterKey, MatchedKey, SignedOperation};
 pub use crate::method::Method;
 pub use crate::multipart::FileForm;
-pub use crate::private_file::{on_lock_wait, read_private_file, take_split_link_warnings};
+pub use crate::private_file::{
+    on_lock_wait, read_private_file, rewrite_private_file, take_split_link_warnings,
+};
 pub use crate::redact::{
     has_full_prefixed_token, has_prefixed_token, holds_secret, insert_unique, redact_all,
     redact_name, redact_value, redact_value_all, redactions, without_field, without_fields,

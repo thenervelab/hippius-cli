@@ -409,12 +409,17 @@ and `--debug` lines go to stderr through `context`.
   waited launch or device-code poll costs no real time; a test that counts the reads a deadline
   leaves room for removes it (`halpha::top_up_at_the_real_interval`). The code that reads the variable
   is compiled only with debug assertions, so a release build ignores it; the release-build
-  action fails a release binary that holds the name, and `tests/scripts` checks that step
-  against the debug binary and checks that the release profile keeps debug assertions off.
+  action fails a release binary that holds any `HIPPIUS_TEST_` name, this one or another test
+  hook, and `tests/scripts` checks that step against the debug binary, which holds every hook,
+  and checks that the release profile keeps debug assertions off.
 - **Browser opener**: a debug build starts the program `HIPPIUS_TEST_BROWSER_OPENER` names in
   place of the system's (`commands/auth/device.rs`), so no test opens a browser on macOS,
   where the opener is `/usr/bin/open` and not looked up on `PATH`. It is compiled only with
   debug assertions, as the poll interval is.
+- **OpenSSH**: a debug build runs the programs `HIPPIUS_TEST_SSH_BIN` and
+  `HIPPIUS_TEST_SSH_KEYGEN_BIN` name in place of `ssh` and `ssh-keygen`
+  (`commands/compute/vms/ssh.rs`), so the e2e tests of `compute vms ssh` and `sandbox
+  convert-to-vm` run fakes. A release build reads neither and runs the ones on `PATH`.
 - **Scripts**: `crates/hippius-cli/tests/scripts/` runs the shell scripts in `scripts/` and
   the release workflow's guards against local files and a local server.
 - **Coverage** is a gate: 100% of lines under `src/` and `build.rs`, and a ratchet on

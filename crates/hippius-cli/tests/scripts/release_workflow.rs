@@ -558,28 +558,62 @@ fn the_release_packs_with_the_package_script() {
     );
 }
 
-/// The action fails a release binary that holds `HIPPIUS_TEST_POLL_INTERVAL_MS`, the test suite's
-/// poll interval, which only a build with debug assertions compiles in. The debug `hippius` this
-/// suite runs holds it, so the check is shown to find the name in a real build; a binary
-/// without it passes, and a missing binary fails. The release profile leaves debug assertions
-/// off, so the build the action makes does not hold it.
+/// Every test hook a debug build reads. Each is compiled only with debug assertions.
+const TEST_HOOKS: [&str; 5] = [
+    "HIPPIUS_TEST_POLL_INTERVAL_MS",
+    "HIPPIUS_TEST_SSH_BIN",
+    "HIPPIUS_TEST_SSH_KEYGEN_BIN",
+    "HIPPIUS_TEST_BROWSER_OPENER",
+    "HIPPIUS_TEST_EXT_BASE_URL",
+];
+
+/// What the "No test seam" step finds at the release path.
+#[derive(Debug)]
+enum Binary {
+    /// A link to a real binary.
+    Link(&'static str),
+    /// A file holding this text.
+    Text(String),
+    /// Nothing.
+    Missing,
+}
+
+/// The action fails a release binary that holds any `HIPPIUS_TEST_` name, the prefix of every
+/// test hook (the poll interval, the ssh and ssh-keygen programs, ...), which only a build with
+/// debug assertions compiles in. The debug `hippius` this suite runs holds each hook, so the
+/// check is shown to find them in a real build, and a binary that holds one hook alone is
+/// refused too; a binary without them passes, and a missing binary fails. The release profile
+/// leaves debug assertions off, so the build the action makes does not hold them.
 #[test]
-fn the_action_refuses_a_release_binary_that_reads_the_test_poll_interval() {
+fn the_action_refuses_a_release_binary_that_holds_a_test_hook() {
     let action = workflow::release_build_action();
     let check = workflow::run(workflow::named(
         workflow::steps(&action["runs"]),
         "No test seam",
     ));
-    for (binary, code) in [
-        (Some(env!("CARGO_BIN_EXE_hippius")), 1),
-        (Some("/bin/sh"), 0),
-        (None, 1),
-    ] {
+    let debug = std::fs::read(env!("CARGO_BIN_EXE_hippius")).expect("read the debug binary");
+    for hook in TEST_HOOKS {
+        let held = debug.windows(hook.len()).any(|w| w == hook.as_bytes());
+        assert!(held, "the debug build does not hold {hook}");
+    }
+
+    // A one-hook file stands for a release binary where one hook lost its cfg.
+    let mut cases = vec![
+        (Binary::Link(env!("CARGO_BIN_EXE_hippius")), 1),
+        (Binary::Link("/bin/sh"), 0),
+        (Binary::Text("HIPPIUS_TES HIPPIUS_TOKEN".to_owned()), 0),
+        (Binary::Missing, 1),
+    ];
+    cases.extend(TEST_HOOKS.map(|hook| (Binary::Text(format!("\0{hook}\0")), 1)));
+    for (binary, code) in cases {
         let dir = TempDir::new();
         let release = dir.path().join("target/x86_64-unknown-linux-musl/release");
         std::fs::create_dir_all(&release).expect("create the release directory");
-        if let Some(binary) = binary {
-            std::os::unix::fs::symlink(binary, release.join("hippius")).expect("link the binary");
+        let path = release.join("hippius");
+        match &binary {
+            Binary::Link(target) => std::os::unix::fs::symlink(target, &path).expect("link"),
+            Binary::Text(text) => std::fs::write(&path, text).expect("write the binary"),
+            Binary::Missing => {}
         }
 
         let out = Command::new("/bin/bash")
