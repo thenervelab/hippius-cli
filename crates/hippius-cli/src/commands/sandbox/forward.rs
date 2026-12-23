@@ -27,6 +27,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use hippius::app_verify::{TrustRoots, to_b64};
+use hippius::sandbox::ws_tunnel::tolerate_disconnected_sockopt;
 use hippius::sandbox::{AgentExecRequest, AgentExecResult};
 use hippius::{Code, Error, Result, phrase};
 use serde_json::{Value, json};
@@ -610,7 +611,7 @@ fn read_inbound_request_with_limit(
         if left.is_zero() {
             return Err(io::ErrorKind::TimedOut.into());
         }
-        sock.set_read_timeout(Some(pause.min(left)))?;
+        tolerate_disconnected_sockopt(sock.set_read_timeout(Some(pause.min(left))))?;
         match sock.read(&mut tmp) {
             Ok(0) => break,
             Ok(n) => {
@@ -660,7 +661,7 @@ fn read_inbound_request_with_limit(
                 }
             }
             Err(err) if err.kind() == io::ErrorKind::Interrupted => {}
-            Err(err) if is_raw_idle_eof(&err, !buf.is_empty(), may_be_http(&buf, http_plan)) => {
+            Err(err) if ends_raw_request(&err, !buf.is_empty(), may_be_http(&buf, http_plan)) => {
                 break;
             }
             Err(err) => return Err(err),
@@ -687,12 +688,12 @@ fn may_be_http_head(buf: &[u8]) -> bool {
         && (uppercase || buf.get(method_len + 1) == Some(&b'/'))
 }
 
-fn is_raw_idle_eof(err: &io::Error, has_bytes: bool, is_http: bool) -> bool {
+fn ends_raw_request(err: &io::Error, has_bytes: bool, is_http: bool) -> bool {
     has_bytes
         && !is_http
         && matches!(
             err.kind(),
-            io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock
+            io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock | io::ErrorKind::ConnectionReset
         )
 }
 
@@ -848,6 +849,19 @@ mod tests {
     use crate::cli::{SandboxId, SandboxTarget};
 
     #[test]
+    fn raw_request_keeps_bytes_sent_before_a_reset() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let mut client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (mut reader, _) = listener.accept().unwrap();
+        rustix::net::sockopt::set_socket_linger(&client, Some(Duration::ZERO)).unwrap();
+        client.write_all(b"raw payload").unwrap();
+        drop(client);
+        let (bytes, is_http) = read_inbound_request(&mut reader).unwrap();
+        assert_eq!(bytes, b"raw payload");
+        assert!(!is_http);
+    }
+
+    #[test]
     fn the_listening_document_is_one_flushed_line_and_a_lost_stdout_is_internal() {
         use clap::Parser as _;
 
@@ -964,17 +978,20 @@ mod tests {
             map_forward_io_err(io::Error::other("sock")).code(),
             hippius::Code::Internal
         );
-        assert!(is_raw_idle_eof(
+        assert!(ends_raw_request(
             &io::Error::new(io::ErrorKind::TimedOut, "t"),
             true,
             false
         ));
-        assert!(!is_raw_idle_eof(
+        assert!(!ends_raw_request(
             &io::Error::new(io::ErrorKind::TimedOut, "t"),
             true,
             true
         ));
-        assert!(!is_raw_idle_eof(&io::Error::other("e"), true, false));
+        assert!(!ends_raw_request(&io::Error::other("e"), true, false));
+        let reset = io::Error::from(io::ErrorKind::ConnectionReset);
+        assert!(!ends_raw_request(&reset, false, false));
+        assert!(!ends_raw_request(&reset, true, true));
 
         let raw = b"POST /api HTTP/1.1\r\nHost: localhost\r\nConnection: keep-alive\r\nContent-Length: 2\r\n\r\nhi";
         let hdr_end = raw.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
