@@ -1727,6 +1727,14 @@ mod tests {
                 "message is not a Hippius wallet sign-in challenge",
             ),
             (
+                siwe.replace(
+                    "Expiration Time: 2026-12-15T12:05:00Z",
+                    "Expiration Time: 2026-12-15T12:05:00",
+                ),
+                nonce,
+                "message is not a Hippius wallet sign-in challenge",
+            ),
+            (
                 siwe.replace("Issued At: 2026-12-15T12:00:00Z", "Issued At: 2100-02-29T12:00:00Z"),
                 nonce,
                 "message is not a Hippius wallet sign-in challenge",

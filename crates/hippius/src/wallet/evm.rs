@@ -370,12 +370,9 @@ fn hmac_sha256(key: &[u8; 32], parts: &[&[u8]]) -> Zeroizing<[u8; 32]> {
 fn sign_recoverable_digest(secret: &U256, digest: &[u8; 32]) -> (U256, U256, u8) {
     let z_hash = reduce_mod_n(&from_be_slice(digest));
     let mut nonces = Rfc6979::new(secret, &z_hash);
-    loop {
-        let nonce_k = nonces.next_candidate();
-        if let Some(sig) = try_ecdsa_sign(secret, &z_hash, &nonce_k) {
-            return sig;
-        }
-    }
+    std::iter::repeat_with(|| nonces.next_candidate())
+        .find_map(|nonce_k| try_ecdsa_sign(secret, &z_hash, &nonce_k))
+        .expect("the candidates never run out, so the search ends only at a signature")
 }
 
 /// The HMAC-SHA256 DRBG of RFC 6979 section 3.2 for a 256-bit order, whose candidates are
