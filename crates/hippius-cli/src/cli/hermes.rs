@@ -244,7 +244,11 @@ pub(crate) enum Hermes {
     /// stdout (alongside the exact hippius hermes tunnel <vm_id> command on stderr in text mode)
     /// or --secret-file <path> to write dashboard_password exclusively to a new mode-0600 file.
     /// With --sealed, the instance boots in customer key_mode bound to --guardian-pubkey or the
-    /// local seal vault at ~/.config/hippius/seal_vault.json.
+    /// local seal vault at ~/.config/hippius/seal_vault.json. Without --guardian-endpoint, no
+    /// hippius command can release a sealed Hermes instance's disk key yet (neither hippius
+    /// compute seal agent nor hippius compute vms unlock reaches Hermes instances), so the
+    /// instance does not boot and stays billed until deleted; the launch says so in its
+    /// confirmation and warns in its result.
     #[command(alias = "create", after_help = examples(&[
         "hippius hermes launch --name research-agent --reveal --yes",
         "hippius hermes launch --size medium --model claude-sonnet-5-5 --secret-file hermes-pass.txt --yes",
