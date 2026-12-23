@@ -2,6 +2,7 @@
 
 use std::ffi::OsString;
 use std::process::ExitCode;
+use std::sync::Arc;
 
 use clap::{CommandFactory as _, FromArgMatches as _};
 use hippius::Result;
@@ -237,11 +238,24 @@ compile_error!(
 /// and the output stays one error object, without the default panic message beside it. The
 /// panic's own text is not shown: it can quote a value from the server or a file.
 fn guarded(ctx: &Context<'_>, command: impl FnOnce() -> Result<Printed>) -> Result<Printed> {
-    // The default message is silenced for the command alone: a panic outside it, such as
-    // in printing the result, still says what it was.
-    let previous = std::panic::take_hook();
-    std::panic::set_hook(Box::new(|_| {}));
+    // The default message is silenced for the command's own thread alone, whose panic this
+    // turns into the error object. A panic outside it, such as in printing the result, or on
+    // a thread the command started (a tunnel's relay, the MCP server's pipe readers), which
+    // no `catch_unwind` here sees, still says what it was.
+    let previous = Arc::new(std::panic::take_hook());
+    let command_thread = std::thread::current().id();
+    let elsewhere = Arc::clone(&previous);
+    std::panic::set_hook(Box::new(move |info| {
+        if std::thread::current().id() != command_thread {
+            elsewhere(info);
+        }
+    }));
     let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(command));
+    // Taking the hook back drops the clone it held; a thread that panics meanwhile holds the
+    // hook's lock while it runs it, so the take waits for it.
+    drop(std::panic::take_hook());
+    let previous =
+        Arc::into_inner(previous).expect("the hook taken back held the only other clone");
     std::panic::set_hook(previous);
     ran.unwrap_or_else(|_| {
         let error = hippius::Error::internal("the command stopped on a bug in `hippius`")
@@ -320,6 +334,8 @@ fn execute(ctx: &Context<'_>, command: &Command) -> Result<Printed> {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::{Mutex, PoisonError};
+
     use clap::Parser as _;
     use hippius::Code;
 
@@ -344,10 +360,15 @@ mod tests {
         );
     }
 
+    /// Held by each test that replaces the process-wide panic hook, which tests running in
+    /// parallel would otherwise restore over each other.
+    static PANIC_HOOK: Mutex<()> = Mutex::new(());
+
     /// A panic becomes one `internal` error, with what the run had done to the server,
     /// rather than Rust text and exit 101.
     #[test]
     fn a_panic_is_an_internal_error() {
+        let _hook = PANIC_HOOK.lock().unwrap_or_else(PoisonError::into_inner);
         let cli = Cli::try_parse_from(["hippius", "version"]).unwrap();
         let terminal = Terminal::detect();
         let mode = terminal.resolve(&cli.global);
@@ -368,5 +389,49 @@ mod tests {
             hippius::SideEffects::Partial
         ));
         assert_eq!(error.hint(), Some(hippius::CHECK_FIRST_HINT));
+    }
+
+    /// A panic on a thread the command started still reaches the panic hook, so its message
+    /// is not lost; only the command's own thread is silenced, and only while it runs.
+    #[test]
+    fn a_panic_on_a_thread_the_command_started_keeps_its_message() {
+        static SEEN: Mutex<Vec<String>> = Mutex::new(Vec::new());
+        const WORKER: &str = "guarded-test-worker";
+
+        let _hook = PANIC_HOOK.lock().unwrap_or_else(PoisonError::into_inner);
+        let this_test = std::thread::current()
+            .name()
+            .expect("libtest names its threads")
+            .to_owned();
+        let watched = this_test.clone();
+        let original = std::panic::take_hook();
+        // Only this test's threads are counted: another test may panic meanwhile.
+        std::panic::set_hook(Box::new(move |_| {
+            let thread = std::thread::current();
+            let name = thread.name().unwrap_or_default();
+            if name == WORKER || name == watched {
+                SEEN.lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .push(name.to_owned());
+            }
+        }));
+        let cli = Cli::try_parse_from(["hippius", "version"]).unwrap();
+        let terminal = Terminal::detect();
+        let mode = terminal.resolve(&cli.global);
+        let ctx = Context::new(&cli.global, &terminal, mode, &[], spec::Asks::Never);
+        let ran = guarded(&ctx, || {
+            let worker = std::thread::Builder::new()
+                .name(WORKER.to_owned())
+                .spawn(|| panic!("a bug in a worker"))
+                .unwrap();
+            assert!(worker.join().is_err());
+            panic!("a bug in the command")
+        });
+        assert_eq!(ran.unwrap_err().code(), Code::Internal);
+        // Back to the hook from before the run, on this thread too.
+        assert!(std::panic::catch_unwind(|| panic!("a bug after the run")).is_err());
+        std::panic::set_hook(original);
+        let seen = std::mem::take(&mut *SEEN.lock().unwrap_or_else(PoisonError::into_inner));
+        assert_eq!(seen, [WORKER.to_owned(), this_test]);
     }
 }

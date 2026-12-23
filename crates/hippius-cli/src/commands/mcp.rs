@@ -29,6 +29,7 @@ const PARSE_ERROR: i32 = -32700;
 const INVALID_REQUEST: i32 = -32600;
 const METHOD_NOT_FOUND: i32 = -32601;
 const INVALID_PARAMS: i32 = -32602;
+const INTERNAL_ERROR: i32 = -32603;
 
 /// Entrypoint for `hippius mcp [--read-only]`.
 pub(crate) fn run(ctx: &Context<'_>, args: McpArgs) -> Result<Printed> {
@@ -227,13 +228,31 @@ fn handle_single_request(
         return None;
     }
     let params = obj.shift_remove("params");
-    Some(dispatch_method(
-        &method,
-        params,
-        reply_id,
-        (cfg, schema_doc),
-        runner,
-    ))
+    // A bug in one request ends that request alone, as an error its client can read, and
+    // the server goes on to the next. The panic's own text is not sent: it can quote a value
+    // from the server or a file. Nothing the server keeps between requests is left half
+    // changed: `cfg` and `schema_doc` are read only, and the runner keeps no state.
+    let dispatched = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        dispatch_method(&method, params, reply_id.clone(), (cfg, schema_doc), runner)
+    }));
+    Some(dispatched.unwrap_or_else(|_| {
+        // A tool call may have run a command that wrote before the bug, as `run::guarded`
+        // says of a command's own panic after a write.
+        let check = if method == "tools/call" {
+            "; a command it ran may have changed something, so check before sending it again"
+        } else {
+            ""
+        };
+        jsonrpc_error(
+            reply_id,
+            INTERNAL_ERROR,
+            format!(
+                "the `{method}` request stopped on a bug in `hippius`{check}; report it at \
+                 `{}` with the request, without any secret",
+                hippius::ISSUES_URL
+            ),
+        )
+    }))
 }
 
 fn extract_params_object(params: Option<Value>) -> std::result::Result<Map<String, Value>, String> {
@@ -2168,5 +2187,37 @@ mod tests {
         for text in texts {
             assert_eq!(a_figure_in(&text), None, "{text}");
         }
+    }
+
+    /// A bug in one request is that request's JSON-RPC error, with its `id`, and the server
+    /// answers the next request, in a batch and after it.
+    #[test]
+    fn a_panic_in_one_request_is_its_error_and_the_server_goes_on() {
+        let schema_doc = spec::schema(&[]).unwrap();
+        let cfg = default_cfg(false);
+        let mut runner = |_: &[OsString]| -> io::Result<RunOutput> { panic!("text-of-the-panic") };
+        let call = |id: i64| {
+            json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "method": "tools/call",
+                "params": {"name": "hippius_status", "arguments": {"section": "auth"}}
+            })
+        };
+        let ping = json!({"jsonrpc": "2.0", "id": 9, "method": "ping"});
+        let batch =
+            handle_jsonrpc_message(json!([call(7), ping]), &cfg, &schema_doc, &mut runner).unwrap();
+        assert_eq!(batch[0]["id"], 7);
+        assert_eq!(batch[0]["error"]["code"], INTERNAL_ERROR);
+        let message = batch[0]["error"]["message"].as_str().unwrap();
+        assert!(
+            message
+                .starts_with("the `tools/call` request stopped on a bug in `hippius`; a command"),
+            "{message}"
+        );
+        assert!(!message.contains("text-of-the-panic"), "{message}");
+        assert_eq!(batch[1], json!({"jsonrpc": "2.0", "id": 9, "result": {}}));
+        let next = handle_jsonrpc_message(ping, &cfg, &schema_doc, &mut runner).unwrap();
+        assert_eq!(next["result"], json!({}));
     }
 }
