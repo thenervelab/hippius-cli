@@ -71,14 +71,10 @@ jobs:
     # uninstrumented run: the code under test is the same.
     runs-on: ubuntu-latest
     timeout-minutes: 60
-    env:
-      # Each test run is mostly `hippius` starting up, about 2,000 times in the e2e suite
-      # alone: unoptimized, one start costs ~0.3 s of CPU, at opt-level 1 ~0.03 s (measured
-      # with `/usr/bin/time hippius api --dry-run GET /x/` on a debug build). Debug
-      # assertions, overflow checks and the `cfg(debug_assertions)` test hooks stay on: they
-      # follow `debug-assertions`, not the opt-level. Coverage is counted at the MIR level, before
-      # LLVM optimizes, so the gate reads the same lines.
-      CARGO_PROFILE_DEV_OPT_LEVEL: 1
+    #
+    # Unoptimized, unlike test-macos: at opt-level 1 the same suite reported 189 lines and 22
+    # functions as never run (measured on #285), so the gate would read optimized-away
+    # counters as missing tests.
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
@@ -111,8 +107,11 @@ jobs:
     runs-on: macos-15
     timeout-minutes: 60
     env:
-      # As in the coverage job: the suite's time is `hippius` starting up, ten times cheaper
-      # at opt-level 1, with debug assertions still on.
+      # The suite's time is `hippius` starting up, about 2,000 times in the e2e suite alone:
+      # unoptimized, one start costs ~0.3 s of CPU, at opt-level 1 ~0.03 s (measured with
+      # `/usr/bin/time hippius api --dry-run GET /x/` on a debug build). Debug assertions,
+      # overflow checks and the `cfg(debug_assertions)` test hooks stay on: they follow
+      # `debug-assertions`, not the opt-level.
       CARGO_PROFILE_DEV_OPT_LEVEL: 1
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
