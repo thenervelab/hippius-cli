@@ -149,8 +149,8 @@ pub(super) fn run(ctx: &Context<'_>, args: &HermesTunnel) -> Result<Printed> {
             }
         }),
         &format!(
-            "forwarding `http://{bound_addr}` over TLS 1.3 pinned to the key `{pin_hex}`, which \
-             the backend says is `hermes-gate`'s inside `{vm_id}` (connect Hermes Desktop App or \
+            "forwarding `http://{bound_addr}` over `TLS 1.3` pinned to the key `{pin_hex}`, which \
+             the backend says is the key of `hermes-gate` inside `{vm_id}` (connect Hermes Desktop App or \
              a local browser to `http://{bound_addr}`)"
         ),
         output::write_line,

@@ -768,6 +768,14 @@ pub(crate) fn command_at(program: &Path, home: &Home) -> Command {
 /// enough that a wait until `--wait-timeout` sends tens of reads, not thousands.
 pub(crate) const POLL_MS: u64 = 50;
 
+/// The stream on which a serving run ([`Hippius::run_serving`]) prints the line that says where
+/// it listens: stdout in JSON mode, stderr in text mode.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Announced {
+    OnStdout,
+    OnStderr,
+}
+
 impl Hippius {
     pub(crate) fn new(home: &Home) -> Self {
         Self::at(Path::new(env!("CARGO_BIN_EXE_hippius")), home)
@@ -887,7 +895,7 @@ impl Hippius {
     }
 
     pub(crate) fn run(self, args: &[&str]) -> Run {
-        self.run_with(args, |_| {})
+        self.run_with(args, |_| None)
     }
 
     /// [`Hippius::run`], sending `signal` to `hippius` once `server` holds `sent` requests, as a
@@ -911,11 +919,63 @@ impl Hippius {
             }
             rustix::process::kill_process(rustix::process::Pid::from_child(child), signal)
                 .expect("signal hippius");
+            None
+        })
+    }
+
+    /// [`Hippius::run`] for a run that serves while the test talks to it, such as `hermes
+    /// tunnel`: `serve` gets the first line `hippius` prints on the `announced` stream (where it
+    /// listens) while it runs, and the run's output then holds every line, that one included. A
+    /// run that ends before it prints a line is not served; its output says why. The run keeps
+    /// the deadline and the checks of every run, and is killed when `serve` panics.
+    pub(crate) fn run_serving(
+        self,
+        args: &[&str],
+        announced: Announced,
+        serve: impl FnOnce(&str),
+    ) -> Run {
+        self.run_with(args, |child| {
+            let pipe: Box<dyn std::io::Read + Send> = match announced {
+                Announced::OnStdout => Box::new(child.stdout.take().expect("a piped stdout")),
+                Announced::OnStderr => Box::new(child.stderr.take().expect("a piped stderr")),
+            };
+            let mut pipe = BufReader::new(pipe);
+            let (first, line) = std::sync::mpsc::channel();
+            let reader = std::thread::spawn(move || {
+                let mut bytes = Vec::new();
+                drop(pipe.read_until(b'\n', &mut bytes));
+                first
+                    .send(String::from_utf8_lossy(&bytes).into_owned())
+                    .ok();
+                drop(pipe.read_to_end(&mut bytes));
+                bytes
+            });
+            let line = line
+                .recv_timeout(watchdog::RUN_DEADLINE)
+                .expect("hippius prints a line or closes the stream in time");
+            if !line.is_empty() {
+                let served =
+                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| serve(&line)));
+                if let Err(panic) = served {
+                    drop(child.kill());
+                    drop(child.wait());
+                    std::panic::resume_unwind(panic);
+                }
+            }
+            Some((announced, reader))
         })
     }
 
     /// [`Hippius::run`], calling `during` with the running `hippius` before waiting for it.
-    fn run_with(mut self, args: &[&str], during: impl FnOnce(&std::process::Child)) -> Run {
+    /// `during` may take one of the child's output streams and return the thread that reads it
+    /// to its end.
+    fn run_with(
+        mut self,
+        args: &[&str],
+        during: impl FnOnce(
+            &mut std::process::Child,
+        ) -> Option<(Announced, std::thread::JoinHandle<Vec<u8>>)>,
+    ) -> Run {
         // Resolved before the run, which may rewrite the config file.
         let expected = self.server.as_ref().map(|server| {
             let sent_before = snapshot(&server.requests).len();
@@ -927,9 +987,17 @@ impl Hippius {
         if self.stdin.is_some() {
             self.command.stdin(Stdio::piped());
         }
-        let child = self.command.spawn().expect("spawn hippius");
-        during(&child);
-        let run = Run(check_output(finish(child, self.stdin.take(), args)));
+        let mut child = self.command.spawn().expect("spawn hippius");
+        let taken = during(&mut child);
+        let mut output = finish(child, self.stdin.take(), args);
+        if let Some((stream, reader)) = taken {
+            let bytes = reader.join().expect("the stream reader does not panic");
+            match stream {
+                Announced::OnStdout => output.stdout = bytes,
+                Announced::OnStderr => output.stderr = bytes,
+            }
+        }
+        let run = Run(check_output(output));
         if let Some((server, sent_before, expected)) = expected {
             for request in &snapshot(&server.requests)[sent_before..] {
                 expected.check(&server.url, request);
