@@ -338,6 +338,32 @@ impl<'a> Context<'a> {
         )
     }
 
+    /// [`Context::next_command`] in the Default project, for a next command whose route takes
+    /// no project, such as `hippius s3 tokens create --kind master`: `--project default`
+    /// stands in for this run's project, which would refuse it, and for one stored in the
+    /// profile, which refuses a write too. The billing account is left off: a route that
+    /// takes neither refuses one from a flag or a variable as well, and skips a stored one
+    /// on writes.
+    pub(crate) fn next_command_in_default_project(&self, words: &str) -> Option<String> {
+        let overrides = self.overrides().ok()?;
+        let account = overrides
+            .account
+            .filter(|given| Selection::parse(&given.value, &given.source).is_ok());
+        let default_project = Given {
+            value: hippius::DEFAULT.to_owned(),
+            source: Source::Flag("--project"),
+        };
+        command_line(
+            words,
+            &[
+                ("--profile", overrides.profile),
+                ("--api-url", overrides.api_url),
+                ("--account", account),
+                ("--project", Some(default_project)),
+            ],
+        )
+    }
+
     /// [`Context::next_command`] without the account, for a next command that picks one:
     /// repeating the account the run acts in would name the account being left. The project
     /// and the billing account belong to that account, so they are left off too.

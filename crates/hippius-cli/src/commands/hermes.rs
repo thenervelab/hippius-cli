@@ -13,7 +13,7 @@ use hippius::routes::{
         HermesUpdateBody, HermesUsageLimitsBody, HermesUsageLimitsView, HermesUsageView,
     },
 };
-use hippius::{Client, Request, Result, phrase, view_of};
+use hippius::{Client, Error, Request, Result, phrase, view_of};
 use serde_json::{Value, json};
 
 use crate::cli::hermes::format_micros_as_usd;
@@ -22,7 +22,7 @@ use crate::cli::{
     HermesRotatePassword, HermesSetModel, HermesTarget, HermesUsage, HermesUsdCap, VmId,
     as_argument,
 };
-use crate::commands::compute::balance_hint;
+use crate::commands::compute::{balance_hint, refused_as};
 use crate::commands::files::{save_secret, shown_once};
 use crate::commands::{
     Decided, Printed, keyed_list, print_body, print_body_or, print_list_with, print_with,
@@ -122,7 +122,7 @@ fn launch(ctx: &Context<'_>, client: &Client, args: &HermesLaunch) -> Result<Pri
 
     let response = match ctx
         .call_confirmed(client, &create_req, Some(&consequence))
-        .map_err(balance_hint)?
+        .map_err(|error| s3_required_hint(ctx, balance_hint(error)))?
     {
         ConfirmedStep::DryRun(doc) => return Ok(doc.into()),
         ConfirmedStep::Sent(res, _confirmed) => res,
@@ -131,6 +131,39 @@ fn launch(ctx: &Context<'_>, client: &Client, args: &HermesLaunch) -> Result<Pri
     let answer = response.document()?;
     let (printed_doc, _saved) = finalize_password_document(ctx, answer, secret_file, true)?;
     Ok(Printed::Document(printed_doc))
+}
+
+/// Error slug of the API's `409` to a launch on an account with no active S3 master key, which
+/// Hermes needs for its encrypted backups whatever `--backup-every` says.
+const S3_REQUIRED: &str = "hermes-s3-required";
+
+/// `error`, said plainly when it is the API's [`S3_REQUIRED`] refusal of a launch, and with a
+/// hint that names the command that creates the master key. When the message ends with the
+/// slug the API sent as `error`, the slug gives way to what it means; any other message, such
+/// as one quoting the server's `detail` when the slug came as `code`, keeps the server's
+/// words. The code, the status, `details`, and the side effects stay.
+///
+/// The hint carries this run's profile, origin, and account, so the key is made where the
+/// launch was refused, and `--project default` in place of its project: a master key takes
+/// none, and a project from a flag, a variable, or the profile would refuse the command.
+fn s3_required_hint(ctx: &Context<'_>, error: Error) -> Error {
+    if !refused_as(&error, 409, S3_REQUIRED) {
+        return error;
+    }
+    let words = "s3 tokens create --kind master --secret-file <path> --yes";
+    let command = ctx
+        .next_command_in_default_project(words)
+        .unwrap_or_else(|| format!("hippius --project default {words}"));
+    let hint = format!("run `{command}` to enable Object Storage, then launch again");
+    let says = format!(": the API says {}", phrase::quote(S3_REQUIRED));
+    let Some(action) = error.message().strip_suffix(says.as_str()) else {
+        return error.with_hint(hint);
+    };
+    let message = format!(
+        "{action}: the account has no active S3 master key, which Hermes needs for its \
+         encrypted backups"
+    );
+    error.with_message(message).with_hint(hint)
 }
 
 fn resolve_launch_guardian_pubkey(
@@ -224,7 +257,7 @@ fn finalize_password_document(
         .default_model
         .as_deref()
         .or(view.model.as_deref())
-        .unwrap_or("claude-opus-5-5");
+        .unwrap_or("unknown");
     let status = view
         .status
         .as_deref()
