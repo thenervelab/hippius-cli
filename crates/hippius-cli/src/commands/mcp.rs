@@ -237,17 +237,14 @@ fn handle_single_request(
     }));
     Some(dispatched.unwrap_or_else(|_| {
         // A tool call may have run a command that wrote before the bug, as `run::guarded`
-        // says of a command's own panic after a write.
-        let check = if method == "tools/call" {
-            "; a command it ran may have changed something, so check before sending it again"
-        } else {
-            ""
-        };
+        // says of a command's own panic after a write. Only a tool call runs a command; the
+        // other requests get the same words, which ask nothing wrong of them.
         jsonrpc_error(
             reply_id,
             INTERNAL_ERROR,
             format!(
-                "the `{method}` request stopped on a bug in `hippius`{check}; report it at \
+                "the `{method}` request stopped on a bug in `hippius`; a command a tool call \
+                 ran may have changed something, so check before sending it again; report it at \
                  `{}` with the request, without any secret",
                 hippius::ISSUES_URL
             ),
@@ -2211,8 +2208,9 @@ mod tests {
         assert_eq!(batch[0]["error"]["code"], INTERNAL_ERROR);
         let message = batch[0]["error"]["message"].as_str().unwrap();
         assert!(
-            message
-                .starts_with("the `tools/call` request stopped on a bug in `hippius`; a command"),
+            message.starts_with(
+                "the `tools/call` request stopped on a bug in `hippius`; a command a tool"
+            ),
             "{message}"
         );
         assert!(!message.contains("text-of-the-panic"), "{message}");
