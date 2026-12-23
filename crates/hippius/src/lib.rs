@@ -85,7 +85,6 @@ pub use crate::time::{Now, date_of_unix_day, format_rfc3339_utc, rfc3339_seconds
 pub use crate::url::without_query_values;
 pub use crate::view::{Slot, TextOrNumber, view_of};
 pub use crate::wallet::{
-    Hotkey, INVISIBLE_JOINS, WalletKey, WalletSignatures, check_phrase_file_for_generate,
-    generate_phrase, holds_checked_phrase, holds_phrase, phrase_in_argv, read_hotkey_file,
-    read_phrase_file, write_phrase_file,
+    Hotkey, INVISIBLE_JOINS, PhraseFile, WalletKey, WalletSignatures, generate_phrase,
+    holds_checked_phrase, holds_phrase, phrase_in_argv, read_hotkey_file, read_phrase_file,
 };

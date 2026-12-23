@@ -129,6 +129,14 @@ insta = { version = "1.49", default-features = false }
 pbkdf2 = { version = "0.13.0", default-features = false, features = ["hmac"] }
 # BLAKE2b-512, the checksum of an SS58 address. crypto_box builds its own 0.10.
 blake2 = { version = "0.11.0", default-features = false }
+# Tests only: independent references for the hand-written signer in wallet/evm.rs. secp256k1
+# binds Bitcoin Core's libsecp256k1, whose default nonce is RFC 6979 as well, so its signatures
+# must match hippius's byte for byte. alloc: a signing context on the heap (std would pull rand
+# into the lock file); recovery: the recoverable form EIP-191 signatures take. It builds C,
+# through cc, which is already in the tree. sha3: RustCrypto's Keccak-256, on digest
+# 0.10 and keccak 0.1, both already in the tree.
+secp256k1 = { version = "0.31", default-features = false, features = ["alloc", "recovery"] }
+sha3 = { version = "0.10", default-features = false }
 
 # The repo follows the house Rust style, rust-style; ARCHITECTURE.md says where hippius departs
 # from it.

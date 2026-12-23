@@ -35,6 +35,7 @@ import pty
 import re
 import secrets
 import select
+import socket
 import subprocess
 import sys
 import tempfile
@@ -51,8 +52,26 @@ TEXT_LABELS = ("error: ", "hint: ", "note: ", "warning: ", "debug: ")
 # A host no handoff may send to: `.invalid` never resolves (RFC 2606). A refusal of it names it.
 ELSEWHERE_HOST = "drive.conformance.invalid"
 ELSEWHERE = f"https://{ELSEWHERE_HOST}"
-# A closed port on the loopback interface, for the proxy variables.
-DEAD_PROXY = "http://127.0.0.1:9"
+
+
+def dead_proxy() -> str:
+    """A loopback origin that refuses every connection, for the proxy variables: never a fixed
+    port such as 9, where something may listen. Linux refuses a connection to a socket that is
+    bound and not listening, so that socket is held for the life of the kit and no other
+    socket can take its port. Elsewhere a connection to such a socket is dropped rather than
+    refused, so the port is bound and released; the kit starts no server that could take it."""
+    held = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    held.bind(("127.0.0.1", 0))
+    port = held.getsockname()[1]
+    if sys.platform.startswith("linux"):
+        _HELD.append(held)
+    else:
+        held.close()
+    return f"http://127.0.0.1:{port}"
+
+
+_HELD: list[socket.socket] = []
+DEAD_PROXY = dead_proxy()
 
 
 class Checker:
