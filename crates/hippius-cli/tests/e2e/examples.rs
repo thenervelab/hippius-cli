@@ -10,7 +10,9 @@ use std::sync::OnceLock;
 
 use serde_json::Value;
 
-use crate::common::{self, CLUSTER_KEY, Hippius, Home, Reply, Run, Server, TOKEN, any_request};
+use crate::common::{
+    self, CLUSTER_KEY, Hippius, Home, Reply, Run, Server, TOKEN, any_request, no_server,
+};
 
 /// The confirmation a command asks for only because the test listener is not the default
 /// origin (`hippius schema` `confirmation_when`). A person running the example against
@@ -148,10 +150,10 @@ fn run_against_a_listener(args: &[&str]) -> (Run, usize) {
 /// Runs `args` in a fresh home holding the files the examples name, against `server`.
 fn run_against(server: &Server, args: &[&str]) -> Run {
     let home = example_home();
-    // `hippius drive install` downloads from the extension's releases, not the API: a port
-    // nothing listens on, so no example reaches GitHub.
+    // `hippius drive install` downloads from the extension's releases, not the API: an origin
+    // that refuses every connection, so no example reaches GitHub.
     Hippius::against(&home, server)
-        .env("HIPPIUS_TEST_EXT_BASE_URL", "http://127.0.0.1:9")
+        .env("HIPPIUS_TEST_EXT_BASE_URL", no_server())
         .current_dir(home.path())
         .run(args)
 }
@@ -325,10 +327,10 @@ fn write_seal_example_files(home: &Home) {
     let (vault_json, phrase) = SEAL_FIXTURE.get_or_init(|| {
         let seed = [0x42_u8; 32];
         let mnemonic = hippius::seal::mnemonic_from_master_seed(&seed);
-        let tmp = std::env::temp_dir().join(format!("hippius-example-seal-{}", std::process::id()));
-        drop(std::fs::remove_dir_all(&tmp));
-        let vpath =
-            hippius::seal::default_vault_path(Some(tmp.clone())).expect("resolve temp vault path");
+        // A private home of its own, removed when it drops, not a guessable path in `/tmp`.
+        let scratch = Home::new();
+        let vpath = hippius::seal::default_vault_path(Some(scratch.path().to_path_buf()))
+            .expect("resolve temp vault path");
         hippius::seal::SealVaultFile::create_exclusive(
             &vpath,
             &seed,
@@ -337,7 +339,6 @@ fn write_seal_example_files(home: &Home) {
         )
         .expect("seal example vault");
         let raw = std::fs::read_to_string(&vpath).expect("read example vault");
-        drop(std::fs::remove_dir_all(&tmp));
         (raw, format!("{}\n", *mnemonic))
     });
     home.file(".config/hippius/seal_vault.json", vault_json.as_bytes());

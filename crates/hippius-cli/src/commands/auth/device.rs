@@ -194,7 +194,7 @@ fn revoke_orphaned_pat(ctx: &Context<'_>, origin: &Given, token: Token) -> bool 
     let request = Request::to(&routes::auth::TOKEN_REVOKE_SELF, [])
         .json(&routes::EmptyBody {})
         .about("revoke the unstored browser token")
-        .changes_nothing();
+        .exchanges_credential();
     // Only the API saying so counts: a `401` on a token issued a moment ago proves nothing
     // about it, so it is reported as not revoked, with the console named.
     ctx.send(&revoke_client, &request)
@@ -516,7 +516,7 @@ fn start_device_flow(
     let request = Request::to(&routes::auth::DEVICE_START, [])
         .json(&routes::auth::DeviceStartBody { label, scopes })
         .about("start the browser sign-in")
-        .changes_nothing();
+        .exchanges_credential();
     let response = ctx.send(client, &request)?;
     // The code lives `expires_in` seconds from this answer, whatever opening the browser takes.
     let received = Instant::now();
@@ -758,7 +758,7 @@ fn poll_until_answered(
     let request = Request::to(&routes::auth::DEVICE_POLL, [])
         .json(&routes::auth::DevicePollBody { device_code })
         .about("poll the browser sign-in")
-        .changes_nothing();
+        .exchanges_credential();
     let deadline = received + Duration::from_secs(start.expires_in);
     let mut interval_secs = start.interval;
     let mut failures = 0_u32;

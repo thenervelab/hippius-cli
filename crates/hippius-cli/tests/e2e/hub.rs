@@ -218,7 +218,10 @@ fn an_active_paid_plan_without_replace_is_refused_before_any_write() {
         let server = Server::start(vec![plans(), subscriptions(&rows)]);
         let error =
             subscribe(&server, &["--plan", "builder", "--yes"]).fails(2, "replace_required");
-        assert!(error["message"].as_str().unwrap().contains('8'));
+        assert_eq!(
+            error["message"],
+            "a paid Hub plan is active (the subscription `8`), and subscribing again charges twice"
+        );
         assert!(error["hint"].as_str().unwrap().contains("--replace"));
         assert_eq!(
             server.calls(),

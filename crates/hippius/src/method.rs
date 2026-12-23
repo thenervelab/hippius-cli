@@ -94,6 +94,10 @@ pub(crate) enum Access {
     Read,
     /// It may change state.
     Write,
+    /// A step of a sign-in or a sign-out: it may mint or revoke a credential of the caller.
+    /// Its side effects are the caller's to state, from the protocol it follows, so a failure
+    /// after it is not called `partial` the way a write's is.
+    CredentialExchange,
 }
 
 #[cfg(test)]

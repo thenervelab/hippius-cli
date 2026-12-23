@@ -8,8 +8,10 @@ repository.workspace = true
 publish = false
 
 [features]
-# Enables loopback socket override on `VerifiedSandboxEndpoint` for `hippius-cli` tests only.
-# Never enabled in `[dependencies]` or release builds.
+# For `hippius-cli` tests only: enables the loopback socket override on
+# `VerifiedSandboxEndpoint`, and signs the legacy wallet sign-in challenge for an API on
+# loopback, where the e2e suite's fake API listens. Never enabled in `[dependencies]` or
+# release builds.
 test-support = []
 
 [dependencies]
@@ -38,6 +40,9 @@ zeroize.workspace = true
 [dev-dependencies]
 # getrandom: the round-trip test seals a box, which takes a random key.
 crypto_box = { workspace = true, features = ["getrandom"] }
+# The wallet signer's tests compare its signatures and hashes with these references.
+secp256k1.workspace = true
+sha3.workspace = true
 
 [lints]
 workspace = true
