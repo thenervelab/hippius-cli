@@ -32,8 +32,8 @@ use super::grammar::{
 };
 use super::hpke::{single_shot_open, single_shot_seal};
 use super::state::{
-    GuardianDenyReason, ObservedBootDigests, ReleaseGrantInput, SealStateFile, StampConfirmError,
-    StateGrant, stamp_token_hash,
+    GuardianDenyReason, ObservedBootDigests, ReleaseGrantInput, ReleaseRefusal, SealStateFile,
+    StampConfirmError, StateGrant, stamp_token_hash,
 };
 use super::vault::{MAX_VM_ID_LEN, UnlockedSealVault};
 
@@ -1163,6 +1163,13 @@ pub enum GuardianEvent {
         /// 96 lowercase hex launch measurement.
         measurement_hex: String,
     },
+    /// Release was denied with a signed `release-not-pinned` because the attested kernel or initrd
+    /// differs from the pin; the attested digests wait for
+    /// [`SealStateFile::approve_upgrade`](crate::seal::SealStateFile::approve_upgrade).
+    UpgradeAwaitingApproval {
+        /// Target `vm_id`.
+        vm_id: String,
+    },
     /// Release was denied with a signed [`GuardianDenyReason`].
     Denied {
         /// Target `vm_id`.
@@ -1309,14 +1316,16 @@ impl<'a> LocalGuardianEngine<'a> {
         };
     }
 
-    /// Updates the download URL of an already-pinned OVMF SHA-384 entry when the control plane
-    /// provides a mirror URL; never admits an unpinned OVMF SHA-384 digest.
+    /// Updates the download URL of the pinned OVMF entry whose SHA-384 is `sha384_hex` when the
+    /// control plane provides an `https://` mirror URL; never admits an unpinned OVMF SHA-384
+    /// digest. Without a digest, or with one no entry has, nothing changes: a URL alone does not
+    /// say which entry it serves.
     pub fn apply_pinned_ovmf_url_hint(&mut self, sha384_hex: Option<&str>, url: Option<&str>) {
-        let Some(u) = url.filter(|s| s.starts_with("https://")) else {
+        let (Some(want), Some(u)) = (sha384_hex, url.filter(|s| s.starts_with("https://"))) else {
             return;
         };
         for entry in &mut self.cfg.pinned_ovmfs {
-            if sha384_hex.is_none_or(|want| ct_eq(entry.sha384_hex.as_bytes(), want.as_bytes())) {
+            if ct_eq(entry.sha384_hex.as_bytes(), want.as_bytes()) {
                 u.clone_into(&mut entry.url);
             }
         }
@@ -1422,6 +1431,22 @@ impl<'a> LocalGuardianEngine<'a> {
         expected_vm_id: Option<&str>,
         body: &[u8],
     ) -> (u16, Vec<u8>, Option<GuardianEvent>) {
+        self.handle_release_at(expected_vm_id, body, unix_now_secs().ok())
+    }
+
+    /// [`Self::handle_release`] at the wall-clock time `now_unix`, which certificate validity and
+    /// the recorded release time are judged by. `None`, a clock that cannot be read, refuses the
+    /// release unsigned (`503`), as an unreadable seal state does: it is this machine's fault, not
+    /// the guest's.
+    fn handle_release_at(
+        &mut self,
+        expected_vm_id: Option<&str>,
+        body: &[u8],
+        now_unix: Option<u64>,
+    ) -> (u16, Vec<u8>, Option<GuardianEvent>) {
+        let Some(now_unix) = now_unix else {
+            return (503, b"guardian-clock-unavailable".to_vec(), None);
+        };
         let Ok(req) = GuardianReleaseRequest::from_cbor(body) else {
             return (400, b"bad-release-request".to_vec(), None);
         };
@@ -1440,22 +1465,19 @@ impl<'a> LocalGuardianEngine<'a> {
 
         // Gates 1..=5: Stateless cryptographic & attestation verification.
         let (product, chip_id_hex, measurement_hex, parsed_cmd) =
-            match self.verify_stateless_gates(&req) {
+            match self.verify_stateless_gates(&req, now_unix) {
                 Ok(verified) => verified,
                 Err((reason, detail)) => return self.sign_denial_reply(&req, reason, detail),
             };
 
         // Gate 6: Anti-rollback state transaction + share_C derivation + HPKE seal + Ed25519 sign.
-        let now_unix = unix_now_secs().unwrap_or(0);
         let vault = self.vault;
         let state_path = self.cfg.state_path.clone();
         let kernel_hex = hex(&req.launch_recipe.kernel_sha256);
         let initrd_hex = hex(&req.launch_recipe.initrd_sha256);
         let verity_hex = hex(&parsed_cmd.verity_root);
-        let api_confirmed_kernel = self.expected_artifacts.kernel_sha256.is_some();
-        let api_confirmed_initrd = self.expected_artifacts.initrd_sha256.is_some();
         let tx_res = SealStateFile::transact(&state_path, |state| {
-            let grant = match state.grant_release(ReleaseGrantInput {
+            match state.grant_release(ReleaseGrantInput {
                 vm_id: &req.vm_id,
                 key_mode: req.key_mode,
                 requested_share_version: req.share_c_version,
@@ -1467,20 +1489,14 @@ impl<'a> LocalGuardianEngine<'a> {
                     initrd_sha256: &initrd_hex,
                     verity_root_hash: &verity_hex,
                     userdata_sha256: parsed_cmd.userdata_sha256.as_deref(),
-                    api_confirmed_kernel,
-                    api_confirmed_initrd,
                 },
                 now_unix,
             }) {
-                Ok(g) => g,
-                Err(reason) => {
-                    return Ok(Err((
-                        reason,
-                        format!("anti-rollback gate refused `{}`", reason.as_wire()),
-                    )));
-                }
-            };
-            seal_release_envelope(vault, &req, &grant)
+                Ok(grant) => Ok(seal_release_envelope(vault, &req, &grant)?
+                    .map_err(|(reason, detail)| Gate6Refusal::Sealing(reason, detail))),
+                // Returned as `Ok` so the transaction writes a recorded upgrade proposal.
+                Err(refusal) => Ok(Err(Gate6Refusal::State(refusal))),
+            }
         });
 
         match tx_res {
@@ -1497,7 +1513,26 @@ impl<'a> LocalGuardianEngine<'a> {
                     measurement_hex,
                 }),
             ),
-            Ok(Err((reason, detail))) => self.sign_denial_reply(&req, reason, detail),
+            Ok(Err(Gate6Refusal::Sealing(reason, detail))) => {
+                self.sign_denial_reply(&req, reason, detail)
+            }
+            Ok(Err(Gate6Refusal::State(ReleaseRefusal::Denied(reason)))) => self.sign_denial_reply(
+                &req,
+                reason,
+                format!("anti-rollback gate refused `{}`", reason.as_wire()),
+            ),
+            Ok(Err(Gate6Refusal::State(refusal @ ReleaseRefusal::UpgradeAwaitingApproval))) => {
+                let (status, body, _) = self.sign_denial_reply(
+                    &req,
+                    refusal.reason(),
+                    "the attested kernel or initrd differs from the pinned digests".to_owned(),
+                );
+                (
+                    status,
+                    body,
+                    Some(GuardianEvent::UpgradeAwaitingApproval { vm_id: req.vm_id }),
+                )
+            }
             Err(_) => (503, b"seal-state-unavailable".to_vec(), None),
         }
     }
@@ -1505,9 +1540,10 @@ impl<'a> LocalGuardianEngine<'a> {
     fn verify_stateless_gates(
         &mut self,
         req: &GuardianReleaseRequest,
+        now_unix: u64,
     ) -> Result<(Product, String, String, ParsedGoldenCmdline), (GuardianDenyReason, String)> {
         let parsed_cmd = self.verify_cmdline_gate(req)?;
-        let (report, product) = self.verify_snp_and_report_data_gates(req)?;
+        let (report, product) = self.verify_snp_and_report_data_gates(req, now_unix)?;
 
         // Gate 4: Artifact digest pinning (`kernel_sha256`, `initrd_sha256`, `dm-verity.root`) +
         // exact SHA-384 `launch_digest` recomputation from pinned/verified OVMF + recipe.
@@ -1629,14 +1665,13 @@ impl<'a> LocalGuardianEngine<'a> {
     fn verify_snp_and_report_data_gates(
         &self,
         req: &GuardianReleaseRequest,
+        now_unix: u64,
     ) -> Result<(crate::app_verify::amd::ParsedReport, Product), (GuardianDenyReason, String)> {
         let report = parse_report(&req.snp_report)
             .map_err(|e| (GuardianDenyReason::BadReport, format!("SNP report: {e}")))?;
         let chain_pair = split_supplied_vcek_chain(&req.vcek_chain)
             .map_err(|e| (GuardianDenyReason::BadChain, e))?;
-        let time = ChainTime::Live {
-            now_unix: unix_now_secs().unwrap_or(0),
-        };
+        let time = ChainTime::Live { now_unix };
         let fetched_vceks = if chain_pair.vcek.is_none() {
             self.fetch_kds_vceks(&report, chain_pair.ask.as_deref(), time)
         } else {
@@ -1851,6 +1886,14 @@ impl<'a> LocalGuardianEngine<'a> {
             Err(_) => (503, b"seal-state-unavailable".to_vec(), None),
         }
     }
+}
+
+/// Why gate 6 refused a release.
+enum Gate6Refusal {
+    /// The anti-rollback state refused it.
+    State(ReleaseRefusal),
+    /// The share could not be sealed to the guest.
+    Sealing(GuardianDenyReason, String),
 }
 
 type SealedReleaseTx = Result<(Vec<u8>, u32, Option<u64>), (GuardianDenyReason, String)>;

@@ -85,6 +85,18 @@ pub(crate) enum Seal {
         "hippius compute seal approve-reinit vm-1a2b --yes",
     ]))]
     ApproveReinit(VmTarget),
+    /// Approve a sealed VM's changed kernel and initrd digests and pin them; needs --yes
+    ///
+    /// Shows the kernel and initrd SHA-256 pinned for VM_ID in ~/.config/hippius/seal_state.json
+    /// and the digests of the last attested boot that was refused because they differ, and, once
+    /// confirmed, pins the new digests. The control plane cannot move the pin itself, even when its
+    /// unlock ticket names the new digests. Approve only a change your provider announced. Sends
+    /// nothing.
+    #[command(after_help = examples(&[
+        "hippius compute seal approve-upgrade vm-1a2b --dry-run",
+        "hippius compute seal approve-upgrade vm-1a2b --yes",
+    ]))]
+    ApproveUpgrade(VmTarget),
     /// Watch the account's sealed VMs and automatically unlock verified boots awaiting key release
     ///
     /// Unlocks the local seal vault once in memory, polls GET /api/compute/vms/ every --interval

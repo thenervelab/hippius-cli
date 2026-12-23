@@ -23,7 +23,7 @@ use crate::cli::api::rules::{self, Voice};
 /// The verb shelf of tenet 2: every word a leaf may end in as a verb, in the order tenet 2
 /// lists them. A test holds every leaf to it.
 #[cfg(test)]
-const VERBS: [&str; 71] = [
+const VERBS: [&str; 72] = [
     "list",
     "get",
     "create",
@@ -83,6 +83,7 @@ const VERBS: [&str; 71] = [
     "backup-check",
     "derive-luks-key",
     "approve-reinit",
+    "approve-upgrade",
     "agent",
     "unlock",
     "ssh",

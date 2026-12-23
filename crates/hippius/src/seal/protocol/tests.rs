@@ -1511,3 +1511,175 @@ fn exercise_malformed_ovmf_digest_denial(
         403
     );
 }
+
+#[test]
+fn ovmf_url_hint_without_a_digest_rewrites_no_pinned_entry() {
+    let vault = UnlockedSealVault::from_master_seed([0x52; 32]);
+    let cfg = GuardianEngineConfig::production(
+        PathBuf::from("unused-seal-state.json"),
+        None,
+        None,
+        Duration::from_secs(1),
+    );
+    let original: Vec<String> = cfg.pinned_ovmfs.iter().map(|e| e.url.clone()).collect();
+    let target = cfg.pinned_ovmfs[1].sha384_hex.clone();
+    let mut eng = LocalGuardianEngine::new(&vault, cfg);
+    let urls = |eng: &LocalGuardianEngine<'_>| -> Vec<String> {
+        eng.cfg.pinned_ovmfs.iter().map(|e| e.url.clone()).collect()
+    };
+
+    eng.apply_pinned_ovmf_url_hint(None, Some("https://mirror.example/ovmf.fd"));
+    assert_eq!(urls(&eng), original);
+    eng.apply_pinned_ovmf_url_hint(Some(&"00".repeat(48)), Some("https://mirror.example/x.fd"));
+    assert_eq!(urls(&eng), original);
+    eng.apply_pinned_ovmf_url_hint(Some(&target), Some("http://mirror.example/plain.fd"));
+    assert_eq!(urls(&eng), original);
+
+    eng.apply_pinned_ovmf_url_hint(Some(&target), Some("https://mirror.example/ovmf.fd"));
+    assert_eq!(urls(&eng)[0], original[0]);
+    assert_eq!(urls(&eng)[1], "https://mirror.example/ovmf.fd");
+}
+
+#[test]
+fn release_with_an_unreadable_clock_is_refused_unsigned() {
+    let vault = UnlockedSealVault::from_master_seed([0x53; 32]);
+    let cfg = GuardianEngineConfig::production(
+        PathBuf::from("unused-seal-state.json"),
+        None,
+        None,
+        Duration::from_secs(1),
+    );
+    let mut eng = LocalGuardianEngine::new(&vault, cfg);
+    let nonce = issue_nonce(&mut eng, "vm-clock");
+    let (status, body, event) = eng.handle_release_at(Some("vm-clock"), b"not even parsed", None);
+    assert_eq!(
+        (status, body.as_slice(), event),
+        (503, &b"guardian-clock-unavailable"[..], None)
+    );
+    // The nonce was not spent: the refusal came before any gate.
+    assert!(eng.nonces.contains_key(&nonce));
+}
+
+/// The guest of `vm-kup`: what its release requests carry besides the kernel.
+struct KernelUpgradeGuest<'a> {
+    amd: &'a SyntheticAmd,
+    ovmf: &'a [u8],
+    cmdline: &'a str,
+    guest_pub: [u8; 32],
+}
+
+/// A boot of `kernel` with its launch digest, as the guest of `vm-kup` sends it.
+fn kernel_upgrade_request(
+    eng: &mut LocalGuardianEngine<'_>,
+    guest: &KernelUpgradeGuest<'_>,
+    kernel: [u8; 32],
+    share: Option<u32>,
+) -> GuardianReleaseRequest {
+    let KernelUpgradeGuest {
+        amd,
+        ovmf,
+        cmdline,
+        guest_pub,
+    } = *guest;
+    let meas = launch_digest(&DigestInputs {
+        ovmf,
+        kernel_sha256: kernel,
+        initrd_sha256: [0x22; 32],
+        cmdline,
+        vcpus: 2,
+        vcpu_model: VcpuModel::Genoa,
+        guest_features: 1,
+    })
+    .unwrap();
+    let nonce = issue_nonce(eng, "vm-kup");
+    let rd = guardian_report_data(&nonce, "vm-kup", &guest_pub, share).unwrap();
+    GuardianReleaseRequest {
+        v: 1,
+        vm_id: "vm-kup".to_owned(),
+        key_mode: KeyMode::Customer,
+        nonce,
+        snp_report: amd.sign_report(meas, rd, 0x3_0000, 0),
+        guest_pub,
+        vcek_chain: amd.vcek_der.clone(),
+        launch_recipe: LaunchRecipe {
+            ovmf_sha384: Sha384::digest(ovmf).into(),
+            kernel_sha256: kernel,
+            initrd_sha256: [0x22; 32],
+            cmdline: cmdline.to_owned(),
+            vcpus: 2,
+            vcpu_type: "EpycGenoa".to_owned(),
+            guest_features: 1,
+        },
+        share_c_version: share,
+    }
+}
+
+#[test]
+fn a_kernel_the_ticket_confirms_is_refused_until_the_customer_approves_it() {
+    let dir = std::env::temp_dir().join(format!("hippius-seal-kup-{}", std::process::id()));
+    drop(std::fs::remove_dir_all(&dir));
+    let state_path = crate::seal::state::default_state_path(Some(dir.clone())).unwrap();
+    let vault = UnlockedSealVault::from_master_seed([0x54; 32]);
+    let pk_hex = vault.guardian_pubkey_hex();
+    let amd = SyntheticAmd::new(Product::Genoa);
+    let ovmf = synthetic_ovmf(0xffff_e000, 0x0080_4100, &[]);
+    let (guest_sk, guest_pub) = derive_x25519_keypair(b"kup-guest");
+    let cmdline = golden_cmdline("vm-kup", KeyMode::Customer, &pk_hex);
+    let binding = GuardianBinding::from_cmdline(&cmdline).unwrap().unwrap();
+    let mut cfg = GuardianEngineConfig::production(
+        state_path.clone(),
+        None,
+        Some(ovmf.clone()),
+        Duration::from_secs(1),
+    );
+    cfg.roots = amd.roots.clone();
+    let mut eng = LocalGuardianEngine::new(&vault, cfg);
+    let guest = KernelUpgradeGuest {
+        amd: &amd,
+        ovmf: &ovmf,
+        cmdline: &cmdline,
+        guest_pub,
+    };
+    let send = |eng: &mut LocalGuardianEngine<'_>, kernel: [u8; 32], share: Option<u32>| {
+        let req = kernel_upgrade_request(eng, &guest, kernel, share);
+        let (status, body, event) =
+            eng.handle_request(Some("vm-kup"), GUARDIAN_RELEASE_PATH, &req.to_cbor());
+        (status, body, event, req)
+    };
+
+    // The first boot pins kernel 0x11 (trust on first use).
+    assert_eq!(send(&mut eng, [0x11; 32], None).0, 200);
+
+    // The control plane's ticket names the new kernel; that no longer moves the pin.
+    eng.set_expected_boot_artifacts(ExpectedBootArtifacts {
+        kernel_sha256: Some("33".repeat(32)),
+        initrd_sha256: Some("22".repeat(32)),
+        verity_root_hash: Some(ROOT_HEX.to_owned()),
+    });
+    let (status, body, event, req) = send(&mut eng, [0x33; 32], Some(1));
+    assert_eq!(status, 403);
+    assert_eq!(
+        event,
+        Some(GuardianEvent::UpgradeAwaitingApproval {
+            vm_id: "vm-kup".to_owned()
+        })
+    );
+    assert!(matches!(
+        open_guardian_reply(&body, &binding, &req, &guest_sk).unwrap(),
+        OpenedGuardianReply::Denied(GuardianDenyReason::ReleaseNotPinned)
+    ));
+    let state = SealStateFile::load_or_default(&state_path).unwrap();
+    let (pinned, proposed) = state.proposed_upgrade("vm-kup").unwrap();
+    assert_eq!(pinned.kernel_sha256, Some("11".repeat(32)));
+    assert_eq!(proposed.kernel_sha256, "33".repeat(32));
+    assert_eq!(proposed.initrd_sha256, "22".repeat(32));
+
+    // Approved locally, the new kernel is released.
+    let shown = proposed.clone();
+    SealStateFile::transact(&state_path, |st| {
+        st.approve_upgrade("vm-kup", &shown).map(drop)
+    })
+    .unwrap();
+    assert_eq!(send(&mut eng, [0x33; 32], Some(1)).0, 200);
+    drop(std::fs::remove_dir_all(&dir));
+}

@@ -186,6 +186,7 @@
     "backup-check",
     "derive-luks-key",
     "approve-reinit",
+    "approve-upgrade",
     "agent",
     "unlock",
     "ssh",

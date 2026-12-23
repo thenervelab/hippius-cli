@@ -11,9 +11,10 @@ use hippius::routes::EmptyBody;
 use hippius::routes::compute::{self, BootPhase, Vm, VmStatus, VmUnlockTicketView};
 use hippius::seal::{
     DEFAULT_PBKDF2_ITERATIONS, ExpectedBootArtifacts, GuardianEngineConfig, LocalGuardianEngine,
-    SealStateFile, SealVaultFile, UnlockSessionOutcome, UnlockedSealVault, WsUnlockTarget,
-    default_state_path, default_vault_path, generate_master_seed_and_mnemonic,
-    master_seed_from_mnemonic, run_unlock_ws_session, validate_passphrase_for_seal,
+    ProposedBootUpgrade, SealStateFile, SealVaultFile, UnlockSessionOutcome, UnlockedSealVault,
+    VmSealState, WsUnlockTarget, default_state_path, default_vault_path,
+    generate_master_seed_and_mnemonic, master_seed_from_mnemonic, run_unlock_ws_session,
+    validate_passphrase_for_seal,
 };
 use hippius::{Client, Error, Failure, Request, Result, phrase, view_of};
 use serde_json::{Value, json};
@@ -41,6 +42,7 @@ pub(super) fn run(ctx: &Context<'_>, command: &Seal) -> Result<Printed> {
         Seal::Status => status_cmd(ctx),
         Seal::DeriveLuksKey(args) => derive_luks_key_cmd(ctx, args),
         Seal::ApproveReinit(VmTarget { vm_id }) => approve_reinit_cmd(ctx, vm_id),
+        Seal::ApproveUpgrade(VmTarget { vm_id }) => approve_upgrade_cmd(ctx, vm_id),
         Seal::Agent(args) => agent_cmd(ctx, args),
     }
 }
@@ -435,6 +437,11 @@ fn status_cmd(ctx: &Context<'_>) -> Result<Printed> {
                 "pending_stamp_target": rec.pending_stamp.as_ref().map(|p| p.target),
                 "kernel_sha256": rec.kernel_sha256,
                 "initrd_sha256": rec.initrd_sha256,
+                "proposed_upgrade": rec.proposed_upgrade.as_ref().map(|p| json!({
+                    "kernel_sha256": p.kernel_sha256,
+                    "initrd_sha256": p.initrd_sha256,
+                    "observed_unix": p.observed_unix,
+                })),
                 "verity_root_hash": rec.verity_root_hash,
                 "userdata_sha256": rec.userdata_sha256,
                 "last_chip_id": rec.last_chip_id,
@@ -507,6 +514,65 @@ fn approve_reinit_cmd(ctx: &Context<'_>, vm_id: &VmId) -> Result<Printed> {
         "confirmed_stamp": updated.confirmed_stamp,
         "stamp_epoch": updated.stamp_epoch,
     })))
+}
+
+/// `hippius compute seal approve-upgrade`: shows the pinned and the proposed kernel and initrd
+/// digests, and pins the proposed ones once confirmed. The pin moves only to the digests shown.
+fn approve_upgrade_cmd(ctx: &Context<'_>, vm_id: &VmId) -> Result<Printed> {
+    let spath = state_path()?;
+    let state = SealStateFile::load_or_default(&spath)?;
+    let found = state.proposed_upgrade(vm_id.as_str());
+    let digests = |pinned: Option<&VmSealState>, proposed: Option<&ProposedBootUpgrade>| {
+        object([
+            ("vm_id", json!(vm_id.as_str())),
+            (
+                "previous_kernel_sha256",
+                json!(pinned.and_then(|p| p.kernel_sha256.as_deref())),
+            ),
+            (
+                "previous_initrd_sha256",
+                json!(pinned.and_then(|p| p.initrd_sha256.as_deref())),
+            ),
+            ("kernel_sha256", json!(proposed.map(|p| &p.kernel_sha256))),
+            ("initrd_sha256", json!(proposed.map(|p| &p.initrd_sha256))),
+            ("observed_unix", json!(proposed.map(|p| p.observed_unix))),
+        ])
+    };
+    if ctx.dry_run() {
+        // A dry run shows the change waiting for approval, or nulls where there is none: the
+        // real run then exits 1 `not_found`.
+        let (pinned, proposed) = found.ok().unzip();
+        let mut fields = digests(pinned, proposed);
+        fields.insert("state_path".to_owned(), json!(spath.display().to_string()));
+        return Ok(Printed::Document(local_dry_run(
+            "seal_approve_upgrade",
+            fields,
+        )));
+    }
+    // The question shows the digests, so a VM with none waiting stops here, before asking.
+    let (pinned, proposed) = found?;
+    let unpinned = "(not pinned)";
+    ctx.confirm(Question {
+        action: &format!(
+            "pin the kernel `{}` and initrd `{}` for the sealed VM `{vm_id}`, in place of the \
+             kernel `{}` and initrd `{}`",
+            proposed.kernel_sha256,
+            proposed.initrd_sha256,
+            pinned.kernel_sha256.as_deref().unwrap_or(unpinned),
+            pinned.initrd_sha256.as_deref().unwrap_or(unpinned),
+        ),
+        consequence: Some(
+            "this VM's disk key is then released only to boots of the new kernel and initrd; \
+             approve only a change your provider announced",
+        ),
+    })?;
+    SealStateFile::transact(&spath, |st| {
+        st.approve_upgrade(vm_id.as_str(), proposed).map(drop)
+    })?;
+    Ok(Printed::Document(Value::Object(digests(
+        Some(pinned),
+        Some(proposed),
+    ))))
 }
 
 pub(super) fn unlock_vm_cmd(

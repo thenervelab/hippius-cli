@@ -521,6 +521,9 @@ const STOP_AT_A_READ: &[&str] = &[
     "compute kubernetes nodes replace",
     "compute kubernetes operations cancel",
     "compute kubernetes operations resume",
+    // Not an API read: the local seal state the question shows the digests of, which holds no
+    // change waiting for approval here.
+    "compute seal approve-upgrade",
 ];
 
 /// Every command `hippius schema` marks as always confirmed (`confirmation` true, no

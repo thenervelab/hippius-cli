@@ -334,8 +334,9 @@ pub(super) fn of_compute(path: &[&str]) -> Option<Spec> {
         | ["backups", "restore"]
         | ["ssh-keys", "create"] => Some(SPEND),
         ["vms" | "ssh-keys", "delete"]
-        // Authorizing a one-time blank-disk LUKS2 format resets the anti-rollback volume stamp to 0.
-        | ["seal", "approve-reinit"]
+        // Authorizing a one-time blank-disk LUKS2 format resets the anti-rollback volume stamp to 0,
+        // and approving an upgrade moves the kernel and initrd pin the disk key is released to.
+        | ["seal", "approve-reinit" | "approve-upgrade"]
         // Swagger: a policy PUT sets the interval and the DELETE is "Idempotent". Stored
         // backups are billed, and turning them off ends new ones, so both are confirmed.
         | ["backups", "policy", "update" | "delete"]

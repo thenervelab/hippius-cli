@@ -268,6 +268,10 @@ fn handle_relayed_request(
                     .to_owned()
             }))
         }
+        Some(GuardianEvent::UpgradeAwaitingApproval { .. }) => {
+            send_close_best_effort(ws);
+            Err(upgrade_awaiting_approval(vm_id))
+        }
         Some(GuardianEvent::Released {
             key_mode,
             share_c_version,
@@ -313,6 +317,22 @@ fn handle_relayed_request(
         ))),
         None => Ok(None),
     }
+}
+
+/// The refusal of a boot whose kernel or initrd differs from the pin, naming the command that
+/// reviews and approves the change.
+fn upgrade_awaiting_approval(vm_id: &str) -> Error {
+    Error::new(
+        Failure::Validation,
+        format!(
+            "refused to release disk key for `{vm_id}` (`release-not-pinned`): its attested kernel \
+             or initrd differs from the digests pinned on its first unlock"
+        ),
+    )
+    .with_hint(format!(
+        "if the provider upgraded this VM's kernel or initrd, review the old and new digests and \
+         approve them with `hippius compute seal approve-upgrade {vm_id}`"
+    ))
 }
 
 fn outcome_from_stamp_confirmed(
