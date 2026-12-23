@@ -789,6 +789,150 @@ fn power_model_delete_usage_caps_and_backups_send_exact_wire_contracts() {
     );
 }
 
+/// Issue 290: a daily cap above the monthly cap, given in the flags or against the caps stored,
+/// and a non-zero cap that rounds to $0, are refused with nothing written; a monthly cut below
+/// the stored daily cap is written unasked, with a warning.
+#[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "end-to-end test verifies each refusal and each warned cut with the writes it leaves"
+)]
+fn caps_refuse_a_daily_cap_above_the_monthly_cap_and_an_amount_that_rounds_to_zero() {
+    let stored = json!({
+        "monthly_cap_micros": 50_000_000,
+        "routine_daily_cap_micros": 15_000_000,
+    })
+    .to_string();
+    let server = Server::start(vec![
+        route_of(&hermes::USAGE_LIMITS, [], Reply::json(200, &stored)),
+        route_of(&hermes::USAGE_LIMITS_UPDATE, [], Reply::json(200, &stored)),
+    ]);
+
+    // Both flags, in `caps` and in `launch`: usage, before any request.
+    let pair = run_hermes(
+        &server,
+        &["caps", "--monthly", "1", "--daily", "5", "--yes"],
+    )
+    .fails(2, "usage");
+    assert_eq!(
+        pair["message"],
+        "the daily cap `$5.00` is above the monthly cap `$1.00`, so it could never be reached"
+    );
+    assert_eq!(pair["hint"], "pass a `--daily` at or below `--monthly`");
+    let launch = run_hermes(
+        &server,
+        &[
+            "launch",
+            "--monthly-cap",
+            "1",
+            "--daily-cap",
+            "5",
+            "--reveal",
+            "--yes",
+        ],
+    )
+    .fails(2, "usage");
+    assert_eq!(
+        launch["hint"],
+        "pass a `--daily-cap` at or below `--monthly-cap`"
+    );
+    assert!(server.requests().is_empty());
+
+    // A cap that rounds to $0: usage, from the flag's own check.
+    for args in [
+        &["caps", "--monthly", "0.0000001"][..],
+        &["launch", "--monthly-cap", "0.0000004", "--reveal", "--yes"],
+    ] {
+        let zero = run_hermes(&server, args).fails(2, "usage");
+        assert!(
+            zero["message"].as_str().unwrap().contains("rounds to `$0`"),
+            "{args:?}: {zero}"
+        );
+    }
+    assert!(server.requests().is_empty());
+
+    // A daily cap above the monthly cap stored: validation, after the read, nothing written.
+    let above = run_hermes(&server, &["caps", "--daily", "60", "--yes"]).fails(1, "validation");
+    assert_eq!(
+        above["message"],
+        "cannot set Hermes SayGM daily cap to `$60.00`: the daily cap `$60.00` is above the \
+         monthly cap `$50.00`, so it could never be reached"
+    );
+    let reqs = server.requests();
+    assert_eq!(reqs.len(), 1);
+    assert_eq!(reqs[0].method, "GET");
+
+    // A monthly cut below the stored daily cap, `0` (block all) included: written unasked,
+    // with a warning.
+    for cut in ["10", "0"] {
+        let run = Hippius::against(&Home::new(), &server).run(&[
+            "--output",
+            "text",
+            "hermes",
+            "caps",
+            "--monthly",
+            cut,
+        ]);
+        assert_eq!(run.code(), Some(0), "{}", run.stderr());
+        assert!(
+            run.stderr()
+                .contains("warning: the daily cap `$15.00` is above the monthly cap `$"),
+            "{}",
+            run.stderr()
+        );
+    }
+    // In JSON mode the warning is in the document's `warnings` array. A lower `--daily` still
+    // above the monthly cap stored is a cut too: written, and warned.
+    let json_cut = run_hermes(&server, &["caps", "--monthly", "10"]).ok();
+    assert_eq!(
+        json_cut["warnings"],
+        json!([
+            "the daily cap `$15.00` is above the monthly cap `$10.00`, so it could never be \
+             reached: the monthly cap stops spend first; pass a `--daily` at or below it to \
+             lower the daily cap too"
+        ])
+    );
+    let after_cut = json!({
+        "monthly_cap_micros": 10_000_000,
+        "routine_daily_cap_micros": 15_000_000,
+    })
+    .to_string();
+    let cut_server = Server::start(vec![
+        route_of(&hermes::USAGE_LIMITS, [], Reply::json(200, &after_cut)),
+        route_of(
+            &hermes::USAGE_LIMITS_UPDATE,
+            [],
+            Reply::json(200, &after_cut),
+        ),
+    ]);
+    let daily_cut = run_hermes(&cut_server, &["caps", "--daily", "12"]).ok();
+    assert_eq!(
+        daily_cut["warnings"][0],
+        "the daily cap `$12.00` is above the monthly cap `$10.00`, so it could never be \
+         reached: the monthly cap stops spend first; pass a `--daily` at or below it to lower \
+         the daily cap too"
+    );
+    assert_eq!(
+        serde_json::from_slice::<Value>(&cut_server.requests()[1].body).unwrap(),
+        json!({"routine_daily_cap_micros": 12_000_000})
+    );
+
+    let puts: Vec<Value> = server
+        .requests()
+        .iter()
+        .filter(|r| r.method == "PUT")
+        .map(|r| serde_json::from_slice(&r.body).unwrap())
+        .collect();
+    assert_eq!(
+        puts,
+        [
+            json!({"monthly_cap_micros": 10_000_000}),
+            json!({"monthly_cap_micros": 0}),
+            json!({"monthly_cap_micros": 10_000_000}),
+        ]
+    );
+}
+
 #[test]
 #[expect(
     clippy::too_many_lines,
