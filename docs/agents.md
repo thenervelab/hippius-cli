@@ -96,7 +96,7 @@ hippius compute databases list
 hippius compute kubernetes versions
 hippius compute kubernetes clusters create --name prod --region FR --api-source-cidr 203.0.113.7/32 --output-file prod.key --dry-run
 hippius compute kubernetes clusters reissue-kubeconfig 7 --cluster-key-file prod.key --dry-run
-hippius hermes launch --name agent --secret-file hermes.secret --dry-run
+hippius hermes launch --name agent --secret-file hermes.secret --dry-run  # needs an S3 master key
 hippius cdn zones list
 hippius support tickets list
 ```

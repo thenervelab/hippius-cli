@@ -245,6 +245,9 @@ pub(crate) enum Hermes {
     /// or --secret-file <path> to write dashboard_password exclusively to a new mode-0600 file.
     /// With --sealed, the instance boots in customer key_mode bound to --guardian-pubkey or the
     /// local seal vault at ~/.config/hippius/seal_vault.json.
+    ///
+    /// The account needs an active S3 master key for the encrypted backups, even with
+    /// --backup-every off: create one first with hippius s3 tokens create --kind master.
     #[command(alias = "create", after_help = examples(&[
         "hippius hermes launch --name research-agent --reveal --yes",
         "hippius hermes launch --size medium --model claude-sonnet-5-5 --secret-file hermes-pass.txt --yes",
@@ -409,7 +412,7 @@ pub(crate) struct HermesLaunch {
     #[arg(
         long,
         value_name = "MODEL_ID",
-        default_value = "claude-opus-5-5",
+        default_value = "claude-sonnet-5-5",
         value_parser = hermes_model_id
     )]
     pub(crate) model: String,

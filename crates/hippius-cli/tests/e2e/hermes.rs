@@ -45,16 +45,16 @@ fn run_hermes(server: &Server, args: &[&str]) -> Run {
 )]
 fn models_list_and_info_support_json_text_aliases_and_selectors() {
     let models_body = json!({
-        "default_model": "claude-opus-5-5",
+        "default_model": "claude-sonnet-5-5",
         "models": [
             {
-                "id": "claude-opus-5-5",
-                "name": "Claude Opus 5.5",
+                "id": "claude-sonnet-5-5",
+                "name": "Claude Sonnet 5.5",
                 "provider": "anthropic",
                 "tier": "frontier",
-                "input_usd_per_1m": "5.00",
-                "output_usd_per_1m": "25.00",
-                "cache_read_usd_per_1m": "0.50",
+                "input_usd_per_1m": "3.00",
+                "output_usd_per_1m": "15.00",
+                "cache_read_usd_per_1m": "0.30",
                 "is_default": true,
             }
         ]
@@ -66,7 +66,7 @@ fn models_list_and_info_support_json_text_aliases_and_selectors() {
         "name": "research-agent",
         "state": "running",
         "flavor": "medium",
-        "default_model": "claude-opus-5-5",
+        "default_model": "claude-sonnet-5-5",
         "public_url": public_url,
         "key_mode": "hippius",
         "backup_bucket_name": "hippius-hermes-vm-hermes-1a2b-backup",
@@ -84,7 +84,7 @@ fn models_list_and_info_support_json_text_aliases_and_selectors() {
         "name": "private-agent",
         "state": "running",
         "flavor": "small",
-        "default_model": "claude-opus-5-5",
+        "default_model": "claude-sonnet-5-5",
         "public_url": null,
     })
     .to_string();
@@ -134,7 +134,7 @@ fn models_list_and_info_support_json_text_aliases_and_selectors() {
             "models",
         ])
         .ok();
-    assert_eq!(models_doc["items"][0]["id"], "claude-opus-5-5");
+    assert_eq!(models_doc["items"][0]["id"], "claude-sonnet-5-5");
 
     // Canonical `list` plus `ls` alias dry-run check (`common::routes` watches canonical paths)
     let list_doc = run_hermes(&server, &["list", "--json"]).ok();
@@ -223,6 +223,116 @@ fn models_list_and_info_support_json_text_aliases_and_selectors() {
     Hippius::against(&Home::new(), &server)
         .run(&["--project", PROJECT, "hermes", "caps"])
         .fails(2, "project_scope_unsupported");
+}
+
+/// A launch on an account with no S3 master key says so and names the command that creates
+/// one, with this run's profile, origin, and account and `--project default`, keeping the
+/// `conflict` code and the server's body in `details`. A message that does not end with the
+/// slug (the slug sent as `code`) keeps the server's words and still gets the hint; another
+/// `409` gets no hint.
+#[test]
+fn launch_without_an_s3_master_key_names_the_token_create() {
+    let s3_required = json!({
+        "error": "hermes-s3-required",
+        "detail": "An active Hippius S3 master key is required for Hermes encrypted backup storage.",
+    })
+    .to_string();
+    let s3_required_as_code = json!({
+        "code": "hermes-s3-required",
+        "detail": "Enable Object Storage first.",
+    })
+    .to_string();
+    let server = Server::start(vec![route_each_of(
+        &hermes::INSTANCE_CREATE,
+        [],
+        vec![
+            Reply::json(409, &s3_required),
+            Reply::json(409, &s3_required),
+            Reply::json(409, &s3_required_as_code),
+            Reply::json(409, r#"{"error":"name-taken"}"#),
+        ],
+    )]);
+    let url = server.url();
+    let hint = |globals: &str| {
+        format!(
+            "run `hippius {globals}--project default s3 tokens create --kind master --secret-file \
+             <path> --yes` to enable Object Storage, then launch again"
+        )
+    };
+
+    let error = run_hermes(&server, &["launch", "--size", "small", "--reveal", "--yes"])
+        .fails(1, "conflict");
+    assert_eq!(
+        error["message"],
+        "cannot launch a `small` Hermes instance on model `claude-sonnet-5-5` (backups: `6h`): \
+         the account has no active S3 master key, which Hermes needs for its encrypted backups"
+    );
+    assert_eq!(error["hint"], hint(&format!("--api-url {url} ")));
+    assert_eq!(error["details"]["error"], "hermes-s3-required");
+
+    // The account and profile of the run are carried over; its project is not.
+    let home = Home::new();
+    let in_member = Hippius::against(&home, &server)
+        .env("HIPPIUS_PROJECT", PROJECT)
+        .run(&[
+            "--profile",
+            "work",
+            "--account",
+            MEMBER,
+            "hermes",
+            "launch",
+            "--reveal",
+            "--yes",
+        ])
+        .fails(1, "conflict");
+    assert_eq!(
+        in_member["hint"],
+        hint(&format!(
+            "--profile work --api-url {url} --account {MEMBER} "
+        ))
+    );
+
+    let as_code = run_hermes(&server, &["launch", "--reveal", "--yes"]).fails(1, "conflict");
+    assert!(
+        as_code["message"]
+            .as_str()
+            .is_some_and(|message| message.ends_with("the API says `Enable Object Storage first.`")),
+        "{as_code}"
+    );
+    assert_eq!(as_code["hint"], hint(&format!("--api-url {url} ")));
+
+    let other = run_hermes(&server, &["launch", "--reveal", "--yes"]).fails(1, "conflict");
+    assert!(
+        other["message"]
+            .as_str()
+            .is_some_and(|message| message.ends_with("the API says `name-taken`")),
+        "{other}"
+    );
+    assert!(other["hint"].is_null(), "{other}");
+}
+
+/// A launch answer that names no model says `unknown` in the text-mode note rather than a
+/// model the answer did not name.
+#[test]
+fn launch_note_says_unknown_when_the_answer_names_no_model() {
+    let created = json!({"vm_id": VM_ID, "state": "provisioning"}).to_string();
+    let server = Server::start(vec![route_of(
+        &hermes::INSTANCE_CREATE,
+        [],
+        Reply::json(201, &created),
+    )]);
+    let launched = run_hermes(
+        &server,
+        &["launch", "--reveal", "--yes", "--output", "text"],
+    );
+    assert_eq!(launched.code(), Some(0), "{}", launched.stderr());
+    assert!(
+        launched.stderr().contains(&format!(
+            "created Hermes instance `{VM_ID}` (status `provisioning`, model `unknown`)"
+        )),
+        "{}",
+        launched.stderr()
+    );
 }
 
 #[test]
@@ -401,7 +511,7 @@ fn launch_and_rotate_password_handle_one_time_secrets_caps_and_sealed_flags() {
     );
     assert_eq!(
         create_dry["requests"][0]["body"]["default_model"],
-        "claude-opus-5-5"
+        "claude-sonnet-5-5"
     );
     let pw_file = home.path().join("hermes-sealed-pw.txt");
     let gk = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
@@ -538,7 +648,7 @@ fn launch_and_rotate_password_handle_one_time_secrets_caps_and_sealed_flags() {
         })
     );
     let launch_req_2: Value = serde_json::from_slice(&reqs[1].body).unwrap();
-    assert_eq!(launch_req_2["default_model"], "claude-opus-5-5");
+    assert_eq!(launch_req_2["default_model"], "claude-sonnet-5-5");
     assert_eq!(launch_req_2["key_mode"], "customer");
     assert_eq!(launch_req_2["guardian_pubkey"], gk);
     assert_eq!(launch_req_2["guardian_endpoint"], "100.64.0.10:7443");

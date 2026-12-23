@@ -17940,7 +17940,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "required": false,
           "repeats": false,
           "possible_values": [],
-          "default": "claude-opus-5-5",
+          "default": "claude-sonnet-5-5",
           "help": "Default SayGM model identifier from hippius hermes models"
         },
         {

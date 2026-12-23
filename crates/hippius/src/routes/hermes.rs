@@ -87,7 +87,7 @@ pub struct HermesCreateBody<'a> {
     /// Optional region code, such as `FR` or `DE`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub region: Option<&'a str>,
-    /// Default `SayGM` model identifier, such as `claude-opus-5-5`.
+    /// Default `SayGM` model identifier, such as `claude-sonnet-5-5`.
     pub default_model: &'a str,
     /// Disk-key custody mode (`customer` when `--sealed` is set; omitted otherwise).
     #[serde(skip_serializing_if = "Option::is_none")]
