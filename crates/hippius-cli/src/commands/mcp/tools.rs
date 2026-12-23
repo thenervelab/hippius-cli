@@ -322,7 +322,7 @@ fn build_sandbox_create_tool(ro: bool) -> Value {
     );
     p.insert(
         "flavor".to_owned(),
-        json!({"type": "string", "enum": ["nano", "small", "medium", "large"], "description": "Sandbox size: nano (1 vCPU / 2 GiB RAM / 4 GiB encrypted NVMe), small (default), medium, or large."}),
+        json!({"type": "string", "enum": ["nano", "small", "medium", "large"], "description": "Sandbox size: nano, small (default), medium, or large."}),
     );
     p.insert(
         "ttl".to_owned(),
@@ -923,7 +923,7 @@ fn build_cli_search_tool(ro: bool) -> Value {
     );
     tool_obj(
         "hippius_cli_search",
-        "Search all ~200 hippius commands in hippius schema by keyword, service, and effect, returning arguments, flags, confirmation, and reveal rules.",
+        "Search every hippius command in hippius schema by keyword, service, and effect, returning arguments, flags, confirmation, and reveal rules.",
         p,
         &[],
         annotations(ro, (true, false, true, false)),

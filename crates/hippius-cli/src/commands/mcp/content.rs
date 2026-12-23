@@ -25,8 +25,8 @@ tokens (`hippius_s3_buckets`, `hippius_s3_tokens`). Token secrets are always wri
 `secret_file` on disk and never exposed in chat.\n\
 - Hub Registry (`registry.hippius.com`): manage Hub plans, namespaces, OCI/model repositories, and \
 scoped CI keys (`hippius_hub`), writing one-time secrets strictly to `secret_file`.\n\
-- AMD SEV-SNP Confidential Sandboxes: launch hardware-attested sandboxes in `nano` (1 vCPU / 2 GiB \
-RAM / 4 GiB encrypted NVMe), `small`, `medium`, or `large` flavors (`hippius_sandbox_create`), run foreground or detached \
+- AMD SEV-SNP Confidential Sandboxes: launch hardware-attested sandboxes in `nano`, `small`, `medium`, or `large` flavors \
+(`hippius_sandbox_create`), run foreground or detached \
 commands over pinned TLS 1.3 RA-TLS mTLS (`hippius_sandbox_exec`, `hippius_sandbox_jobs`), copy or \
 inspect files (`hippius_sandbox_files`), pause/resume persistent sandboxes (`hippius_sandbox_manage`), \
 and promote a sandbox into a full persistent VM (`hippius_sandbox_convert_to_vm`).\n\
@@ -35,7 +35,7 @@ disk-key custody (`hippius_compute_vms`).\n\
 - Authoritative DNS (`hippiusdns.com`) & CDN: manage DNS zones, records, and offline ECDSA P-256 \
 DNSSEC (`hippius_dns_zones`, `hippius_dns_records`), plus CDN zones, custom hostnames, and traffic \
 stats (`hippius_cdn`).\n\
-- Universal CLI Discovery & Execution: call `hippius_cli_search` to search all ~200 `hippius` commands \
+- Universal CLI Discovery & Execution: call `hippius_cli_search` to search every `hippius` command \
 (Kubernetes, PostgreSQL databases, App Engine, GitHub Actions runners, isolated private network, \
 support, billing, and seal vault) and `hippius_cli_run` to execute any non-interactive command.\n\
 Safety contract: preview mutating calls with `dry_run: true`, obtain explicit user approval before \
@@ -52,14 +52,14 @@ const QUICKSTART_MARKDOWN: &str = "\
 ## 2. Balance, Free Tier, Pricing, x402 & Gamma
 - Check credit balance, free-tier allowances/exposure gate (`\"free_tier\"`), Pro plan status (`\"pro_status\"`), and hourly burn rate via `hippius_billing` (`action: \"balance\"`, `\"free_tier\"`, `\"pro_status\"`, or `\"summary\"`).
 - Read public compute/VM/sandbox pricing without a token via `hippius_billing` (`action: \"public_prices\"`).
-- Discover Gamma (Subnet 75), native hAlpha, card ($5+), Bitcoin, x402 USDC ($1+), or Pro subscription billing commands with `hippius_cli_search` (`service: \"billing\"`).
+- Discover Gamma (Subnet 75), native hAlpha, card, Bitcoin, x402 USDC, or Pro subscription billing commands with `hippius_cli_search` (`service: \"billing\"`).
 
 ## 3. S3 Object Storage & Hub Registry
 - Manage buckets with `hippius_s3_buckets` and scoped sub-tokens with `hippius_s3_tokens` (pass `secret_file` in a private directory so secrets stay in mode-`0600` files off chat, then run `hippius s3 configure` via `hippius_cli_run`).
 - Manage Hub namespaces and scoped CI keys with `hippius_hub` (requiring `secret_file` for key creation/rotation).
 
 ## 4. Confidential Sandboxes (`nano`..`large`) & Promotion to VM
-- Launch an AMD SEV-SNP attested sandbox with `hippius_sandbox_create` (`flavor: \"nano\"` for 1 vCPU / 2 GiB RAM / 4 GiB encrypted NVMe, `\"small\"`, `\"medium\"`, or `\"large\"`; templates `\"ubuntu-24.04\"`, `\"python-3.12\"`, `\"node-22\"`).
+- Launch an AMD SEV-SNP attested sandbox with `hippius_sandbox_create` (`flavor: \"nano\"`, `\"small\"`, `\"medium\"`, or `\"large\"`, whose prices `hippius_billing` `action: \"public_prices\"` reads; templates `\"ubuntu-24.04\"`, `\"python-3.12\"`, `\"node-22\"`).
 - Execute commands (`hippius_sandbox_exec`), manage detached background jobs (`hippius_sandbox_jobs`), and transfer files (`hippius_sandbox_files`) end-to-end encrypted over RA-TLS mTLS.
 - Pause/resume `--persistent` sandboxes (`hippius_sandbox_manage`) or promote a sandbox into a persistent Ubuntu 24.04 VM (`hippius_sandbox_convert_to_vm`, automatically mapping `nano` sandboxes to `small` VMs when `flavor` is omitted).
 
@@ -214,7 +214,7 @@ pub(super) fn prompts_list() -> Value {
                     },
                     {
                         "name": "flavor",
-                        "description": "Sandbox flavor: nano (1 vCPU / 2 GiB RAM / 4 GiB encrypted NVMe), small, medium, or large (default nano).",
+                        "description": "Sandbox flavor: nano, small, medium, or large (default nano).",
                         "required": false,
                     }
                 ]

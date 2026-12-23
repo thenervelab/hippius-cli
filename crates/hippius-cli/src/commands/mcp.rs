@@ -2109,4 +2109,64 @@ mod tests {
             assert!(calls.is_empty(), "{args}");
         }
     }
+
+    /// The start of the first price, size, or command count in `text`: `$` or `~` before a
+    /// digit, or a number before a unit or `commands`.
+    fn a_figure_in(text: &str) -> Option<String> {
+        let at = |i: usize| text[i..].chars().take(40).collect::<String>();
+        let bytes = text.as_bytes();
+        if let Some(i) = bytes
+            .windows(2)
+            .position(|w| matches!(w[0], b'$' | b'~') && w[1].is_ascii_digit())
+        {
+            return Some(at(i));
+        }
+        for unit in [" vCPU", " GiB", " MiB", " GB", " commands"] {
+            for (i, _) in text.match_indices(unit) {
+                if i > 0 && bytes[i - 1].is_ascii_digit() {
+                    return Some(at(i - 1));
+                }
+            }
+        }
+        None
+    }
+
+    /// What the server tells an agent names no price, flavor size, or command count: the
+    /// catalogs and `hippius schema` own those, and a copy here goes stale unseen.
+    #[test]
+    fn agent_facing_text_names_no_price_size_or_count() {
+        for stale in [
+            "card ($5+)",
+            "nano (1 vCPU / 2 GiB RAM)",
+            "all ~200 commands",
+            "200 commands",
+        ] {
+            assert!(a_figure_in(stale).is_some(), "{stale}");
+        }
+        assert_eq!(a_figure_in("nano, small, medium, or large"), None);
+
+        let schema_doc = spec::schema(&[]).unwrap();
+        let prompt_args = json!({"task": "t", "domain": "example.com", "origin": "photos"});
+        let mut texts = vec![
+            SERVER_INSTRUCTIONS.to_owned(),
+            resources_list().to_string(),
+            prompts_list().to_string(),
+            tools_list(false).to_string(),
+            tools_list(true).to_string(),
+            resource_read(content::QUICKSTART_URI, &schema_doc)
+                .unwrap()
+                .to_string(),
+        ];
+        for prompt in prompts_list()["prompts"].as_array().unwrap() {
+            let name = prompt["name"].as_str().unwrap();
+            texts.push(
+                prompt_get(name, prompt_args.as_object())
+                    .unwrap()
+                    .to_string(),
+            );
+        }
+        for text in texts {
+            assert_eq!(a_figure_in(&text), None, "{text}");
+        }
+    }
 }
