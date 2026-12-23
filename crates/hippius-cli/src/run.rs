@@ -237,12 +237,16 @@ compile_error!(
 /// the server so far, so a bug after a write still says `side_effects: partial` (tenet 4)
 /// and the output stays one error object, without the default panic message beside it. The
 /// panic's own text is not shown: it can quote a value from the server or a file.
+///
+/// That holds for a panic on the command's own thread only. A panic on a thread the command
+/// started still prints Rust's panic message on stderr, beside the error object the joining
+/// thread turns it into, so a bug there is not lost.
 fn guarded(ctx: &Context<'_>, command: impl FnOnce() -> Result<Printed>) -> Result<Printed> {
     // The default message is silenced for the command's own thread alone, whose panic this
     // turns into the error object. A panic outside it, such as in printing the result, or on
     // a thread the command started (a tunnel's relay, the MCP server's pipe readers), which
     // no `catch_unwind` here sees, still says what it was.
-    let previous = Arc::new(std::panic::take_hook());
+    let previous: Arc<PanicHook> = Arc::new(std::panic::take_hook());
     let command_thread = std::thread::current().id();
     let elsewhere = Arc::clone(&previous);
     std::panic::set_hook(Box::new(move |info| {
@@ -251,12 +255,10 @@ fn guarded(ctx: &Context<'_>, command: impl FnOnce() -> Result<Printed>) -> Resu
         }
     }));
     let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(command));
-    // Taking the hook back drops the clone it held; a thread that panics meanwhile holds the
-    // hook's lock while it runs it, so the take waits for it.
+    // Taking the hook back drops the clone it held, unless a thread panicking meanwhile is
+    // still running it: std does not document whether `take_hook` waits for that.
     drop(std::panic::take_hook());
-    let previous =
-        Arc::into_inner(previous).expect("the hook taken back held the only other clone");
-    std::panic::set_hook(previous);
+    std::panic::set_hook(unshared(previous));
     ran.unwrap_or_else(|_| {
         let error = hippius::Error::internal("the command stopped on a bug in `hippius`")
             .with_side_effects(ctx.side_effects());
@@ -270,6 +272,18 @@ fn guarded(ctx: &Context<'_>, command: impl FnOnce() -> Result<Printed>) -> Resu
             )),
         })
     })
+}
+
+/// A panic hook, as `std::panic::take_hook` returns it.
+type PanicHook = Box<dyn Fn(&std::panic::PanicHookInfo<'_>) + Sync + Send>;
+
+/// Returns `hook` itself when no other clone of it is left, and otherwise a hook that calls
+/// the shared one, so putting a hook back never panics on who else still holds it.
+fn unshared(hook: Arc<PanicHook>) -> PanicHook {
+    match Arc::try_unwrap(hook) {
+        Ok(hook) => hook,
+        Err(shared) => Box::new(move |info: &std::panic::PanicHookInfo<'_>| shared(info)),
+    }
 }
 
 /// Whether `command` is one of the flows tenet 3 lets add their own `next_step`,
@@ -334,6 +348,7 @@ fn execute(ctx: &Context<'_>, command: &Command) -> Result<Printed> {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Mutex, PoisonError};
 
     use clap::Parser as _;
@@ -363,6 +378,44 @@ mod tests {
     /// Held by each test that replaces the process-wide panic hook, which tests running in
     /// parallel would otherwise restore over each other.
     static PANIC_HOOK: Mutex<()> = Mutex::new(());
+
+    /// Puts the panic hook it took back when dropped, so a failed assertion does not leave a
+    /// test's hook in place for the rest of the test binary.
+    struct RestoreHook(Arc<PanicHook>);
+
+    impl RestoreHook {
+        fn take() -> Self {
+            Self(Arc::new(std::panic::take_hook()))
+        }
+    }
+
+    impl Drop for RestoreHook {
+        fn drop(&mut self) {
+            drop(std::panic::take_hook());
+            let hook = std::mem::replace(&mut self.0, Arc::new(Box::new(|_| {})));
+            std::panic::set_hook(unshared(hook));
+        }
+    }
+
+    /// A hook another clone still holds is put back behind that clone, and still runs.
+    #[test]
+    fn a_hook_still_shared_is_put_back_and_runs() {
+        static CALLS: AtomicUsize = AtomicUsize::new(0);
+
+        let _hook = PANIC_HOOK.lock().unwrap_or_else(PoisonError::into_inner);
+        let _original = RestoreHook::take();
+        let this_test = std::thread::current().id();
+        let counting: Arc<PanicHook> = Arc::new(Box::new(move |_| {
+            if std::thread::current().id() == this_test {
+                CALLS.fetch_add(1, Ordering::Relaxed);
+            }
+        }));
+        let still_held = Arc::clone(&counting);
+        std::panic::set_hook(unshared(counting));
+        assert!(std::panic::catch_unwind(|| panic!("a bug")).is_err());
+        assert_eq!(CALLS.load(Ordering::Relaxed), 1);
+        drop(still_held);
+    }
 
     /// A panic becomes one `internal` error, with what the run had done to the server,
     /// rather than Rust text and exit 101.
@@ -404,15 +457,19 @@ mod tests {
             .expect("libtest names its threads")
             .to_owned();
         let watched = this_test.clone();
-        let original = std::panic::take_hook();
-        // Only this test's threads are counted: another test may panic meanwhile.
-        std::panic::set_hook(Box::new(move |_| {
+        let original = RestoreHook::take();
+        let others = Arc::clone(&original.0);
+        // Only this test's threads are counted: another test may panic meanwhile, and its
+        // message still reaches the hook from before.
+        std::panic::set_hook(Box::new(move |info| {
             let thread = std::thread::current();
             let name = thread.name().unwrap_or_default();
             if name == WORKER || name == watched {
                 SEEN.lock()
                     .unwrap_or_else(PoisonError::into_inner)
                     .push(name.to_owned());
+            } else {
+                others(info);
             }
         }));
         let cli = Cli::try_parse_from(["hippius", "version"]).unwrap();
@@ -430,7 +487,7 @@ mod tests {
         assert_eq!(ran.unwrap_err().code(), Code::Internal);
         // Back to the hook from before the run, on this thread too.
         assert!(std::panic::catch_unwind(|| panic!("a bug after the run")).is_err());
-        std::panic::set_hook(original);
+        drop(original);
         let seen = std::mem::take(&mut *SEEN.lock().unwrap_or_else(PoisonError::into_inner));
         assert_eq!(seen, [WORKER.to_owned(), this_test]);
     }
