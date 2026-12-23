@@ -95,8 +95,8 @@ pub(in crate::commands) fn unlock_local_vault(
     let Some(stored) = SealVaultFile::read_optional(&vpath)? else {
         return Err(Error::usage(
             format!("no local seal vault exists at `{}`", vpath.display()),
-            "run `hippius compute seal init` to create a new vault, or `hippius compute seal restore` \
-             to recover from the 24-word phrase",
+            "run `hippius compute seal init --mnemonic-out <path>` to create a new vault, or \
+             `hippius compute seal restore` to recover from the 24-word phrase",
         ));
     };
     let pass = read_passphrase(ctx, passphrase_stdin, false)?;
@@ -295,96 +295,87 @@ fn init_cmd(ctx: &Context<'_>, args: &SealInit) -> Result<Printed> {
                 ("vault_path", json!(vpath.display().to_string())),
                 (
                     "mnemonic_file",
-                    json!(args.mnemonic_out.as_ref().map(|p| p.display().to_string())),
+                    json!(args.mnemonic_out.display().to_string()),
                 ),
             ]),
         )));
     }
     ensure_vault_absent(&vpath)?;
-    if args.mnemonic_out.is_none() && !ctx.stderr_is_terminal() {
-        return Err(Error::usage(
-            "cannot display the 24-word recovery phrase when stderr is not a terminal",
-            "pass `--mnemonic-out <path>` to save the 24-word recovery phrase to a new mode-0600 \
-             file",
-        ));
-    }
     let passphrase = read_passphrase(ctx, args.passphrase_stdin, !args.passphrase_stdin)?;
     validate_passphrase_for_seal(&passphrase)?;
     let (seed, phrase_words) = generate_master_seed_and_mnemonic()?;
     // The phrase is the vault's only backup, and `ensure_vault_absent` refuses a second vault
-    // once one exists. So the phrase is stored or shown first, and the vault is created only
-    // once that worked: a failure then leaves no vault behind, and the command can run again.
-    if let Some(out_path) = args.mnemonic_out.as_deref() {
-        let mut line = Zeroizing::new(Vec::with_capacity(phrase_words.len() + 1));
-        line.extend_from_slice(phrase_words.as_bytes());
-        line.push(b'\n');
-        write_exclusive_secret_file(out_path, "--mnemonic-out", &line)?;
-        let created =
-            SealVaultFile::create_exclusive(&vpath, &seed, &passphrase, DEFAULT_PBKDF2_ITERATIONS)
-                .map_err(|err| discard_phrase_file(err, out_path))?;
-        Ok(Printed::Document(json!({
-            "vault_path": vpath.display().to_string(),
-            "guardian_pubkey": created.header.guardian_pubkey,
-            "mnemonic_file": out_path.display().to_string(),
-        })))
+    // once one exists. So the phrase file is written and synced first, and the vault is
+    // created only once that worked: a failed phrase write leaves no vault behind, and the
+    // command can run again.
+    let out_path = args.mnemonic_out.as_path();
+    let mut line = Zeroizing::new(Vec::with_capacity(phrase_words.len() + 1));
+    line.extend_from_slice(phrase_words.as_bytes());
+    line.push(b'\n');
+    write_exclusive_secret_file(out_path, "--mnemonic-out", &line)?;
+    let created =
+        SealVaultFile::create_exclusive(&vpath, &seed, &passphrase, DEFAULT_PBKDF2_ITERATIONS)
+            .map_err(|err| settle_phrase_file(err, out_path, &vpath))?;
+    Ok(Printed::Document(json!({
+        "vault_path": vpath.display().to_string(),
+        "guardian_pubkey": created.header.guardian_pubkey,
+        "mnemonic_file": out_path.display().to_string(),
+    })))
+}
+
+/// What a failed `seal init` does with the phrase file it already wrote.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PhraseFile {
+    /// No vault of this run exists, so the phrase backs up nothing and would later pass for a
+    /// backup: remove it.
+    Discard,
+    /// The vault may exist: `PrivateFile::write` can fail after its rename, when the directory
+    /// sync fails, leaving the new vault in place. The file may be its only backup: keep it.
+    Keep,
+}
+
+/// The fate of the phrase file after the vault creation failed with `code`, given whether a
+/// file now sits at the vault path. A conflict means another vault was there before this run
+/// wrote one, so the phrase is not its backup.
+fn phrase_file_fate(code: Code, vault_present: bool) -> PhraseFile {
+    if code == Code::Conflict || !vault_present {
+        PhraseFile::Discard
     } else {
-        Context::device_notice(
-            "write down this 24-word BIP-39 recovery phrase offline; Hippius holds zero copy of \
-             customer disk keys",
-        );
-        output::note_or_fail(&phrase_words).map_err(phrase_not_shown)?;
-        let created =
-            SealVaultFile::create_exclusive(&vpath, &seed, &passphrase, DEFAULT_PBKDF2_ITERATIONS)
-                .map_err(disown_shown_phrase)?;
-        Ok(Printed::Document(json!({
-            "vault_path": vpath.display().to_string(),
-            "guardian_pubkey": created.header.guardian_pubkey,
-        })))
+        PhraseFile::Keep
     }
 }
 
-/// The failure of a `seal init` whose phrase could not be written to stderr: no vault exists
-/// yet, so the command can run again with `--mnemonic-out`.
-#[expect(
-    clippy::needless_pass_by_value,
-    reason = "a `map_err` adapter: it takes the error as `map_err` hands it over"
-)]
-fn phrase_not_shown(err: std::io::Error) -> Error {
-    Error::internal(format!(
-        "cannot show the 24-word recovery phrase on stderr, so no seal vault was created: {}",
-        phrase::io_reason(&err)
-    ))
-    .with_hint(
-        "run the command again with `--mnemonic-out <path>` to save the phrase to a new \
-         mode-0600 file",
-    )
-}
-
-/// `err`, the failure to create the vault whose phrase was already shown on stderr, telling
-/// the reader that phrase is no backup of anything.
-fn disown_shown_phrase(err: Error) -> Error {
-    let message = format!(
-        "{}; the recovery phrase shown above belongs to no vault, so discard it",
-        err.message()
-    );
-    err.with_message(message)
-}
-
 /// `err`, the failure to create the vault whose phrase was written to `out_path`, after
-/// removing that file: a phrase that belongs to no vault would later pass for a backup. When
-/// the file cannot be removed, the message says so and names it.
-fn discard_phrase_file(err: Error, out_path: &Path) -> Error {
-    let outcome = match std::fs::remove_file(out_path) {
-        Ok(()) => format!(
-            "the recovery phrase file {} was removed",
-            phrase::quote(out_path.display())
-        ),
-        Err(remove) => format!(
-            "the recovery phrase file {} belongs to no vault and could not be removed ({}); \
-             delete it",
-            phrase::quote(out_path.display()),
-            phrase::io_reason(&remove)
-        ),
+/// removing that file when [`phrase_file_fate`] says it belongs to no vault. A vault path that
+/// cannot be inspected counts as present, so the phrase is kept whenever in doubt.
+fn settle_phrase_file(err: Error, out_path: &Path, vpath: &Path) -> Error {
+    let vault_present = !matches!(
+        std::fs::symlink_metadata(vpath),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound
+    );
+    let quoted = phrase::quote(out_path.display());
+    let outcome = match phrase_file_fate(err.code(), vault_present) {
+        PhraseFile::Keep => {
+            let message = format!(
+                "{}; the seal vault at {} may have been created, so the recovery phrase file \
+                 {quoted} was kept",
+                err.message(),
+                phrase::quote(vpath.display())
+            );
+            return err.with_message(message).with_hint(
+                "run `hippius compute seal status`: if it shows a vault, keep the phrase file as \
+                 its backup and check it with `hippius compute seal backup-check`; if not, \
+                 delete the phrase file and run `hippius compute seal init` again",
+            );
+        }
+        PhraseFile::Discard => match std::fs::remove_file(out_path) {
+            Ok(()) => format!("the recovery phrase file {quoted} was removed"),
+            Err(remove) => format!(
+                "the recovery phrase file {quoted} belongs to no vault and could not be removed \
+                 ({}); delete it",
+                phrase::io_reason(&remove)
+            ),
+        },
     };
     let message = format!("{}; {outcome}", err.message());
     err.with_message(message)
@@ -835,14 +826,15 @@ fn launched_state_path(home: Option<PathBuf>, launched: &Value) -> Result<PathBu
 }
 
 /// `err`, a failure after the launch went through, with the launched VM `doc` on stdout and
-/// `side_effects` `partial` ([`Error::after_write`]). A `usage` failure becomes
-/// `partial_failure`: its exit 2 would say that nothing was sent, and the VM was launched and
-/// is billed.
+/// `side_effects` `partial` ([`Error::after_write`]). An exit-2 failure (`usage` or another
+/// refusal) becomes `partial_failure`: its exit 2 would say that nothing was sent, and the VM
+/// was launched and is billed.
 fn after_launch(err: Error, doc: Value) -> Error {
-    if err.code() != Code::Usage {
+    if err.code().exit_code() != 2 {
         return err.after_write(doc);
     }
-    // Every `usage` failure carries a hint (`Error::usage` takes one), which still names the fix.
+    // Every exit-2 failure carries a hint (each of their constructors takes one), which still
+    // names the fix.
     let hint = err.hint().unwrap_or(UNLOCK_LATER).to_owned();
     Error::partial_failure(
         format!(
@@ -897,9 +889,15 @@ impl Wait for FirstBootWait<'_> {
 
     fn take(&mut self, answer: Value) -> Result<()> {
         // A document of another VM, or of none, says nothing of this launch's boot.
-        if view_of::<Vm>(&answer).vm_id.as_deref() != Some(self.vm_id) {
+        let answered = view_of::<Vm>(&answer).vm_id;
+        if answered.as_deref() != Some(self.vm_id) {
+            let what = if answered.is_some() {
+                "the document of another VM"
+            } else {
+                "a document that names no VM"
+            };
             return Err(Error::internal(format!(
-                "the poll of the VM `{}` answered with the document of another VM",
+                "the poll of the VM `{}` answered with {what}",
                 self.vm_id
             ))
             .after_write(std::mem::take(&mut self.doc)));
@@ -1210,36 +1208,56 @@ mod tests {
         assert_eq!(refused.stdout(), Some(&vm));
     }
 
-    /// Each way `seal init` can fail after it made the phrase says what became of the phrase.
+    /// The phrase file is removed only when no vault of this run can exist: a conflict (the
+    /// vault was another run's) or an empty vault path. Any other failure with a file at the
+    /// vault path is the directory sync failing after the rename, so the file is kept.
+    #[test]
+    fn the_phrase_file_is_kept_whenever_the_vault_may_exist() {
+        assert_eq!(phrase_file_fate(Code::Conflict, true), PhraseFile::Discard);
+        assert_eq!(phrase_file_fate(Code::Conflict, false), PhraseFile::Discard);
+        assert_eq!(phrase_file_fate(Code::Internal, false), PhraseFile::Discard);
+        assert_eq!(phrase_file_fate(Code::Usage, false), PhraseFile::Discard);
+        assert_eq!(phrase_file_fate(Code::Internal, true), PhraseFile::Keep);
+        assert_eq!(phrase_file_fate(Code::Usage, true), PhraseFile::Keep);
+    }
+
+    /// Each way `seal init` can fail after it wrote the phrase file says what became of it.
     #[test]
     fn init_failures_say_what_became_of_the_phrase() {
-        let shown = phrase_not_shown(std::io::Error::other("closed"));
-        assert_eq!(shown.code(), Code::Internal);
-        assert!(
-            shown.message().contains("no seal vault was created"),
-            "{shown:?}"
-        );
-        assert!(
-            shown.hint().unwrap().contains("--mnemonic-out"),
-            "{shown:?}"
-        );
-
-        let disowned = disown_shown_phrase(Error::internal("disk full"));
-        assert!(
-            disowned.message().starts_with("disk full; ")
-                && disowned.message().contains("belongs to no vault"),
-            "{disowned:?}"
-        );
-
         let dir = std::env::temp_dir().join(format!("hippius-seal-phrase-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let written = dir.join("phrase.txt");
+        let vault = dir.join("seal_vault.json");
+
         std::fs::write(&written, b"words\n").unwrap();
-        let removed = discard_phrase_file(Error::internal("disk full"), &written);
-        assert!(removed.message().contains("was removed"), "{removed:?}");
+        let removed = settle_phrase_file(Error::internal("disk full"), &written, &vault);
+        assert_eq!(
+            removed.message(),
+            format!(
+                "disk full; the recovery phrase file {} was removed",
+                phrase::quote(written.display())
+            )
+        );
         assert!(!written.exists());
-        let kept = discard_phrase_file(Error::internal("disk full"), &written);
-        assert!(kept.message().contains("could not be removed"), "{kept:?}");
+        let gone = settle_phrase_file(Error::internal("disk full"), &written, &vault);
+        assert!(gone.message().contains("could not be removed"), "{gone:?}");
+
+        std::fs::write(&written, b"words\n").unwrap();
+        std::fs::write(&vault, b"{}").unwrap();
+        let kept = settle_phrase_file(Error::internal("sync failed"), &written, &vault);
+        assert_eq!(kept.code(), Code::Internal);
+        assert!(
+            kept.message().starts_with("sync failed; ")
+                && kept.message().contains("may have been created")
+                && kept.message().contains("was kept"),
+            "{kept:?}"
+        );
+        assert!(kept.hint().unwrap().contains("seal status"), "{kept:?}");
+        assert!(written.exists());
+
+        let other = settle_phrase_file(Error::new(Failure::Conflict, "taken"), &written, &vault);
+        assert!(other.message().contains("was removed"), "{other:?}");
+        assert!(!written.exists());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -1253,7 +1271,10 @@ mod tests {
         };
         let other = wait.take(json!({"vm_id": "vm-2"})).unwrap_err();
         assert_eq!(other.code(), Code::Internal);
+        assert!(other.message().ends_with("another VM"), "{other:?}");
         assert_eq!(other.stdout(), Some(&json!({"vm_id": "vm-1"})));
+        let none = wait.take(json!({})).unwrap_err();
+        assert!(none.message().ends_with("names no VM"), "{none:?}");
         assert_eq!(
             ListRead(None).timed_out().unwrap_err().code(),
             Code::Timeout

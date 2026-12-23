@@ -161,11 +161,39 @@ fn seal_vault_full_lifecycle_backup_check_restore_derive_luks_and_approve_reinit
 }
 
 fn init_refusals_leave_no_vault(home: &Home, srv: &Server) {
-    // Without --mnemonic-out on non-TTY stderr, init refuses before creating the vault.
+    // `--mnemonic-out` is required: without it init refuses before creating the vault.
     Hippius::against(home, srv)
         .stdin(format!("{PASS}\n").as_bytes())
         .run(&["compute", "seal", "init", "--passphrase-stdin"])
         .fails(2, "usage");
+
+    // A phrase file the parser accepts but that cannot be written (its directory is read-only)
+    // fails the run before the vault is created, so no vault is left without its phrase.
+    if common::permission_bits_apply() {
+        let locked = home.path().join("locked-phrase-dir");
+        std::fs::create_dir(&locked).expect("create the phrase directory");
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o500))
+            .expect("make the phrase directory read-only");
+        let unwritable = locked.join("phrase.txt");
+        let refused = Hippius::against(home, srv)
+            .stdin(format!("{PASS}\n").as_bytes())
+            .run(&[
+                "compute",
+                "seal",
+                "init",
+                "--passphrase-stdin",
+                "--mnemonic-out",
+                unwritable.to_str().expect("utf8 path"),
+            ])
+            .fails(2, "usage");
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o700))
+            .expect("restore the phrase directory");
+        assert!(!unwritable.exists(), "{refused}");
+        let after_write_failure = Hippius::against(home, srv)
+            .run(&["compute", "seal", "status"])
+            .ok();
+        assert_eq!(after_write_failure["initialized"], false, "{refused}");
+    }
 
     // An existing `--mnemonic-out` file is refused, left as it was, and no vault is created.
     // (The flag's parser refuses it before the command runs; a write that fails later is
@@ -376,10 +404,12 @@ fn seal_init_removes_the_phrase_file_when_the_vault_cannot_be_created() {
 fn seal_interactive_pty_init_and_passphrase_mismatch() {
     let home = Home::new();
 
+    let phrase_path = home.path().join("pty-recovery.txt");
+    let phrase_arg = phrase_path.to_str().expect("utf8 path");
     // Passphrase confirmation mismatch at a real PTY fails exit 2 without creating a vault.
     let (code, shown) = run_seal_at_terminal(
         &home,
-        &["compute", "seal", "init"],
+        &["compute", "seal", "init", "--mnemonic-out", phrase_arg],
         &[
             (Some("Seal vault passphrase: "), b"first-passphrase-123\n"),
             (
@@ -391,10 +421,13 @@ fn seal_interactive_pty_init_and_passphrase_mismatch() {
     assert_eq!(code, Some(2), "{shown}");
     assert!(shown.contains("did not match"), "{shown}");
 
-    // Matching passphrases at a real PTY create the vault and display the 24-word phrase once.
+    assert!(!phrase_path.exists(), "{shown}");
+
+    // Matching passphrases at a real PTY create the vault and write the 24-word phrase only
+    // to `--mnemonic-out`: even at a terminal, it never reaches the screen.
     let (code, shown) = run_seal_at_terminal(
         &home,
-        &["compute", "seal", "init"],
+        &["compute", "seal", "init", "--mnemonic-out", phrase_arg],
         &[
             (
                 Some("Seal vault passphrase: "),
@@ -407,17 +440,21 @@ fn seal_interactive_pty_init_and_passphrase_mismatch() {
         ],
     );
     assert_eq!(code, Some(0), "{shown}");
-    assert!(shown.contains("24-word BIP-39 recovery phrase"), "{shown}");
     assert!(!shown.contains(PASS), "passphrase echoed on PTY: {shown}");
+    let phrase_text = std::fs::read_to_string(&phrase_path).expect("read the phrase file");
+    let phrase_line = phrase_text.trim_end();
+    assert_eq!(phrase_line.split_whitespace().count(), 24);
+    let first_words = phrase_line
+        .split_whitespace()
+        .take(3)
+        .collect::<Vec<_>>()
+        .join(" ");
+    assert!(
+        !shown.contains(&first_words),
+        "recovery phrase shown on the PTY: {shown}"
+    );
 
-    // Extract the 24-word phrase from the PTY output and run interactive PTY `seal backup-check`.
-    let phrase_line = shown
-        .lines()
-        .find_map(|l| {
-            l.strip_prefix("note: ")
-                .filter(|s| s.split_whitespace().count() == 24)
-        })
-        .expect("24-word phrase line in PTY output");
+    // Run interactive PTY `seal backup-check` with the phrase from the file.
     let (bc_code, bc_shown) = run_seal_at_terminal(
         &home,
         &["compute", "seal", "backup-check"],
@@ -644,7 +681,117 @@ fn verify_unlock_refusals_and_agent_sweep(home: &Home, pk: &str) {
         .fails(1, "unavailable");
 
     verify_sealed_create_wait_flows(home);
+    verify_sealed_first_boot_reads(home, pk);
     exercise_extra_unlock_and_create_error_branches(home, pk);
+}
+
+/// `vms create --sealed --wait` and its arguments, for the first-boot tests.
+const SEALED_CREATE: [&str; 11] = [
+    "compute",
+    "vms",
+    "create",
+    "--flavor",
+    "small",
+    "--ssh-key-id",
+    "1",
+    "--sealed",
+    "--wait",
+    "--passphrase-stdin",
+    "--yes",
+];
+
+/// The first-boot wait of a sealed launch reads through a passing outage of the VM read and
+/// keeps the VM on stdout when the outage outlasts the retries; the launch's unlock refuses a
+/// VM that names no guardian key before it mints a ticket.
+fn verify_sealed_first_boot_reads(home: &Home, pk: &str) {
+    let provisioning = json!({"vm_id": "vm-fb1", "status": "provisioning", "key_mode": "customer"});
+    let awaiting = json!({
+        "vm_id": "vm-fb1",
+        "status": "provisioning",
+        "boot_phase": "awaiting_guardian",
+        "key_mode": "customer",
+        "guardian_pubkey": pk,
+    });
+    // One 503 on the VM read is read through: the wait reaches the awaiting document and goes
+    // on to the ticket, whose refusal ends the run with the VM on stdout.
+    let srv_outage = Server::start(vec![
+        route_of(
+            &compute::VM_CREATE,
+            [],
+            Reply::json(202, &provisioning.to_string()),
+        ),
+        route_each_of(
+            &compute::VM,
+            [&"vm-fb1"],
+            vec![
+                Reply::json(503, r#"{"detail":"restarting"}"#),
+                Reply::json(200, &awaiting.to_string()),
+            ],
+        ),
+        route_of(
+            &compute::VM_UNLOCK_TICKET,
+            [&"vm-fb1"],
+            Reply::json(409, "{}"),
+        ),
+    ]);
+    let run = Hippius::against(home, &srv_outage)
+        .stdin(format!("{PASS}\n").as_bytes())
+        .run(&SEALED_CREATE);
+    let refused = run.fails_keeping_stdout(1, "conflict");
+    assert_eq!(refused["side_effects"], "partial", "{refused}");
+    assert_eq!(run.json()["vm_id"], "vm-fb1");
+    // The launch, the failed read, the read that answered, and the ticket.
+    assert_eq!(
+        srv_outage.requests().len(),
+        4,
+        "{:#?}",
+        srv_outage.requests()
+    );
+
+    // An outage past the retries ends the wait with the VM on stdout: the launch and four
+    // reads, the first and three retries.
+    let srv_down = Server::start(vec![
+        route_of(
+            &compute::VM_CREATE,
+            [],
+            Reply::json(202, &provisioning.to_string()),
+        ),
+        route_of(
+            &compute::VM,
+            [&"vm-fb1"],
+            Reply::json(503, r#"{"detail":"restarting"}"#),
+        ),
+    ]);
+    let run = Hippius::against(home, &srv_down)
+        .stdin(format!("{PASS}\n").as_bytes())
+        .run(&SEALED_CREATE);
+    let down = run.fails_keeping_stdout(1, "unavailable");
+    assert_eq!(down["side_effects"], "partial", "{down}");
+    assert_eq!(run.json()["vm_id"], "vm-fb1");
+    assert_eq!(srv_down.requests().len(), 5, "{:#?}", srv_down.requests());
+
+    // A VM waiting for its key with no `guardian_pubkey` is refused before any ticket.
+    let srv_nopk = Server::start(vec![route_of(
+        &compute::VM_CREATE,
+        [],
+        Reply::json(
+            202,
+            &json!({
+                "vm_id": "vm-fb2",
+                "status": "provisioning",
+                "boot_phase": "awaiting_guardian",
+                "key_mode": "customer",
+            })
+            .to_string(),
+        ),
+    )]);
+    let run = Hippius::against(home, &srv_nopk)
+        .stdin(format!("{PASS}\n").as_bytes())
+        .run(&SEALED_CREATE);
+    let nopk = run.fails_keeping_stdout(1, "validation");
+    assert_eq!(nopk["side_effects"], "partial", "{nopk}");
+    assert_eq!(run.json()["vm_id"], "vm-fb2");
+    assert_eq!(srv_nopk.requests().len(), 1, "{:#?}", srv_nopk.requests());
 }
 
 /// The agent reads the VM list through a passing outage, refuses a list it cannot read, and
