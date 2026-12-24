@@ -16,13 +16,13 @@ use super::{
 };
 use crate::error::{Error, Result};
 
-/// Least Argon2id memory accepted, in KiB, in release builds: 19 MiB, the smallest setting
-/// OWASP's password storage advice lists.
+/// Least Argon2id memory accepted, in KiB, in release builds: 19 MiB, the memory of a minimum
+/// setting in OWASP's password storage advice (which pairs it with 2 passes).
 #[cfg(not(test))]
-pub const MIN_ARGON2_MEMORY_KIB: u32 = 19 * 1024;
+pub const MIN_ARGON2_MEMORY_KIB: u32 = 19_456;
 /// Least Argon2id memory accepted in unit tests, in KiB: 8 KiB for each of the most lanes.
 #[cfg(test)]
-pub const MIN_ARGON2_MEMORY_KIB: u32 = 8 * MAX_ARGON2_LANES;
+pub const MIN_ARGON2_MEMORY_KIB: u32 = 64;
 
 /// Most Argon2id memory accepted, in KiB (1 GiB). Arbitrary: far above what is written, and
 /// small enough that a crafted header cannot exhaust a usual machine.
