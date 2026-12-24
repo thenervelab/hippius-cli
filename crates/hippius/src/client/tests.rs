@@ -2922,6 +2922,24 @@ fn the_api_connector_refuses_an_untrusted_certificate() {
 }
 
 #[test]
+fn the_api_connector_refuses_a_trusted_certificate_for_another_host() {
+    crate::tls::install_default();
+    let server = LoopbackServer::trusted(kx_group::X25519, "other.hippius.test", 1);
+    let mut roots = rustls::RootCertStore::empty();
+    roots
+        .add(server.cert_der.clone().into())
+        .expect("the test certificate is a trust anchor");
+    let client = loopback_tls_client("api.hippius.com", &server, roots);
+    let error = client
+        .send(&Request::get("/api/"))
+        .expect_err("the certificate names another host");
+    assert!(!error.is_retryable(), "{error:?}");
+    assert_eq!(client.take_warnings(), Vec::<String>::new());
+    drop(client);
+    server.join();
+}
+
+#[test]
 fn a_host_that_is_no_server_name_is_refused_before_a_handshake() {
     crate::tls::install_default();
     let server = LoopbackServer::trusted(kx_group::X25519, "api.hippius.com", 1);

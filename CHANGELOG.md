@@ -8,7 +8,7 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
-- A warning when a connection to `api.hippius.com` agrees on a classical TLS key exchange (X25519, P-256 or P-384) instead of the post-quantum hybrid X25519MLKEM768: a `warning:` line in text mode, dropped by `--quiet`, and the same text in the JSON `warnings` array. The exit code does not change, no connection is refused, and connections to any other host, a custom `--api-url` among them, do not warn ([#302](https://github.com/thenervelab/hippius-cli/issues/302)). **Breaking** for the library: `Client::take_deprecation_warnings` is now `take_warnings`.
+- A warning when a connection to `api.hippius.com` agrees on a classical TLS key exchange (X25519, P-256 or P-384) instead of the post-quantum hybrid X25519MLKEM768: a `warning:` line in text mode, dropped by `--quiet`, and the same text in the JSON `warnings` array. The exit code does not change, no connection is refused, and connections to any other host, a custom `--api-url` among them, do not warn ([#302](https://github.com/thenervelab/hippius-cli/issues/302)). **Breaking** for the library: `Client::take_deprecation_warnings` is now `take_warnings`. The API client now uses the aws-lc-rs provider itself: a program embedding the library that installed another process-default provider no longer changes it for API calls.
 
 ### Security
 

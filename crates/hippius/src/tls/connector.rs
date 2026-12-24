@@ -9,7 +9,8 @@
 //!
 //! [`client_config`] with [`web_roots`] must stay what ureq builds for an agent with no TLS
 //! settings of its own, or the API client would verify certificates differently from the
-//! crate's other ureq agents.
+//! crate's other ureq agents. Nothing fails when ureq changes its own, so compare the two on
+//! every ureq upgrade.
 //!
 //! This uses `ureq::unversioned`, which ureq keeps out of its semver promise: a ureq upgrade
 //! may need it updated, and the build says so.

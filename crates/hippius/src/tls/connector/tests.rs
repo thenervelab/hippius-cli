@@ -1,12 +1,16 @@
 //! The pure parts of the API connector. Its handshakes are tested through a `Client`
 //! (`client/tests.rs`).
 
-use std::sync::{Arc, Mutex};
+use std::net::TcpListener;
+use std::sync::{Arc, Mutex, mpsc};
 
+use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
+use rustls::{ServerConfig, ServerConnection};
 use ureq::unversioned::resolver::DefaultResolver;
 use ureq::unversioned::transport::TcpConnector;
 
 use super::*;
+use crate::sandbox::test_support::{TestCert, generate_test_cert};
 use crate::tls::tests::LoopbackServer;
 
 #[test]
@@ -113,4 +117,109 @@ fn the_connector_and_its_transport_have_a_debug_form() {
     drop(answer);
     drop(agent);
     server.join();
+}
+
+/// Sends a request over the transport it is handed, and keeps what `await_input` says of the
+/// answer and of the close after it, then what `is_open` says of the closed connection.
+#[derive(Debug)]
+struct Drain {
+    closed: Mutex<mpsc::Receiver<()>>,
+    seen: Arc<Mutex<Vec<bool>>>,
+}
+
+impl<In: Transport> Connector<In> for Drain {
+    type Out = In;
+
+    fn connect(
+        &self,
+        _: &ConnectionDetails<'_>,
+        chained: Option<In>,
+    ) -> Result<Option<In>, ureq::Error> {
+        let Some(mut transport) = chained else {
+            return Ok(None);
+        };
+        let timeout = NextTimeout {
+            after: Duration::from_secs(10),
+            ..NextTimeout::default()
+        };
+        let request = b"GET / HTTP/1.1\r\n\r\n";
+        transport.buffers().output()[..request.len()].copy_from_slice(request);
+        transport.transmit_output(request.len(), timeout)?;
+        let answered = transport.await_input(timeout)?;
+        let after_close = transport.await_input(timeout)?;
+        self.closed
+            .lock()
+            .expect("no test panics with the lock")
+            .recv()
+            .expect("the server says when it has closed");
+        self.seen
+            .lock()
+            .expect("no test panics with the lock")
+            .extend([answered, after_close, transport.is_open()]);
+        Ok(Some(transport))
+    }
+}
+
+#[test]
+fn the_transport_says_when_the_server_has_closed() {
+    crate::tls::install_default();
+    let (cert, key, _, _) = generate_test_cert("localhost", "localhost", TestCert::Leaf);
+    let server_config = Arc::new(
+        ServerConfig::builder_with_provider(Arc::new(provider()))
+            .with_safe_default_protocol_versions()
+            .expect("the provider has the default versions")
+            .with_no_client_auth()
+            .with_single_cert(
+                vec![CertificateDer::from(cert.clone())],
+                PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(key)),
+            )
+            .expect("the generated certificate matches its key"),
+    );
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind a loopback port");
+    let port = listener
+        .local_addr()
+        .expect("a bound listener has an address")
+        .port();
+    let (closed_sender, closed) = mpsc::channel();
+    let server = std::thread::spawn(move || {
+        let (mut socket, _) = listener.accept().expect("accept the test connection");
+        let mut conn = ServerConnection::new(server_config).expect("a server connection");
+        let mut stream = rustls::Stream::new(&mut conn, &mut socket);
+        let mut request = [0_u8; 4096];
+        assert!(stream.read(&mut request).expect("a request") > 0);
+        stream.write_all(b"answer").expect("the client reads");
+        conn.send_close_notify();
+        conn.complete_io(&mut socket).expect("the client reads");
+        drop(socket);
+        closed_sender
+            .send(())
+            .expect("the test waits for the close");
+    });
+    let mut roots = RootCertStore::empty();
+    roots
+        .add(cert.into())
+        .expect("the test certificate is a trust anchor");
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let drain = Drain {
+        closed: Mutex::new(closed),
+        seen: Arc::clone(&seen),
+    };
+    let connector = ()
+        .chain(TcpConnector::default())
+        .chain(TlsConnector::new(
+            client_config(roots),
+            Handshakes::default(),
+        ))
+        .chain(drain);
+    let config = ureq::Agent::config_builder()
+        .proxy(None)
+        .timeout_global(Some(std::time::Duration::from_secs(10)))
+        .build();
+    let agent = ureq::Agent::with_parts(config, connector, DefaultResolver::default());
+    // The connection is spent by then, so the request itself has no answer.
+    let answer = agent.get(format!("https://localhost:{port}/")).call();
+    assert!(answer.is_err(), "{answer:?}");
+    let seen = seen.lock().expect("no test panics with the lock").clone();
+    assert_eq!(seen, [true, false, false]);
+    server.join().expect("the server thread does not panic");
 }
