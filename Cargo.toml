@@ -52,6 +52,10 @@ rustls-webpki = { version = "0.103", default-features = false, features = ["allo
 # gzip: the console's JSON answers are small. 3.5.2 at least: the body cap in
 # crates/hippius/src/client.rs relies on its limit reading a body of exactly the limit.
 ureq = { version = "3.6.0", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"] }
+# The bundled web roots of the console API client's own TLS connector
+# (crates/hippius/src/tls/connector.rs): the set ureq's rustls-webpki-roots trusts, which ureq
+# does not export. Already in the tree, through ureq.
+webpki-roots = { version = "1.0", default-features = false }
 # The Kubernetes cluster key (crates/hippius/src/kubernetes.rs): Ed25519 signatures over node
 # operations and the drop signatures, and libsodium sealed boxes for the kubeconfig. Both are
 # pure Rust and share curve25519-dalek 4, so the curve is built once. ed25519-dalek 3 moved to

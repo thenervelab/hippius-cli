@@ -157,6 +157,29 @@ pub fn test_hermes_gate_cert(vm_id: &str) -> (String, [u8; 32]) {
 }
 
 pub(crate) fn generate_test_hermes_gate_cert(vm_id: &str) -> (Vec<u8>, Vec<u8>, String, [u8; 32]) {
+    let san_dns = format!("{vm_id}.{HERMES_GATE_DOMAIN_SUFFIX}");
+    generate_test_cert(vm_id, &san_dns, TestCert::Authority)
+}
+
+/// Whether a test certificate says it is a certificate authority. webpki refuses one that
+/// does as the certificate of a server.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TestCert {
+    Authority,
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "only this crate's own tests serve a leaf")
+    )]
+    Leaf,
+}
+
+/// A self-signed P-256 certificate for `san_dns`: its DER, its key's PKCS#8, its PEM, and
+/// the SHA-256 of its `SubjectPublicKeyInfo`.
+pub(crate) fn generate_test_cert(
+    common_name: &str,
+    san_dns: &str,
+    kind: TestCert,
+) -> (Vec<u8>, Vec<u8>, String, [u8; 32]) {
     let rng = SystemRandom::new();
     let pkcs8 = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, &rng)
         .expect("generate p256 key");
@@ -182,7 +205,7 @@ pub(crate) fn generate_test_hermes_gate_cert(vm_id: &str) -> (Vec<u8>, Vec<u8>, 
         0x30,
         &[
             encode_tlv(0x06, &[0x55, 0x04, 0x03]),
-            encode_tlv(0x0c, vm_id.as_bytes()),
+            encode_tlv(0x0c, common_name.as_bytes()),
         ]
         .concat(),
     );
@@ -204,7 +227,6 @@ pub(crate) fn generate_test_hermes_gate_cert(vm_id: &str) -> (Vec<u8>, Vec<u8>, 
         ]
         .concat(),
     );
-    let san_dns = format!("{vm_id}.{HERMES_GATE_DOMAIN_SUFFIX}");
     let san_ext = encode_tlv(
         0x30,
         &[
@@ -225,10 +247,11 @@ pub(crate) fn generate_test_hermes_gate_cert(vm_id: &str) -> (Vec<u8>, Vec<u8>, 
         ]
         .concat(),
     );
-    let exts = encode_tlv(
-        0xa3,
-        &encode_tlv(0x30, &[bc_ext, san_ext, eku_ext].concat()),
-    );
+    let exts = match kind {
+        TestCert::Authority => vec![bc_ext, san_ext, eku_ext],
+        TestCert::Leaf => vec![san_ext, eku_ext],
+    };
+    let exts = encode_tlv(0xa3, &encode_tlv(0x30, &exts.concat()));
     let tbs = encode_tlv(
         0x30,
         &[
