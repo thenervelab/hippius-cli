@@ -1,15 +1,19 @@
+//! The loopback server these tests and the API connector's (`connector/tests.rs`) use, and
+//! the tests of the provider.
+//!
 //! The provider offers X25519MLKEM768 first, and every TLS client of the crate (the five ureq
 //! agents and the custom configs) negotiates it against a server that accepts nothing else.
 //! Each ureq agent runs in a fresh process, which proves its entry point installs the default
 //! provider; the custom configs name the provider themselves, so their install call is not
 //! what these tests check.
 //!
-//! The server accepts TLS 1.2 and 1.3 and only the hybrid group, so a client that does not
+//! The hybrid-only server accepts TLS 1.2 and 1.3 and only that group, so a client that does not
 //! offer it fails the handshake with `NoKxGroupsInCommon` and the server reports no group. Its
 //! certificate is not one the ureq agents trust: their requests fail after the key exchange,
 //! so those tests read the group from the server's side.
 
 use std::fs;
+use std::io::{Read as _, Write as _};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::sync::{Arc, mpsc};
 use std::thread::JoinHandle;
@@ -19,7 +23,7 @@ use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer, Serve
 use rustls::{ClientConfig, ClientConnection, NamedGroup, ServerConfig, ServerConnection};
 
 use super::*;
-use crate::sandbox::test_support::generate_test_hermes_gate_cert;
+use crate::sandbox::test_support::{TestCert, generate_test_cert, generate_test_hermes_gate_cert};
 use crate::source::{Given, Source};
 
 /// The common name of the server's certificate, which the hermes trust checks.
@@ -28,10 +32,15 @@ pub(crate) const PQ_SERVER_VM_ID: &str = "pq-only-gate";
 /// How long one side of a test handshake waits on the other before it gives up.
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// A loopback TLS 1.2 and 1.3 server whose only key exchange group is X25519MLKEM768.
-pub(crate) struct PqOnlyServer {
+/// What the server answers a request with, when the client sends one.
+pub(crate) const ANSWER: &str = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}";
+
+/// A loopback TLS 1.2 and 1.3 server with the key exchange groups it is given.
+pub(crate) struct LoopbackServer {
     /// Where it listens.
     pub(crate) addr: SocketAddr,
+    /// Its certificate, for a root store.
+    pub(crate) cert_der: Vec<u8>,
     /// Its certificate as PEM, for the hermes trust.
     pub(crate) cert_pem: String,
     /// The SHA-256 of its certificate's `SubjectPublicKeyInfo`, for the hermes pin.
@@ -42,13 +51,39 @@ pub(crate) struct PqOnlyServer {
     thread: JoinHandle<()>,
 }
 
-impl PqOnlyServer {
-    /// Starts the server for `connections` connections, one after the other.
-    pub(crate) fn spawn(connections: usize) -> Self {
-        let (cert_der, pkcs8_der, cert_pem, spki_sha256) =
-            generate_test_hermes_gate_cert(PQ_SERVER_VM_ID);
+impl LoopbackServer {
+    /// Starts a server whose only group is X25519MLKEM768, for `connections` connections,
+    /// one after the other, with the certificate the hermes trust checks.
+    pub(crate) fn pq_only(connections: usize) -> Self {
+        Self::spawn(
+            vec![rustls::crypto::aws_lc_rs::kx_group::X25519MLKEM768],
+            generate_test_hermes_gate_cert(PQ_SERVER_VM_ID),
+            connections,
+        )
+    }
+
+    /// Starts a server whose only group is `group`, with a certificate for `host` that a
+    /// root store holding it accepts.
+    pub(crate) fn trusted(
+        group: &'static dyn rustls::crypto::SupportedKxGroup,
+        host: &str,
+        connections: usize,
+    ) -> Self {
+        Self::spawn(
+            vec![group],
+            generate_test_cert(host, host, TestCert::Leaf),
+            connections,
+        )
+    }
+
+    fn spawn(
+        groups: Vec<&'static dyn rustls::crypto::SupportedKxGroup>,
+        (cert_der, pkcs8_der, cert_pem, spki_sha256): (Vec<u8>, Vec<u8>, String, [u8; 32]),
+        connections: usize,
+    ) -> Self {
         let mut provider = provider();
-        provider.kx_groups = vec![rustls::crypto::aws_lc_rs::kx_group::X25519MLKEM768];
+        provider.kx_groups = groups;
+        let cert_der_copy = cert_der.clone();
         let config = Arc::new(
             ServerConfig::builder_with_provider(Arc::new(provider))
                 .with_protocol_versions(&[&rustls::version::TLS12, &rustls::version::TLS13])
@@ -80,9 +115,17 @@ impl PqOnlyServer {
                     .negotiated_key_exchange_group()
                     .map(rustls::crypto::SupportedKxGroup::name);
                 sender.send(group).expect("the test waits for every group");
+                // A client whose handshake completed may send requests: each gets one answer
+                // until it closes.
+                let mut stream = rustls::Stream::new(&mut conn, &mut socket);
+                let mut request = [0_u8; 4096];
+                while stream.read(&mut request).is_ok_and(|read| read > 0)
+                    && stream.write_all(ANSWER.as_bytes()).is_ok()
+                {}
             }
         });
         Self {
+            cert_der: cert_der_copy,
             addr,
             cert_pem,
             spki_sha256,
@@ -110,7 +153,7 @@ impl PqOnlyServer {
 pub(crate) fn client_handshake_group(
     config: Arc<ClientConfig>,
     server_name: ServerName<'static>,
-    server: &PqOnlyServer,
+    server: &LoopbackServer,
 ) -> Option<NamedGroup> {
     let mut socket = TcpStream::connect(server.addr).expect("connect to the test server");
     socket
@@ -244,7 +287,7 @@ fn one_ureq_entry_point() {
         .into_iter()
         .find(|(known, _)| *known == name)
         .expect("the parent names a known entry point");
-    let server = PqOnlyServer::spawn(1);
+    let server = LoopbackServer::pq_only(1);
     call(&format!("https://{}", server.addr));
     assert_eq!(
         server.next_group(),
@@ -256,7 +299,7 @@ fn one_ureq_entry_point() {
 
 #[test]
 fn the_ra_tls_and_hermes_configs_negotiate_the_hybrid_group() {
-    let server = PqOnlyServer::spawn(4);
+    let server = LoopbackServer::pq_only(4);
 
     let app = crate::app_verify::ratls::app_client_config().expect("the app config builds");
     assert_eq!(

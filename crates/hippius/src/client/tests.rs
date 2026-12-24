@@ -1,8 +1,13 @@
+use rustls::crypto::aws_lc_rs::kx_group;
+use rustls::{NamedGroup, RootCertStore};
 use serde_json::json;
+use ureq::unversioned::resolver::ResolvedSocketAddrs;
 
+use std::net::SocketAddr;
 use std::sync::atomic::AtomicUsize;
 
 use super::*;
+use crate::tls::tests::LoopbackServer;
 
 fn settings(api_url: &str, account: Selection) -> Settings {
     Settings {
@@ -1893,10 +1898,10 @@ fn a_client_keeps_one_deprecation_warning_per_route_until_taken() {
         )
     };
     assert_eq!(
-        c.take_deprecation_warnings(),
+        c.take_warnings(),
         [marks("/api/compute/vms/{vm_id}/"), marks("/api/unknown/x/")]
     );
-    assert_eq!(c.take_deprecation_warnings(), Vec::<String>::new());
+    assert_eq!(c.take_warnings(), Vec::<String>::new());
 }
 
 /// A `410 Gone` hints to upgrade `hippius`, whatever its body says, unless it may have been
@@ -2804,4 +2809,183 @@ fn a_server_error_on_a_sign_in_step_is_left_to_its_caller() {
     let error = live.send(&write).unwrap_err();
     assert!(matches!(error.side_effects(), SideEffects::Partial));
     server.join().unwrap();
+}
+
+/// Sends every connection to one loopback server, so a client can be given any host name.
+#[derive(Debug)]
+struct ToLoopback(SocketAddr);
+
+impl Resolver for ToLoopback {
+    fn resolve(
+        &self,
+        _: &ureq::http::Uri,
+        _: &ureq::config::Config,
+        _: NextTimeout,
+    ) -> std::result::Result<ResolvedSocketAddrs, ureq::Error> {
+        let mut addrs = self.empty();
+        addrs.push(self.0);
+        Ok(addrs)
+    }
+}
+
+/// A client of `https://{host}` that reaches `server` in its place and trusts `roots`.
+fn loopback_tls_client(host: &str, server: &LoopbackServer, roots: RootCertStore) -> Client {
+    let given = Given {
+        value: format!("https://{host}"),
+        source: Source::Flag("--api-url"),
+    };
+    let mut client =
+        Client::unauthenticated(&given, Duration::from_secs(10)).expect("a valid origin");
+    client.agent = api_agent(
+        Duration::from_secs(10),
+        None,
+        Arc::clone(&client.written),
+        TlsConnector::new(client_config(roots), client.handshakes.clone()),
+        ToLoopback(server.addr),
+    );
+    client
+}
+
+fn trusting(server: &LoopbackServer) -> RootCertStore {
+    let mut roots = RootCertStore::empty();
+    roots
+        .add(server.cert_der.clone().into())
+        .expect("the test certificate is a trust anchor");
+    roots
+}
+
+/// Sends two requests over one client of `https://{host}` to a server with only `group`, and
+/// returns the warnings taken after each.
+fn warnings_of_two_requests(
+    group: &'static dyn rustls::crypto::SupportedKxGroup,
+    host: &str,
+) -> [Vec<String>; 2] {
+    crate::tls::install_default();
+    let server = LoopbackServer::trusted(group, host, 1);
+    let client = loopback_tls_client(host, &server, trusting(&server));
+    let taken = [(), ()].map(|()| {
+        let answer = client.send(&Request::get("/api/")).expect("an answer");
+        assert_eq!(answer.status(), 200);
+        client.take_warnings()
+    });
+    assert_eq!(server.next_group(), Some(group.name()));
+    drop(client);
+    server.join();
+    taken
+}
+
+#[test]
+fn a_classical_key_exchange_with_the_api_host_is_warned_once() {
+    let [first, reused] = warnings_of_two_requests(kx_group::X25519, "api.hippius.com");
+    assert_eq!(
+        first,
+        [
+            "the connection to `api.hippius.com` agreed on the classical key exchange `X25519`, \
+          not the post-quantum hybrid `X25519MLKEM768`: a recording of this session could be \
+          decrypted by a future quantum computer"
+        ]
+    );
+    assert_eq!(reused, Vec::<String>::new());
+}
+
+#[test]
+fn a_hybrid_key_exchange_or_another_host_is_not_warned() {
+    let none = [Vec::<String>::new(), Vec::new()];
+    assert_eq!(
+        warnings_of_two_requests(kx_group::X25519MLKEM768, "api.hippius.com"),
+        none
+    );
+    assert_eq!(
+        warnings_of_two_requests(kx_group::X25519, "staging.hippius.test"),
+        none
+    );
+}
+
+#[test]
+fn the_api_connector_refuses_an_untrusted_certificate() {
+    crate::tls::install_default();
+    let server = LoopbackServer::trusted(kx_group::X25519, "api.hippius.com", 1);
+    let client = loopback_tls_client("api.hippius.com", &server, web_roots());
+    let error = client
+        .send(&Request::get("/api/"))
+        .expect_err("the web roots do not hold the test certificate");
+    assert!(
+        error
+            .message()
+            .ends_with("the connection to `api.hippius.com` could not be set up"),
+        "{error:?}"
+    );
+    assert!(!error.is_retryable(), "{error:?}");
+    assert_eq!(client.take_warnings(), Vec::<String>::new());
+    drop(client);
+    server.join();
+}
+
+#[test]
+fn a_host_that_is_no_server_name_is_refused_before_a_handshake() {
+    crate::tls::install_default();
+    let server = LoopbackServer::trusted(kx_group::X25519, "api.hippius.com", 1);
+    let client = loopback_tls_client("a..b", &server, web_roots());
+    let error = client
+        .send(&Request::get("/api/"))
+        .expect_err("`a..b` is no server name");
+    assert!(
+        format!("{error:?}").contains("invalid dns name"),
+        "{error:?}"
+    );
+    drop(client);
+    assert_eq!(server.next_group(), None);
+    server.join();
+}
+
+/// Answers one `CONNECT` with 200 and relays the tunnel to `target`.
+fn connect_proxy(target: SocketAddr) -> (SocketAddr, std::thread::JoinHandle<()>) {
+    use std::io::{Read as _, Write as _};
+
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind a loopback port");
+    let addr = listener.local_addr().expect("a bound listener");
+    let relay = std::thread::spawn(move || {
+        let (mut client, _) = listener.accept().expect("the client connects");
+        let mut head = Vec::new();
+        let mut byte = [0_u8; 1];
+        while !head.ends_with(b"\r\n\r\n") {
+            client.read_exact(&mut byte).expect("the CONNECT head");
+            head.push(byte[0]);
+        }
+        client
+            .write_all(b"HTTP/1.1 200 OK\r\n\r\n")
+            .expect("answer the CONNECT");
+        let mut server = std::net::TcpStream::connect(target).expect("reach the server");
+        let mut from_client = client.try_clone().expect("clone the socket");
+        let mut to_server = server.try_clone().expect("clone the socket");
+        let upstream = std::thread::spawn(move || {
+            std::io::copy(&mut from_client, &mut to_server).ok();
+            to_server.shutdown(std::net::Shutdown::Write).ok();
+        });
+        std::io::copy(&mut server, &mut client).ok();
+        upstream.join().expect("the relay does not panic");
+    });
+    (addr, relay)
+}
+
+#[test]
+fn a_classical_key_exchange_through_a_proxy_tunnel_is_warned() {
+    crate::tls::install_default();
+    let server = LoopbackServer::trusted(kx_group::X25519, "api.hippius.com", 1);
+    let (proxy, relay) = connect_proxy(server.addr);
+    let mut client = loopback_tls_client("api.hippius.com", &server, trusting(&server));
+    client.agent = api_agent(
+        Duration::from_secs(10),
+        Some(ureq::Proxy::new(&format!("http://{proxy}")).expect("a proxy URL")),
+        Arc::clone(&client.written),
+        TlsConnector::new(client_config(trusting(&server)), client.handshakes.clone()),
+        ToLoopback(proxy),
+    );
+    let answer = client.send(&Request::get("/api/")).expect("an answer");
+    assert_eq!(answer.status(), 200);
+    assert_eq!(client.take_warnings().len(), 1);
+    assert_eq!(server.next_group(), Some(NamedGroup::X25519));
+    drop(client);
+    relay.join().expect("the proxy does not panic");
+    server.join();
 }

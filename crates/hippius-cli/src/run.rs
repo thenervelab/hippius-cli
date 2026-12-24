@@ -119,7 +119,8 @@ fn repeated_global(args: &[OsString]) -> Option<hippius::Error> {
 }
 
 /// The warnings of the whole run, for JSON's `warnings`: the command's own run warnings and
-/// those of answers that marked their route deprecated, which were printed as they came, then
+/// those of the client (an answer that marked its route deprecated, a classical key exchange
+/// with `api.hippius.com`), which were printed as they came, then
 /// those of a config or AWS file the run rewrote while it had another hard link, printed
 /// here in text mode. Also after a failure: a command can write the config and then fail at
 /// a later step, and an answer that failed can say its route is deprecated. JSON mode writes

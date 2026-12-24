@@ -361,7 +361,7 @@ ships `GET /api/v2/accounts/members/`, whose answer renames `members` to `result
 
 The version is never a client setting, and `hippius` never negotiates it at run time: a release
 sends the version of each route it was tested against. A `Deprecation` or `Sunset` header on
-an answer is surfaced as a warning (`Client::take_deprecation_warnings`, which
+an answer is surfaced as a warning (`Client::take_warnings`, which
 `Context::transmit` moves into the run's warnings after each request, one per route), and a
 `410` gets a hint to upgrade `hippius` (tenet 15).
 

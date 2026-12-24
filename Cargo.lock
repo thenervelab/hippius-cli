@@ -569,6 +569,7 @@ dependencies = [
  "toml",
  "unicode-normalization",
  "ureq",
+ "webpki-roots",
  "zeroize",
 ]
 

@@ -3,16 +3,19 @@
 //! Every TLS client, verifier and test server here uses aws-lc-rs: the workspace builds rustls
 //! with the `aws_lc_rs` feature only, and CI fails if rustls's `ring` feature comes back. The
 //! aws-lc-rs provider offers the X25519MLKEM768 hybrid post-quantum key exchange first; a peer
-//! that does not support it agrees on a classical group (X25519, P-256 or P-384) instead, and
-//! nothing reports that yet.
+//! that does not support it agrees on a classical group (X25519, P-256 or P-384) instead. The
+//! console API client reports that for `api.hippius.com`, through its own TLS connector
+//! (`connector`); no connection is refused for it.
 //!
 //! Two ways in:
-//! - `provider` builds the provider for the custom RA-TLS, hermes and sandbox client configs,
-//!   which name it explicitly.
-//! - [`install_default`] makes it rustls's process default. The ureq agents take no provider
-//!   of their own: ureq (built with `rustls-no-provider`) uses the process default and panics
+//! - `provider` builds the provider for the console API client's config and the custom
+//!   RA-TLS, hermes and sandbox ones, which name it explicitly.
+//! - [`install_default`] makes it rustls's process default. The other ureq agents take no
+//!   provider of their own: ureq (built with `rustls-no-provider`) uses the process default and panics
 //!   when there is none. Every public function that builds a ureq agent or a TLS client config
 //!   calls it first, and so does the `hippius` binary's `main`.
+
+pub(crate) mod connector;
 
 use rustls::crypto::CryptoProvider;
 
@@ -29,7 +32,8 @@ pub(crate) fn provider() -> CryptoProvider {
 /// already installed.
 ///
 /// Idempotent and cheap after the first call: it reads the default and returns. A program that
-/// installed its own provider first keeps it, and this crate's ureq agents then use that one.
+/// installed its own provider first keeps it, and this crate's ureq agents then use that one,
+/// except the console API client's, which names the crate's own.
 /// Takes no lock of its own: rustls keeps the default in a `OnceLock`, so two threads racing
 /// here install one provider between them.
 pub fn install_default() {

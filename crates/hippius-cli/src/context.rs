@@ -848,7 +848,7 @@ impl<'a> Context<'a> {
     }
 
     fn after_transmit(&self, client: &Client, outcome: std::result::Result<u16, &Error>) {
-        for warning in client.take_deprecation_warnings() {
+        for warning in client.take_warnings() {
             if !self.warnings.borrow().contains(&warning) {
                 self.run_warning(&warning);
             }

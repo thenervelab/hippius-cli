@@ -18,9 +18,9 @@ use serde::Serialize;
 use serde_json::Value;
 use zeroize::Zeroizing;
 
-use ureq::unversioned::resolver::DefaultResolver;
+use ureq::unversioned::resolver::{DefaultResolver, Resolver};
 use ureq::unversioned::transport::{
-    Buffers, ConnectionDetails, Connector, DefaultConnector, NextTimeout,
+    Buffers, ConnectProxyConnector, ConnectionDetails, Connector, NextTimeout, TcpConnector,
 };
 
 use crate::account::{self, Rule};
@@ -37,6 +37,7 @@ use crate::routes::{API_BASE, Endpoint, Guard, Paging, Route, RouteFlag};
 use crate::selector::{BillingId, ProjectId, Selection, Selector};
 use crate::source::{Given, Source};
 use crate::time::date_of_unix_day;
+use crate::tls::connector::{Handshakes, TlsConnector, client_config, web_roots};
 use crate::url::{Origin, without_query_values};
 
 /// The largest response body `hippius` reads, in bytes. Console answers are small JSON
@@ -756,8 +757,10 @@ pub struct Client {
     /// The selected billing account, `None` for the Default one.
     billing: Option<BillingId>,
     /// The warnings of the routes the API marked deprecated in this client's answers, each
-    /// once, in the order they came, until [`Client::take_deprecation_warnings`] takes them.
-    deprecations: RefCell<Vec<String>>,
+    /// once, in the order they came, until [`Client::take_warnings`] takes them.
+    warnings: RefCell<Vec<String>>,
+    /// The key exchange each connection agreed on, until [`Client::take_warnings`] takes them.
+    handshakes: Handshakes,
 }
 
 impl Client {
@@ -777,20 +780,15 @@ impl Client {
             proxy_from_env()?
         };
         crate::tls::install_default();
-        let config = ureq::Agent::config_builder()
-            .proxy(proxy.clone())
-            .timeout_global(Some(timeout))
-            .http_status_as_error(false)
-            .max_redirects(0)
-            .user_agent(concat!("hipc/", env!("CARGO_PKG_VERSION")))
-            .accept("application/json")
-            .build();
         let written = Arc::new(AtomicBool::new(false));
-        let connector = DefaultConnector::new().chain(MarkWrites {
-            written: Arc::clone(&written),
-            proxied: proxy.is_some(),
-        });
-        let agent = ureq::Agent::with_parts(config, connector, DefaultResolver::default());
+        let handshakes = Handshakes::default();
+        let agent = api_agent(
+            timeout,
+            proxy,
+            Arc::clone(&written),
+            TlsConnector::new(client_config(web_roots()), handshakes.clone()),
+            DefaultResolver::default(),
+        );
         Ok(Self {
             agent,
             written,
@@ -801,7 +799,8 @@ impl Client {
             account: settings.account.clone(),
             project: settings.project.clone(),
             billing: settings.billing.clone(),
-            deprecations: RefCell::new(Vec::new()),
+            warnings: RefCell::new(Vec::new()),
+            handshakes,
         })
     }
 
@@ -1585,17 +1584,27 @@ impl Client {
         Err(self.without_token(error))
     }
 
-    /// Takes the warnings of the routes the API marked deprecated in this client's answers
-    /// since the last take, with a `Deprecation` (RFC 9745) or a `Sunset` (RFC 8594) header,
-    /// each route once, in the order they came, so the caller prints them as `warning:` lines
-    /// or a `warnings` array (tenet 15). `hippius` surfaces them and changes nothing about the
-    /// request.
-    pub fn take_deprecation_warnings(&self) -> Vec<String> {
-        self.deprecations.take()
+    /// Takes the warnings about this client's connections and answers since the last take, so
+    /// the caller prints them as `warning:` lines or a `warnings` array (tenet 15):
+    ///
+    /// - each route the API marked deprecated, with a `Deprecation` (RFC 9745) or a `Sunset`
+    ///   (RFC 8594) header, once, in the order they came;
+    /// - then one for a connection to `api.hippius.com` that agreed on a classical key
+    ///   exchange, not the post-quantum hybrid.
+    ///
+    /// `hippius` surfaces them and changes nothing about the request.
+    pub fn take_warnings(&self) -> Vec<String> {
+        let mut warnings = self.warnings.take();
+        for warning in self.handshakes.take_warnings() {
+            if !warnings.contains(&warning) {
+                warnings.push(warning);
+            }
+        }
+        warnings
     }
 
     /// Keeps the warning of an answer to `method` to `path` whose `header`s say the route is
-    /// deprecated ([`deprecation_warning`]) for [`Client::take_deprecation_warnings`], once
+    /// deprecated ([`deprecation_warning`]) for [`Client::take_warnings`], once
     /// per route: a path is named by the template of its row, so `/api/compute/vms/a/` and
     /// `/b/` are one warning, and a path with no row by itself.
     fn note_deprecation(
@@ -1612,7 +1621,7 @@ impl Client {
         else {
             return;
         };
-        let mut warnings = self.deprecations.borrow_mut();
+        let mut warnings = self.warnings.borrow_mut();
         if !warnings.contains(&warning) {
             warnings.push(warning);
         }
@@ -2760,9 +2769,38 @@ enum Progress {
     Written,
 }
 
+/// The console API client's agent: ureq's default chain, built link by link so that the TLS
+/// link is [`TlsConnector`] and [`MarkWrites`] comes after it.
+///
+/// ureq's chain also has a link that only complains about a SOCKS proxy, which this build
+/// does not speak. It is left out: [`proxy_from_env`] refuses one before there is an agent.
+fn api_agent(
+    timeout: Duration,
+    proxy: Option<ureq::Proxy>,
+    written: Arc<AtomicBool>,
+    tls: TlsConnector,
+    resolver: impl Resolver,
+) -> ureq::Agent {
+    let proxied = proxy.is_some();
+    let config = ureq::Agent::config_builder()
+        .proxy(proxy)
+        .timeout_global(Some(timeout))
+        .http_status_as_error(false)
+        .max_redirects(0)
+        .user_agent(concat!("hipc/", env!("CARGO_PKG_VERSION")))
+        .accept("application/json")
+        .build();
+    let connector =
+        ().chain(ConnectProxyConnector::default())
+            .chain(TcpConnector::default())
+            .chain(tls)
+            .chain(MarkWrites { written, proxied });
+    ureq::Agent::with_parts(config, connector, resolver)
+}
+
 /// The last link of the connector chain, after TLS: it wraps each connection in
 /// [`MarkedTransport`], which sets the flag the first time request bytes are handed to it.
-/// The TLS handshake runs inside the rustls connector, before this wrapper exists, so
+/// The TLS handshake runs inside [`TlsConnector`], before this wrapper exists, so
 /// handshake bytes do not count.
 ///
 /// A proxy `CONNECT` does not count either. ureq opens the proxy leg through this whole
@@ -2781,17 +2819,17 @@ struct MarkWrites {
     proxied: bool,
 }
 
-impl Connector<Box<dyn ureq::unversioned::transport::Transport>> for MarkWrites {
+impl<In: ureq::unversioned::transport::Transport> Connector<In> for MarkWrites {
     type Out = MarkedTransport;
 
     fn connect(
         &self,
         details: &ConnectionDetails<'_>,
-        chained: Option<Box<dyn ureq::unversioned::transport::Transport>>,
+        chained: Option<In>,
     ) -> std::result::Result<Option<Self::Out>, ureq::Error> {
         let proxy_leg = self.proxied && details.config.proxy().is_none();
         Ok(chained.map(|inner| MarkedTransport {
-            inner,
+            inner: Box::new(inner),
             written: if proxy_leg {
                 Arc::new(AtomicBool::new(false))
             } else {

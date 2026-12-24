@@ -1831,10 +1831,10 @@ fn tunneled_mtls_agent_client_verifies_snp_without_wt0_ip_and_streams_over_ws_l4
 
 #[test]
 fn mtls_config_negotiates_the_hybrid_post_quantum_group() {
-    use crate::tls::tests::{PqOnlyServer, client_handshake_group, loopback_name};
+    use crate::tls::tests::{LoopbackServer, client_handshake_group, loopback_name};
 
     let owner = SandboxOwnerKey::generate().unwrap();
-    let server = PqOnlyServer::spawn(1);
+    let server = LoopbackServer::pq_only(1);
     // The pin matches no certificate: the verifier refuses the server after the key exchange.
     let config = build_mtls_config([0; 32], &owner);
     assert_eq!(
