@@ -10,10 +10,11 @@ use hippius::app_verify::amd::ct_eq;
 use hippius::routes::EmptyBody;
 use hippius::routes::compute::{self, BootPhase, Vm, VmStatus, VmUnlockTicketView};
 use hippius::seal::{
-    DEFAULT_PBKDF2_ITERATIONS, ExpectedBootArtifacts, GuardianEngineConfig, LocalGuardianEngine,
-    SealStateFile, SealVaultFile, UnlockSessionOutcome, UnlockedSealVault, WsUnlockTarget,
-    default_state_path, default_vault_path, generate_master_seed_and_mnemonic,
-    master_seed_from_mnemonic, run_unlock_ws_session, validate_passphrase_for_seal,
+    Argon2Params, ExpectedBootArtifacts, GuardianEngineConfig, LocalGuardianEngine,
+    SEAL_VAULT_VERSION_PBKDF2, SealStateFile, SealVaultFile, UnlockSessionOutcome,
+    UnlockedSealVault, WsUnlockTarget, default_state_path, default_vault_path,
+    generate_master_seed_and_mnemonic, master_seed_from_mnemonic, run_unlock_ws_session,
+    validate_passphrase_for_seal,
 };
 use hippius::{Client, Error, Failure, Request, Result, phrase, view_of};
 use serde_json::{Value, json};
@@ -99,7 +100,18 @@ pub(in crate::commands) fn unlock_local_vault(
         ));
     };
     let pass = read_passphrase(ctx, passphrase_stdin, false)?;
-    stored.decrypt(&pass, hippius::seal::MIN_PBKDF2_ITERATIONS)
+    // This rewrites a version-1 vault, so every `--dry-run` returns before it unlocks.
+    debug_assert!(!ctx.dry_run());
+    let (unlocked, upgraded) =
+        stored.decrypt_and_upgrade(&vpath, &pass, hippius::seal::MIN_PBKDF2_ITERATIONS)?;
+    if upgraded {
+        ctx.run_warning(&format!(
+            "the seal vault {} was re-encrypted with Argon2id; `hippius` `0.33.0` and older cannot \
+             open it",
+            phrase::quote(vpath.display())
+        ));
+    }
+    Ok(unlocked)
 }
 
 fn read_passphrase(
@@ -311,7 +323,7 @@ fn init_cmd(ctx: &Context<'_>, args: &SealInit) -> Result<Printed> {
     validate_passphrase_for_seal(&passphrase)?;
     let (seed, phrase_words) = generate_master_seed_and_mnemonic()?;
     let created =
-        SealVaultFile::create_exclusive(&vpath, &seed, &passphrase, DEFAULT_PBKDF2_ITERATIONS)?;
+        SealVaultFile::create_exclusive(&vpath, &seed, &passphrase, Argon2Params::DEFAULT)?;
     if let Some(out_path) = args.mnemonic_out.as_deref() {
         let mut line = Zeroizing::new(Vec::with_capacity(phrase_words.len() + 1));
         line.extend_from_slice(phrase_words.as_bytes());
@@ -356,7 +368,7 @@ fn restore_cmd(ctx: &Context<'_>, args: &SealRestore) -> Result<Printed> {
     let passphrase = read_passphrase(ctx, args.passphrase_stdin, !args.passphrase_stdin)?;
     validate_passphrase_for_seal(&passphrase)?;
     let created =
-        SealVaultFile::create_exclusive(&vpath, &seed, &passphrase, DEFAULT_PBKDF2_ITERATIONS)?;
+        SealVaultFile::create_exclusive(&vpath, &seed, &passphrase, Argon2Params::DEFAULT)?;
     Ok(Printed::Document(json!({
         "vault_path": vpath.display().to_string(),
         "guardian_pubkey": created.header.guardian_pubkey,
@@ -447,7 +459,12 @@ fn status_cmd(ctx: &Context<'_>) -> Result<Printed> {
         "vault_path": vpath.display().to_string(),
         "state_path": spath.display().to_string(),
         "guardian_pubkey": vault_opt.as_ref().map(|v| &v.header.guardian_pubkey),
-        "pbkdf2_iterations": vault_opt.as_ref().map(|v| v.header.pbkdf2_iterations),
+        "pbkdf2_iterations": vault_opt
+            .as_ref()
+            .filter(|v| v.header.version == SEAL_VAULT_VERSION_PBKDF2)
+            .map(|v| v.header.pbkdf2_iterations),
+        "kdf": vault_opt.as_ref().map(|v| &v.header.kdf),
+        "vault_version": vault_opt.as_ref().map(|v| v.header.version),
         "vms": vms,
     })))
 }

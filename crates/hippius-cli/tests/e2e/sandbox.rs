@@ -2241,7 +2241,11 @@ fn verify_convert_sealed_and_error_branches(home: &Home, pk_hex: &str, conv_202:
         &vpath,
         &[0x51; 32],
         "seal-conv-passphrase-1234",
-        hippius::seal::MIN_PBKDF2_ITERATIONS,
+        hippius::seal::Argon2Params {
+            memory_kib: hippius::seal::MIN_ARGON2_MEMORY_KIB,
+            passes: 1,
+            lanes: 1,
+        },
     )
     .expect("create vault");
     let gpk = vault.header.guardian_pubkey;
