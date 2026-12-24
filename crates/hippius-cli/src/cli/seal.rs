@@ -28,8 +28,9 @@ pub(crate) enum Seal {
     ///
     /// Generates 256 bits of OS CSPRNG entropy, encodes the 24-word English BIP-39 recovery
     /// phrase, derives the deterministic Ed25519 guardian keypair, and seals the master seed at
-    /// ~/.config/hippius/seal_vault.json (mode 0600) under PBKDF2-HMAC-SHA256 (600000 iterations)
-    /// and ChaCha20-Poly1305. Refuses to overwrite an existing seal vault.
+    /// ~/.config/hippius/seal_vault.json (mode 0600) under Argon2id (64 MiB, 3 passes) and
+    /// ChaCha20-Poly1305. The passphrase needs at least 12 characters. Refuses to overwrite an
+    /// existing seal vault.
     ///
     /// At a terminal without --mnemonic-out, the 24-word recovery phrase is shown once on stderr
     /// and never written to stdout. In automation or when stderr is not a terminal, pass
@@ -42,7 +43,8 @@ pub(crate) enum Seal {
     ///
     /// Validates the 24-word BIP-39 English checksum, re-derives the deterministic Ed25519
     /// guardian public key, and seals the master seed at ~/.config/hippius/seal_vault.json (mode
-    /// 0600). Refuses to overwrite an existing seal vault.
+    /// 0600) under Argon2id with a passphrase of at least 12 characters. Refuses to overwrite an
+    /// existing seal vault.
     #[command(after_help = examples(&[
         "hippius compute seal restore --phrase-file recovery-phrase.txt --passphrase-stdin",
     ]))]
@@ -70,6 +72,10 @@ pub(crate) enum Seal {
     /// Unlocks the local seal vault, derives share_C(vm_id, share_version) and the M2 customer
     /// LUKS2 keyslot KEK for offline cryptsetup open (32-byte raw keyfile), and writes the
     /// raw 32 bytes exclusively to --out (mode 0600), never to stdout.
+    ///
+    /// Any command that unlocks a vault written by hippius 0.33.0 or older re-encrypts it in
+    /// place with Argon2id under the same passphrase and warns, after which those versions cannot
+    /// open it. Not under --dry-run.
     #[command(after_help = examples(&[
         "hippius compute seal derive-luks-key vm-1a2b --out vm-1a2b.luks.key --passphrase-stdin",
         "hippius compute seal derive-luks-key vm-1a2b --out vm-1a2b.luks.key --share-version 1 --passphrase-stdin",

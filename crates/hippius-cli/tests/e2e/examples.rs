@@ -335,7 +335,11 @@ fn write_seal_example_files(home: &Home) {
             &vpath,
             &seed,
             "example-seal-passphrase-1234",
-            hippius::seal::DEFAULT_PBKDF2_ITERATIONS,
+            hippius::seal::Argon2Params {
+                memory_kib: hippius::seal::MIN_ARGON2_MEMORY_KIB,
+                passes: 1,
+                lanes: 1,
+            },
         )
         .expect("seal example vault");
         let raw = std::fs::read_to_string(&vpath).expect("read example vault");

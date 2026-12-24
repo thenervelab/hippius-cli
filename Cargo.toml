@@ -129,6 +129,11 @@ insta = { version = "1.49", default-features = false }
 pbkdf2 = { version = "0.13.0", default-features = false, features = ["hmac"] }
 # BLAKE2b-512, the checksum of an SS58 address. crypto_box builds its own 0.10.
 blake2 = { version = "0.11.0", default-features = false }
+# Argon2id (RFC 9106) wraps the seal vault's master seed (crates/hippius/src/seal/vault/kdf.rs):
+# each passphrase guess costs memory, which PBKDF2 does not. ring has no Argon2. alloc: the
+# block memory. zeroize: clears the pre-hash and intermediate blocks; the block memory is
+# hippius's own buffer, which it clears itself. 0.6 is on blake2 0.11 and digest 0.11, as above.
+argon2 = { version = "0.6.0", default-features = false, features = ["alloc", "zeroize"] }
 # Tests only: independent references for the hand-written signer in wallet/evm.rs. secp256k1
 # binds Bitcoin Core's libsecp256k1, whose default nonce is RFC 6979 as well, so its signatures
 # must match hippius's byte for byte. alloc: a signing context on the heap (std would pull rand
@@ -260,6 +265,12 @@ missing_panics_doc = "allow"
 # macOS (aarch64): 4.43 MB -> 2.85 MB, startup within noise (about 4 ms), build 35 s -> 48 s.
 # `strip` alone gives 3.58 MB on macOS; LTO and one codegen unit give the rest.
 # Accepted: a release panic backtrace has no symbol names; reproduce it with a debug build.
+# The end-to-end tests run the debug binary. Measured on 2026-12-24, Linux x86_64: a debug
+# `hippius compute seal restore` (one 64 MiB, 3-pass Argon2id) took 2.5 s unoptimized and 0.3 s
+# with argon2 optimized; optimizing blake2 too made no difference.
+[profile.dev.package.argon2]
+opt-level = 3
+
 [profile.release]
 lto = true
 codegen-units = 1

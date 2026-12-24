@@ -1,0 +1,11 @@
+{
+  "header": {
+    "version": 1,
+    "guardian_pubkey": "9597276d47b25f62d5645527ee8fdfcfcc573eb23d4fe2c00c0c182203a49025",
+    "kdf": "pbkdf2-hmac-sha256",
+    "pbkdf2_iterations": 600000,
+    "salt_hex": "cca2d3d9d53e4ad9683a56fd4c734039d861a3a1858675a43d8f9ce5a3f3c269"
+  },
+  "nonce_hex": "5251bff308ea87011b39ba21",
+  "ciphertext_hex": "9d3e76f3aa92d62b631636fe355006e4648449a94846f8c4da0000d62f606fe66a8591ae3e2aaf84332d70bdc797bd49"
+}

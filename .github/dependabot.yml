@@ -29,12 +29,14 @@ updates:
         update-types: [version-update:semver-major, version-update:semver-minor]
       # The RustCrypto hashes share one digest release: a breaking sha2, blake2 or pbkdf2 (and
       # the hmac it builds) alone does not build against the others, so they move together, by
-      # hand.
+      # hand. argon2 is built on blake2, so it moves with them.
       - dependency-name: sha2
         update-types: [version-update:semver-major, version-update:semver-minor]
       - dependency-name: blake2
         update-types: [version-update:semver-major, version-update:semver-minor]
       - dependency-name: pbkdf2
+        update-types: [version-update:semver-major, version-update:semver-minor]
+      - dependency-name: argon2
         update-types: [version-update:semver-major, version-update:semver-minor]
   # maturin, which builds the PyPI wheels: packaging/pypi/pyproject.toml pins it, and
   # .github/actions/release-build repeats the pin as `maturin-version`, which Dependabot
