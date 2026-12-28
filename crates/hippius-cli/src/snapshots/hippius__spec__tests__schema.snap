@@ -8603,7 +8603,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
         "seal",
         "agent"
       ],
-      "about": "Watch the account's sealed VMs and automatically unlock verified boots awaiting key release",
+      "about": "Watch the account's sealed VMs and Hermes instances and automatically unlock verified boots awaiting key release",
       "effect": "non_idempotent",
       "confirmation": false,
       "reveal": false,
@@ -8660,6 +8660,14 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
         {
           "method": "POST",
           "path": "/api/compute/vms/{vm_id}/unlock-ticket/"
+        },
+        {
+          "method": "GET",
+          "path": "/api/hermes/instances/"
+        },
+        {
+          "method": "POST",
+          "path": "/api/hermes/instances/{vm_id}/unlock-ticket/"
         }
       ]
     },
@@ -17896,7 +17904,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
         "hermes",
         "launch"
       ],
-      "about": "Launch a confidential Hermes agent instance; spends money and returns a one-time password: needs --yes and --reveal or --secret-file",
+      "about": "Launch a confidential Hermes agent instance; spends money and returns a dashboard session token shown once by the API: needs --yes and --secret-file or --reveal",
       "effect": "non_idempotent",
       "confirmation": true,
       "reveal": true,
@@ -17940,7 +17948,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "required": false,
           "repeats": false,
           "possible_values": [],
-          "default": "claude-opus-5-5",
+          "default": "claude-sonnet-5-5",
           "help": "Default SayGM model identifier from hippius hermes models"
         },
         {
@@ -18021,13 +18029,49 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "help": "Custom guardian endpoint HOST:PORT for --sealed instead of the default zero-secret relay"
         },
         {
+          "name": "--passphrase-stdin",
+          "value_name": null,
+          "required": false,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "Read the local seal vault passphrase from stdin to unlock first boot automatically with --sealed"
+        },
+        {
           "name": "--ovmf-file",
           "value_name": "PATH",
           "required": false,
           "repeats": false,
           "possible_values": [],
           "default": null,
-          "help": "Local OVMF firmware image file reserved for sealed first-boot verification"
+          "help": "Local OVMF firmware image file used when verifying sealed first-boot SEV-SNP launch digest"
+        },
+        {
+          "name": "--wait",
+          "value_name": null,
+          "required": false,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "Wait until the launched Hermes instance reaches running (up to --wait-timeout seconds)"
+        },
+        {
+          "name": "--no-wait",
+          "value_name": null,
+          "required": false,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "Return immediately after saving the launch credential without polling for running"
+        },
+        {
+          "name": "--wait-timeout",
+          "value_name": "SECONDS",
+          "required": false,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "Maximum seconds to wait for running when waiting, 1 to 3600 (default 300)"
         },
         {
           "name": "--reveal",
@@ -18053,6 +18097,88 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
         {
           "method": "POST",
           "path": "/api/hermes/instances/"
+        },
+        {
+          "method": "GET",
+          "path": "/api/hermes/instances/{vm_id}/"
+        },
+        {
+          "method": "POST",
+          "path": "/api/hermes/instances/{vm_id}/unlock-ticket/"
+        },
+        {
+          "method": "POST",
+          "path": "/api/compute/vms/{vm_id}/unlock-ticket/"
+        }
+      ]
+    },
+    {
+      "path": [
+        "hermes",
+        "unlock"
+      ],
+      "about": "Verify a sealed Hermes instance's AMD SEV-SNP boot measurement and release its customer-held disk key",
+      "effect": "idempotent",
+      "confirmation": false,
+      "reveal": false,
+      "pagination": false,
+      "confirmation_when": null,
+      "reveal_when": null,
+      "refused_when": null,
+      "guards": [],
+      "args": [
+        {
+          "name": "vm_id",
+          "value_name": "VM_ID",
+          "required": true,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "The vm_id from hippius hermes list"
+        }
+      ],
+      "flags": [
+        {
+          "name": "--timeout",
+          "value_name": "SECONDS",
+          "required": false,
+          "repeats": false,
+          "possible_values": [],
+          "default": "120",
+          "help": "Maximum seconds to wait for the guest to complete guardian key release, 5 to 900"
+        },
+        {
+          "name": "--passphrase-stdin",
+          "value_name": null,
+          "required": false,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "Read the local seal vault passphrase as a single line from stdin instead of prompting"
+        },
+        {
+          "name": "--ovmf-file",
+          "value_name": "PATH",
+          "required": false,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "Local OVMF firmware image file used when recomputing the SEV-SNP launch digest"
+        }
+      ],
+      "required_groups": [],
+      "routes": [
+        {
+          "method": "GET",
+          "path": "/api/hermes/instances/{vm_id}/"
+        },
+        {
+          "method": "POST",
+          "path": "/api/hermes/instances/{vm_id}/unlock-ticket/"
+        },
+        {
+          "method": "POST",
+          "path": "/api/compute/vms/{vm_id}/unlock-ticket/"
         }
       ]
     },
@@ -18274,7 +18400,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
         "hermes",
         "rotate-password"
       ],
-      "about": "Rotate a Hermes instance's dashboard password and return the new one-time password; needs --yes and --reveal or --secret-file",
+      "about": "Rotate a Hermes instance's dashboard session token and return the new credential shown once by the API; needs --yes and --secret-file or --reveal",
       "effect": "non_idempotent",
       "confirmation": true,
       "reveal": true,
@@ -18489,6 +18615,41 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
     {
       "path": [
         "hermes",
+        "backup",
+        "delete"
+      ],
+      "about": "Delete an encrypted S3 snapshot and purge its stored S3 backup objects; needs --yes",
+      "effect": "idempotent",
+      "confirmation": true,
+      "reveal": false,
+      "pagination": false,
+      "confirmation_when": null,
+      "reveal_when": null,
+      "refused_when": null,
+      "guards": [],
+      "args": [
+        {
+          "name": "snapshot_id",
+          "value_name": "SNAPSHOT_ID",
+          "required": true,
+          "repeats": false,
+          "possible_values": [],
+          "default": null,
+          "help": "Encrypted S3 snapshot identifier from hippius hermes backup list"
+        }
+      ],
+      "flags": [],
+      "required_groups": [],
+      "routes": [
+        {
+          "method": "DELETE",
+          "path": "/api/hermes/backups/{snapshot_id}/"
+        }
+      ]
+    },
+    {
+      "path": [
+        "hermes",
         "restore"
       ],
       "about": "Restore a running Hermes instance in place from an encrypted S3 snapshot; needs --yes",
@@ -18562,7 +18723,7 @@ expression: "serde_json::to_string_pretty(&document).unwrap()"
           "repeats": false,
           "possible_values": [],
           "default": "127.0.0.1:9119",
-          "help": "Local TCP address and port to listen on (non-loopback addresses require --allow-lan)"
+          "help": "Local TCP address and port to listen on (such as 127.0.0.1:9119 or :0; non-loopback addresses require --allow-lan)"
         },
         {
           "name": "--allow-lan",

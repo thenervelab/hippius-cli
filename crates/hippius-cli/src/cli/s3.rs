@@ -172,7 +172,7 @@ pub(crate) struct PlanSetting {
     ///
     /// Storage past the quota is billed, up to this cap. The server refuses a cap below the
     /// plan's storage. default is twice the plan's storage.
-    #[arg(long, value_name = "BYTES", value_parser = storage_cap)]
+    #[arg(long, value_name = "BYTES", allow_negative_numbers = true, value_parser = storage_cap)]
     pub(crate) storage_cap: Option<StorageCap>,
 }
 

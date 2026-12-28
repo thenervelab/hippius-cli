@@ -221,7 +221,7 @@ pub(crate) struct ZoneCreate {
     /// after the point
     ///
     /// The server's default is 20.
-    #[arg(long, value_name = "CREDITS", value_parser = cdn_cap)]
+    #[arg(long, value_name = "CREDITS", allow_negative_numbers = true, value_parser = cdn_cap)]
     pub(crate) monthly_cap: Option<String>,
     /// Publish the bucket and prefix through the zone, even if the bucket is private
     ///
@@ -320,7 +320,7 @@ pub(crate) enum CdnCap {
         zone: ZoneTarget,
         /// The monthly spend cap in credits (1 credit = $1), 1 to 100000, with at most 18 digits
         /// after the point
-        #[arg(long, value_name = "CREDITS", value_parser = cdn_cap)]
+        #[arg(long, value_name = "CREDITS", allow_negative_numbers = true, value_parser = cdn_cap)]
         monthly_cap: String,
     },
 }

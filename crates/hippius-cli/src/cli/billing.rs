@@ -303,16 +303,16 @@ pub(crate) struct AutoReloadUpdate {
     #[arg(long, value_name = "BOOL")]
     pub(crate) enabled: Option<bool>,
     /// The balance in US dollars, to the cent, below which the card is charged
-    #[arg(long, value_name = "USD", value_parser = usd)]
+    #[arg(long, value_name = "USD", allow_negative_numbers = true, value_parser = usd)]
     pub(crate) threshold: Option<Usd>,
     /// The balance in US dollars, to the cent, that a charge brings the balance back up to
     ///
     /// Each charge is the target less the balance, not a fixed amount.
-    #[arg(long, value_name = "USD", value_parser = usd)]
+    #[arg(long, value_name = "USD", allow_negative_numbers = true, value_parser = usd)]
     pub(crate) target: Option<Usd>,
     /// The most charged to the card in a calendar month (UTC), in US dollars to the cent, or
     /// none for no limit
-    #[arg(long, value_name = "USD", value_parser = reload_cap)]
+    #[arg(long, value_name = "USD", allow_negative_numbers = true, value_parser = reload_cap)]
     pub(crate) monthly_cap: Option<ReloadCap>,
 }
 
@@ -422,13 +422,13 @@ pub(crate) struct TopUp {
     ///
     /// Required with --method card, bitcoin, or x402, and refused with halpha. A card top-up takes
     /// 5 to 10000, an x402 top-up 1 to 10000, and a Bitcoin top-up 20 to 100000.
-    #[arg(long, value_name = "USD", value_parser = usd)]
+    #[arg(long, value_name = "USD", allow_negative_numbers = true, value_parser = usd)]
     pub(crate) amount: Option<Usd>,
     /// The hAlpha a hAlpha top-up spends, a decimal such as 1.5 or 0.01
     ///
     /// Required with --method halpha, and refused with card, bitcoin, or x402. At least 0.01, the
     /// chain's minimum, with at most 18 digits after the point.
-    #[arg(long, value_name = "HALPHA", value_parser = alpha)]
+    #[arg(long, value_name = "HALPHA", allow_negative_numbers = true, value_parser = alpha)]
     pub(crate) alpha: Option<Planck>,
     /// How the top-up is paid: a Stripe card checkout, a BTCPay Bitcoin invoice (on-chain or
     /// Lightning), the account's hAlpha, or programmatic x402 USDC on Base

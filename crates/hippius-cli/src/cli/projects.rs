@@ -79,7 +79,7 @@ pub(crate) struct BudgetUpdate {
     /// The month's spend limit in US dollars to the cent, more than 0
     ///
     /// budget get reads amounts back in credits (1 credit = $1).
-    #[arg(long, value_name = "USD", value_parser = budget_limit)]
+    #[arg(long, value_name = "USD", allow_negative_numbers = true, value_parser = budget_limit)]
     pub(crate) monthly_limit: Usd,
     /// A share of the limit, 1 to 100, at which a mail is sent; repeat for more, up to 5
     #[arg(

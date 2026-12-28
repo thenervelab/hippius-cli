@@ -721,12 +721,12 @@ pub(super) fn of_sandbox(path: &[&str]) -> Option<Spec> {
 pub(super) fn of_hermes(path: &[&str]) -> Option<Spec> {
     match path {
         ["models" | "list" | "info" | "usage"] | ["backup", "list"] => Some(READ_ONLY),
-        ["start" | "model"] => Some(UNGATED_WRITE),
+        ["start" | "model" | "unlock"] => Some(UNGATED_WRITE),
         ["tunnel"] => Some(REPEATS),
         ["launch" | "rotate-password"] => Some(SPEND_TO_SECRET_FILE),
         ["reboot" | "restore"] | ["backup", "create"] => Some(SPEND),
         ["stop"] => Some(CONFIRMED_UNGATED),
-        ["delete"] => Some(UNDO),
+        ["delete"] | ["backup", "delete"] => Some(UNDO),
         ["caps"] => Some(Spec {
             confirmation: Asks::When(HERMES_CAPS_RAISED),
             ..UNDO

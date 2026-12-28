@@ -1166,18 +1166,60 @@ pub(crate) fn status(ctx: &Context<'_>) -> Result<Printed> {
 /// Refuses a call that returns a secret unless `--reveal` was given (tenet 9).
 /// Under `--dry-run` nothing is sent, so nothing is revealed and the flag is not needed.
 pub(crate) fn require_reveal(ctx: &Context<'_>, reveal: bool) -> Result<()> {
-    require_reveal_or_file(ctx, reveal, false)
-}
-
-/// [`require_reveal`] for a command that can write the secret to new private files the
-/// caller named (`--secret-file`, `--credentials-dir`): naming them asks for the secret as
-/// plainly as `--reveal` does, and keeps it off stdout, so `to_file` counts as the reveal.
-pub(crate) fn require_reveal_or_file(ctx: &Context<'_>, reveal: bool, to_file: bool) -> Result<()> {
-    if reveal || to_file || ctx.dry_run() {
+    if reveal || ctx.dry_run() {
         Ok(())
     } else {
         Err(Error::reveal_required(ctx.args()))
     }
+}
+
+/// [`require_reveal`] for a command that can write the secret to a new mode-0600 file named by
+/// `--secret-file <PATH>`: naming the file asks for the secret and keeps it off stdout, so the
+/// refusal suggests `--secret-file <PATH>` first and `--reveal` second.
+pub(crate) fn require_reveal_or_file(ctx: &Context<'_>, reveal: bool, to_file: bool) -> Result<()> {
+    require_reveal_or_flag(ctx, reveal, to_file, "--secret-file", "<PATH>")
+}
+
+/// [`require_reveal`] for a command that can write its credentials to `--credentials-dir <DIR>`.
+pub(crate) fn require_reveal_or_dir(ctx: &Context<'_>, reveal: bool, to_dir: bool) -> Result<()> {
+    require_reveal_or_flag(ctx, reveal, to_dir, "--credentials-dir", "<DIR>")
+}
+
+fn require_reveal_or_flag(
+    ctx: &Context<'_>,
+    reveal: bool,
+    has_file_flag: bool,
+    file_flag: &str,
+    file_value: &str,
+) -> Result<()> {
+    if reveal || has_file_flag || ctx.dry_run() {
+        return Ok(());
+    }
+    let argv = ctx.args();
+    let message = format!(
+        "the answer holds a secret, so pass `{file_flag} {file_value}` to save it to a private \
+         file or `--reveal` to print it"
+    );
+    let with_file = command_line_with_placeholder(argv, file_flag, file_value);
+    let with_reveal = phrase::command_line(argv, &["--reveal"]);
+    let hint = format!(
+        "run `{with_file}` to save the secret to a private file, or `{with_reveal}` to print it \
+         on stdout"
+    );
+    Err(Error::reveal_required(argv)
+        .with_message(message)
+        .with_hint(hint))
+}
+
+fn command_line_with_placeholder(argv: &[String], flag: &str, placeholder: &str) -> String {
+    let end = argv.iter().position(|a| a == "--").unwrap_or(argv.len());
+    let mut words = Vec::with_capacity(argv.len() + 3);
+    words.push("hippius".to_owned());
+    words.extend(argv[..end].iter().map(|a| phrase::shell_word(a)));
+    words.push(flag.to_owned());
+    words.push(placeholder.to_owned());
+    words.extend(argv[end..].iter().map(|a| phrase::shell_word(a)));
+    words.join(" ")
 }
 
 #[cfg(test)]

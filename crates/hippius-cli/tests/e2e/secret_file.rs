@@ -119,8 +119,9 @@ fn mode(path: &Path) -> u32 {
 }
 
 /// Each command writes the secret alone, with no newline, to a new file of mode 0600, names
-/// the file in its place, and prints the secret nowhere. Naming the file is the reveal, so
-/// `--reveal` is not needed beside it, and is still taken.
+/// the file in its place, and prints the secret nowhere. `--secret-file` and `--reveal` are
+/// mutually exclusive (`usage`), and omitting both exits 2 `reveal_required` with a hint naming
+/// `--secret-file <PATH>` first and `--reveal` second (#292).
 #[test]
 fn each_issuer_writes_the_secret_only_to_the_file() {
     for issuer in issuers() {
@@ -145,18 +146,20 @@ fn each_issuer_writes_the_secret_only_to_the_file() {
         );
         assert_eq!(server.requests().len(), 1, "{what}");
 
-        // With `--reveal` too, as before the file alone counted, the same file is written.
+        // Passing `--reveal` alongside `--secret-file` is refused before sending (#292).
         let server = server_for(&issuer, Reply::json(201, &issuer.answer));
         let both = home.path().join("both.txt");
-        let run = run_into(&home, &server, &issuer, &both, &["--reveal", "--yes"]);
-        let again = run.ok();
-        no_secret_in(&run, issuer.secret);
-        assert_eq!(
-            std::fs::read_to_string(&both).unwrap(),
-            issuer.secret,
-            "{what}"
+        let conflict_err =
+            run_into(&home, &server, &issuer, &both, &["--reveal", "--yes"]).fails(2, "usage");
+        assert!(
+            conflict_err["message"]
+                .as_str()
+                .unwrap()
+                .contains("cannot be used with"),
+            "{what}: {conflict_err}"
         );
-        assert!(again.get(issuer.field).is_none(), "{what}: {again}");
+        assert!(std::fs::symlink_metadata(&both).is_err(), "{what}");
+        assert!(server.requests().is_empty(), "{what}");
 
         // Without either, commands that exist solely to issue a secret refuse to send; `hub
         // namespace create` succeeds without `--reveal` / `--secret-file` and omits any legacy
@@ -174,8 +177,11 @@ fn each_issuer_writes_the_secret_only_to_the_file() {
             let error = Hippius::against(&home, &server)
                 .run(&argv)
                 .fails(2, "reveal_required");
+            let hint = error["hint"].as_str().expect("a hint");
+            let file_pos = hint.find("--secret-file <PATH>");
+            let rev_pos = hint.find("--reveal");
             assert!(
-                error["hint"].as_str().expect("a hint").contains("--reveal"),
+                file_pos.is_some() && rev_pos.is_some() && file_pos < rev_pos,
                 "{what}: {error}"
             );
             assert!(server.requests().is_empty(), "{what}");
@@ -191,7 +197,7 @@ fn the_documents_name_the_file_in_place_of_the_secret() {
     let file = |name: &str| home.path().join(name);
     let s3 = &issuers[0];
     let server = server_for(s3, Reply::json(201, &s3.answer));
-    let doc = run_into(&home, &server, s3, &file("s3"), &["--reveal", "--yes"]).ok();
+    let doc = run_into(&home, &server, s3, &file("s3"), &["--yes"]).ok();
     assert_eq!(
         doc,
         json!({
@@ -205,7 +211,7 @@ fn the_documents_name_the_file_in_place_of_the_secret() {
     );
     let key = &issuers[2];
     let server = server_for(key, Reply::json(201, &key.answer));
-    let doc = run_into(&home, &server, key, &file("key"), &["--reveal", "--yes"]).ok();
+    let doc = run_into(&home, &server, key, &file("key"), &["--yes"]).ok();
     assert_eq!(
         doc,
         json!({
@@ -228,13 +234,7 @@ fn text_mode_notes_name_the_file() {
     let file = home.path().join("s3.secret");
     let s3 = &issuers[0];
     let server = server_for(s3, Reply::json(201, &s3.answer));
-    let run = run_into(
-        &home,
-        &server,
-        s3,
-        &file,
-        &["--reveal", "--yes", "--output", "text"],
-    );
+    let run = run_into(&home, &server, s3, &file, &["--yes", "--output", "text"]);
     assert_eq!(run.code(), Some(0), "{}", run.stderr());
     no_secret_in(&run, S3_SECRET);
     let shown = file.display();
@@ -257,7 +257,7 @@ fn text_mode_notes_name_the_file() {
             &server,
             issuer,
             &file,
-            &["--reveal", "--yes", "--output", "text"],
+            &["--yes", "--output", "text"],
         );
         assert_eq!(run.code(), Some(0), "{what}: {}", run.stderr());
         no_secret_in(&run, issuer.secret);
@@ -300,7 +300,7 @@ fn a_bad_secret_file_is_usage_with_zero_requests() {
     for issuer in issuers() {
         let server = Server::start(vec![]);
         for (path, words) in &bad {
-            for extra in [&["--reveal", "--yes"][..], &["--dry-run"]] {
+            for extra in [&["--yes"][..], &["--dry-run"]] {
                 let error = run_into(&home, &server, &issuer, path, extra).fails(2, "usage");
                 let message = error["message"].as_str().unwrap();
                 assert!(message.contains(words), "{}: {message}", path.display());
@@ -340,7 +340,7 @@ fn a_file_made_during_the_call_keeps_the_answer_on_stdout() {
             Reply::json(201, &issuer.answer)
                 .before(move || drop(std::fs::write(&at, "someone else's"))),
         );
-        let run = run_into(&home, &server, &issuer, &file, &["--reveal", "--yes"]);
+        let run = run_into(&home, &server, &issuer, &file, &["--yes"]);
         assert_eq!(run.code(), Some(1), "{what}: {}", run.stderr());
         assert_eq!(run.json()[issuer.field], issuer.secret, "{what}");
         assert!(!run.stderr().contains(issuer.secret), "{what}");
@@ -382,7 +382,7 @@ fn a_secret_that_cannot_be_moved_whole_keeps_the_answer_on_stdout() {
         let server = server_for(&rotate, Reply::json(200, &answer.to_string()));
         let home = Home::new();
         let file = home.path().join("secret.txt");
-        let run = run_into(&home, &server, &rotate, &file, &["--reveal", "--yes"]);
+        let run = run_into(&home, &server, &rotate, &file, &["--yes"]);
         assert_eq!(run.code(), Some(1), "{answer}: {}", run.stderr());
         // The answer as sent, since the secret is moved before `hippius` adds its login command.
         assert_eq!(run.json(), answer);
@@ -399,7 +399,7 @@ fn a_secret_that_cannot_be_moved_whole_keeps_the_answer_on_stdout() {
     let server = server_for(&rotate, Reply::json(200, &answer.to_string()));
     let home = Home::new();
     let file = home.path().join("secret.txt");
-    let doc = run_into(&home, &server, &rotate, &file, &["--reveal", "--yes"]).ok();
+    let doc = run_into(&home, &server, &rotate, &file, &["--yes"]).ok();
     assert_eq!(doc["robot_secret_file"], file.to_str().unwrap());
     assert_eq!(doc["secret_file"], file.to_str().unwrap());
     assert_eq!(doc["password"], Value::Null);
@@ -422,7 +422,7 @@ fn a_create_that_issues_no_secret_writes_no_file() {
         &server,
         &create,
         &file,
-        &["--reveal", "--yes", "--output", "text"],
+        &["--yes", "--output", "text"],
     );
     assert_eq!(run.code(), Some(0), "{}", run.stderr());
     assert!(std::fs::symlink_metadata(&file).is_err());
@@ -434,7 +434,7 @@ fn a_create_that_issues_no_secret_writes_no_file() {
         run.stderr()
     );
     let server = server_for(&create, Reply::json(200, r#"{"namespace":"acme"}"#));
-    let doc = run_into(&home, &server, &create, &file, &["--reveal", "--yes"]).ok();
+    let doc = run_into(&home, &server, &create, &file, &["--yes"]).ok();
     assert_eq!(
         doc,
         json!({"namespace": "acme", "docker_login_command": null})
@@ -457,7 +457,7 @@ fn a_create_whose_secret_has_another_name_notes_the_file() {
             &server,
             &create,
             &file,
-            &["--reveal", "--yes", "--output", "text"],
+            &["--yes", "--output", "text"],
         );
         assert_eq!(run.code(), Some(0), "{}", run.stderr());
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "s3cr3t");
@@ -481,7 +481,7 @@ fn an_answer_that_is_not_an_object_is_never_cut() {
         let server = server_for(&s3, Reply::json(201, &answer.to_string()));
         let home = Home::new();
         let file = home.path().join("secret.txt");
-        let run = run_into(&home, &server, &s3, &file, &["--reveal", "--yes"]);
+        let run = run_into(&home, &server, &s3, &file, &["--yes"]);
         assert_eq!(run.json(), answer);
         assert_eq!(run.code() == Some(0), writes_nothing_ok, "{}", run.stderr());
         assert!(std::fs::symlink_metadata(&file).is_err());
@@ -499,14 +499,7 @@ fn no_note_names_a_command_with_a_profile_that_is_not_a_plain_word() {
     let file = home.path().join("secret.txt");
     let mut argv = s3.argv.clone();
     let path = file.to_str().expect("the test path is UTF-8");
-    argv.extend([
-        "--secret-file",
-        path,
-        "--reveal",
-        "--yes",
-        "--output",
-        "text",
-    ]);
+    argv.extend(["--secret-file", path, "--yes", "--output", "text"]);
     let run = Hippius::against(&home, &server)
         .env("HIPPIUS_PROFILE", "café")
         .run(&argv);
@@ -534,7 +527,7 @@ fn a_refused_hub_answer_keeps_the_secret_in_the_file() {
         let server = server_for(&rotate, Reply::json(200, &answer.to_string()));
         let home = Home::new();
         let file = home.path().join("secret.txt");
-        let run = run_into(&home, &server, &rotate, &file, &["--reveal", "--yes"]);
+        let run = run_into(&home, &server, &rotate, &file, &["--yes"]);
         assert_eq!(run.code(), Some(1), "{}", run.stderr());
         assert_eq!(run.stdout(), "");
         no_secret_in(&run, ROBOT_SECRET);
@@ -574,7 +567,7 @@ fn a_hub_answer_with_a_login_command_is_not_printed_when_the_file_fails() {
         Reply::json(200, &answer.to_string())
             .before(move || drop(std::fs::write(&at, "someone else's"))),
     );
-    let run = run_into(&home, &server, &rotate, &file, &["--reveal", "--yes"]);
+    let run = run_into(&home, &server, &rotate, &file, &["--yes"]);
     assert_eq!(run.code(), Some(1), "{}", run.stderr());
     assert_eq!(run.json(), json!({"robot_secret": ROBOT_SECRET}));
     assert!(!run.stdout().contains("docker"), "{}", run.stdout());
@@ -663,7 +656,7 @@ fn configure_follows_the_secret_file_of_a_token_document() {
     let server = server_for(&issuer, Reply::json(201, &issuer.answer));
     let home = Home::new();
     let mut argv = issuer.argv.clone();
-    argv.extend(["--secret-file", "secret.txt", "--reveal", "--yes"]);
+    argv.extend(["--secret-file", "secret.txt", "--yes"]);
     let run = Hippius::against(&home, &server)
         .current_dir(home.path())
         .run(&argv);

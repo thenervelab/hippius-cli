@@ -140,7 +140,7 @@ pub(crate) enum RunnerLimit {
     ]))]
     Update {
         /// The monthly spend cap in credits (1 credit = $1), or none to remove the cap
-        #[arg(long, value_name = "CREDITS", value_parser = monthly_cap)]
+        #[arg(long, value_name = "CREDITS", allow_negative_numbers = true, value_parser = monthly_cap)]
         monthly_cap: MonthlyCap,
     },
 }

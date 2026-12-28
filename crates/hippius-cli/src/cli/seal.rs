@@ -85,12 +85,13 @@ pub(crate) enum Seal {
         "hippius compute seal approve-reinit vm-1a2b --yes",
     ]))]
     ApproveReinit(VmTarget),
-    /// Watch the account's sealed VMs and automatically unlock verified boots awaiting key release
+    /// Watch the account's sealed VMs and Hermes instances and automatically unlock verified boots awaiting key release
     ///
-    /// Unlocks the local seal vault once in memory, polls GET /api/compute/vms/ every --interval
-    /// seconds (or once with --once), and for each sealed VM bound to this vault's guardian_pubkey
-    /// that is waiting in awaiting_guardian, opens an unlock-ticket WebSocket session and releases
-    /// share_C only after all 6 local AMD SEV-SNP and anti-rollback gates pass.
+    /// Unlocks the local seal vault once in memory, polls GET /api/compute/vms/ and
+    /// GET /api/hermes/instances/ every --interval seconds (or once with --once), and for each
+    /// sealed VM or Hermes instance bound to this vault's guardian_pubkey that is waiting in
+    /// awaiting_guardian, opens an unlock-ticket WebSocket session and releases share_C only after
+    /// all 6 local AMD SEV-SNP and anti-rollback gates pass.
     #[command(after_help = examples(&[
         "hippius compute seal agent --once --passphrase-stdin",
         "hippius compute seal agent --interval 10 --passphrase-stdin --ovmf-file ovmf.fd",

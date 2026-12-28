@@ -512,6 +512,7 @@ fn a_secret_route_matches_its_own_method_and_no_other() {
         (Method::Post, "/api/hermes/instances/"),
         (Method::Patch, "/api/hermes/instances/vm-1/"),
         (Method::Post, "/api/hermes/instances/vm-1/sockets/"),
+        (Method::Post, "/api/hermes/instances/vm-1/unlock-ticket/"),
         (Method::Post, "/api/agentcore/instances/vm-1/agent-sockets/"),
         (Method::Post, "/api/infrastructure/compute-miners/prepare/"),
         (Method::Post, "/api/chat/visitors/"),

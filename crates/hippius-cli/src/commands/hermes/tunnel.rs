@@ -300,7 +300,7 @@ fn map_bind_err(bind: SocketAddr, err: &io::Error) -> Error {
             phrase::quote(bind),
             phrase::io_reason(err)
         ),
-        "choose an unused port with `--bind 127.0.0.1:<PORT>` (or `127.0.0.1:0` for an ephemeral \
+        "choose an unused port with `--bind 127.0.0.1:<PORT>` (or `--bind :0` for an ephemeral \
          port)",
     )
 }
