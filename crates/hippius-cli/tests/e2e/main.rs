@@ -67,6 +67,7 @@ mod s3;
 mod s3_objects;
 mod sandbox;
 mod seal;
+mod seal_vault;
 mod secret_file;
 mod server_words;
 mod snapshots;

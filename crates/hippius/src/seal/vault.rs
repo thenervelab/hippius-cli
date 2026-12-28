@@ -6,14 +6,12 @@
 #![forbid(unsafe_code)]
 
 use std::fmt;
-use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 
 use bip39::{Language, Mnemonic};
 use ed25519_dalek::{Signer as _, SigningKey, VerifyingKey};
 use ring::aead::{Aad, CHACHA20_POLY1305, LessSafeKey, Nonce, UnboundKey};
 use ring::hkdf::{HKDF_SHA256, Salt};
-use ring::pbkdf2::{self, PBKDF2_HMAC_SHA256};
 use serde::{Deserialize, Serialize};
 use unicode_normalization::UnicodeNormalization as _;
 use zeroize::{Zeroize as _, Zeroizing};
@@ -26,14 +24,23 @@ use crate::private_file::{Guarded, NamedBy, PrivateFile};
 
 use super::grammar::KeyMode;
 
-/// Current schema version of `seal_vault.json`.
-pub const SEAL_VAULT_VERSION: u32 = 1;
+mod kdf;
+mod upgrade;
 
-/// KDF identifier recorded in [`SealVaultHeader::kdf`].
+pub use self::kdf::{
+    Argon2Params, MAX_ARGON2_LANES, MAX_ARGON2_MEMORY_KIB, MAX_ARGON2_PASSES,
+    MIN_ARGON2_MEMORY_KIB, VaultKdf,
+};
+
+/// Schema version of the `seal_vault.json` that is written: Argon2id.
+pub const SEAL_VAULT_VERSION: u32 = 2;
+
+/// The older schema version, PBKDF2: still opened, and rewritten as
+/// [`SEAL_VAULT_VERSION`] by [`SealVaultFile::decrypt_and_upgrade`].
+pub const SEAL_VAULT_VERSION_PBKDF2: u32 = 1;
+
+/// KDF identifier in [`SealVaultHeader::kdf`] of a version-1 vault.
 pub const SEAL_VAULT_KDF: &str = "pbkdf2-hmac-sha256";
-
-/// Default PBKDF2-HMAC-SHA256 iteration count for production vault encryption (`600_000`).
-pub const DEFAULT_PBKDF2_ITERATIONS: u32 = 600_000;
 
 /// Minimum PBKDF2-HMAC-SHA256 iterations accepted on vault open in release builds (`100_000`),
 /// lowered to `1_000` in test builds so unit and e2e tests run quickly while still exercising
@@ -48,8 +55,8 @@ pub const MIN_PBKDF2_ITERATIONS: u32 = 1_000;
 /// (`10_000_000`), preventing a crafted file from triggering unbounded CPU work.
 pub const MAX_PBKDF2_ITERATIONS: u32 = 10_000_000;
 
-/// Minimum passphrase length in bytes (`8`).
-pub const MIN_PASSPHRASE_BYTES: usize = 8;
+/// Minimum length of a new passphrase, in characters. An existing one is never checked.
+pub const MIN_PASSPHRASE_CHARS: usize = 12;
 
 /// HKDF-SHA256 salt for deriving the Ed25519 guardian identity seed `guardian_sk`.
 pub const GUARDIAN_KEY_SALT: &[u8] = b"hippius-seal-gk-v1";
@@ -96,15 +103,16 @@ fn vault_guarded() -> Guarded {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SealVaultHeader {
-    /// Schema version (`1`).
+    /// Schema version (`1` or `2`).
     pub version: u32,
     /// 64 lowercase hex digits of the derived Ed25519 `guardian_pubkey`.
     pub guardian_pubkey: String,
-    /// KDF identifier (`"pbkdf2-hmac-sha256"`).
+    /// KDF identifier: `"pbkdf2-hmac-sha256"`, or in version 2 Argon2id with its costs, such as
+    /// `"argon2id$v=19$m=65536,t=3,p=1"`.
     pub kdf: String,
-    /// PBKDF2-HMAC-SHA256 iteration count.
+    /// PBKDF2-HMAC-SHA256 iteration count; `0` in version 2.
     pub pbkdf2_iterations: u32,
-    /// 64 lowercase hex digits of the 32-byte random PBKDF2 salt.
+    /// 64 lowercase hex digits of the 32-byte random KDF salt.
     pub salt_hex: String,
 }
 
@@ -133,42 +141,16 @@ fn decode_hex_exact<const N: usize>(s: &str) -> Option<[u8; N]> {
 }
 
 impl SealVaultHeader {
-    /// Validates all header fields and returns the decoded 32-byte PBKDF2 salt and expected
-    /// 32-byte `guardian_pubkey`.
+    /// Validates all header fields and returns the key derivation, the decoded 32-byte salt and
+    /// the expected 32-byte `guardian_pubkey`. `min_iterations` is the PBKDF2 floor of a
+    /// version-1 vault.
     ///
     /// # Errors
     ///
     /// Returns a `usage` error if `version`, `kdf`, `pbkdf2_iterations`, `guardian_pubkey`, or
     /// `salt_hex` is malformed or out of bounds.
-    pub fn validate(&self, min_iterations: u32) -> Result<([u8; 32], [u8; 32])> {
-        if self.version != SEAL_VAULT_VERSION {
-            return Err(Error::usage(
-                format!(
-                    "unsupported seal vault version `{}` (expected `{SEAL_VAULT_VERSION}`)",
-                    self.version
-                ),
-                "upgrade `hippius` or restore the vault with `hippius compute seal restore`",
-            ));
-        }
-        if self.kdf != SEAL_VAULT_KDF {
-            return Err(Error::usage(
-                format!(
-                    "unsupported seal vault KDF `{}` (expected `{SEAL_VAULT_KDF}`)",
-                    self.kdf
-                ),
-                "restore a valid vault with `hippius compute seal restore`",
-            ));
-        }
-        if self.pbkdf2_iterations < min_iterations || self.pbkdf2_iterations > MAX_PBKDF2_ITERATIONS
-        {
-            return Err(Error::usage(
-                format!(
-                    "seal vault `pbkdf2_iterations` `{}` is outside `{min_iterations}..={MAX_PBKDF2_ITERATIONS}`",
-                    self.pbkdf2_iterations
-                ),
-                "restore a valid vault with `hippius compute seal restore`",
-            ));
-        }
+    pub fn validate(&self, min_iterations: u32) -> Result<(VaultKdf, [u8; 32], [u8; 32])> {
+        let kdf = VaultKdf::from_header(self, min_iterations)?;
         let Some(pk) = decode_hex32_lower(&self.guardian_pubkey) else {
             return Err(Error::usage(
                 "seal vault `guardian_pubkey` is not 64 lowercase hexadecimal characters",
@@ -187,7 +169,7 @@ impl SealVaultHeader {
                 "restore a valid vault with `hippius compute seal restore`",
             ));
         };
-        Ok((salt, pk))
+        Ok((kdf, salt, pk))
     }
 
     fn canonical_aad(&self) -> Vec<u8> {
@@ -242,36 +224,24 @@ impl SealVaultFile {
         Ok(Some(parsed))
     }
 
-    /// Encrypts `master_seed` under `passphrase` with `iterations` of PBKDF2-HMAC-SHA256 +
+    /// Encrypts `master_seed` under `passphrase` with Argon2id at `params` +
     /// ChaCha20-Poly1305 and writes it exclusively to `path` (`0600`), refusing to overwrite an
     /// existing vault.
     ///
     /// # Errors
     ///
     /// Returns a `conflict` error if a vault already exists at `path`, a `usage` error if
-    /// `passphrase` is shorter than [`MIN_PASSPHRASE_BYTES`] or `iterations` is out of bounds, or
+    /// `passphrase` is shorter than [`MIN_PASSPHRASE_CHARS`] or `params` is out of bounds, or
     /// an `internal` error if randomness or file persistence fails.
     pub fn create_exclusive(
         path: &Path,
         master_seed: &[u8; 32],
         passphrase: &str,
-        iterations: u32,
+        params: Argon2Params,
     ) -> Result<Self> {
         validate_passphrase_for_seal(passphrase)?;
-        if !(MIN_PBKDF2_ITERATIONS..=MAX_PBKDF2_ITERATIONS).contains(&iterations) {
-            return Err(Error::usage(
-                format!(
-                    "`pbkdf2_iterations` `{iterations}` is outside `{MIN_PBKDF2_ITERATIONS}..={MAX_PBKDF2_ITERATIONS}`"
-                ),
-                "use a PBKDF2 iteration count within the supported bounds",
-            ));
-        }
-        let mut salt = [0_u8; 32];
-        let mut nonce = [0_u8; 12];
-        fill_random(&mut salt)?;
-        fill_random(&mut nonce)?;
-        let vault_obj =
-            Self::seal_with_salt_and_nonce(master_seed, passphrase, iterations, &salt, &nonce);
+        params.check_bounds()?;
+        let vault_obj = Self::sealed(master_seed, passphrase, params)?;
 
         let file = PrivateFile::ensure(path, vault_guarded())?;
         let _lock = file.lock()?;
@@ -290,46 +260,50 @@ impl SealVaultFile {
                  backup-check`",
             ));
         }
-        let mut json = serde_json::to_string_pretty(&vault_obj)
-            .expect("SealVaultFile always serializes to JSON");
-        json.push('\n');
-        file.write(json.as_bytes())?;
+        file.write(vault_obj.to_json().as_bytes())?;
         Ok(vault_obj)
     }
 
-    fn seal_with_salt_and_nonce(
-        master_seed: &[u8; 32],
-        passphrase: &str,
-        iterations: u32,
-        salt: &[u8; 32],
-        nonce: &[u8; 12],
-    ) -> Self {
+    /// The file's text.
+    fn to_json(&self) -> String {
+        let mut json =
+            serde_json::to_string_pretty(self).expect("SealVaultFile always serializes to JSON");
+        json.push('\n');
+        json
+    }
+
+    /// A version-2 vault of `master_seed` with a fresh salt and nonce.
+    fn sealed(master_seed: &[u8; 32], passphrase: &str, params: Argon2Params) -> Result<Self> {
+        let mut salt = [0_u8; 32];
+        let mut nonce = [0_u8; 12];
+        fill_random(&mut salt)?;
+        fill_random(&mut nonce)?;
         let unlocked = UnlockedSealVault::from_master_seed(*master_seed);
         let header = SealVaultHeader {
             version: SEAL_VAULT_VERSION,
             guardian_pubkey: unlocked.guardian_pubkey_hex(),
-            kdf: SEAL_VAULT_KDF.to_owned(),
-            pbkdf2_iterations: iterations,
-            salt_hex: hex(salt),
+            kdf: params.kdf_string(),
+            pbkdf2_iterations: 0,
+            salt_hex: hex(&salt),
         };
         let aad = header.canonical_aad();
-        let key = derive_vault_aead_key(passphrase, salt, iterations);
+        let key = VaultKdf::Argon2id(params).derive(passphrase, &salt)?;
         let unbound = UnboundKey::new(&CHACHA20_POLY1305, &*key)
             .expect("32-byte ChaCha20-Poly1305 key is always valid");
         let aead = LessSafeKey::new(unbound);
         let mut buf = Zeroizing::new(Vec::with_capacity(48));
         buf.extend_from_slice(master_seed);
         aead.seal_in_place_append_tag(
-            Nonce::assume_unique_for_key(*nonce),
+            Nonce::assume_unique_for_key(nonce),
             Aad::from(&aad),
             &mut *buf,
         )
         .expect("ChaCha20-Poly1305 seal of 32-byte master seed cannot fail");
-        Self {
+        Ok(Self {
             header,
-            nonce_hex: hex(nonce),
+            nonce_hex: hex(&nonce),
             ciphertext_hex: hex(&buf),
-        }
+        })
     }
 
     /// Opens and authenticates `path` using `passphrase`, returning the unlocked in-memory vault.
@@ -369,7 +343,7 @@ impl SealVaultFile {
     ///
     /// Returns an `auth` error if the passphrase is wrong or the ciphertext/header was modified.
     pub fn decrypt(&self, passphrase: &str, min_iterations: u32) -> Result<UnlockedSealVault> {
-        let (salt, expected_pk) = self.header.validate(min_iterations)?;
+        let (kdf, salt, expected_pk) = self.header.validate(min_iterations)?;
         let Some(nonce) = decode_hex_exact::<12>(&self.nonce_hex) else {
             return Err(Error::usage(
                 "seal vault `nonce_hex` is not 24 lowercase hexadecimal characters",
@@ -383,7 +357,7 @@ impl SealVaultFile {
             ));
         };
         let aad = self.header.canonical_aad();
-        let key = derive_vault_aead_key(passphrase, &salt, self.header.pbkdf2_iterations);
+        let key = kdf.derive(passphrase, &salt)?;
         let unbound = UnboundKey::new(&CHACHA20_POLY1305, &*key)
             .expect("32-byte ChaCha20-Poly1305 key is always valid");
         let aead = LessSafeKey::new(unbound);
@@ -415,21 +389,21 @@ impl SealVaultFile {
     }
 }
 
-/// Validates a new passphrase before encrypting a seal vault (`>= 8` bytes, non-whitespace, no
-/// control characters).
+/// Validates a new passphrase before encrypting a seal vault (at least
+/// [`MIN_PASSPHRASE_CHARS`] characters, not blank, no control characters).
 ///
 /// # Errors
 ///
-/// Returns a `usage` error if `passphrase` is shorter than [`MIN_PASSPHRASE_BYTES`] or holds
-/// control characters.
+/// Returns a `usage` error if `passphrase` is shorter than [`MIN_PASSPHRASE_CHARS`], blank, or
+/// holds control characters.
 pub fn validate_passphrase_for_seal(passphrase: &str) -> Result<()> {
-    if passphrase.len() < MIN_PASSPHRASE_BYTES || passphrase.trim().is_empty() {
+    if passphrase.chars().count() < MIN_PASSPHRASE_CHARS || passphrase.trim().is_empty() {
         return Err(Error::usage(
             format!(
-                "the seal vault passphrase must be at least `{MIN_PASSPHRASE_BYTES}` bytes and \
+                "the seal vault passphrase must be at least `{MIN_PASSPHRASE_CHARS}` characters and \
                  not blank"
             ),
-            "choose a strong passphrase of at least 8 characters",
+            "choose a strong passphrase of at least 12 characters",
         ));
     }
     if passphrase.chars().any(char::is_control) {
@@ -439,23 +413,6 @@ pub fn validate_passphrase_for_seal(passphrase: &str) -> Result<()> {
         ));
     }
     Ok(())
-}
-
-fn derive_vault_aead_key(
-    passphrase: &str,
-    salt: &[u8; 32],
-    iterations: u32,
-) -> Zeroizing<[u8; 32]> {
-    let nz = NonZeroU32::new(iterations).expect("validated iterations >= 1");
-    let mut key = Zeroizing::new([0_u8; 32]);
-    pbkdf2::derive(
-        PBKDF2_HMAC_SHA256,
-        nz,
-        salt,
-        passphrase.as_bytes(),
-        &mut *key,
-    );
-    key
 }
 
 fn fill_random(dest: &mut [u8]) -> Result<()> {
@@ -693,6 +650,11 @@ mod tests {
     use crate::error::Code;
 
     const TEST_ITERS: u32 = 1_000;
+    const TEST_PARAMS: Argon2Params = Argon2Params {
+        memory_kib: MIN_ARGON2_MEMORY_KIB,
+        passes: 1,
+        lanes: 1,
+    };
 
     #[test]
     fn combine_kek_matches_hippius_compute_frozen_kat_vectors() {
@@ -752,17 +714,26 @@ mod tests {
         let err = master_seed_from_mnemonic(&bad_phrase).unwrap_err();
         assert_eq!(err.code(), Code::Usage);
 
-        // Passphrase & iteration bounds.
-        assert!(validate_passphrase_for_seal("short").is_err());
+        // Passphrase & cost bounds: the minimum counts characters, not bytes.
+        assert!(validate_passphrase_for_seal("elevenchars").is_err());
+        assert!(validate_passphrase_for_seal("ééééééééééé").is_err());
+        assert!(validate_passphrase_for_seal("twelve-chars").is_ok());
         assert!(validate_passphrase_for_seal("        ").is_err());
         assert!(validate_passphrase_for_seal("bad\npassphrase").is_err());
-        assert!(SealVaultFile::create_exclusive(&vault_path, &seed, "correct-horse", 10).is_err());
+        let too_cheap = Argon2Params {
+            passes: 0,
+            ..TEST_PARAMS
+        };
+        assert!(
+            SealVaultFile::create_exclusive(&vault_path, &seed, "correct-horse", too_cheap)
+                .is_err()
+        );
 
         let created =
-            SealVaultFile::create_exclusive(&vault_path, &seed, "correct-horse", TEST_ITERS)
+            SealVaultFile::create_exclusive(&vault_path, &seed, "correct-horse", TEST_PARAMS)
                 .unwrap();
         // Refuses overwrite.
-        let dup = SealVaultFile::create_exclusive(&vault_path, &seed, "correct-horse", TEST_ITERS)
+        let dup = SealVaultFile::create_exclusive(&vault_path, &seed, "correct-horse", TEST_PARAMS)
             .unwrap_err();
         assert_eq!(dup.code(), Code::Conflict);
 
@@ -793,15 +764,17 @@ mod tests {
 
         // Tampered header AAD and malformed fields are rejected.
         let mut tampered_aad = loaded.clone();
-        tampered_aad.header.pbkdf2_iterations = TEST_ITERS + 1;
+        tampered_aad.header.salt_hex = hex(&[0x11; 32]);
         assert!(tampered_aad.decrypt("correct-horse", TEST_ITERS).is_err());
 
         let mut bad_iter = loaded.clone();
+        bad_iter.header.version = SEAL_VAULT_VERSION_PBKDF2;
+        bad_iter.header.kdf = SEAL_VAULT_KDF.to_owned();
         bad_iter.header.pbkdf2_iterations = 1;
         assert!(bad_iter.header.validate(TEST_ITERS).is_err());
 
         let mut bad_ver = loaded.clone();
-        bad_ver.header.version = 2;
+        bad_ver.header.version = 3;
         assert!(bad_ver.header.validate(TEST_ITERS).is_err());
 
         let mut bad_kdf = loaded.clone();
@@ -864,14 +837,17 @@ mod tests {
 
         let other_unlocked = UnlockedSealVault::from_master_seed([0x99; 32]);
         let mismatched_header = SealVaultHeader {
-            version: SEAL_VAULT_VERSION,
+            version: SEAL_VAULT_VERSION_PBKDF2,
             guardian_pubkey: other_unlocked.guardian_pubkey_hex(),
             kdf: SEAL_VAULT_KDF.to_owned(),
             pbkdf2_iterations: TEST_ITERS,
             salt_hex: hex(&[0x11; 32]),
         };
         let aad = mismatched_header.canonical_aad();
-        let k = derive_vault_aead_key("correct-horse", &[0x11; 32], TEST_ITERS);
+        let iterations = std::num::NonZeroU32::new(TEST_ITERS).unwrap();
+        let k = VaultKdf::Pbkdf2 { iterations }
+            .derive("correct-horse", &[0x11; 32])
+            .unwrap();
         let aead = LessSafeKey::new(UnboundKey::new(&CHACHA20_POLY1305, &*k).unwrap());
         let mut ct_buf = seed.to_vec();
         aead.seal_in_place_append_tag(

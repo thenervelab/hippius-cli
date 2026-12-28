@@ -48,10 +48,11 @@ pub use self::state::{
     StateGrant, VmSealState, default_state_path, stamp_token_hash,
 };
 pub use self::vault::{
-    DEFAULT_PBKDF2_ITERATIONS, GUARDIAN_KEY_INFO, GUARDIAN_KEY_SALT, KEK_CUSTOMER_SALT,
-    KEK_SPLIT_SALT, MAX_PBKDF2_ITERATIONS, MAX_VM_ID_LEN, MIN_PASSPHRASE_BYTES,
-    MIN_PBKDF2_ITERATIONS, SEAL_VAULT_KDF, SEAL_VAULT_VERSION, SHARE_C_SALT, SealVaultFile,
-    SealVaultHeader, UnlockedSealVault, combine_kek, default_vault_path,
+    Argon2Params, GUARDIAN_KEY_INFO, GUARDIAN_KEY_SALT, KEK_CUSTOMER_SALT, KEK_SPLIT_SALT,
+    MAX_ARGON2_LANES, MAX_ARGON2_MEMORY_KIB, MAX_ARGON2_PASSES, MAX_PBKDF2_ITERATIONS,
+    MAX_VM_ID_LEN, MIN_ARGON2_MEMORY_KIB, MIN_PASSPHRASE_CHARS, MIN_PBKDF2_ITERATIONS,
+    SEAL_VAULT_KDF, SEAL_VAULT_VERSION, SEAL_VAULT_VERSION_PBKDF2, SHARE_C_SALT, SealVaultFile,
+    SealVaultHeader, UnlockedSealVault, VaultKdf, combine_kek, default_vault_path,
     generate_master_seed_and_mnemonic, master_seed_from_mnemonic, mnemonic_from_master_seed,
     validate_passphrase_for_seal,
 };
