@@ -1587,6 +1587,7 @@ confirmation_required|DELETE|@UUID@|null|hermes delete @UUID@
 -|PATCH|@UUID@|{"default_model":"claude-opus-5-5"}|hermes model @UUID@ claude-opus-5-5
 reveal_required|PATCH|@UUID@|{"rotate_dashboard_password":true}|hermes rotate-password @UUID@
 confirmation_required|POST|@UUID@|{}|hermes backup create @UUID@
+confirmation_required|DELETE|snap_0123456789abcdef|null|hermes backup delete snap_0123456789abcdef
 confirmation_required|POST|@UUID@|{"snapshot_id":"snap_0123456789abcdef"}|hermes restore @UUID@ snap_0123456789abcdef
 EOF
 }

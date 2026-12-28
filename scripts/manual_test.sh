@@ -4236,6 +4236,7 @@ hub namespace robot rotate: the API retired the Harbor robot logins and answers 
 hermes models: the API has Hermes All-in-One behind HERMES_ENABLED during private beta; the release check runs its dry run, and the e2e suite covers its routes
 hermes list: the API has Hermes All-in-One behind HERMES_ENABLED during private beta; the release check runs its dry run, and the e2e suite covers its routes
 hermes launch: the API has Hermes All-in-One behind HERMES_ENABLED during private beta; the release check runs its dry run and refusals, and the e2e suite covers its routes
+hermes unlock: the API has Hermes All-in-One behind HERMES_ENABLED during private beta; the release check runs its dry run, and the e2e suite covers its routes
 hermes info: the API has Hermes All-in-One behind HERMES_ENABLED during private beta; the release check runs its dry run, and the e2e suite covers its routes
 hermes start: the API has Hermes All-in-One behind HERMES_ENABLED during private beta; the release check runs its dry run, and the e2e suite covers its routes
 hermes stop: the API has Hermes All-in-One behind HERMES_ENABLED during private beta; the release check runs its dry run and refusals, and the e2e suite covers its routes
@@ -4247,6 +4248,7 @@ hermes usage: the API has Hermes All-in-One behind HERMES_ENABLED during private
 hermes caps: the API has Hermes All-in-One behind HERMES_ENABLED during private beta; the release check runs its dry run, and the e2e suite covers its routes
 hermes backup list: the API has Hermes All-in-One behind HERMES_ENABLED during private beta; the release check runs its dry run, and the e2e suite covers its routes
 hermes backup create: the API has Hermes All-in-One behind HERMES_ENABLED during private beta; the release check runs its dry run and refusals, and the e2e suite covers its routes
+hermes backup delete: the API has Hermes All-in-One behind HERMES_ENABLED during private beta; the release check runs its dry run and refusals, and the e2e suite covers its routes
 hermes restore: the API has Hermes All-in-One behind HERMES_ENABLED during private beta; the release check runs its dry run and refusals, and the e2e suite covers its routes
 hermes tunnel: runs a local loopback TLS 1.3 tunnel daemon while Hermes All-in-One is behind HERMES_ENABLED; the release check runs its dry run and bind refusal, and the e2e suite covers the WebSocket and TLS 1.3 splice'
 

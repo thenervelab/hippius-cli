@@ -9,19 +9,20 @@ use hippius::app_verify::TrustRoots;
 use hippius::app_verify::amd::ct_eq;
 use hippius::routes::EmptyBody;
 use hippius::routes::compute::{self, BootPhase, Vm, VmStatus, VmUnlockTicketView};
+use hippius::routes::hermes;
 use hippius::seal::{
     DEFAULT_PBKDF2_ITERATIONS, ExpectedBootArtifacts, GuardianEngineConfig, LocalGuardianEngine,
     SealStateFile, SealVaultFile, UnlockSessionOutcome, UnlockedSealVault, WsUnlockTarget,
     default_state_path, default_vault_path, generate_master_seed_and_mnemonic,
     master_seed_from_mnemonic, run_unlock_ws_session, validate_passphrase_for_seal,
 };
-use hippius::{Client, Error, Failure, Request, Result, phrase, view_of};
+use hippius::{Client, Code, Error, Failure, Request, Result, phrase, view_of};
 use serde_json::{Value, json};
 use zeroize::Zeroizing;
 
 use crate::cli::{
-    Seal, SealAgent, SealBackupCheck, SealDeriveLuksKey, SealInit, SealRestore, VmId, VmTarget,
-    VmUnlock,
+    HermesUnlock, Seal, SealAgent, SealBackupCheck, SealDeriveLuksKey, SealInit, SealRestore, VmId,
+    VmTarget, VmUnlock,
 };
 use crate::commands::files::{NewFileError, write_new};
 use crate::commands::{Input, Printed, local_dry_run, object};
@@ -509,6 +510,48 @@ fn approve_reinit_cmd(ctx: &Context<'_>, vm_id: &VmId) -> Result<Printed> {
     })))
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::commands) enum UnlockDomain {
+    ComputeVm,
+    HermesInstance,
+}
+
+fn build_unlock_ticket_request(domain: UnlockDomain, vm_id: &str) -> Request {
+    match domain {
+        UnlockDomain::ComputeVm => Request::to(&compute::VM_UNLOCK_TICKET, [&vm_id])
+            .json(&EmptyBody {})
+            .changes_nothing()
+            .listed_by(super::VMS_LIST_COMMAND)
+            .about(format!(
+                "mint a guardian unlock ticket for the VM `{vm_id}`"
+            )),
+        UnlockDomain::HermesInstance => Request::to(&hermes::INSTANCE_UNLOCK_TICKET, [&vm_id])
+            .json(&EmptyBody {})
+            .changes_nothing()
+            .listed_by(crate::commands::hermes::HERMES_LIST_COMMAND)
+            .about(format!(
+                "mint a guardian unlock ticket for the Hermes instance `{vm_id}`"
+            )),
+    }
+}
+
+fn mint_unlock_ticket_doc(
+    ctx: &Context<'_>,
+    client: &Client,
+    domain: UnlockDomain,
+    vm_id: &str,
+) -> Result<Value> {
+    let primary = build_unlock_ticket_request(domain, vm_id);
+    match ctx.send(client, &primary) {
+        Ok(resp) => resp.document(),
+        Err(err) if domain == UnlockDomain::HermesInstance && err.code() == Code::NotFound => {
+            let fallback = build_unlock_ticket_request(UnlockDomain::ComputeVm, vm_id);
+            ctx.send(client, &fallback)?.document()
+        }
+        Err(err) => Err(err),
+    }
+}
+
 pub(super) fn unlock_vm_cmd(
     ctx: &Context<'_>,
     client: &Client,
@@ -517,13 +560,7 @@ pub(super) fn unlock_vm_cmd(
     let ovmf_override = load_ovmf_override(args.ovmf_file.as_deref())?;
     let vm_id = &args.vm.vm_id;
     let read_req = super::of_vm(&compute::VM, "get", vm_id);
-    let tkt_req = Request::to(&compute::VM_UNLOCK_TICKET, [vm_id])
-        .json(&EmptyBody {})
-        .changes_nothing()
-        .listed_by(super::VMS_LIST_COMMAND)
-        .about(format!(
-            "mint a guardian unlock ticket for the VM `{vm_id}`"
-        ));
+    let tkt_req = build_unlock_ticket_request(UnlockDomain::ComputeVm, vm_id.as_str());
     if ctx.dry_run() {
         return ctx
             .dry_run_of(client, &[&read_req, &tkt_req])
@@ -531,10 +568,10 @@ pub(super) fn unlock_vm_cmd(
     }
     let vault = unlock_local_vault(ctx, args.passphrase_stdin)?;
     let spath = state_path()?;
-    unlock_vm_after_vault_with_roots(
+    unlock_domain_after_vault_with_roots(
         ctx,
         client,
-        (vm_id.as_str(), &read_req, &spath),
+        (UnlockDomain::ComputeVm, vm_id.as_str(), &read_req, &spath),
         (&vault, ovmf_override.as_deref()),
         (
             &TrustRoots::amd_builtin(),
@@ -543,19 +580,54 @@ pub(super) fn unlock_vm_cmd(
     )
 }
 
-fn unlock_vm_after_vault_with_roots(
+pub(in crate::commands) fn unlock_hermes_cmd(
     ctx: &Context<'_>,
     client: &Client,
-    (vm_id, read_req, spath): (&str, &Request, &Path),
+    args: &HermesUnlock,
+) -> Result<Printed> {
+    let ovmf_override = load_ovmf_override(args.ovmf_file.as_deref())?;
+    let vm_id = &args.vm.vm_id;
+    let read_req = Request::to(&hermes::INSTANCE, [vm_id])
+        .about(format!("get the Hermes instance `{vm_id}`"))
+        .listed_by(crate::commands::hermes::HERMES_LIST_COMMAND);
+    let tkt_req = build_unlock_ticket_request(UnlockDomain::HermesInstance, vm_id.as_str());
+    if ctx.dry_run() {
+        return ctx
+            .dry_run_of(client, &[&read_req, &tkt_req])
+            .map(Printed::from);
+    }
+    let vault = unlock_local_vault(ctx, args.passphrase_stdin)?;
+    let spath = state_path()?;
+    unlock_domain_after_vault_with_roots(
+        ctx,
+        client,
+        (
+            UnlockDomain::HermesInstance,
+            vm_id.as_str(),
+            &read_req,
+            &spath,
+        ),
+        (&vault, ovmf_override.as_deref()),
+        (
+            &TrustRoots::amd_builtin(),
+            Duration::from_secs(args.timeout),
+        ),
+    )
+}
+
+fn unlock_domain_after_vault_with_roots(
+    ctx: &Context<'_>,
+    client: &Client,
+    (domain, vm_id, read_req, spath): (UnlockDomain, &str, &Request, &Path),
     vault_and_ovmf: (&UnlockedSealVault, Option<&[u8]>),
     roots_and_timeout: (&TrustRoots, Duration),
 ) -> Result<Printed> {
     let vm_doc = ctx.send(client, read_req)?.document()?;
-    verify_vm_matches_vault(vm_id, &view_of::<Vm>(&vm_doc), vault_and_ovmf.0)?;
-    let outcome = unlock_single_vm_ws_with_roots(
+    verify_domain_matches_vault(domain, vm_id, &view_of::<Vm>(&vm_doc), vault_and_ovmf.0)?;
+    let outcome = unlock_single_domain_ws_with_roots(
         ctx,
         client,
-        (vm_id, spath),
+        (domain, vm_id, spath),
         vault_and_ovmf,
         roots_and_timeout,
     )?;
@@ -568,21 +640,35 @@ fn finish_unlock_doc(outcome: &UnlockSessionOutcome) -> Printed {
     )
 }
 
-fn verify_vm_matches_vault(vm_id: &str, vm: &Vm, vault: &UnlockedSealVault) -> Result<()> {
+fn verify_domain_matches_vault(
+    domain: UnlockDomain,
+    vm_id: &str,
+    vm: &Vm,
+    vault: &UnlockedSealVault,
+) -> Result<()> {
+    let (noun, hint) = match domain {
+        UnlockDomain::ComputeVm => (
+            "VM",
+            "only VMs launched with `hippius compute vms create --sealed` take `hippius compute \
+             vms unlock`",
+        ),
+        UnlockDomain::HermesInstance => (
+            "Hermes instance",
+            "only Hermes instances launched with `hippius hermes launch --sealed` take `hippius \
+             hermes unlock`",
+        ),
+    };
     match vm.key_mode.as_deref().unwrap_or("hippius") {
         "customer" | "split" => {}
         other => {
             return Err(Error::new(
                 Failure::Conflict,
                 format!(
-                    "the VM `{vm_id}` uses `key_mode` `{other}` and does not take customer-held \
-                     key unlock"
+                    "the {noun} `{vm_id}` uses `key_mode` `{other}` and does not take \
+                     customer-held key unlock"
                 ),
             )
-            .with_hint(
-                "only VMs launched with `hippius compute vms create --sealed` take `hippius compute vms \
-                 unlock`",
-            ));
+            .with_hint(hint));
         }
     }
     if let Some(vm_pk) = vm.guardian_pubkey.as_deref().filter(|s| !s.is_empty()) {
@@ -591,23 +677,23 @@ fn verify_vm_matches_vault(vm_id: &str, vm: &Vm, vault: &UnlockedSealVault) -> R
             return Err(Error::new(
                 Failure::Validation,
                 format!(
-                    "the VM `{vm_id}` is bound to guardian public key `{vm_pk}`, while the local \
-                     seal vault holds `{local_pk}`"
+                    "the {noun} `{vm_id}` is bound to guardian public key `{vm_pk}`, while the \
+                     local seal vault holds `{local_pk}`"
                 ),
             )
-            .with_hint(
-                "unlock this VM from the machine holding its 24-word recovery phrase, or restore \
-                 that phrase into a dedicated `$HOME`",
-            ));
+            .with_hint(format!(
+                "unlock this {noun} from the machine holding its 24-word recovery phrase, or \
+                 restore that phrase into a dedicated `$HOME`"
+            )));
         }
     }
     Ok(())
 }
 
-fn unlock_single_vm_ws_with_roots(
+fn unlock_single_domain_ws_with_roots(
     ctx: &Context<'_>,
     client: &Client,
-    (vm_id, spath): (&str, &Path),
+    (domain, vm_id, spath): (UnlockDomain, &str, &Path),
     (vault, ovmf_override): (&UnlockedSealVault, Option<&[u8]>),
     (roots, timeout): (&TrustRoots, Duration),
 ) -> Result<UnlockSessionOutcome> {
@@ -619,14 +705,7 @@ fn unlock_single_vm_ws_with_roots(
     );
     cfg.roots = roots.clone();
     let mut engine = LocalGuardianEngine::new(vault, cfg);
-    let tkt_req = Request::to(&compute::VM_UNLOCK_TICKET, [&vm_id])
-        .json(&EmptyBody {})
-        .changes_nothing()
-        .listed_by(super::VMS_LIST_COMMAND)
-        .about(format!(
-            "mint a guardian unlock ticket for the VM `{vm_id}`"
-        ));
-    let tkt_doc = ctx.send(client, &tkt_req)?.document()?;
+    let tkt_doc = mint_unlock_ticket_doc(ctx, client, domain, vm_id)?;
     let tkt: VmUnlockTicketView = match serde_json::from_value(tkt_doc) {
         Ok(v) => v,
         Err(e) => {
@@ -686,6 +765,47 @@ fn is_vm_awaiting_guardian(vm: &Vm) -> bool {
     }
 }
 
+fn hermes_effective_state(entry: &Value) -> Option<&str> {
+    entry
+        .get("status")
+        .and_then(Value::as_str)
+        .or_else(|| entry.get("state").and_then(Value::as_str))
+}
+
+/// Returns `(should_try_unlock, explicit_awaiting)` for a sealed candidate: Hermes instances often
+/// report `state: "provisioning"` without `boot_phase` or `guardian_wait`, so `seal agent` and
+/// `hermes launch --sealed` probe the unlock ticket during `provisioning` / `starting` and treat a
+/// `409` conflict (guest not yet waiting at the guardian relay) as still booting.
+fn candidate_awaiting_guardian(domain: UnlockDomain, entry: &Value, vm: &Vm) -> (bool, bool) {
+    if is_vm_awaiting_guardian(vm) {
+        return (true, true);
+    }
+    let probe_hermes_boot = domain == UnlockDomain::HermesInstance
+        && vm.boot_phase.is_none()
+        && vm.guardian_wait.is_none()
+        && matches!(
+            hermes_effective_state(entry),
+            Some("provisioning" | "starting")
+        );
+    (probe_hermes_boot, false)
+}
+
+fn is_domain_terminal_or_running(domain: UnlockDomain, entry: &Value, vm: &Vm) -> bool {
+    match domain {
+        UnlockDomain::ComputeVm => {
+            matches!(
+                vm.status,
+                Some(VmStatus::Running | VmStatus::Decommissioning | VmStatus::Decommissioned)
+            ) || (vm.status == Some(VmStatus::Failed) && vm.boot_stalled != Some(true))
+        }
+        UnlockDomain::HermesInstance => {
+            let st = hermes_effective_state(entry);
+            matches!(st, Some("running" | "decommissioning" | "decommissioned"))
+                || (st == Some("failed") && vm.boot_stalled != Some(true))
+        }
+    }
+}
+
 pub(in crate::commands) fn auto_unlock_sealed_first_boot(
     ctx: &Context<'_>,
     client: &Client,
@@ -694,19 +814,36 @@ pub(in crate::commands) fn auto_unlock_sealed_first_boot(
     timeout: Duration,
 ) -> Result<(Value, Duration)> {
     let spath = state_path()?;
-    auto_unlock_sealed_first_boot_with_roots(
+    auto_unlock_sealed_domain_first_boot_with_roots(
         ctx,
         client,
-        (launched, &spath),
+        (UnlockDomain::ComputeVm, launched, &spath),
         vault_and_ovmf,
         (&TrustRoots::amd_builtin(), timeout),
     )
 }
 
-fn auto_unlock_sealed_first_boot_with_roots(
+pub(in crate::commands) fn auto_unlock_sealed_hermes_first_boot(
     ctx: &Context<'_>,
     client: &Client,
-    (launched, spath): (Value, &Path),
+    launched: Value,
+    vault_and_ovmf: (&UnlockedSealVault, Option<&[u8]>),
+    timeout: Duration,
+) -> Result<(Value, Duration)> {
+    let spath = state_path()?;
+    auto_unlock_sealed_domain_first_boot_with_roots(
+        ctx,
+        client,
+        (UnlockDomain::HermesInstance, launched, &spath),
+        vault_and_ovmf,
+        (&TrustRoots::amd_builtin(), timeout),
+    )
+}
+
+fn auto_unlock_sealed_domain_first_boot_with_roots(
+    ctx: &Context<'_>,
+    client: &Client,
+    (domain, launched, spath): (UnlockDomain, Value, &Path),
     (vault, ovmf_override): (&UnlockedSealVault, Option<&[u8]>),
     (roots, timeout): (&TrustRoots, Duration),
 ) -> Result<(Value, Duration)> {
@@ -717,36 +854,40 @@ fn auto_unlock_sealed_first_boot_with_roots(
     else {
         return Ok((launched, timeout));
     };
-    let poll_req = super::of_vm(&compute::VM, "get", &vm_id);
+    let poll_req = match domain {
+        UnlockDomain::ComputeVm => super::of_vm(&compute::VM, "get", &vm_id),
+        UnlockDomain::HermesInstance => Request::to(&hermes::INSTANCE, [&vm_id])
+            .about(format!("get the Hermes instance `{vm_id}`"))
+            .listed_by(crate::commands::hermes::HERMES_LIST_COMMAND),
+    };
     let mut latest = launched;
     loop {
         let vm: Vm = view_of(&latest);
-        if matches!(
-            vm.status,
-            Some(VmStatus::Running | VmStatus::Decommissioning | VmStatus::Decommissioned)
-        ) || (vm.status == Some(VmStatus::Failed) && vm.boot_stalled != Some(true))
-        {
+        if is_domain_terminal_or_running(domain, &latest, &vm) {
             break;
         }
-        if is_vm_awaiting_guardian(&vm) {
+        let (should_try, explicit_awaiting) = candidate_awaiting_guardian(domain, &latest, &vm);
+        if should_try {
             let rem = timeout
                 .saturating_sub(start.elapsed())
                 .max(Duration::from_secs(5));
-            let outcome = match unlock_single_vm_ws_with_roots(
+            match unlock_single_domain_ws_with_roots(
                 ctx,
                 client,
-                (&vm_id, spath),
+                (domain, &vm_id, spath),
                 (vault, ovmf_override),
                 (roots, rem),
             ) {
-                Ok(v) => v,
+                Ok(outcome) => {
+                    ctx.note(&format!(
+                        "verified AMD SEV-SNP measurement `{}` on `{}` and unlocked `{vm_id}`",
+                        outcome.measurement, outcome.product
+                    ));
+                    break;
+                }
+                Err(e) if !explicit_awaiting && e.code() == Code::Conflict => {}
                 Err(e) => return Err(e.after_write(latest)),
-            };
-            ctx.note(&format!(
-                "verified AMD SEV-SNP measurement `{}` on `{}` and unlocked `{vm_id}`",
-                outcome.measurement, outcome.product
-            ));
-            break;
+            }
         }
         if start.elapsed() >= timeout {
             break;
@@ -771,8 +912,11 @@ fn agent_cmd(ctx: &Context<'_>, args: &SealAgent) -> Result<Printed> {
     let ovmf_override = load_ovmf_override(args.ovmf_file.as_deref())?;
     let client = ctx.load_authed_client()?;
     let list_req = Request::to(&compute::VMS, []).about("list the VMs");
+    let hermes_req = Request::to(&hermes::INSTANCES, []).about("list Hermes instances");
     if ctx.dry_run() {
-        return ctx.dry_run_of(&client, &[&list_req]).map(Printed::from);
+        return ctx
+            .dry_run_of(&client, &[&list_req, &hermes_req])
+            .map(Printed::from);
     }
     let vault = unlock_local_vault(ctx, args.passphrase_stdin)?;
     let spath = state_path()?;
@@ -780,7 +924,7 @@ fn agent_cmd(ctx: &Context<'_>, args: &SealAgent) -> Result<Printed> {
     run_agent_loop_with_roots(
         ctx,
         &client,
-        (&list_req, &spath),
+        (&list_req, Some(&hermes_req), &spath),
         (&vault, ovmf_override.as_deref()),
         (&roots, args.once, Duration::from_secs(args.interval)),
     )
@@ -789,12 +933,13 @@ fn agent_cmd(ctx: &Context<'_>, args: &SealAgent) -> Result<Printed> {
 fn run_agent_loop_with_roots(
     ctx: &Context<'_>,
     client: &Client,
-    list_and_spath: (&Request, &Path),
+    lists_and_spath: (&Request, Option<&Request>, &Path),
     vault_and_ovmf: (&UnlockedSealVault, Option<&[u8]>),
     (roots, once, interval): (&TrustRoots, bool, Duration),
 ) -> Result<Printed> {
     loop {
-        let sweep = run_agent_sweep_with_roots(ctx, client, list_and_spath, vault_and_ovmf, roots)?;
+        let sweep =
+            run_agent_sweep_with_roots(ctx, client, lists_and_spath, vault_and_ovmf, roots)?;
         if should_stop_agent_loop(once, interval) {
             return Ok(Printed::Document(sweep));
         }
@@ -809,24 +954,76 @@ fn should_stop_agent_loop(once: bool, interval: Duration) -> bool {
     false
 }
 
-fn run_agent_sweep_with_roots(
-    ctx: &Context<'_>,
-    client: &Client,
-    (list_req, spath): (&Request, &Path),
-    (vault, ovmf_override): (&UnlockedSealVault, Option<&[u8]>),
-    roots: &TrustRoots,
-) -> Result<Value> {
-    let raw = ctx.send(client, list_req)?.json()?;
-    let items = raw
-        .as_array()
+fn extract_sweep_items(raw: &Value) -> Vec<Value> {
+    raw.as_array()
+        .or_else(|| raw.get("instances").and_then(Value::as_array))
         .or_else(|| raw.get("items").and_then(Value::as_array))
         .or_else(|| raw.get("results").and_then(Value::as_array))
         .cloned()
-        .unwrap_or_default();
+        .unwrap_or_default()
+}
+
+fn merge_hermes_candidate(candidates: &mut Vec<(UnlockDomain, Value)>, hermes_item: Value) {
+    let hermes_id = hermes_item.get("vm_id").and_then(Value::as_str);
+    if let Some(id) = hermes_id
+        && let Some((domain, existing)) = candidates
+            .iter_mut()
+            .find(|(_, entry)| entry.get("vm_id").and_then(Value::as_str) == Some(id))
+    {
+        *domain = UnlockDomain::HermesInstance;
+        let dst = existing
+            .as_object_mut()
+            .expect("entry with vm_id is a JSON object");
+        let src = hermes_item
+            .as_object()
+            .expect("hermes_item with vm_id is a JSON object");
+        for (k, v) in src {
+            if dst.get(k).is_none_or(Value::is_null) && !v.is_null() {
+                dst.insert(k.clone(), v.clone());
+            }
+        }
+        return;
+    }
+    candidates.push((UnlockDomain::HermesInstance, hermes_item));
+}
+
+fn fetch_sweep_candidates(
+    ctx: &Context<'_>,
+    client: &Client,
+    list_req: &Request,
+    hermes_req: Option<&Request>,
+) -> Result<Vec<(UnlockDomain, Value)>> {
+    let raw = ctx.send(client, list_req)?.json()?;
+    let mut candidates: Vec<(UnlockDomain, Value)> = extract_sweep_items(&raw)
+        .into_iter()
+        .map(|item| (UnlockDomain::ComputeVm, item))
+        .collect();
+    if let Some(h_req) = hermes_req {
+        match ctx.send(client, h_req) {
+            Ok(resp) => {
+                for item in extract_sweep_items(&resp.json()?) {
+                    merge_hermes_candidate(&mut candidates, item);
+                }
+            }
+            Err(err) if matches!(err.http_status(), Some(403 | 404 | 503)) => {}
+            Err(err) => return Err(err),
+        }
+    }
+    Ok(candidates)
+}
+
+fn run_agent_sweep_with_roots(
+    ctx: &Context<'_>,
+    client: &Client,
+    (list_req, hermes_req, spath): (&Request, Option<&Request>, &Path),
+    (vault, ovmf_override): (&UnlockedSealVault, Option<&[u8]>),
+    roots: &TrustRoots,
+) -> Result<Value> {
+    let candidates = fetch_sweep_candidates(ctx, client, list_req, hermes_req)?;
     let local_pk = vault.guardian_pubkey_hex();
     let mut unlocked = Vec::new();
     let mut errors = Vec::new();
-    for entry in &items {
+    for (domain, entry) in &candidates {
         let vm: Vm = view_of(entry);
         let Some(vm_id) = vm.vm_id.as_deref().filter(|id| VmId::parse(id).is_ok()) else {
             continue;
@@ -836,13 +1033,14 @@ fn run_agent_sweep_with_roots(
                 vm.guardian_pubkey.as_deref(),
                 Some(pk) if ct_eq(pk.as_bytes(), local_pk.as_bytes())
             );
-        if !is_ours || !is_vm_awaiting_guardian(&vm) {
+        let (should_try, explicit_awaiting) = candidate_awaiting_guardian(*domain, entry, &vm);
+        if !is_ours || !should_try {
             continue;
         }
-        match unlock_single_vm_ws_with_roots(
+        match unlock_single_domain_ws_with_roots(
             ctx,
             client,
-            (vm_id, spath),
+            (*domain, vm_id, spath),
             (vault, ovmf_override),
             (roots, AGENT_UNLOCK_TIMEOUT),
         ) {
@@ -854,6 +1052,7 @@ fn run_agent_sweep_with_roots(
                 unlocked
                     .push(serde_json::to_value(outcome).expect("UnlockSessionOutcome serializes"));
             }
+            Err(err) if !explicit_awaiting && err.code() == Code::Conflict => {}
             Err(err) => {
                 ctx.warning(&format!(
                     "failed to unlock sealed VM `{vm_id}`: `{}`",
@@ -869,7 +1068,7 @@ fn run_agent_sweep_with_roots(
     }
     Ok(json!({
         "guardian_pubkey": local_pk,
-        "checked_vms": items.len(),
+        "checked_vms": candidates.len(),
         "unlocked": unlocked,
         "errors": errors,
     }))
@@ -1057,30 +1256,102 @@ mod tests {
             .authed_client(&hippius::ConfigFile::load(cfg_path).unwrap())
             .unwrap();
 
-        let (no_id, _) = auto_unlock_sealed_first_boot_with_roots(
+        let (no_id, _) = auto_unlock_sealed_domain_first_boot_with_roots(
             &ctx,
             &client,
-            (json!({}), spath),
+            (UnlockDomain::ComputeVm, json!({}), spath),
             (vault, Some(&att.ovmf)),
             (&att.roots, Duration::from_secs(1)),
         )
         .unwrap();
         assert_eq!(no_id, json!({}));
-        let (timed_out_val, _) = auto_unlock_sealed_first_boot_with_roots(
+        let (timed_out_val, _) = auto_unlock_sealed_domain_first_boot_with_roots(
             &ctx,
             &client,
-            (json!({"vm_id": "vm-1", "status": "provisioning"}), spath),
+            (
+                UnlockDomain::ComputeVm,
+                json!({"vm_id": "vm-1", "status": "provisioning"}),
+                spath,
+            ),
             (vault, Some(&att.ovmf)),
             (&att.roots, Duration::ZERO),
         )
         .unwrap();
         assert_eq!(timed_out_val["vm_id"], "vm-1");
 
+        verify_hermes_candidate_helpers(vault);
+
         exercise_mock_http_and_ws_rounds(
             att,
             (&ctx, &client, vault, spath),
             (srv, ws_url, &pk_hex),
             (&cmd1, meas1, ovmf_sha384, g_pub),
+        );
+    }
+
+    fn verify_hermes_candidate_helpers(vault: &UnlockedSealVault) {
+        let mut merged = vec![(
+            UnlockDomain::ComputeVm,
+            json!({"vm_id": "vm-dup", "boot_phase": "awaiting_guardian", "state": null}),
+        )];
+        merge_hermes_candidate(
+            &mut merged,
+            json!({"vm_id": "vm-dup", "state": "provisioning", "key_mode": "customer"}),
+        );
+        merge_hermes_candidate(
+            &mut merged,
+            json!({"vm_id": "vm-hermes-only", "state": "provisioning", "key_mode": "customer"}),
+        );
+        assert_eq!(merged.len(), 2);
+        assert_eq!(merged[0].0, UnlockDomain::HermesInstance);
+        assert_eq!(merged[0].1["state"], "provisioning");
+        assert_eq!(
+            candidate_awaiting_guardian(
+                UnlockDomain::HermesInstance,
+                &merged[1].1,
+                &view_of(&merged[1].1)
+            ),
+            (true, false)
+        );
+        assert_eq!(
+            candidate_awaiting_guardian(
+                UnlockDomain::HermesInstance,
+                &json!({"vm_id": "vm-run", "state": "running"}),
+                &Vm::default()
+            ),
+            (false, false)
+        );
+        assert!(is_domain_terminal_or_running(
+            UnlockDomain::HermesInstance,
+            &json!({"state": "running"}),
+            &Vm::default()
+        ));
+        assert!(is_domain_terminal_or_running(
+            UnlockDomain::HermesInstance,
+            &json!({"state": "failed"}),
+            &Vm::default()
+        ));
+        assert!(!is_domain_terminal_or_running(
+            UnlockDomain::HermesInstance,
+            &json!({"state": "provisioning"}),
+            &Vm::default()
+        ));
+        let non_sealed_hermes = verify_domain_matches_vault(
+            UnlockDomain::HermesInstance,
+            "vm-h-std",
+            &Vm {
+                key_mode: Some("hippius".to_owned()),
+                ..Vm::default()
+            },
+            vault,
+        )
+        .unwrap_err();
+        assert_eq!(non_sealed_hermes.code(), Code::Conflict);
+        assert!(
+            non_sealed_hermes
+                .hint()
+                .unwrap()
+                .contains("hippius hermes unlock")
         );
     }
 
@@ -1094,7 +1365,8 @@ mod tests {
 
         let (g_sk, _) = derive_x25519_keypair(b"unit-ws-guest");
         let bind1 = GuardianBinding::from_cmdline(cmd1).unwrap().unwrap();
-        verify_vm_matches_vault(
+        verify_domain_matches_vault(
+            UnlockDomain::ComputeVm,
             "vm-1",
             &Vm {
                 key_mode: Some("customer".to_owned()),
@@ -1116,10 +1388,10 @@ mod tests {
 
             for _ in 0..2 {
                 assert!(
-                    unlock_single_vm_ws_with_roots(
+                    unlock_single_domain_ws_with_roots(
                         ctx,
                         client,
-                        ("vm-1", spath),
+                        (UnlockDomain::ComputeVm, "vm-1", spath),
                         (vault, Some(&att.ovmf)),
                         (&att.roots, Duration::from_secs(3)),
                     )
@@ -1132,31 +1404,51 @@ mod tests {
                 json!({"vm_id":"vm-1","status":"provisioning","boot_phase":"awaiting_guardian"}),
             ] {
                 assert!(
-                    auto_unlock_sealed_first_boot_with_roots(
+                    auto_unlock_sealed_domain_first_boot_with_roots(
                         ctx,
                         client,
-                        (init_doc, spath),
+                        (UnlockDomain::ComputeVm, init_doc, spath),
                         (vault, Some(&att.ovmf)),
                         (&att.roots, Duration::from_millis(100)),
                     )
                     .is_err()
                 );
             }
-            let (unlocked_doc, _) = auto_unlock_sealed_first_boot_with_roots(
+            let (unlocked_doc, _) = auto_unlock_sealed_domain_first_boot_with_roots(
                 ctx,
                 client,
-                (json!({"vm_id":"vm-1","status":"provisioning"}), spath),
+                (
+                    UnlockDomain::ComputeVm,
+                    json!({"vm_id":"vm-1","status":"provisioning"}),
+                    spath,
+                ),
                 (vault, Some(&att.ovmf)),
                 (&att.roots, Duration::from_secs(10)),
             )
             .unwrap();
             assert_eq!(unlocked_doc["vm_id"], "vm-1");
 
+            // Hermes auto-unlock: probes provisioning -> 409 conflict -> polls -> 404 fallback to compute unlock-ticket -> unlocks
+            let (hermes_unlocked, _) = auto_unlock_sealed_domain_first_boot_with_roots(
+                ctx,
+                client,
+                (
+                    UnlockDomain::HermesInstance,
+                    json!({"vm_id":"vm-1","state":"provisioning","key_mode":"customer"}),
+                    spath,
+                ),
+                (vault, Some(&att.ovmf)),
+                (&att.roots, Duration::from_secs(10)),
+            )
+            .unwrap();
+            assert_eq!(hermes_unlocked["vm_id"], "vm-1");
+
             let list_req = Request::to(&compute::VMS, []).about("list the VMs");
+            let hermes_req = Request::to(&hermes::INSTANCES, []).about("list Hermes instances");
             let sweep = run_agent_sweep_with_roots(
                 ctx,
                 client,
-                (&list_req, spath),
+                (&list_req, Some(&hermes_req), spath),
                 (vault, Some(&att.ovmf)),
                 &att.roots,
             )
@@ -1175,23 +1467,45 @@ mod tests {
         roots: &TrustRoots,
     ) {
         let list_req = Request::to(&compute::VMS, []).about("list the VMs");
+        let hermes_req = Request::to(&hermes::INSTANCES, []).about("list Hermes instances");
         let read_req = Request::to(&compute::VM, [&"vm-1"]).about("get vm-1");
         assert!(
-            unlock_vm_after_vault_with_roots(
+            unlock_domain_after_vault_with_roots(
                 ctx,
                 client,
-                ("vm-1", &read_req, spath),
+                (UnlockDomain::ComputeVm, "vm-1", &read_req, spath),
                 (vault, Some(ovmf)),
                 (roots, Duration::from_secs(5)),
             )
             .is_ok()
+        );
+        // Hermes list 404 is gracefully skipped; Hermes list 500 propagates Err.
+        assert!(
+            run_agent_loop_with_roots(
+                ctx,
+                client,
+                (&list_req, Some(&hermes_req), spath),
+                (vault, Some(ovmf)),
+                (roots, true, Duration::from_millis(1)),
+            )
+            .is_ok()
+        );
+        assert!(
+            run_agent_loop_with_roots(
+                ctx,
+                client,
+                (&list_req, Some(&hermes_req), spath),
+                (vault, Some(ovmf)),
+                (roots, true, Duration::from_millis(1)),
+            )
+            .is_err()
         );
         for (once, ok) in [(false, false), (true, true)] {
             assert_eq!(
                 run_agent_loop_with_roots(
                     ctx,
                     client,
-                    (&list_req, spath),
+                    (&list_req, None, spath),
                     (vault, Some(ovmf)),
                     (roots, once, Duration::from_millis(1)),
                 )
@@ -1237,18 +1551,42 @@ mod tests {
         );
         reply_http_json(srv, "200 OK", &tkt_ok);
         drive_unit_ws_m2_guest(srv, att, guest_env, guest_keys, None);
+        // Hermes auto-unlock round:
+        // 1) probe POST /api/hermes/instances/vm-1/unlock-ticket/ -> 409 Conflict (not waiting yet)
+        // 2) poll GET /api/hermes/instances/vm-1/ -> provisioning
+        // 3) probe POST /api/hermes/instances/vm-1/unlock-ticket/ -> 404 Not Found -> falls back to POST /api/compute/vms/vm-1/unlock-ticket/ -> 200 OK + WS unlock
+        reply_http_json(srv, "409 Conflict", r#"{"detail":"not awaiting guardian"}"#);
+        reply_http_json(
+            srv,
+            "200 OK",
+            &json!({"vm_id":"vm-1","state":"provisioning","key_mode":"customer"}).to_string(),
+        );
+        reply_http_json(srv, "404 Not Found", r#"{"detail":"Not found."}"#);
+        reply_http_json(srv, "200 OK", &tkt_ok);
+        drive_unit_ws_m2_guest(srv, att, guest_env, guest_keys, Some(1));
+        // Combined compute + hermes sweep round:
+        // compute list has vm-running + vm-err; hermes list has vm-1 (awaiting) + vm-probe-409 (provisioning -> 409 conflict skipped)
         reply_http_json(
             srv,
             "200 OK",
             &json!({"items":[
                 {"status":"running"},
-                {"vm_id":"vm-1","key_mode":"customer","guardian_pubkey":pk_hex,"boot_phase":"awaiting_guardian"},
                 {"vm_id":"vm-err","key_mode":"customer","guardian_pubkey":pk_hex,"boot_phase":"awaiting_guardian"},
             ]}).to_string(),
         );
+        reply_http_json(
+            srv,
+            "200 OK",
+            &json!({"instances":[
+                {"vm_id":"vm-1","key_mode":"customer","guardian_pubkey":pk_hex,"boot_phase":"awaiting_guardian"},
+                {"vm_id":"vm-probe-409","key_mode":"customer","guardian_pubkey":pk_hex,"state":"provisioning"},
+            ]}).to_string(),
+        );
+        reply_http_json(srv, "500 Internal Server Error", "{}");
         reply_http_json(srv, "200 OK", &tkt_ok);
         drive_unit_ws_m2_guest(srv, att, guest_env, guest_keys, Some(1));
-        reply_http_json(srv, "500 Internal Server Error", "{}");
+        reply_http_json(srv, "409 Conflict", r#"{"detail":"not awaiting guardian"}"#);
+        // unlock_domain_after_vault_with_roots
         reply_http_json(
             srv,
             "200 OK",
@@ -1256,6 +1594,13 @@ mod tests {
         );
         reply_http_json(srv, "200 OK", &tkt_ok);
         drive_unit_ws_m2_guest(srv, att, guest_env, guest_keys, Some(1));
+        // Hermes 404 gracefully skipped
+        reply_http_json(srv, "200 OK", &json!([]).to_string());
+        reply_http_json(srv, "404 Not Found", r#"{"detail":"Not found."}"#);
+        // Hermes 500 propagates Err
+        reply_http_json(srv, "200 OK", &json!([]).to_string());
+        reply_http_json(srv, "500 Internal Server Error", "{}");
+        // Compute-only loop rounds
         reply_http_json(srv, "200 OK", &json!([]).to_string());
         reply_http_json(srv, "500 Internal Server Error", "{}");
         reply_http_json(srv, "200 OK", &json!({"results":[]}).to_string());

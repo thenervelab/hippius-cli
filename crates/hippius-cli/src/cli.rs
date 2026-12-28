@@ -122,8 +122,9 @@ pub(crate) use crate::cli::firewall::{Firewall, FirewallUpdate};
 #[cfg(test)]
 use crate::cli::hermes::HermesBackupEvery;
 pub(crate) use crate::cli::hermes::{
-    Hermes, HermesBackup, HermesBackupList, HermesCaps, HermesLaunch, HermesRestore,
-    HermesRotatePassword, HermesSetModel, HermesTunnel, HermesUsage, HermesUsdCap,
+    Hermes, HermesBackup, HermesBackupDelete, HermesBackupList, HermesCaps, HermesLaunch,
+    HermesRestore, HermesRotatePassword, HermesSetModel, HermesTunnel, HermesUnlock, HermesUsage,
+    HermesUsdCap,
 };
 pub(crate) use crate::cli::hub::{
     Hub, HubArtifacts, HubNamespace, HubRepositories, HubRobot, HubSubscribe, HubSubscription,
@@ -1015,8 +1016,8 @@ fn secret_file(text: &str) -> Result<PathBuf, String> {
 }
 
 /// `--reveal` and `--secret-file`, on every command that issues a one-time secret but a
-/// database's, whose several secrets go to `--credentials-dir`: one of them is required before
-/// anything is sent (tenet 9).
+/// database's, whose several secrets go to `--credentials-dir`: exactly one of them is required
+/// before anything is sent (tenet 9).
 #[derive(Debug, Args)]
 pub(crate) struct OneTimeSecret {
     /// Print the one-time secret on stdout; without it or --secret-file nothing is sent
@@ -1032,7 +1033,12 @@ pub(crate) struct OneTimeSecret {
     /// holds no secret, no file is written. If the file cannot be written after the secret was
     /// issued, the whole answer is printed on stdout instead, so the secret is not lost. Delete
     /// the file once the secret is stored where it is used.
-    #[arg(long = "secret-file", value_name = "PATH", value_parser = secret_file)]
+    #[arg(
+        long = "secret-file",
+        value_name = "PATH",
+        conflicts_with = "reveal",
+        value_parser = secret_file
+    )]
     pub(crate) path: Option<PathBuf>,
 }
 

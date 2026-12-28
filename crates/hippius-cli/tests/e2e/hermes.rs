@@ -301,10 +301,29 @@ fn launch_and_rotate_password_handle_one_time_secrets_caps_and_sealed_flags() {
         ),
     ]);
 
-    // Missing --reveal / --secret-file fails with reveal_required before sending
-    Hippius::against(&home, &server)
+    // Missing --reveal / --secret-file fails with reveal_required before sending and hints
+    // `--secret-file <PATH>` first and `--reveal` second (#292)
+    let rev_err = Hippius::against(&home, &server)
         .run(&["hermes", "launch", "--yes"])
         .fails(2, "reveal_required");
+    let rev_hint = rev_err["hint"].as_str().unwrap();
+    assert!(
+        rev_hint.find("--secret-file <PATH>").unwrap() < rev_hint.find("--reveal").unwrap(),
+        "{rev_err}"
+    );
+
+    // Passing both --reveal and --secret-file is refused as mutually exclusive (#292)
+    let conflict_secret = home.path().join("conflict-secret.txt");
+    Hippius::against(&home, &server)
+        .run(&[
+            "hermes",
+            "launch",
+            "--reveal",
+            "--secret-file",
+            conflict_secret.to_str().unwrap(),
+            "--yes",
+        ])
+        .fails(2, "usage");
 
     // Missing --yes fails with confirmation_required before sending
     Hippius::against(&home, &server)
@@ -391,7 +410,8 @@ fn launch_and_rotate_password_handle_one_time_secrets_caps_and_sealed_flags() {
         64
     );
 
-    // Sealed launch writing password exclusively to --secret-file (mode 0600); also verify `create` alias parses
+    // Sealed launch writing password exclusively to --secret-file (mode 0600); also verify `create`
+    // alias parses and default model is `claude-sonnet-5-5` (#287)
     let create_dry = Hippius::new(&home)
         .run(&["--dry-run", "hermes", "create"])
         .ok();
@@ -401,7 +421,7 @@ fn launch_and_rotate_password_handle_one_time_secrets_caps_and_sealed_flags() {
     );
     assert_eq!(
         create_dry["requests"][0]["body"]["default_model"],
-        "claude-opus-5-5"
+        "claude-sonnet-5-5"
     );
     let pw_file = home.path().join("hermes-sealed-pw.txt");
     let gk = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
@@ -453,9 +473,10 @@ fn launch_and_rotate_password_handle_one_time_secrets_caps_and_sealed_flags() {
     );
     assert!(!rot_text.stdout().contains("rotated-one-time-pw-abc"));
     assert!(
-        rot_text
-            .stderr()
-            .contains("saved the one-time `session_token`"),
+        rot_text.stderr().contains("saved `session_token`")
+            && rot_text
+                .stderr()
+                .contains("reusable across sessions until rotated"),
         "{}",
         rot_text.stderr()
     );
@@ -538,7 +559,7 @@ fn launch_and_rotate_password_handle_one_time_secrets_caps_and_sealed_flags() {
         })
     );
     let launch_req_2: Value = serde_json::from_slice(&reqs[1].body).unwrap();
-    assert_eq!(launch_req_2["default_model"], "claude-opus-5-5");
+    assert_eq!(launch_req_2["default_model"], "claude-sonnet-5-5");
     assert_eq!(launch_req_2["key_mode"], "customer");
     assert_eq!(launch_req_2["guardian_pubkey"], gk);
     assert_eq!(launch_req_2["guardian_endpoint"], "100.64.0.10:7443");
@@ -1568,4 +1589,771 @@ fn tunnel_splices_once(
     gate_thread.join().expect("the mock gate does not panic");
     ws_thread.join().expect("the mock relay does not panic");
     (out, gate_cert_pem, spki_hex)
+}
+
+#[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "end-to-end test verifies #287, #289, #290, #291, #293, R-14, and R-22 together against one mock server"
+)]
+fn uat_287_289_290_291_293_and_r14_r22_models_s3_hint_caps_negatives_bind_zero_and_backup_delete() {
+    let home = Home::new();
+
+    // #291: Negative numbers produce `invalid value` instead of clap's `unexpected argument`
+    for argv in [
+        &["hermes", "usage", "--window", "-1"][..],
+        &[
+            "hermes",
+            "launch",
+            "--monthly-cap",
+            "-1",
+            "--reveal",
+            "--yes",
+        ],
+        &[
+            "hermes",
+            "launch",
+            "--daily-cap",
+            "-0.5",
+            "--reveal",
+            "--yes",
+        ],
+        &[
+            "hermes",
+            "launch",
+            "--wait-timeout",
+            "-5",
+            "--reveal",
+            "--yes",
+        ],
+        &["hermes", "caps", "--daily", "-5"],
+        &["hermes", "caps", "--monthly", "-10"],
+        &["hermes", "tunnel", VM_ID, "--max-connections", "-2"],
+        &["hermes", "unlock", VM_ID, "--timeout", "-5"],
+    ] {
+        let err = Hippius::new(&home).run(argv).fails(2, "usage");
+        let msg = err["message"].as_str().unwrap();
+        assert!(msg.contains("invalid value"), "{argv:?}: {msg}");
+        assert!(!msg.contains("unexpected argument"), "{argv:?}: {msg}");
+    }
+
+    // #290: Sub-micro positive caps are refused locally; 0 and 0.000001 are accepted
+    for sub_micro in ["0.0000001", "0.0000004", "0.0000009"] {
+        let err = Hippius::new(&home)
+            .run(&["hermes", "caps", "--monthly", sub_micro])
+            .fails(2, "usage");
+        assert!(
+            err["message"].as_str().unwrap().contains("$0.000001"),
+            "{sub_micro}: {err}"
+        );
+        Hippius::new(&home)
+            .run(&["--dry-run", "hermes", "launch", "--monthly-cap", sub_micro])
+            .fails(2, "usage");
+    }
+    let zero_dry = Hippius::new(&home)
+        .run(&[
+            "--dry-run",
+            "hermes",
+            "launch",
+            "--monthly-cap",
+            "0.000001",
+            "--daily-cap",
+            "0",
+        ])
+        .ok();
+    assert_eq!(zero_dry["requests"][0]["body"]["monthly_cap_micros"], 1);
+    assert_eq!(
+        zero_dry["requests"][0]["body"]["routine_daily_cap_micros"],
+        0
+    );
+
+    // #290: Daily cap > monthly cap is refused locally on both `launch` and `caps`
+    let gt_launch = Hippius::new(&home)
+        .run(&[
+            "hermes",
+            "launch",
+            "--monthly-cap",
+            "1",
+            "--daily-cap",
+            "5",
+            "--reveal",
+            "--yes",
+        ])
+        .fails(2, "usage");
+    assert!(
+        gt_launch["message"]
+            .as_str()
+            .unwrap()
+            .contains("cannot exceed"),
+        "{gt_launch}"
+    );
+    let gt_caps = Hippius::new(&home)
+        .run(&["hermes", "caps", "--monthly", "1", "--daily", "5", "--yes"])
+        .fails(2, "usage");
+    assert!(
+        gt_caps["message"]
+            .as_str()
+            .unwrap()
+            .contains("cannot exceed"),
+        "{gt_caps}"
+    );
+
+    // R-14 (`cache_write_usd_per_1m` in `hermes models`), #289 (`409 hermes-s3-required` hint),
+    // #290 (single-flag `caps` compared against fetched limits), and R-22 (`backup delete` + `backups` alias)
+    let models_body = json!({
+        "default_model": "claude-sonnet-5-5",
+        "models": [
+            {
+                "id": "claude-sonnet-5-5",
+                "name": "Claude Sonnet 5.5",
+                "provider": "anthropic",
+                "tier": "recommended",
+                "input_usd_per_1m": "2.10",
+                "output_usd_per_1m": "10.50",
+                "cache_read_usd_per_1m": "0.21",
+                "cache_write_usd_per_1m": "2.625",
+                "is_default": true,
+            }
+        ]
+    })
+    .to_string();
+    let s3_req_409 = json!({
+        "error": "hermes-s3-required",
+        "detail": "An active Hippius S3 master key is required for Hermes encrypted backup storage. Enable Object Storage first."
+    })
+    .to_string();
+    let cur_limits = json!({
+        "monthly_cap_micros": 10_000_000,
+        "routine_daily_cap_micros": 4_000_000,
+    })
+    .to_string();
+
+    let server = Server::start(vec![
+        route_of(&hermes::MODELS, [], Reply::json(200, &models_body)),
+        route_of(&hermes::INSTANCE_CREATE, [], Reply::json(409, &s3_req_409)),
+        route_each_of(
+            &hermes::USAGE_LIMITS,
+            [],
+            vec![Reply::json(200, &cur_limits), Reply::json(200, &cur_limits)],
+        ),
+        route_each_of(
+            &hermes::BACKUP_DELETE,
+            [&SNAPSHOT_ID],
+            vec![
+                Reply::json(
+                    200,
+                    &json!({"snapshot_id": SNAPSHOT_ID, "deleted": true}).to_string(),
+                ),
+                Reply::json(204, ""),
+            ],
+        ),
+    ]);
+
+    let models_text =
+        Hippius::against(&home, &server).run(&["--output", "text", "hermes", "models"]);
+    assert_eq!(models_text.code(), Some(0), "{}", models_text.stderr());
+    assert!(
+        models_text.stdout().contains("cache_write_usd_per_1m")
+            && models_text.stdout().contains("2.625")
+            && models_text
+                .stderr()
+                .contains("`$2.625` cache write per 1M tokens"),
+        "stdout={}\nstderr={}",
+        models_text.stdout(),
+        models_text.stderr()
+    );
+
+    // #289: 409 hermes-s3-required surfaces actionable S3 master key hint
+    let s3_err = Hippius::against(&home, &server)
+        .run(&["hermes", "launch", "--reveal", "--yes"])
+        .fails(1, "conflict");
+    assert!(
+        s3_err["hint"]
+            .as_str()
+            .unwrap()
+            .contains("hippius s3 tokens create --kind master"),
+        "{s3_err}"
+    );
+    assert!(
+        s3_err["message"]
+            .as_str()
+            .unwrap()
+            .contains("An active Hippius S3 master key is required"),
+        "{s3_err}"
+    );
+
+    // #290: Raising `--daily 20` above current `$10` monthly cap (or lowering `--monthly 2` below current `$4` daily cap) refuses before PUT
+    Hippius::against(&home, &server)
+        .run(&["hermes", "caps", "--daily", "20", "--yes"])
+        .fails(1, "conflict");
+    Hippius::against(&home, &server)
+        .run(&["hermes", "caps", "--monthly", "2", "--yes"])
+        .fails(1, "conflict");
+
+    // R-22: `hermes backup delete` (and `hermes backups delete` alias) requires `--yes` and calls DELETE /api/hermes/backups/<snapshot_id>/
+    let backups_alias_dry = Hippius::new(&home)
+        .run(&["--dry-run", "hermes", "backups", "delete", SNAPSHOT_ID])
+        .ok();
+    assert_eq!(backups_alias_dry["requests"][0]["method"], "DELETE");
+    assert_eq!(
+        backups_alias_dry["requests"][0]["url"],
+        format!(
+            "{}/api/hermes/backups/{SNAPSHOT_ID}/",
+            crate::common::no_server()
+        )
+    );
+    Hippius::against(&home, &server)
+        .run(&["hermes", "backup", "delete", SNAPSHOT_ID])
+        .fails(2, "confirmation_required");
+    let del_200 = Hippius::against(&home, &server)
+        .run(&["hermes", "backup", "delete", SNAPSHOT_ID, "--yes"])
+        .ok();
+    assert_eq!(del_200["deleted"], true);
+    let del_204 = Hippius::against(&home, &server)
+        .run(&["hermes", "backup", "delete", SNAPSHOT_ID, "--yes"])
+        .ok();
+    assert_eq!(del_204["snapshot_id"], SNAPSHOT_ID);
+    assert_eq!(del_204["deleted"], true);
+
+    // #293: `hermes tunnel <vm_id> --bind :0` binds an OS ephemeral port and prints the actual bound port
+    let (gate_cert_pem, spki_sha) = test_hermes_gate_cert(VM_ID);
+    let spki_hex = hex_lower(&spki_sha);
+    let closed_ws = closed_ws_origin();
+    let bind_zero_api = Server::start(vec![
+        route_of(
+            &hermes::INSTANCE,
+            [&VM_ID],
+            Reply::json(
+                200,
+                &json!({ "vm_id": VM_ID, "state": "running", "gate_tls_cert_pem": gate_cert_pem })
+                    .to_string(),
+            ),
+        ),
+        route_of(
+            &hermes::INSTANCE_SOCKETS,
+            [&VM_ID],
+            Reply::json(
+                201,
+                &json!({
+                    "ticket": "tkt_bind_zero",
+                    "ws_url": format!("{closed_ws}/ws/hermes/instances/{VM_ID}/tunnel/"),
+                    "expires_in": 30,
+                })
+                .to_string(),
+            ),
+        ),
+    ]);
+    let bind_zero_run = Hippius::against(&home, &bind_zero_api).run_serving(
+        &[
+            "hermes",
+            "tunnel",
+            VM_ID,
+            "--bind",
+            ":0",
+            "--max-connections",
+            "1",
+            "--pin-spki-sha256",
+            &spki_hex,
+        ],
+        Announced::OnStdout,
+        |listening| {
+            let doc: Value = serde_json::from_str(listening).unwrap();
+            let port = doc["listening"]["local_port"].as_u64().unwrap();
+            assert!(port > 0, "{doc}");
+            let mut buf = String::new();
+            connect_to_tunnel(listening)
+                .read_to_string(&mut buf)
+                .unwrap();
+            assert!(buf.starts_with("HTTP/1.1 502 Bad Gateway\r\n"));
+        },
+    );
+    assert_eq!(bind_zero_run.code(), Some(0), "{}", bind_zero_run.stderr());
+    assert_served(&bind_zero_run, 1);
+}
+
+#[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "end-to-end test exercises SIGINT in flight, SIGINT during --wait, full --wait completion, and rotate-password SIGINT (#288)"
+)]
+fn uat_288_launch_and_rotate_sigint_preserve_secret_file_and_report_recovery() {
+    let home = Home::new();
+
+    // 1. SIGINT while initial `POST /api/hermes/instances/` is in flight (#288)
+    let in_flight_srv = Server::start(vec![route_of(&hermes::INSTANCE_CREATE, [], Reply::never())]);
+    let secret_in_flight = home.path().join("in-flight.secret");
+    let run_post_int = Hippius::against(&home, &in_flight_srv).run_signalled(
+        &[
+            "hermes",
+            "launch",
+            "--secret-file",
+            secret_in_flight.to_str().unwrap(),
+            "--yes",
+        ],
+        &in_flight_srv,
+        1,
+        rustix::process::Signal::INT,
+    );
+    run_post_int.assert_ended_by(rustix::process::Signal::INT);
+    let post_err: Value = serde_json::from_str(run_post_int.stderr()).expect("JSON error");
+    assert_eq!(post_err["error"]["code"], "unavailable");
+    assert_eq!(post_err["error"]["side_effects"], "partial");
+    let post_hint = post_err["error"]["hint"].as_str().unwrap();
+    assert!(
+        post_hint.contains("hermes list")
+            && post_hint.contains("rotate-password")
+            && post_hint.contains("hermes delete"),
+        "{post_err}"
+    );
+
+    // 2. SIGINT during `--wait` polling AFTER `201` arrived: `--secret-file` (0600) is ALREADY
+    // written on disk BEFORE the wait loop, stdout prints the created instance with `vm_id` and
+    // `session_token_file`, and stderr confirms the credential was saved (#288)!
+    let created_201 = json!({
+        "vm_id": VM_ID,
+        "state": "provisioning",
+        "default_model": "claude-sonnet-5-5",
+        "session_token": "saved-before-wait-secret-777",
+    })
+    .to_string();
+    let wait_int_srv = Server::start(vec![
+        route_of(&hermes::INSTANCE_CREATE, [], Reply::json(201, &created_201)),
+        route_of(&hermes::INSTANCE, [&VM_ID], Reply::never()),
+    ]);
+    let saved_secret = home.path().join("saved-before-wait.secret");
+    let run_wait_int = Hippius::against(&home, &wait_int_srv)
+        .env("HIPPIUS_TEST_POLL_INTERVAL_MS", "5")
+        .run_signalled(
+            &[
+                "hermes",
+                "launch",
+                "--wait",
+                "--secret-file",
+                saved_secret.to_str().unwrap(),
+                "--yes",
+            ],
+            &wait_int_srv,
+            2,
+            rustix::process::Signal::INT,
+        );
+    run_wait_int.assert_ended_by(rustix::process::Signal::INT);
+    assert_eq!(
+        std::fs::read_to_string(&saved_secret).unwrap(),
+        "saved-before-wait-secret-777"
+    );
+    assert_eq!(
+        std::fs::metadata(&saved_secret)
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777,
+        0o600
+    );
+    let stdout_doc: Value = serde_json::from_str(run_wait_int.stdout()).expect("stdout JSON");
+    assert_eq!(stdout_doc["vm_id"], VM_ID);
+    assert_eq!(
+        stdout_doc["session_token_file"],
+        saved_secret.to_string_lossy().as_ref()
+    );
+    assert!(
+        !run_wait_int
+            .stdout()
+            .contains("saved-before-wait-secret-777")
+    );
+    assert!(
+        !run_wait_int
+            .stderr()
+            .contains("saved-before-wait-secret-777")
+    );
+    let wait_err: Value = serde_json::from_str(run_wait_int.stderr()).expect("JSON error");
+    assert_eq!(wait_err["error"]["code"], "partial_failure");
+    assert!(
+        wait_err["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("was already saved to"),
+        "{wait_err}"
+    );
+
+    // 3. Normal `--wait` polls `provisioning` -> `running` while preserving `session_token_file`
+    let wait_ok_srv = Server::start(vec![
+        route_of(&hermes::INSTANCE_CREATE, [], Reply::json(201, &created_201)),
+        route_each_of(
+            &hermes::INSTANCE,
+            [&VM_ID],
+            vec![
+                Reply::json(
+                    200,
+                    &json!({"vm_id": VM_ID, "state": "provisioning"}).to_string(),
+                ),
+                Reply::json(
+                    200,
+                    &json!({
+                        "vm_id": VM_ID,
+                        "state": "running",
+                        "public_url": "https://hermes-ready.hpcr.io"
+                    })
+                    .to_string(),
+                ),
+            ],
+        ),
+    ]);
+    let wait_ok_secret = home.path().join("wait-ok.secret");
+    let ready_doc = Hippius::against(&home, &wait_ok_srv)
+        .env("HIPPIUS_TEST_POLL_INTERVAL_MS", "5")
+        .run(&[
+            "hermes",
+            "launch",
+            "--wait",
+            "--wait-timeout",
+            "30",
+            "--secret-file",
+            wait_ok_secret.to_str().unwrap(),
+            "--yes",
+        ])
+        .ok();
+    assert_eq!(ready_doc["state"], "running");
+    assert_eq!(ready_doc["public_url"], "https://hermes-ready.hpcr.io");
+    assert_eq!(
+        ready_doc["session_token_file"],
+        wait_ok_secret.to_string_lossy().as_ref()
+    );
+    assert_eq!(
+        std::fs::read_to_string(&wait_ok_secret).unwrap(),
+        "saved-before-wait-secret-777"
+    );
+
+    // 3b. `--wait` when 201 answer has no `vm_id` returns the document without polling
+    let no_id_wait_srv = Server::start(vec![route_of(
+        &hermes::INSTANCE_CREATE,
+        [],
+        Reply::json(201, r#"{"session_token":"tok-no-id"}"#),
+    )]);
+    let no_id_doc = Hippius::against(&home, &no_id_wait_srv)
+        .run(&["hermes", "launch", "--wait", "--reveal", "--yes"])
+        .ok();
+    assert_eq!(no_id_doc["session_token"], "tok-no-id");
+
+    // 4. SIGINT during `hermes rotate-password` while PATCH is in flight
+    let rot_int_srv = Server::start(vec![route_of(
+        &hermes::INSTANCE_UPDATE,
+        [&VM_ID],
+        Reply::never(),
+    )]);
+    let rot_int_secret = home.path().join("rot-int.secret");
+    let run_rot_int = Hippius::against(&home, &rot_int_srv).run_signalled(
+        &[
+            "hermes",
+            "rotate-password",
+            VM_ID,
+            "--secret-file",
+            rot_int_secret.to_str().unwrap(),
+            "--yes",
+        ],
+        &rot_int_srv,
+        1,
+        rustix::process::Signal::INT,
+    );
+    run_rot_int.assert_ended_by(rustix::process::Signal::INT);
+    let rot_err: Value = serde_json::from_str(run_rot_int.stderr()).expect("JSON error");
+    assert_eq!(rot_err["error"]["code"], "unavailable");
+    assert!(
+        rot_err["error"]["hint"]
+            .as_str()
+            .unwrap()
+            .contains("rotate-password"),
+        "{rot_err}"
+    );
+}
+
+#[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "end-to-end test exercises hermes unlock, compute seal agent sweep + fallback, and hermes launch --sealed first-boot flows (#294)"
+)]
+fn uat_294_sealed_hermes_unlock_seal_agent_sweep_and_first_boot_launch() {
+    use hippius::routes::compute;
+
+    let home = Home::new();
+    let pass = "correct-horse-battery-staple-99";
+    let empty_srv = Server::start(vec![]);
+    let phrase_path = home.path().join("hermes-seal-phrase.txt");
+    let init_doc = Hippius::against(&home, &empty_srv)
+        .stdin(format!("{pass}\n").as_bytes())
+        .run(&[
+            "compute",
+            "seal",
+            "init",
+            "--passphrase-stdin",
+            "--mnemonic-out",
+            phrase_path.to_str().unwrap(),
+        ])
+        .ok();
+    let pk = init_doc["guardian_pubkey"].as_str().unwrap().to_owned();
+
+    // `hermes unlock --dry-run` lists GET /api/hermes/instances/<vm_id>/ + POST .../unlock-ticket/
+    let unl_dry = Hippius::against(&home, &empty_srv)
+        .run(&["--dry-run", "hermes", "unlock", VM_ID])
+        .ok();
+    assert_eq!(unl_dry["requests"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        unl_dry["requests"][1]["url"],
+        format!(
+            "{}/api/hermes/instances/{VM_ID}/unlock-ticket/",
+            empty_srv.url()
+        )
+    );
+
+    // `hermes unlock` refuses non-sealed (`key_mode: hippius`) with 1 conflict and wrong pubkey with 1 validation
+    let unl_refuse_srv = Server::start(vec![
+        route_of(
+            &hermes::INSTANCE,
+            [&"vm-h-std"],
+            Reply::json(
+                200,
+                &json!({"vm_id": "vm-h-std", "state": "running", "key_mode": "hippius"})
+                    .to_string(),
+            ),
+        ),
+        route_of(
+            &hermes::INSTANCE,
+            [&"vm-h-other"],
+            Reply::json(
+                200,
+                &json!({
+                    "vm_id": "vm-h-other",
+                    "state": "provisioning",
+                    "key_mode": "customer",
+                    "guardian_pubkey": "bb".repeat(32),
+                })
+                .to_string(),
+            ),
+        ),
+        route_of(
+            &hermes::INSTANCE,
+            [&VM_ID],
+            Reply::json(
+                200,
+                &json!({
+                    "vm_id": VM_ID,
+                    "state": "provisioning",
+                    "key_mode": "customer",
+                    "guardian_pubkey": pk,
+                })
+                .to_string(),
+            ),
+        ),
+        route_of(
+            &hermes::INSTANCE_UNLOCK_TICKET,
+            [&VM_ID],
+            Reply::json(
+                200,
+                &json!({
+                    "ticket": "tkt_h_unl",
+                    "ws_url": "ws://127.0.0.1:9/ws",
+                    "guardian_pubkey": pk,
+                    "expires_in": 60,
+                })
+                .to_string(),
+            ),
+        ),
+    ]);
+    Hippius::against(&home, &unl_refuse_srv)
+        .stdin(format!("{pass}\n").as_bytes())
+        .run(&["hermes", "unlock", "vm-h-std", "--passphrase-stdin"])
+        .fails(1, "conflict");
+    Hippius::against(&home, &unl_refuse_srv)
+        .stdin(format!("{pass}\n").as_bytes())
+        .run(&["hermes", "unlock", "vm-h-other", "--passphrase-stdin"])
+        .fails(1, "validation");
+    Hippius::against(&home, &unl_refuse_srv)
+        .stdin(format!("{pass}\n").as_bytes())
+        .run(&["hermes", "unlock", VM_ID, "--passphrase-stdin"])
+        .fails(1, "unavailable");
+
+    // `compute seal agent --once` sweeps BOTH `/api/compute/vms/` AND `/api/hermes/instances/`,
+    // deduplicating overlapping `vm_id`, probing sealed `provisioning` Hermes instances, and
+    // falling back to `/api/compute/vms/<vm_id>/unlock-ticket/` if `/api/hermes/.../unlock-ticket/` answers 404!
+    let agent_srv = Server::start(vec![
+        route_of(
+            &compute::VMS,
+            [],
+            Reply::json(
+                200,
+                &json!([
+                    {"vm_id": "vm-c-run", "status": "running", "key_mode": "customer", "guardian_pubkey": pk}
+                ])
+                .to_string(),
+            ),
+        ),
+        route_of(
+            &hermes::INSTANCES,
+            [],
+            Reply::json(
+                200,
+                &json!({
+                    "instances": [
+                        {"vm_id": VM_ID, "state": "provisioning", "key_mode": "customer", "guardian_pubkey": pk},
+                        {"vm_id": "vm-h-run", "state": "running", "key_mode": "customer", "guardian_pubkey": pk},
+                    ]
+                })
+                .to_string(),
+            ),
+        ),
+        route_of(
+            &hermes::INSTANCE_UNLOCK_TICKET,
+            [&VM_ID],
+            Reply::json(404, r#"{"detail":"Not found."}"#),
+        ),
+        route_of(
+            &compute::VM_UNLOCK_TICKET,
+            [&VM_ID],
+            Reply::json(
+                200,
+                &json!({
+                    "ticket": "tkt_agent_fb",
+                    "ws_url": "ws://127.0.0.1:9/ws",
+                    "guardian_pubkey": pk,
+                    "expires_in": 60,
+                })
+                .to_string(),
+            ),
+        ),
+    ]);
+    let sweep = Hippius::against(&home, &agent_srv)
+        .stdin(format!("{pass}\n").as_bytes())
+        .run(&["compute", "seal", "agent", "--once", "--passphrase-stdin"])
+        .ok();
+    assert_eq!(sweep["checked_vms"], 3);
+    assert_eq!(sweep["errors"][0]["vm_id"], VM_ID);
+
+    // `hermes launch --sealed --passphrase-stdin`: saves `--secret-file` (0600) immediately on 201
+    // even if vault passphrase is wrong, and prints `printed_doc` on stdout with `hermes unlock` hint!
+    let sealed_created = json!({
+        "vm_id": VM_ID,
+        "state": "provisioning",
+        "key_mode": "customer",
+        "guardian_pubkey": pk,
+        "session_token": "sealed-tok-saved-early",
+    })
+    .to_string();
+    let sealed_running = json!({
+        "vm_id": VM_ID,
+        "state": "running",
+        "key_mode": "customer",
+        "guardian_pubkey": pk,
+        "session_token": "sealed-tok-ready",
+    })
+    .to_string();
+    let sealed_launch_srv = Server::start(vec![
+        route_each_of(
+            &hermes::INSTANCE_CREATE,
+            [],
+            vec![
+                Reply::json(201, &sealed_created),
+                Reply::json(201, &sealed_running),
+                Reply::json(201, &sealed_created),
+                Reply::json(201, &sealed_created),
+            ],
+        ),
+        route_of(
+            &hermes::INSTANCE_UNLOCK_TICKET,
+            [&VM_ID],
+            Reply::json(500, r#"{"detail":"relay down"}"#),
+        ),
+    ]);
+    let wrong_pass_secret = home.path().join("sealed-wrong-pass.secret");
+    let wrong_pass_run = Hippius::against(&home, &sealed_launch_srv)
+        .stdin(b"wrong-passphrase\n")
+        .run(&[
+            "hermes",
+            "launch",
+            "--sealed",
+            "--passphrase-stdin",
+            "--secret-file",
+            wrong_pass_secret.to_str().unwrap(),
+            "--yes",
+        ]);
+    assert_eq!(
+        wrong_pass_run.code(),
+        Some(1),
+        "{}",
+        wrong_pass_run.stderr()
+    );
+    assert_eq!(
+        std::fs::read_to_string(&wrong_pass_secret).unwrap(),
+        "sealed-tok-saved-early"
+    );
+    let wrong_stdout: Value = serde_json::from_str(wrong_pass_run.stdout()).unwrap();
+    assert_eq!(wrong_stdout["vm_id"], VM_ID);
+    assert!(
+        wrong_pass_run.stderr().contains("hippius hermes unlock"),
+        "{}",
+        wrong_pass_run.stderr()
+    );
+
+    let ok_pass_secret = home.path().join("sealed-ok-pass.secret");
+    let ok_sealed_doc = Hippius::against(&home, &sealed_launch_srv)
+        .stdin(format!("{pass}\n").as_bytes())
+        .run(&[
+            "hermes",
+            "launch",
+            "--sealed",
+            "--passphrase-stdin",
+            "--secret-file",
+            ok_pass_secret.to_str().unwrap(),
+            "--yes",
+        ])
+        .ok();
+    assert_eq!(ok_sealed_doc["state"], "running");
+    assert_eq!(
+        std::fs::read_to_string(&ok_pass_secret).unwrap(),
+        "sealed-tok-ready"
+    );
+
+    // Non-waiting `--sealed` text launch reminds the user to run `hippius compute seal agent` / `hippius hermes unlock`
+    let no_wait_secret = home.path().join("sealed-no-wait.secret");
+    let no_wait_text = Hippius::against(&home, &sealed_launch_srv).run(&[
+        "--output",
+        "text",
+        "hermes",
+        "launch",
+        "--sealed",
+        "--no-wait",
+        "--secret-file",
+        no_wait_secret.to_str().unwrap(),
+        "--yes",
+    ]);
+    assert_eq!(no_wait_text.code(), Some(0), "{}", no_wait_text.stderr());
+    assert!(
+        no_wait_text.stderr().contains("compute seal agent")
+            && no_wait_text.stderr().contains("hermes unlock"),
+        "{}",
+        no_wait_text.stderr()
+    );
+
+    // First-boot auto-unlock failure (500 on unlock-ticket) still keeps `--secret-file` saved on
+    // disk and prints `session_token_file` in the partial-failure stdout document!
+    let tkt_err_secret = home.path().join("sealed-tkt-err.secret");
+    let tkt_err_run = Hippius::against(&home, &sealed_launch_srv)
+        .stdin(format!("{pass}\n").as_bytes())
+        .run(&[
+            "hermes",
+            "launch",
+            "--sealed",
+            "--passphrase-stdin",
+            "--secret-file",
+            tkt_err_secret.to_str().unwrap(),
+            "--yes",
+        ]);
+    assert_eq!(tkt_err_run.code(), Some(1), "{}", tkt_err_run.stderr());
+    assert_eq!(
+        std::fs::read_to_string(&tkt_err_secret).unwrap(),
+        "sealed-tok-saved-early"
+    );
+    let tkt_err_stdout: Value = serde_json::from_str(tkt_err_run.stdout()).unwrap();
+    assert_eq!(
+        tkt_err_stdout["session_token_file"],
+        tkt_err_secret.to_string_lossy().as_ref()
+    );
 }

@@ -588,7 +588,7 @@ fn every_confirmed_command_refuses_without_yes_and_sends_no_write() {
 /// The commands whose real run always sends more than one request, which a dry run lists
 /// (`TENETS.md` tenet 5). A list replace is told by its `reads_first`, and Hub
 /// `--replace` by its `may_cancel_first`.
-const MORE_THAN_ONE_REQUEST: [&str; 35] = [
+const MORE_THAN_ONE_REQUEST: [&str; 37] = [
     "auth status",
     "auth wallet",
     "billing subscriptions",
@@ -598,6 +598,7 @@ const MORE_THAN_ONE_REQUEST: [&str; 35] = [
     "s3 tokens list",
     "compute vms delete",
     "compute vms unlock",
+    "compute seal agent",
     "compute backups restore",
     // The backup options, then the policy.
     "compute backups policy update",
@@ -626,6 +627,7 @@ const MORE_THAN_ONE_REQUEST: [&str; 35] = [
     "network topology",
     "network isolation get",
     "sandbox convert-to-vm",
+    "hermes unlock",
     "hermes tunnel",
 ];
 

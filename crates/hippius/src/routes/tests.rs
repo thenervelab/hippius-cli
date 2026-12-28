@@ -650,10 +650,12 @@ const WRITTEN_OUT: &[(&str, &str)] = &[
     ("GET", "/api/hermes/usage/limits/"),
     ("PUT", "/api/hermes/usage/limits/"),
     ("GET", "/api/hermes/backups/"),
+    ("DELETE", "/api/hermes/backups/{snapshot_id}/"),
     ("GET", "/api/hermes/instances/{vm_id}/backups/"),
     ("POST", "/api/hermes/instances/{vm_id}/backups/"),
     ("POST", "/api/hermes/instances/{vm_id}/restore/"),
     ("POST", "/api/hermes/instances/{vm_id}/sockets/"),
+    ("POST", "/api/hermes/instances/{vm_id}/unlock-ticket/"),
     // hub
     ("GET", "/api/registry/plans/"),
     ("GET", "/api/registry/subscriptions/"),

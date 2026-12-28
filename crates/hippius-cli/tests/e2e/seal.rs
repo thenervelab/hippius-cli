@@ -456,19 +456,22 @@ fn verify_unlock_refusals_and_agent_sweep(home: &Home, pk: &str) {
         .run(&["compute", "vms", "unlock", "vm-other", "--passphrase-stdin"])
         .fails(1, "validation");
 
-    // `seal agent --once` with no awaiting_guardian VMs exits 0 cleanly.
-    let srv_agent = Server::start(vec![route_of(
-        &compute::VMS,
-        [],
-        Reply::json(
-            200,
-            &json!([
-                {"vm_id": "vm-running", "status": "running", "key_mode": "customer", "guardian_pubkey": pk},
-                {"vm_id": "vm-std", "status": "running", "key_mode": "hippius"},
-            ])
-            .to_string(),
+    // `seal agent --once` with no awaiting_guardian VMs (and Hermes returning 404) exits 0 cleanly.
+    let srv_agent = Server::start(vec![
+        route_of(
+            &compute::VMS,
+            [],
+            Reply::json(
+                200,
+                &json!([
+                    {"vm_id": "vm-running", "status": "running", "key_mode": "customer", "guardian_pubkey": pk},
+                    {"vm_id": "vm-std", "status": "running", "key_mode": "hippius"},
+                ])
+                .to_string(),
+            ),
         ),
-    )]);
+        route_of(&hippius::routes::hermes::INSTANCES, [], Reply::not_found()),
+    ]);
     let sweep = Hippius::against(home, &srv_agent)
         .stdin(format!("{PASS}\n").as_bytes())
         .run(&["compute", "seal", "agent", "--once", "--passphrase-stdin"])

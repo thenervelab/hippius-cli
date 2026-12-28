@@ -16,7 +16,8 @@ routes! {
     /// Lists the account's Hermes confidential agent instances.
     INSTANCES: 0 = Route::get("/api/hermes/instances/").scoped().project();
 
-    /// Launches a Hermes confidential agent instance and returns its one-time dashboard password.
+    /// Launches a Hermes confidential agent instance and returns its dashboard session token
+    /// (shown once by the API, reusable across sessions until rotated).
     INSTANCE_CREATE: 0 = Route::post("/api/hermes/instances/")
         .scoped()
         .project()
@@ -25,7 +26,7 @@ routes! {
     /// Reads one Hermes instance, with its SEV-SNP attestation, model, backup bucket, and redaction counts.
     INSTANCE: 1 = Route::get("/api/hermes/instances/{vm_id}/").scoped().project();
 
-    /// Updates a Hermes instance's default model or rotates its one-time dashboard password.
+    /// Updates a Hermes instance's default model or rotates its dashboard session token.
     INSTANCE_UPDATE: 1 = Route::patch("/api/hermes/instances/{vm_id}/")
         .scoped()
         .project()
@@ -53,6 +54,11 @@ routes! {
     /// Lists encrypted S3 snapshots across all live and deleted Hermes instances.
     BACKUPS: 0 = Route::get("/api/hermes/backups/").scoped().project();
 
+    /// Deletes an encrypted S3 snapshot and purges its stored S3 backup objects.
+    BACKUP_DELETE: 1 = Route::delete("/api/hermes/backups/{snapshot_id}/")
+        .scoped()
+        .project();
+
     /// Lists encrypted S3 snapshots belonging to one Hermes instance.
     INSTANCE_BACKUPS: 1 = Route::get("/api/hermes/instances/{vm_id}/backups/")
         .scoped()
@@ -74,6 +80,13 @@ routes! {
         .scoped()
         .project()
         .reveals();
+
+    /// Mints a short-lived single-use guardian `WebSocket` unlock ticket for a sealed Hermes
+    /// instance.
+    INSTANCE_UNLOCK_TICKET: 1 = Route::post("/api/hermes/instances/{vm_id}/unlock-ticket/")
+        .scoped()
+        .project()
+        .reveals();
 }
 
 /// Request body of [`INSTANCE_CREATE`].
@@ -87,7 +100,7 @@ pub struct HermesCreateBody<'a> {
     /// Optional region code, such as `FR` or `DE`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub region: Option<&'a str>,
-    /// Default `SayGM` model identifier, such as `claude-opus-5-5`.
+    /// Default `SayGM` model identifier, such as `claude-sonnet-5-5`.
     pub default_model: &'a str,
     /// Disk-key custody mode (`customer` when `--sealed` is set; omitted otherwise).
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -208,10 +221,12 @@ pub struct HermesInstanceView {
     /// Optional public HTTPS URL (`https://hermes-<id>.<domain>`), when public access is active.
     #[serde(default, deserialize_with = "field")]
     pub public_url: Option<String>,
-    /// One-time dashboard administrator password, present only on launch or password rotation.
+    /// Dashboard administrator password, shown once by the API on launch or password rotation and
+    /// reusable across sessions until rotated.
     #[serde(default, deserialize_with = "field")]
     pub dashboard_password: Option<String>,
-    /// One-time dashboard session token, present only on launch or password rotation.
+    /// Dashboard session token, shown once by the API on launch or password rotation and reusable
+    /// across sessions until rotated.
     #[serde(default, deserialize_with = "field")]
     pub session_token: Option<String>,
     /// Encrypted S3 snapshot bucket name (`backup_bucket`).

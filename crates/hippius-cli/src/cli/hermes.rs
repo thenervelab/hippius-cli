@@ -6,6 +6,7 @@ use std::fmt;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::PathBuf;
 
+use clap::builder::TypedValueParser as _;
 use clap::{Args, Subcommand, ValueEnum};
 
 use crate::cli::compute::{flavor, ssh_login_user};
@@ -14,6 +15,18 @@ use crate::cli::values::{Charset, Dash, Spaces, label, word};
 use crate::cli::{HermesTarget, OneTimeSecret, VmId, examples, region};
 use crate::units::Decimal;
 
+/// Default `SayGM` model identifier for `hippius hermes launch` (`claude-sonnet-5-5`, matching the
+/// backend and console default).
+pub(crate) const DEFAULT_HERMES_MODEL: &str = "claude-sonnet-5-5";
+
+/// Validates `--max-connections <COUNT>` (`>= 1`).
+pub(crate) fn parse_max_connections(raw: &str) -> Result<u64, String> {
+    raw.trim()
+        .parse::<u64>()
+        .ok()
+        .filter(|&n| n >= 1)
+        .ok_or_else(|| "a connection count must be an integer `>= 1`".to_owned())
+}
 /// Default local bind address for `hippius hermes tunnel` (`127.0.0.1:9119`).
 pub(crate) const DEFAULT_HERMES_TUNNEL_BIND: &str = "127.0.0.1:9119";
 
@@ -100,11 +113,12 @@ pub(crate) fn spki_sha256_arg(raw: &str) -> Result<String, String> {
 
 /// Parses a non-negative USD string (with up to 7 fractional digits, or more when trailing zeros)
 /// into integer micro-USD (`round(usd * 1_000_000)`, half-away-from-zero on the 7th decimal digit,
-/// using exact integer arithmetic with zero floating-point drift).
+/// using exact integer arithmetic with zero floating-point drift). Positive sub-micro amounts
+/// (`0 < usd < 0.000001`) are refused rather than rounded to `$0`.
 pub(crate) fn parse_usd_to_micros(raw: &str) -> Result<u64, String> {
     let refusal = || {
-        "a spend cap is a non-negative USD amount, such as `50`, `15.25`, or `0.125` (or `none` \
-         on `hermes caps` to reset to the account default)"
+        "a spend cap must be `>= 0` USD (a non-negative USD amount such as `50`, `15.25`, or \
+         `0.125`, or `none` on `hermes caps` to reset to the account default)"
             .to_owned()
     };
     let raw_trimmed = raw.trim();
@@ -121,6 +135,13 @@ pub(crate) fn parse_usd_to_micros(raw: &str) -> Result<u64, String> {
     let tenths_of_micro: u64 = padded_7[..7]
         .parse()
         .expect("padded_7[..7] holds 7 ASCII digits");
+    if whole == 0 && tenths_of_micro > 0 && tenths_of_micro < 10 {
+        return Err(
+            "a positive spend cap must be at least `$0.000001` (`1` micro-USD), or `0` to block \
+             all spend"
+                .to_owned(),
+        );
+    }
     let micros_frac = (tenths_of_micro + 5) / 10;
     whole
         .checked_mul(MICROS_PER_USD)
@@ -204,12 +225,18 @@ pub(crate) fn parse_tunnel_bind(raw: &str) -> Result<SocketAddr, String> {
     if let Ok(addr) = trimmed.parse::<SocketAddr>() {
         return Ok(addr);
     }
-    if let Some(port_str) = trimmed.strip_prefix("localhost:")
+    if let Some(port_str) = trimmed
+        .strip_prefix("localhost:")
+        .or_else(|| trimmed.strip_prefix(':'))
         && let Ok(port) = port_str.parse::<u16>()
     {
         return Ok(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port));
     }
-    Err("a tunnel bind address is `IP:PORT` (such as `127.0.0.1:9119` or `[::1]:9119`)".to_owned())
+    Err(
+        "a tunnel bind address is `IP:PORT`, `localhost:PORT`, or `:PORT` (such as \
+         `127.0.0.1:9119`, `[::1]:9119`, or `:0`)"
+            .to_owned(),
+    )
 }
 
 #[derive(Debug, Subcommand)]
@@ -217,8 +244,8 @@ pub(crate) enum Hermes {
     /// List available SayGM inference models, tiers, and USD per million token pricing
     ///
     /// GET /api/hermes/models/: prints the SayGM model catalog available to Hermes confidential
-    /// agent instances, including model ids, providers, tiers, and input, output, and cache-read
-    /// USD pricing per million tokens.
+    /// agent instances, including model ids, providers, tiers, and input, output, cache-read, and
+    /// cache-write USD pricing per million tokens.
     #[command(after_help = examples(&[
         "hippius hermes models",
     ]))]
@@ -233,25 +260,45 @@ pub(crate) enum Hermes {
         "hippius hermes list --json",
     ]))]
     List,
-    /// Launch a confidential Hermes agent instance; spends money and returns a one-time password: needs --yes and --reveal or --secret-file
+    /// Launch a confidential Hermes agent instance; spends money and returns a dashboard session token shown once by the API: needs --yes and --secret-file or --reveal
     ///
     /// POST /api/hermes/instances/ asks the backend to launch what it describes as a hardened AMD
     /// SEV-SNP confidential VM with zero public IP and no SSH daemon, managed S3 encrypted backup
-    /// storage, and SayGM PAYG inference routing; hippius does not verify the attestation. When --monthly-cap or --daily-cap is passed, monthly_cap_micros and
-    /// routine_daily_cap_micros are included atomically in the launch request body.
+    /// storage, and SayGM PAYG inference routing; hippius does not verify the attestation. Encrypted
+    /// backup storage requires an active S3 master key on the account (create one first with
+    /// hippius s3 tokens create --kind master --secret-file s3.secret --yes if needed). When
+    /// --monthly-cap or --daily-cap is passed, monthly_cap_micros and routine_daily_cap_micros are
+    /// included atomically in the launch request body (--daily-cap cannot exceed --monthly-cap).
     ///
-    /// Because the answer carries the one-time dashboard_password, pass --reveal to print it on
-    /// stdout (alongside the exact hippius hermes tunnel <vm_id> command on stderr in text mode)
-    /// or --secret-file <path> to write dashboard_password exclusively to a new mode-0600 file.
-    /// With --sealed, the instance boots in customer key_mode bound to --guardian-pubkey or the
-    /// local seal vault at ~/.config/hippius/seal_vault.json.
+    /// Because the answer carries session_token (or dashboard_password), which the API shows once
+    /// and which remains reusable across web, desktop, and mobile sessions until rotated with
+    /// hippius hermes rotate-password, pass --secret-file <path> to write it exclusively to a new
+    /// mode-0600 file right when the launch answer arrives (before any --wait readiness poll), or
+    /// --reveal to print it on stdout instead. With --sealed, the instance boots in customer
+    /// key_mode bound to --guardian-pubkey or the local seal vault at
+    /// ~/.config/hippius/seal_vault.json; run hippius compute seal agent to release the disk key on
+    /// boots and reboots, or pass --passphrase-stdin (or hippius hermes unlock <vm_id>) to unlock
+    /// first boot.
     #[command(alias = "create", after_help = examples(&[
-        "hippius hermes launch --name research-agent --reveal --yes",
+        "hippius hermes launch --name research-agent --secret-file hermes-pass.txt --yes",
         "hippius hermes launch --size medium --model claude-sonnet-5-5 --secret-file hermes-pass.txt --yes",
         "hippius hermes launch --size large --region FR --backup-every 1h --monthly-cap 100 --daily-cap 25 --reveal --yes",
-        "hippius hermes launch --sealed --secret-file hermes-pass.txt --yes",
+        "hippius hermes launch --sealed --passphrase-stdin --secret-file hermes-pass.txt --yes",
     ]))]
     Launch(Box<HermesLaunch>),
+    /// Verify a sealed Hermes instance's AMD SEV-SNP boot measurement and release its customer-held disk key
+    ///
+    /// Reads GET /api/hermes/instances/<vm_id>/ and connects to the zero-secret guardian unlock
+    /// relay via a single-use POST /api/hermes/instances/<vm_id>/unlock-ticket/ WebSocket session,
+    /// verifies all 6 local AMD SEV-SNP attestation, closed cmdline grammar v2, launch digest,
+    /// REPORT_DATA, and anti-rollback volume stamp gates, and wraps share_C directly to the
+    /// attested guest's ephemeral X25519 key under RFC 9180 Base-mode HPKE. Run hippius compute
+    /// seal agent to watch and unlock sealed Hermes instances automatically across reboots.
+    #[command(after_help = examples(&[
+        "hippius hermes unlock vm-1a2b --passphrase-stdin",
+        "hippius hermes unlock vm-1a2b --timeout 180 --passphrase-stdin --ovmf-file ovmf.fd",
+    ]))]
+    Unlock(HermesUnlock),
     /// Inspect one Hermes instance, including status, SEV-SNP attestation, model, backup bucket, and secret redaction counts
     ///
     /// GET /api/hermes/instances/<vm_id>/: prints the full instance document, and in text mode
@@ -289,7 +336,8 @@ pub(crate) enum Hermes {
     ///
     /// DELETE /api/hermes/instances/<vm_id>/: decommissions the VM and revokes its instance S3
     /// sub-token, while preserving all encrypted S3 snapshots for hippius hermes backup list and
-    /// hippius hermes launch --restore-from <snapshot_id>.
+    /// hippius hermes launch --restore-from <snapshot_id>. Use hippius hermes backup delete
+    /// <snapshot_id> --yes to purge a snapshot and stop its S3 storage billing.
     #[command(after_help = examples(&[
         "hippius hermes delete vm-1a2b --yes",
     ]))]
@@ -302,14 +350,15 @@ pub(crate) enum Hermes {
         "hippius hermes model vm-1a2b claude-opus-5-5",
     ]))]
     Model(HermesSetModel),
-    /// Rotate a Hermes instance's dashboard password and return the new one-time password; needs --yes and --reveal or --secret-file
+    /// Rotate a Hermes instance's dashboard session token and return the new credential shown once by the API; needs --yes and --secret-file or --reveal
     ///
-    /// PATCH /api/hermes/instances/<vm_id>/ with rotate_dashboard_password true. Pass --reveal to
-    /// print the new one-time dashboard_password on stdout or --secret-file <path> to write it
-    /// exclusively to a new mode-0600 file.
+    /// PATCH /api/hermes/instances/<vm_id>/ with rotate_dashboard_password true. Invalidates the
+    /// previous credential and returns a new session_token shown once by the API and reusable
+    /// across sessions until rotated again. Pass --secret-file <path> to write it exclusively to a
+    /// new mode-0600 file or --reveal to print it on stdout instead.
     #[command(after_help = examples(&[
-        "hippius hermes rotate-password vm-1a2b --reveal --yes",
         "hippius hermes rotate-password vm-1a2b --secret-file hermes-new-pass.txt --yes",
+        "hippius hermes rotate-password vm-1a2b --reveal --yes",
     ]))]
     RotatePassword(HermesRotatePassword),
     /// Read Hermes SayGM inference spend, token totals, caps, and per-model breakdown
@@ -326,21 +375,23 @@ pub(crate) enum Hermes {
     ///
     /// With no cap flags, sends GET /api/hermes/usage/limits/ without prompting and prints the
     /// account's current monthly and daily caps. When --monthly or --daily is passed, converts USD
-    /// amounts to integer micro-USD (round(usd * 1000000), or null for none), reads the current
-    /// limits first to check whether either cap may rise, asks for confirmation (or requires --yes)
-    /// when a cap is raised or cleared, and sends PUT /api/hermes/usage/limits/.
+    /// amounts to integer micro-USD (round(usd * 1000000), or null for none), refuses positive
+    /// sub-micro amounts and any daily cap exceeding the monthly cap, reads the current limits
+    /// first to check whether either cap may rise, asks for confirmation (or requires --yes) when a
+    /// cap is raised or cleared, and sends PUT /api/hermes/usage/limits/.
     #[command(after_help = examples(&[
         "hippius hermes caps",
         "hippius hermes caps --monthly 100 --daily 25 --yes",
         "hippius hermes caps --monthly none --yes",
     ]))]
     Caps(HermesCaps),
-    /// List or create encrypted S3 snapshots for Hermes instances
-    #[command(subcommand)]
+    /// List, create, or delete encrypted S3 snapshots for Hermes instances
+    #[command(subcommand, alias = "backups")]
     #[command(after_help = examples(&[
         "hippius hermes backup list",
         "hippius hermes backup list vm-1a2b",
         "hippius hermes backup create vm-1a2b --yes",
+        "hippius hermes backup delete snap_0123456789abcdef --yes",
     ]))]
     Backup(HermesBackup),
     /// Restore a running Hermes instance in place from an encrypted S3 snapshot; needs --yes
@@ -353,8 +404,9 @@ pub(crate) enum Hermes {
     Restore(HermesRestore),
     /// Bind a local loopback listener (127.0.0.1:9119) and splice TLS 1.3 pinned to the hermes-gate key over single-use WebSocket tunnel tickets; needs --pin-spki-sha256 or --trust-backend-pin the first time
     ///
-    /// Listens on 127.0.0.1:9119 by default so Hermes Desktop App or a local browser can connect
-    /// to http://127.0.0.1:9119 with zero local VPN client or SSH port opening. Non-loopback bind
+    /// Listens on 127.0.0.1:9119 by default (or an OS-assigned ephemeral port with --bind :0 or
+    /// --bind 127.0.0.1:0) so Hermes Desktop App or a local browser can connect to
+    /// http://127.0.0.1:9119 with zero local VPN client or SSH port opening. Non-loopback bind
     /// addresses such as 0.0.0.0:9119 are refused unless --allow-lan is explicitly passed.
     ///
     /// For each incoming local TCP connection, hippius mints a fresh 30-second single-use ticket
@@ -384,11 +436,16 @@ pub(crate) enum Hermes {
          0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
         "hippius hermes tunnel vm-1a2b --trust-backend-pin",
         "hippius hermes tunnel vm-1a2b --bind 127.0.0.1:9119",
+        "hippius hermes tunnel vm-1a2b --bind :0 --trust-backend-pin",
     ]))]
     Tunnel(HermesTunnel),
 }
 
 #[derive(Debug, Args)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each bool is an independent command-line switch parsed by clap"
+)]
 pub(crate) struct HermesLaunch {
     /// Optional human-readable instance label
     #[arg(long, value_name = "NAME", value_parser = hermes_name)]
@@ -409,15 +466,25 @@ pub(crate) struct HermesLaunch {
     #[arg(
         long,
         value_name = "MODEL_ID",
-        default_value = "claude-opus-5-5",
+        default_value = DEFAULT_HERMES_MODEL,
         value_parser = hermes_model_id
     )]
     pub(crate) model: String,
     /// Optional monthly SayGM inference spend cap in USD (sent atomically as monthly_cap_micros)
-    #[arg(long, value_name = "USD", value_parser = parse_usd_to_micros)]
+    #[arg(
+        long,
+        value_name = "USD",
+        allow_negative_numbers = true,
+        value_parser = parse_usd_to_micros
+    )]
     pub(crate) monthly_cap: Option<u64>,
     /// Optional daily routine SayGM inference spend cap in USD (sent atomically as routine_daily_cap_micros)
-    #[arg(long, value_name = "USD", value_parser = parse_usd_to_micros)]
+    #[arg(
+        long,
+        value_name = "USD",
+        allow_negative_numbers = true,
+        value_parser = parse_usd_to_micros
+    )]
     pub(crate) daily_cap: Option<u64>,
     /// Scheduled encrypted S3 backup interval
     #[arg(
@@ -452,11 +519,53 @@ pub(crate) struct HermesLaunch {
         value_parser = guardian_endpoint_arg
     )]
     pub(crate) guardian_endpoint: Option<String>,
-    /// Local OVMF firmware image file reserved for sealed first-boot verification
+    /// Read the local seal vault passphrase from stdin to unlock first boot automatically with --sealed
+    #[arg(long, requires = "sealed")]
+    pub(crate) passphrase_stdin: bool,
+    /// Local OVMF firmware image file used when verifying sealed first-boot SEV-SNP launch digest
     #[arg(long, value_name = "PATH", requires = "sealed")]
     pub(crate) ovmf_file: Option<PathBuf>,
+    /// Wait until the launched Hermes instance reaches running (up to --wait-timeout seconds)
+    #[arg(long)]
+    pub(crate) wait: bool,
+    /// Return immediately after saving the launch credential without polling for running
+    #[arg(long, conflicts_with_all = ["wait", "wait_timeout"])]
+    pub(crate) no_wait: bool,
+    /// Maximum seconds to wait for running when waiting, 1 to 3600 (default 300)
+    #[arg(
+        long,
+        value_name = "SECONDS",
+        allow_negative_numbers = true,
+        value_parser = clap::value_parser!(i64)
+            .range(1..=3600)
+            .map(|n| u64::try_from(n).expect("1..=3600 fits u64"))
+    )]
+    pub(crate) wait_timeout: Option<u64>,
     #[command(flatten)]
     pub(crate) secret: OneTimeSecret,
+}
+
+#[derive(Debug, Args)]
+pub(crate) struct HermesUnlock {
+    #[command(flatten)]
+    pub(crate) vm: HermesTarget,
+    /// Maximum seconds to wait for the guest to complete guardian key release, 5 to 900
+    #[arg(
+        long,
+        value_name = "SECONDS",
+        default_value_t = 120,
+        allow_negative_numbers = true,
+        value_parser = clap::value_parser!(i64)
+            .range(5..=900)
+            .map(|n| u64::try_from(n).expect("5..=900 fits u64"))
+    )]
+    pub(crate) timeout: u64,
+    /// Read the local seal vault passphrase as a single line from stdin instead of prompting
+    #[arg(long)]
+    pub(crate) passphrase_stdin: bool,
+    /// Local OVMF firmware image file used when recomputing the SEV-SNP launch digest
+    #[arg(long, value_name = "PATH")]
+    pub(crate) ovmf_file: Option<PathBuf>,
 }
 
 #[derive(Debug, Args)]
@@ -487,7 +596,10 @@ pub(crate) struct HermesUsage {
         alias = "days",
         value_name = "DAYS",
         default_value_t = 30,
-        value_parser = clap::value_parser!(u32).range(1..=365)
+        allow_negative_numbers = true,
+        value_parser = clap::value_parser!(i64)
+            .range(1..=365)
+            .map(|n| u32::try_from(n).expect("1..=365 fits u32"))
     )]
     pub(crate) window: u32,
 }
@@ -495,10 +607,20 @@ pub(crate) struct HermesUsage {
 #[derive(Debug, Args)]
 pub(crate) struct HermesCaps {
     /// Set the monthly SayGM spend cap in USD (such as 50 or 12.50), or none to reset to default
-    #[arg(long, value_name = "USD", value_parser = HermesUsdCap::parse)]
+    #[arg(
+        long,
+        value_name = "USD",
+        allow_negative_numbers = true,
+        value_parser = HermesUsdCap::parse
+    )]
     pub(crate) monthly: Option<HermesUsdCap>,
     /// Set the daily routine SayGM spend cap in USD (such as 15 or 2.50), or none to reset to default
-    #[arg(long, value_name = "USD", value_parser = HermesUsdCap::parse)]
+    #[arg(
+        long,
+        value_name = "USD",
+        allow_negative_numbers = true,
+        value_parser = HermesUsdCap::parse
+    )]
     pub(crate) daily: Option<HermesUsdCap>,
 }
 
@@ -523,6 +645,14 @@ pub(crate) enum HermesBackup {
         "hippius hermes backup create vm-1a2b --yes",
     ]))]
     Create(HermesTarget),
+    /// Delete an encrypted S3 snapshot and purge its stored S3 backup objects; needs --yes
+    ///
+    /// DELETE /api/hermes/backups/<snapshot_id>/: permanently deletes the snapshot metadata and
+    /// its encrypted S3 objects so it can no longer be restored or accrue S3 storage charges.
+    #[command(after_help = examples(&[
+        "hippius hermes backup delete snap_0123456789abcdef --yes",
+    ]))]
+    Delete(HermesBackupDelete),
 }
 
 #[derive(Debug, Args)]
@@ -530,6 +660,13 @@ pub(crate) struct HermesBackupList {
     /// Optional Hermes instance VM id; omit to list snapshots across all live and deleted instances
     #[arg(value_name = "VM_ID", value_parser = VmId::parse)]
     pub(crate) vm_id: Option<VmId>,
+}
+
+#[derive(Debug, Args)]
+pub(crate) struct HermesBackupDelete {
+    /// Encrypted S3 snapshot identifier from hippius hermes backup list
+    #[arg(value_name = "SNAPSHOT_ID", value_parser = hermes_snapshot_id)]
+    pub(crate) snapshot_id: String,
 }
 
 #[derive(Debug, Args)]
@@ -545,7 +682,7 @@ pub(crate) struct HermesRestore {
 pub(crate) struct HermesTunnel {
     #[command(flatten)]
     pub(crate) vm: HermesTarget,
-    /// Local TCP address and port to listen on (non-loopback addresses require --allow-lan)
+    /// Local TCP address and port to listen on (such as 127.0.0.1:9119 or :0; non-loopback addresses require --allow-lan)
     #[arg(
         long,
         value_name = "ADDR",
@@ -566,7 +703,8 @@ pub(crate) struct HermesTunnel {
     #[arg(
         long,
         value_name = "COUNT",
-        value_parser = clap::value_parser!(u64).range(1..)
+        allow_negative_numbers = true,
+        value_parser = parse_max_connections
     )]
     pub(crate) max_connections: Option<u64>,
 }
@@ -595,9 +733,23 @@ mod tests {
         assert_eq!(parse_usd_to_micros("0.1234564").unwrap(), 123_456);
         assert_eq!(parse_usd_to_micros("10.500000000").unwrap(), 10_500_000);
 
-        for bad in ["", "-5", "+5", "abc", ".5", "5.", "0.12345678"] {
+        for bad in [
+            "",
+            "-5",
+            "+5",
+            "abc",
+            ".5",
+            "5.",
+            "0.12345678",
+            "0.0000001",
+            "0.0000004",
+            "0.0000005",
+            "0.0000009",
+        ] {
             assert!(parse_usd_to_micros(bad).is_err(), "{bad}");
         }
+        assert_eq!(parse_usd_to_micros("0.000001").unwrap(), 1);
+        assert_eq!(parse_usd_to_micros("$0.000000").unwrap(), 0);
 
         assert_eq!(format_micros_as_usd(0), "0.00");
         assert_eq!(format_micros_as_usd(50_000_000), "50.00");
@@ -636,7 +788,14 @@ mod tests {
             parse_tunnel_bind("localhost:9119").unwrap().to_string(),
             "127.0.0.1:9119"
         );
+        assert_eq!(parse_tunnel_bind(":0").unwrap().to_string(), "127.0.0.1:0");
+        assert_eq!(
+            parse_tunnel_bind(":9119").unwrap().to_string(),
+            "127.0.0.1:9119"
+        );
         assert!(parse_tunnel_bind("bad-bind").is_err());
+        assert!(parse_tunnel_bind(":").is_err());
+        assert!(parse_tunnel_bind(":70000").is_err());
 
         assert!(hermes_model_id("claude-sonnet-5-5").is_ok());
         assert!(hermes_model_id("anthropic/claude-sonnet-5-5").is_ok());
